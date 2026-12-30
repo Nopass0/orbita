@@ -8,7 +8,8 @@ compile_error!("select one desktop USB helper profile per build");
 
 // Discord 1.0.177 amd64, /usr/share/discord/updater_bootstrap.
 // Source SHA-256 1fa17fe714efff36cf0d1c5334d2c4c897a73408c19df0eeb2f1164689ad740a.
-#[cfg(not(feature = "desktop-usb-crashpad"))]
+#[cfg(all(not(feature = "desktop-usb-crashpad"),
+          any(test, feature = "desktop-usb-tools", not(feature = "desktop-tcp-pages"))))]
 const TOOL: Table = Table {
     bytes: 9_678_384,
     pin: "d7cdf777f8d45fea45c2f08c4375bb982fbdbc6cfe207cb709f2a5585fd225e3",
@@ -25,6 +26,14 @@ const OWNER: Table = Table {
 const TOOL: Table = Table {
     bytes: 1_724_304,
     pin: "83215fd39691b6d6730bbdd65514d920dac400c33bcc71e2cfe9daa496097315",
+};
+
+// Telegram Desktop 7.5.4. These are data digests, never executable bytes.
+// The release pin in the ABI independently verifies the table on use.
+#[cfg(feature = "desktop-tcp-pages")]
+const CLIENT: Table = Table {
+    bytes: 279_234_536,
+    pin: "62e3873a6f43eb0e1610abb49bc39fe7212bfbd3f81f43d5250b8cc4e3368548",
 };
 
 struct Table {
@@ -67,6 +76,10 @@ fn input(path: &Path, size: usize) -> Option<Vec<u8>> {
 }
 
 pub(super) fn stage(out: &Path) {
+    #[cfg(feature = "desktop-tcp-pages")]
+    CLIENT.stage(out, "ORBITA_DESKTOP_CLIENT_PAGES", "desktop-client-pages");
+    #[cfg(any(feature = "desktop-usb-tools", feature = "desktop-usb-crashpad",
+              not(feature = "desktop-tcp-pages")))]
     TOOL.stage(out, "ORBITA_DESKTOP_TOOL_PAGES", "desktop-tool-pages");
     #[cfg(feature = "desktop-usb-crashpad")]
     OWNER.stage(out, "ORBITA_DESKTOP_OWNER_PAGES", "desktop-owner-pages");

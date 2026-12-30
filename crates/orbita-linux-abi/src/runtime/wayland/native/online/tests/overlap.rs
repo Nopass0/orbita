@@ -6,6 +6,8 @@ static ORDERED: Profile = Profile {
     path: "/programs/Local",
     title: "Local",
     len: 10 * PAIR + 13,
+    #[cfg(feature = "source-tcp-pages")]
+    pages: None,
     digest: [
         122, 208, 230, 86, 80, 83, 23, 77, 39, 38, 140, 20, 119, 41, 3, 191, 252, 70, 29, 172, 181,
         2, 138, 75, 117, 97, 215, 194, 25, 56, 255, 152,

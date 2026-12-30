@@ -102,7 +102,7 @@ def stable(capture, out, name, detect, current, origin):
     raise TimeoutError("no verified Telegram " + name)
 
 
-def launch(qmp, serial, out, key, capture, target, counters, *, online, previous=None):
+def launch(qmp, serial, out, key, capture, target, counters, *, online, previous=None, paged=False):
     baseline = counters.copy()
     if previous is None:
         quiet(counters, dict.fromkeys(TRAFFIC, 0))
@@ -154,7 +154,7 @@ def launch(qmp, serial, out, key, capture, target, counters, *, online, previous
     after, count = CLIENT["media_stats"](qmp, operations=True)
     reads, operations = after - media, count - commands
     if (not 0 < operations <= reads // 512 or reads % 512
-            or online and reads < CLIENT["PROGRAM"][0]):
+            or online and reads < (CLIENT["SYSTEM"][0] + 4096 if paged else CLIENT["PROGRAM"][0])):
         raise ValueError("missing original program reads")
     peer = transport(counters.copy(), start, time.monotonic_ns()) if online else None
     events = dict(action_to_welcome=first, start_release_to_form=login)
@@ -166,11 +166,11 @@ def launch(qmp, serial, out, key, capture, target, counters, *, online, previous
     return row
 
 
-def exercise(qmp, out, root, verifier, *, online, efi, counters, sample=None):
+def exercise(qmp, out, root, verifier, *, online, efi, counters, sample=None, paged=False):
     serial = root / "serial.log"
     key, _, capture, _ = actions(qmp, out, root, verifier, "desktop")
     before, target = USB["select"](qmp, serial, key, capture)
-    first = launch(qmp, serial, out, key, capture, target, counters, online=online)
+    first = launch(qmp, serial, out, key, capture, target, counters, online=online, paged=paged)
     runs = [first]
     if online:
         key("alt", "f4")
@@ -190,6 +190,8 @@ def exercise(qmp, out, root, verifier, *, online, efi, counters, sample=None):
     report = dict(efi_sha256=efi, program=CLIENT["MAIN"], sha256=CLIENT["PROGRAM"][1],
                   device_writes=0, external_forwarding=False, peer="isolated Ethernet",
                   network_approvals=int(online), cancelled=int(not online), runs=runs)
+    if paged:
+        report["verification"] = "on_read"
     if sample is not None:
         report.update(sample=sample, topology=cases.confirm(before, serial.read_text(errors="replace"), 1),
                       common_fat=layout.allocation(root / "packages.img", CLIENT))

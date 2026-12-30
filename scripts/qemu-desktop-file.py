@@ -13,12 +13,12 @@ import subprocess
 import time
 
 import desktop_usb
+from desktop_client_pages import PROGRAM
 import elf_telegram as tg
 from source_desktop_profile import (ARCHIVE_IO, RESPONSE, archive_transfers, fork_activity,
                                     response_activity, response_ready, scheduler_activity)
 from gui_fixture import actions, arguments, gui, run
 
-PROGRAM = (279234536, "739bd108eee6ade6274f9baa72047ed0c82db78a5313c29f3313adca3b2718e2")
 LOCK = Path(__file__).resolve().parents[1] / "crates/orbita-linux-abi/profiles/source-desktop.lock"
 SIZE, DIGEST = LOCK.read_text("ascii").split()
 SYSTEM = (int(SIZE), DIGEST)

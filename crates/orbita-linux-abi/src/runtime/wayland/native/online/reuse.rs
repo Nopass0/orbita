@@ -7,7 +7,8 @@ impl SourceTcp {
     /// Opt in to retaining bounded R and RW prefixes of this exact main
     /// while checking its complete digest. No allocation or file access.
     pub fn retain_startup(&mut self, program: &SourceWindow, free: usize) {
-        if self.read != 0
+        if self.ready()
+            || self.read != 0
             || !self.live()
             || program
                 .disk_source()

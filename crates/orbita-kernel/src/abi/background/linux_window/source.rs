@@ -104,6 +104,12 @@ pub(crate) fn start_mounted_tcp(
             Some((began, micros())),
         );
     }
+    #[cfg(feature = "desktop-tcp-pages")]
+    let check = match crate::boot::packages::desktop::page_receipt(path) {
+        Some(receipt) => super::SourceTcp::begin_paged(path, source.clone(), receipt)?,
+        None => super::SourceTcp::begin(path, source.clone())?,
+    };
+    #[cfg(not(feature = "desktop-tcp-pages"))]
     let check = super::SourceTcp::begin(path, source.clone())?;
     let program = crate::abi::foreign::source::desktop::open_file(
         fs, uid, path, source,

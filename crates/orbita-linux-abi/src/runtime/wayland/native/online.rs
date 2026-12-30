@@ -31,6 +31,8 @@ struct Profile {
     title: &'static str,
     len: usize,
     digest: [u8; 32],
+    #[cfg(feature = "source-tcp-pages")]
+    pages: Option<[u8; 32]>,
 }
 
 // Original standalone Linux executables. The system volume is verified by
@@ -39,6 +41,13 @@ static PROFILES: &[Profile] = &[Profile {
     path: "/programs/Telegram",
     title: "Telegram Desktop 7.5.4",
     len: 279_234_536,
+    // SHA-256 of the unpadded 4 KiB page digests of this exact release.
+    #[cfg(feature = "source-tcp-pages")]
+    pages: Some([
+        0x62, 0xe3, 0x87, 0x3a, 0x6f, 0x43, 0xeb, 0x0e, 0x16, 0x10, 0xab, 0xb4, 0x9b, 0xc3, 0x9f,
+        0xe7, 0x21, 0x2b, 0xfb, 0xd3, 0xf8, 0x1f, 0x43, 0xd5, 0x25, 0x0b, 0x8c, 0xc4, 0xe3, 0x36,
+        0x85, 0x48,
+    ]),
     digest: [
         0x73, 0x9b, 0xd1, 0x08, 0xee, 0xe6, 0xad, 0xe6, 0x27, 0x4f, 0x9b, 0xaa, 0x72, 0x04, 0x7e,
         0xd0, 0xc8, 0x2d, 0xb7, 0x8a, 0x53, 0x13, 0xc2, 0x9f, 0x33, 0x13, 0xad, 0xca, 0x3b, 0x27,
@@ -63,6 +72,8 @@ pub struct SourceTcp {
     prior: work::Prior,
     #[cfg(feature = "source-tcp-reuse")]
     startup: Option<Startup>,
+    #[cfg(feature = "source-tcp-pages")]
+    paged: bool,
     hash: Sha256,
     failed: bool,
 }
@@ -100,14 +111,52 @@ impl SourceTcp {
             prior: work::Prior::default(),
             #[cfg(feature = "source-tcp-reuse")]
             startup: None,
+            #[cfg(feature = "source-tcp-pages")]
+            paged: false,
             hash: Sha256::new(),
             failed: false,
         })
     }
 
-    /// Percentage of bytes read from the original file. Only a successful
-    /// final digest can make a completed read usable for launch.
+    /// Start a one-launch check of a sealed source after explicit consent.
+    /// Every range, including every reader probe and page fault, must be
+    /// served by this exact file version. A bad receipt is a hard failure.
+    #[cfg(feature = "source-tcp-pages")]
+    pub fn begin_paged(
+        path: &str,
+        file: Arc<dyn FileSource>,
+        version: &orbita_compat::native::image::source::pages::Installed,
+    ) -> Result<Self, &'static str> {
+        Self::begin(path, file)?.verify_version(version)
+    }
+
+    #[cfg(feature = "source-tcp-pages")]
+    fn verify_version(
+        mut self,
+        version: &orbita_compat::native::image::source::pages::Installed,
+    ) -> Result<Self, &'static str> {
+        let pin = self.profile.pages.as_ref().ok_or(DENIED)?;
+        if !self.live() || !version.matches(&self.file, self.profile.len, pin) {
+            return Err(DENIED);
+        }
+        // Do not claim a full-file hash or insert into the whole-file cache.
+        self.paged = true;
+        Ok(self)
+    }
+
+    fn ready(&self) -> bool {
+        #[cfg(feature = "source-tcp-pages")]
+        if self.paged {
+            return true;
+        }
+        self.read == self.profile.len
+    }
+
+    /// Identity-check progress. A sealed page source needs no full scan.
     pub fn percent(&self) -> u8 {
+        if self.ready() {
+            return 100;
+        }
         ((self.read as u64 * 100) / self.profile.len as u64) as u8
     }
 
@@ -171,7 +220,7 @@ impl SourceTcp {
             self.failed = true;
             return Err(DENIED);
         }
-        if self.read == self.profile.len {
+        if self.ready() {
             return Ok(true);
         }
         self.failed = true;
@@ -228,7 +277,7 @@ impl SourceTcp {
 
     fn admit(self, name: &str, file: &Arc<dyn FileSource>) -> Result<(), &'static str> {
         if !self.live()
-            || self.read != self.profile.len
+            || !self.ready()
             || !Arc::ptr_eq(&self.file, file)
             || self.profile.path.strip_prefix("/programs/") != Some(name)
         {

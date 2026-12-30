@@ -6,6 +6,12 @@ static LOCAL: Profile = Profile {
     path: "/programs/Local",
     title: "Local",
     len: (1 << 20) + (64 << 10) + 13,
+    #[cfg(feature = "source-tcp-pages")]
+    pages: Some([
+        0x36, 0xc1, 0x83, 0x53, 0x93, 0xe2, 0xad, 0x0d, 0x8a, 0x18, 0x5c, 0x6c, 0x13, 0xff, 0xbb,
+        0x8a, 0x65, 0x99, 0xfb, 0xa6, 0xcb, 0x11, 0x24, 0x5a, 0x9f, 0x64, 0x2c, 0xe9, 0x38, 0xdf,
+        0x6f, 0xb0,
+    ]),
     // SHA-256 of exactly 1,114,125 ASCII 'a' bytes, including the short tail.
     digest: [
         219, 49, 46, 153, 39, 99, 182, 247, 109, 135, 212, 118, 120, 243, 35, 166, 215, 11, 25,
@@ -137,3 +143,77 @@ mod paired;
 
 #[cfg(feature = "source-tcp-work")]
 mod overlap;
+
+/// Only an installed verifying view may avoid the full-file identity read.
+#[cfg(feature = "source-tcp-pages")]
+#[test]
+fn page_admission_binds_the_live_source_and_never_marks_it_whole_file_verified() {
+    use alloc::{boxed::Box, vec};
+    use orbita_compat::native::image::source::pages::Verified;
+    use orbita_fs::{BlockSize, FsCapabilities, MemoryVolume, VolumeId};
+
+    let block = BlockSize(4096);
+    let mut fs = MemoryVolume::new(
+        VolumeId(1),
+        block,
+        4096,
+        FsCapabilities {
+            block_size: block,
+            features: &[],
+        },
+    );
+    fs.create_dir_all("/programs").unwrap();
+    let disk = Arc::new(Disk::default());
+    let mut pages = Vec::new();
+    for page in vec![b'a'; LOCAL.len].chunks(4096) {
+        pages.extend_from_slice(&Sha256::digest(page));
+    }
+    let register = |volume: &mut MemoryVolume, path, data: Vec<u8>| {
+        Verified::new(disk.clone(), Box::leak(data.into_boxed_slice()), LOCAL.len)
+            .unwrap()
+            .install(volume, path)
+            .unwrap()
+    };
+    let receipt = register(&mut fs, LOCAL.path, pages.clone());
+    let source = fs.file_source(LOCAL.path).unwrap();
+    let open = || {
+        SourceTcp::new(&LOCAL, source.clone())
+            .unwrap()
+            .verify_version(&receipt)
+    };
+    let mut check = open().unwrap();
+    assert_eq!(check.percent(), 100);
+    assert!(check.advance(|| panic!("unexpected scan")).unwrap());
+    assert_eq!(check.read, 0);
+    assert_eq!(disk.reads.load(SeqCst), 0);
+    assert!(check.buffer.is_empty());
+    assert!(open().unwrap().admit("Other", &source).is_err());
+    assert_eq!(SourceTcp::new(&LOCAL, source.clone()).unwrap().percent(), 0);
+    assert!(SourceTcp::begin_paged(LOCAL.path, source.clone(), &receipt).is_err());
+
+    *pages.last_mut().unwrap() ^= 1;
+    let other = register(&mut fs, "/programs/Other", pages);
+    let replaced = fs.file_source("/programs/Other").unwrap();
+    assert!(
+        SourceTcp::new(&LOCAL, replaced.clone())
+            .unwrap()
+            .verify_version(&other)
+            .is_err()
+    );
+    assert!(
+        SourceTcp::new(&LOCAL, replaced.clone())
+            .unwrap()
+            .verify_version(&receipt)
+            .is_err()
+    );
+    assert!(open().unwrap().admit("Local", &replaced).is_err());
+    assert_eq!(disk.reads.load(SeqCst), 0);
+    let mut buffer = [0; 4];
+    assert_eq!(source.read_at(4094, &mut buffer), Ok(4));
+    assert_eq!(buffer, *b"aaaa");
+    assert_eq!(disk.reads.load(SeqCst), 8192);
+    open().unwrap().admit("Local", &source).unwrap();
+    disk.offline.store(true, SeqCst);
+    assert!(check.advance(|| 0).is_err());
+    assert!(check.admit("Local", &source).is_err());
+}

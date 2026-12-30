@@ -160,7 +160,28 @@ struct Program {
     file: Weak<Source>,
 }
 
+#[cfg(feature = "desktop-tcp-pages")]
+use orbita_compat::native::image::source::pages::{Installed, Verified};
+
+#[cfg(feature = "desktop-tcp-pages")]
+const CLIENT_PATH: &str = "/programs/Telegram";
+#[cfg(feature = "desktop-tcp-pages")]
+const CLIENT_BYTES: usize = 279_234_536;
+#[cfg(feature = "desktop-tcp-pages")]
+const CLIENT_PAGES: &[u8; CLIENT_BYTES.div_ceil(4096) * 32] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/desktop-client-pages"));
+
+// The catalog and a launch both refer to the installed OrbitaFS version.
+// The receipt is never issued by the application or read from the volume.
+#[cfg(feature = "desktop-tcp-pages")]
+pub(crate) fn page_receipt(path: &str) -> Option<&'static Installed> {
+    if path != CLIENT_PATH { return None; }
+    CATALOG.get()?.receipt.as_ref()
+}
+
 struct Catalog {
+    #[cfg(feature = "desktop-tcp-pages")]
+    receipt: Option<Installed>,
     system: Option<System>,
     #[cfg(feature = "desktop-usb-extra")]
     extra: Option<System>,
@@ -433,6 +454,12 @@ fn install(
         return Err(FsError::AlreadyExists);
     }
     fs.install_source(path, len, source)?;
+    finish_install(fs, path, mode)
+}
+
+fn finish_install(
+    fs: &mut MemoryVolume, path: &str, mode: u16,
+) -> Result<Weak<dyn FileSource>, FsError> {
     let result = fs
         .set_owner_path(path, 0, 0)
         .and_then(|_| fs.set_permissions_path(path, InodePermissions(mode)))
@@ -450,6 +477,8 @@ fn register(fs: &mut MemoryVolume, mount: &Mount) -> Result<usize, FsError> {
     if CATALOG.get().is_some() {
         return Err(FsError::Busy);
     }
+    #[cfg(feature = "desktop-tcp-pages")]
+    let mut receipt = None;
     let Inventory {
         system: entry, entries: programs,
         #[cfg(any(feature = "desktop-usb-tools", feature = "desktop-usb-crashpad"))]
@@ -499,6 +528,15 @@ fn register(fs: &mut MemoryVolume, mount: &Mount) -> Result<usize, FsError> {
             let source = file.clone();
             #[cfg(feature = "desktop-usb-crashpad")]
             let source = tools::owner_source(&path, child.is_some(), file.clone())?;
+            #[cfg(feature = "desktop-tcp-pages")]
+            let checked = if path == CLIENT_PATH && item.size as usize == CLIENT_BYTES {
+                let pages = Verified::new(source, CLIENT_PAGES, CLIENT_BYTES)?;
+                receipt = Some(pages.install(fs, &path)?);
+                finish_install(fs, &path, 0o555)?
+            } else {
+                install(fs, &path, item.size as usize, 0o555, source)?
+            };
+            #[cfg(not(feature = "desktop-tcp-pages"))]
             let checked = install(fs, &path, item.size as usize, 0o555, source)?;
             entries.push(Program {
                 path,
@@ -539,6 +577,8 @@ fn register(fs: &mut MemoryVolume, mount: &Mount) -> Result<usize, FsError> {
     let count = entries.len();
     // Only the boot processor, before handing the volume to the desktop.
     CATALOG.call_once(|| Catalog {
+        #[cfg(feature = "desktop-tcp-pages")]
+        receipt,
         system,
         #[cfg(any(feature = "desktop-usb-tools", feature = "desktop-usb-crashpad"))]
         tool,

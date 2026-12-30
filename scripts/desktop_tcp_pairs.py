@@ -20,13 +20,14 @@ POLICIES = ("release", "pair")
 OVERLAP = ("pair", "work")
 RETENTION = ("pair", "hold")
 REUSE = ("pair", "reuse")
+PAGES = ("pair", "pages")
 RANKS = ("first", "second", "third")
 FRAMES = ("action_to_welcome", "start_release_to_form")
 SOCKET = ("action_to_first_syn_ns", "action_to_first_payload_ns")
 
 
 def schedule(policies=POLICIES):
-    if policies not in (POLICIES, OVERLAP, RETENTION, REUSE):
+    if policies not in (POLICIES, OVERLAP, RETENTION, REUSE, PAGES):
         raise ValueError("unknown comparison")
     # One cancellation and ordinary cold launch per EFI. Then AB, BA, AB.
     # Every consent is followed by a distinct ordinary reopen in that boot.
@@ -36,7 +37,7 @@ def schedule(policies=POLICIES):
 
 
 def images(paths, policies=POLICIES):
-    if policies not in (POLICIES, OVERLAP, RETENTION, REUSE) or set(paths) != set(policies):
+    if policies not in (POLICIES, OVERLAP, RETENTION, REUSE, PAGES) or set(paths) != set(policies):
         raise ValueError("mismatched comparison images")
     result = {p: sha256(paths[p].read_bytes()).hexdigest() for p in policies}
     if len(set(result.values())) != 2:
@@ -44,7 +45,7 @@ def images(paths, policies=POLICIES):
     return result
 
 
-def boot(options, efi, expected, sample, online):
+def boot(options, efi, expected, sample, online, *, paged=False):
     """Bind a single verified image to one sample in a new output directory."""
     loaded = {}
 
@@ -61,7 +62,8 @@ def boot(options, efi, expected, sample, online):
     def exercise(qmp, out, root, verifier, *, counters):
         if not loaded:
             raise ValueError("unverified disk")
-        tcp.exercise(qmp, out, root, verifier, online=online, efi=expected, counters=counters, sample=sample)
+        tcp.exercise(qmp, out, root, verifier, online=online, efi=expected, counters=counters,
+                     sample=sample, paged=paged)
 
     args = Namespace(**(vars(options) | dict(efi=efi, pkg=disk, out=options.out / sample)))
     tcp.run(args, exercise, cpus=1, memory_mib=3072, network=False, usb_boot=True, usb_tcp=True)
@@ -71,7 +73,7 @@ def positive(value):
     return type(value) is int and 0 < value < 1 << 63
 
 
-def checked_run(row, allowed):
+def checked_run(row, allowed, *, paged=False):
     if (not positive(row["pid"]) or row["network"] is not allowed
             or row["action"] != ("allow_once" if allowed else "double_click")
             or not positive(row["read_operations"]) or not positive(row["read_bytes"])
@@ -81,7 +83,8 @@ def checked_run(row, allowed):
         raise ValueError("invalid Files launch or time receipt")
     peer = row["tcp"]
     if allowed:
-        if (row["read_bytes"] < sum(CLIENT[f][0] for f in ("PROGRAM", "SYSTEM"))
+        minimum = CLIENT["SYSTEM"][0] + (4096 if paged else CLIENT["PROGRAM"][0])
+        if (row["read_bytes"] < minimum
                 or type(peer) is not dict
                 or any(not positive(peer[k]) for k in (*SOCKET, "received_bytes", "connected"))
                 or peer[SOCKET[0]] > peer[SOCKET[1]]):
@@ -90,8 +93,9 @@ def checked_run(row, allowed):
         raise ValueError("unexpected offline traffic")
 
 
-def checked(report, expected, sample, online):
-    if (report["sample"] != sample or report["efi_sha256"] != expected
+def checked(report, expected, sample, online, *, paged=False):
+    if (report.get("verification", "full") != ("on_read" if paged else "full")
+            or report["sample"] != sample or report["efi_sha256"] != expected
             or report["sha256"] != CLIENT["PROGRAM"][1] or report["program"] != CLIENT["MAIN"]
             or report["external_forwarding"] is not False or report["peer"] != "isolated Ethernet"
             or any(type(report[k]) is not int or report[k] != value for k, value in
@@ -102,7 +106,7 @@ def checked(report, expected, sample, online):
     runs = report["runs"]
     if len(runs) != 1 + int(online):
         raise ValueError("wrong number of owners")
-    checked_run(runs[0], online)
+    checked_run(runs[0], online, paged=paged)
     if not online:
         return fat, None
     first, second = runs
@@ -120,12 +124,12 @@ def summary(root, hashes, policies=POLICIES):
     samples, fat = {}, None
     for sample, policy, online in schedule(policies):
         report = json.loads((root / sample / "results.json").read_text())
-        actual, values = checked(report, hashes[policy], sample, online)
+        actual, values = checked(report, hashes[policy], sample, online, paged=policy == "pages")
         if fat is not None and fat != actual:
             raise ValueError("different USB allocation")
         fat = actual
         if online:
-            if policies in (RETENTION, REUSE):
+            if policies in (RETENTION, REUSE, PAGES):
                 # checked() has verified the next owner, fresh timing and absent network grant.
                 second = report["runs"][1]
                 values.update({"reopen_" + key: second["host_observed_ns"][key] for key in FRAMES})
@@ -149,13 +153,16 @@ def main():
     variant.add_argument("--pair-efi", type=Path, help="Compare paired reads with the ordinary --efi")
     variant.add_argument("--work-efi", type=Path, help="Compare USB work with paired reads in --efi")
     variant.add_argument("--reuse-efi", type=Path, help="Compare bounded same-launch reads with --efi")
+    variant.add_argument("--pages-efi", type=Path, help="Compare a sealed release with full-file verification")
     variant.add_argument("--hold-efi", type=Path, help="Compare short system archive retention with --efi")
     parser.add_argument("--program", required=True, type=Path)
     parser.add_argument("--system", required=True, type=Path)
     args = parser.parse_args()
     if args.cpu_accelerator != "kvm" or args.program.name != "Telegram":
         parser.error("requires KVM and the original Telegram")
-    if args.reuse_efi is not None:
+    if args.pages_efi is not None:
+        policies, paths = PAGES, dict(pair=args.efi, pages=args.pages_efi)
+    elif args.reuse_efi is not None:
         policies, paths = REUSE, dict(pair=args.efi, reuse=args.reuse_efi)
     elif args.hold_efi is not None:
         policies, paths = RETENTION, dict(pair=args.efi, hold=args.hold_efi)
@@ -168,7 +175,7 @@ def main():
     CLIENT["validate"](args.system, CLIENT["SYSTEM"])
     args.out.mkdir(parents=True)
     for sample, policy, online in schedule(policies):
-        boot(args, paths[policy], digests[policy], sample, online)
+        boot(args, paths[policy], digests[policy], sample, online, paged=policy == "pages")
     stats = summary(args.out, digests, policies)
     dest = args.out / "summary"
     dest.mkdir()

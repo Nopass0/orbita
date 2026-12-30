@@ -98,6 +98,37 @@ class Pairs(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "new owner"):
             series.summary(self.root, self.hashes, policies)
 
+    def test_page_identity_compares_both_the_cold_owner_and_the_reopen(self):
+        policies = series.PAGES
+        paths = {p: self.root / p for p in policies}
+        paths["pages"].write_text("pages")
+        self.hashes = series.images(paths, policies)
+        for sample, policy, online in series.schedule(policies):
+            directory = self.root / sample
+            directory.mkdir()
+            report = self.record(sample, policy, online)
+            if policy == "pages":
+                report["verification"] = "on_read"
+            if online and policy == "pages":
+                report["runs"][0].update(read_bytes=180 << 20, read_operations=2371)
+            (directory / "results.json").write_text(json.dumps(report))
+        result = series.summary(self.root, self.hashes, policies)
+        self.assertEqual((result["control"], result["variant"]), policies)
+        self.assertEqual(result["paired_median"]["read_bytes"], -(270 << 20))
+        self.assertEqual(result["paired_median"]["reopen_read_bytes"], 0)
+        self.assertEqual(result["order"][:2], ["cancel-pair", "cancel-pages"])
+        path = self.root / "first-pages/results.json"
+        report = json.loads(path.read_text())
+        report.pop("verification")
+        path.write_text(json.dumps(report))
+        with self.assertRaisesRegex(ValueError, "identity"):
+            series.summary(self.root, self.hashes, policies)
+        report["verification"] = "on_read"
+        report["runs"][0]["read_bytes"] = CLIENT["SYSTEM"][0]
+        path.write_text(json.dumps(report))
+        with self.assertRaisesRegex(ValueError, "verification"):
+            series.summary(self.root, self.hashes, policies)
+
     def test_reuse_compares_only_the_first_scan_and_records_an_independent_reopen(self):
         policies = series.REUSE
         paths = {p: self.root / p for p in policies}
@@ -204,7 +235,7 @@ class Pairs(unittest.TestCase):
                 args.pkg(1)
             scenario(1, 2, 3, 4, counters=5)
             exercise.assert_called_once_with(1, 2, 3, 4, online=True, efi="a"*64, counters=5,
-                                             sample="first-pair")
+                                             sample="first-pair", paged=False)
 
     def test_default_scan_preserves_the_same_revision_control_and_private_data(self):
         root = Path(__file__).resolve().parents[1]
@@ -222,6 +253,15 @@ class Pairs(unittest.TestCase):
                          [build, trial, convert, failed, save])
         self.assertEqual([s for s in flow if "inputs.release_pair == 'files-tcp-reuse'" in s],
                          [build, trial, convert, failed, save])
+        self.assertEqual([s for s in flow if "inputs.release_pair == 'files-tcp-pages'" in s],
+                         [build, trial, convert, failed, save])
+        self.assertNotIn("desktop-tcp-pages", kernel["desktop-usb-release"])
+        self.assertEqual(kernel["desktop-tcp-pages"], [flag, "orbita-linux-abi/source-tcp-pages"])
+        self.assertIn("orbita-compat/source-verified-pair", abi["source-tcp-pages"])
+        self.assertIn("cargo desktop-usb --features desktop-tcp-pages", build)
+        self.assertIn("scripts/desktop_client_pages.py target/Telegram", build)
+        self.assertIn("--efi target/desktop-files-tcp-pair.efi --pages-efi target/desktop-files-tcp-pages.efi", trial)
+        self.assertIn("policies=(pair pages)", trial)
         self.assertNotIn("desktop-tcp-reuse", kernel["desktop-usb-release"])
         self.assertEqual(kernel["desktop-tcp-reuse"], [flag, "orbita-linux-abi/source-tcp-reuse"])
         self.assertEqual(abi["source-tcp-reuse"], ["source-tcp-pair"])
@@ -263,6 +303,7 @@ class Pairs(unittest.TestCase):
                 self.assertIn("inputs.release_pair != 'files-tcp-work'", group)
                 self.assertIn("inputs.release_pair != 'files-tcp-hold'", group)
                 self.assertIn("inputs.release_pair != 'files-tcp-reuse'", group)
+                self.assertIn("inputs.release_pair != 'files-tcp-pages'", group)
 
 
 if __name__ == "__main__":

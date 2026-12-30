@@ -139,6 +139,8 @@ desktop-rx128-near = ["desktop-r128-seq", "orbita-linux-abi/source-rx128-near"]
 # Explicit consent only. Use the already supported 256-sector transfer
 # for a verified program's full identity check. Ordinary launches never scan.
 desktop-tcp-pair = ["desktop-r128", "orbita-linux-abi/source-tcp-pair"]
+# Use the reviewed page identities of a single original network release.
+desktop-tcp-pages = ["desktop-tcp-pair", "orbita-linux-abi/source-tcp-pages"]
 # Explicit network launch only. Overlap consecutive pairs within one turn.
 desktop-tcp-work = ["desktop-tcp-pair", "orbita-linux-abi/source-tcp-work"]
 # One admission only. No permission or process is cached.
