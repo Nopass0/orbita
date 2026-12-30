@@ -260,13 +260,19 @@ class PhoneCi(unittest.TestCase):
         self.assertEqual(frames, ("opened", "reopened"))
         self.assertEqual(calls, ((33, 44), (2, 2), (7, 9)) * 2)
 
+    def test_origin_checks_authority_before_both_launches(self):
+        argv, frames, calls = ci.scenario("origin")
+        self.assertEqual(argv, ["qemu-apk-origin.py"])
+        self.assertEqual(frames, ("opened", "reopened"))
+        self.assertEqual(calls, ((42, 55), (2, 2), (7, 9)) * 2)
+
     def test_all_real_command_lines_stop_at_qemu_with_no_nic(self):
         class StopBeforeBoot(Exception):
             pass
 
         self.assertEqual(ci.CASES, ("members", "pocket", "selfapk", "classpath", "typenames",
                                     "sessionowner", "palette", "frame", "shade", "fragment", "args",
-                                    "choice", "caption", "fields", "toolbar", "bootslots", "apkpaths", "opentext", "folio", "leaf", "panels", "byline", "voyage", "margin", "timepiece", "epoch"))
+                                    "choice", "caption", "fields", "toolbar", "bootslots", "apkpaths", "opentext", "folio", "leaf", "panels", "byline", "voyage", "margin", "timepiece", "epoch", "origin"))
         for arch in ci.TARGETS:
             for name in ci.CASES + ("defaults", "logbook", "notesize", "tune"):
                 with self.subTest(arch=arch, name=name):
@@ -332,7 +338,7 @@ class PhoneCi(unittest.TestCase):
     def test_matrix_exports_only_numeric_reports_and_named_rgb_frames(self):
         for arch in ci.TARGETS:
             selected = ci.CASES + ("defaults", "logbook", "notesize", "tune")
-            self.assertEqual((len(ci.CASES), len(set(selected))), (26, 30))
+            self.assertEqual((len(ci.CASES), len(set(selected))), (27, 31))
             todo = iter(selected)
             out = self.base / arch
 

@@ -399,6 +399,9 @@ enum Value {
     // Opaque identities scoped to the verified package's startup.
     Factory,
     Provider,
+    ProviderInfo,
+    ProviderAuthority,
+    Failure(crate::dex::ProviderFailure, Option<u16>),
     PackageLoader,
     Inflater,
     Fragment,
@@ -535,6 +538,7 @@ impl Value {
                 | (Self::Store(_), Field::Preferences)
                 | (
                     Self::PackageName
+                        | Self::ProviderAuthority
                         | Self::ClassName(_)
                         | Self::Platform(_)
                         | Self::Number(_)
@@ -1659,6 +1663,28 @@ impl State {
                 Op::Class(dst, id) => frame.put(dst, Value::Class(id)),
                 Op::NewTyped(dst) => frame.put(dst, budget.new_typed()?),
                 Op::NewBuilder(dst) => frame.put(dst, budget.new_builder()?),
+                Op::ProviderAuthority { dst, actor } => {
+                    if self.provider != Some(factory::ProviderPhase::Checking)
+                        || p.provider.as_ref().and_then(|plan| plan.attach) != Some(frame.method)
+                        || frame.get(actor)? != Value::ProviderInfo
+                    {
+                        return Err(Bad);
+                    }
+                    frame.put(dst, Value::ProviderAuthority);
+                }
+                Op::NewFailure(dst, kind) if self.checking_provider() && frame.ip == 1 => {
+                    frame.put(dst, Value::Failure(kind, None));
+                }
+                Op::ThrowFailure(src) if self.checking_provider() && frame.ip == 3 => {
+                    let Value::Failure(_, Some(message)) = frame.get(src)? else {
+                        return Err(Bad);
+                    };
+                    p.strings.get(usize::from(message)).ok_or(Bad)?;
+                    // No catch or finally handler exists on this verified
+                    // path. An escaping exception aborts the cold start.
+                    return Err(Error::Framework);
+                }
+                Op::ThrowFailure(_) | Op::NewFailure(..) => return Err(Bad),
                 Op::ProviderField {
                     register,
                     field,
@@ -2114,6 +2140,21 @@ impl State {
                         Call::FactoryInit | Call::FactorySuper(_) | Call::FactoryHelper(_) => {
                             self.factory_call(p, frame, target, params)?
                         }
+                        Call::FailureInit(kind) => {
+                            let [Value::Failure(actual, None), Value::String(message)] = params
+                            else {
+                                return Err(Bad);
+                            };
+                            if *actual != kind || !self.checking_provider() || frame.ip != 2 {
+                                return Err(Bad);
+                            }
+                            p.strings.get(usize::from(*message)).ok_or(Bad)?;
+                            frame.put(args[0], Value::Failure(kind, Some(*message)));
+                            None
+                        }
+                        Call::ProviderAttach => {
+                            Some(self.attach_provider(p, frame.method, params)?)
+                        }
                         Call::ProviderInit | Call::ProviderContext => {
                             self.provider_call(p, frame, target, params)?;
                             None
@@ -2432,6 +2473,21 @@ impl State {
                         self.finish_provider_static(p, frame)?;
                         continue;
                     }
+                    // The inherited attachInfo calls onCreate synchronously.
+                    // Its return descriptor is void and the Boolean result
+                    // has to be checked before resuming the DEX override.
+                    let value = if self.provider == Some(factory::ProviderPhase::Attached)
+                        && p.provider.as_ref().is_some_and(|plan| {
+                            plan.attach.is_some() && plan.create == frame.method
+                        }) {
+                        if value != Some(Value::Int(1)) {
+                            return Err(Bad);
+                        }
+                        self.provider = Some(factory::ProviderPhase::Ready);
+                        None
+                    } else {
+                        value
+                    };
                     let value = if let Some(kind) = frame.component {
                         if value.is_some() || self.constructor(p, kind)? != Some(frame.method) {
                             return Err(Bad);

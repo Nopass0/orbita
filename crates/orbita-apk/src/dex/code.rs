@@ -465,6 +465,16 @@ impl Compiler<'_> {
                         method,
                     })
                 }
+                0x27 if matches!(
+                    ops.last(),
+                    Some(Op::Invoke {
+                        target: Call::FailureInit(_),
+                        ..
+                    })
+                ) =>
+                {
+                    Op::ThrowFailure(a()?)
+                }
                 0x22 => {
                     let index = usize::from(take()?);
                     let ty = *self.types.get(index).ok_or(Bad)?;
@@ -480,6 +490,8 @@ impl Compiler<'_> {
                         Op::NewInstance(a()?, class)
                     } else if self.client == Some(index) && self.owner == self.launcher {
                         Op::NewClient(a()?)
+                    } else if let Some(kind) = ProviderFailure::of(ty) {
+                        Op::NewFailure(a()?, kind)
                     } else if ty == collections::ARRAY {
                         Op::NewGroup(a()?, GroupKind::List)
                     } else if ty == collections::HASH_SET {
@@ -694,6 +706,14 @@ impl Compiler<'_> {
                             actor: y()?,
                             member,
                         }
+                    } else if let Field::ProviderAuthority = *ty {
+                        if code != 0x54 {
+                            return Err(Bad);
+                        }
+                        Op::ProviderAuthority {
+                            dst: x()?,
+                            actor: y()?,
+                        }
                     } else if let Field::Package(member) = *ty {
                         // iget and iget-object are the only valid forms.
                         if code != if member == Member::Code { 0x52 } else { 0x54 } {
@@ -876,6 +896,7 @@ impl Compiler<'_> {
                         ) => !matches!(code, 0x6e | 0x74),
                         Call::FactoryInit
                         | Call::ProviderInit
+                        | Call::FailureInit(_)
                         | Call::TypedInit
                         | Call::File(FileOp::Init | FileOp::Child | FileOp::ChildText) => {
                             !matches!(code, 0x70 | 0x76)
@@ -899,7 +920,9 @@ impl Compiler<'_> {
                         ) => !matches!(code, 0x6e | 0x74),
                         Call::Fragment(op) => !op.accepts(code),
                         Call::ProviderContext => !matches!(code, 0x6e | 0x74),
-                        Call::FactorySuper(_) => !matches!(code, 0x6f | 0x75),
+                        Call::FactorySuper(_) | Call::ProviderAttach => {
+                            !matches!(code, 0x6f | 0x75)
+                        }
                         Call::Drop(DropOp::Cursor(_)) => !matches!(code, 0x72 | 0x78),
                         Call::Drop(DropOp::Close) => {
                             let owner = self.methods.get(usize::from(method)).ok_or(Bad)?.class;

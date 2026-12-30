@@ -18,6 +18,7 @@ pub(super) enum ProviderPhase {
     Initializing,
     Pending,
     Constructed,
+    Checking,
     Attached,
     Ready,
 }
@@ -147,14 +148,57 @@ impl State {
         if self.provider != Some(ProviderPhase::Constructed) {
             return Err(Bad);
         }
-        self.provider = Some(ProviderPhase::Attached);
         let mut budget = budget.next_application_phase(self, steps)?;
+        if let Some(attach) = provider.attach {
+            if !self.application_bound || provider.authority.is_none() {
+                return Err(Bad);
+            }
+            self.provider = Some(ProviderPhase::Checking);
+            let callback = Frame::new(
+                p,
+                attach,
+                &[Value::Provider, Value::Application, Value::ProviderInfo],
+            )?;
+            if self.run(p, callback, &mut budget)?.is_some()
+                || self.provider != Some(ProviderPhase::Ready)
+            {
+                return Err(Bad);
+            }
+            return Ok(budget);
+        }
+        self.provider = Some(ProviderPhase::Attached);
         let callback = Frame::new(p, provider.create, &[Value::Provider])?;
         if self.run(p, callback, &mut budget)? != Some(Value::Int(1)) {
             return Err(Bad);
         }
         self.provider = Some(ProviderPhase::Ready);
         Ok(budget)
+    }
+
+    pub(super) fn checking_provider(&self) -> bool {
+        self.provider == Some(ProviderPhase::Checking)
+            && self.application_bound
+            && !self.attached
+            && !self.created
+            && !self.initialized
+    }
+
+    pub(super) fn attach_provider(
+        &mut self,
+        p: &Program,
+        method: usize,
+        args: &[Value],
+    ) -> Result<Frame> {
+        let provider = p.provider.as_ref().ok_or(Bad)?;
+        if !self.checking_provider()
+            || provider.attach != Some(method)
+            || provider.authority.is_none()
+            || args != [Value::Provider, Value::Application, Value::ProviderInfo]
+        {
+            return Err(Bad);
+        }
+        self.provider = Some(ProviderPhase::Attached);
+        Frame::new(p, provider.create, &[Value::Provider])
     }
 
     pub(super) fn initializing_provider(&self, p: &Program, method: usize) -> bool {

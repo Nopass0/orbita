@@ -577,6 +577,17 @@ impl Info {
                 provider,
             },
         )?;
+        if let Some(provider) = &mut program.provider
+            && provider.attach.is_some()
+        {
+            // Sole source of ProviderInfo. The manifest reader has already
+            // admitted this one private authority in the package namespace.
+            let (owner, authority) = self.private_provider.as_ref().ok_or(Error::Framework)?;
+            if owner != &provider.name {
+                return Err(Error::Framework);
+            }
+            provider.authority = Some(authority.clone());
+        }
         program.browser_callback = self.browser_callback.clone();
         program.legacy_power = self.target_sdk.or(self.min_sdk).unwrap_or(1) < 28;
         program.install_declared = self

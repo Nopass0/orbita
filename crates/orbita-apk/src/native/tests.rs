@@ -2313,3 +2313,27 @@ fn signed_epoch_provider_compiles_class_constructor_and_queries_on_both_targets(
     assert_eq!(count(screen.init, &[]), (2, 2));
     assert_eq!(count(screen.create, &[false]), (7, 9));
 }
+
+#[test]
+fn signed_origin_attachment_has_matching_services_before_creation() {
+    let package =
+        crate::Package::inspect(include_bytes!("../../tests/origin/Origin.apk").to_vec()).unwrap();
+    package.installable().unwrap();
+    let p = package.program.as_ref().unwrap();
+    let sites = inherited_services(p);
+    let count = event_counter(p, &sites);
+    let provider = p.provider.as_ref().unwrap();
+    assert_eq!(count(provider.attach.unwrap(), &[true, true]), (9, 11));
+    assert_eq!(count(provider.create, &[]), (9, 9));
+    let mut failures = 0;
+    for (id, method) in p.methods.iter().enumerate() {
+        if method
+            .as_ref()
+            .is_some_and(|m| matches!(m.ops.first(), Some(Op::NewFailure(..))))
+        {
+            failures += 1;
+            assert_eq!(sites[id], [true, true, true]);
+        }
+    }
+    assert_eq!(failures, 2);
+}

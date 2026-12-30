@@ -183,3 +183,96 @@ fn epoch_rejects_partial_construction_and_a_second_cold_start_gets_fresh_slots()
         assert_eq!(s.fields[3], Value::Instance(0));
     }
 }
+
+fn origin() -> crate::Package {
+    let pkg = crate::Package::inspect(include_bytes!("../../../tests/origin/Origin.apk").to_vec())
+        .unwrap();
+    pkg.installable().unwrap();
+    assert!(pkg.info().permissions.is_empty());
+    pkg
+}
+
+#[test]
+fn origin_provider_binds_private_authority_before_the_first_activity() {
+    use factory::ProviderPhase;
+    let package = origin();
+    let p = package.program.as_ref().unwrap();
+    assert_eq!(
+        p.provider.as_ref().unwrap().authority.as_deref(),
+        Some("dev.orbita.origin.private")
+    );
+    for _ in 0..2 {
+        let mut s = fresh(p);
+        let mut b = budget(&s);
+        b.steps = 55;
+        let remaining = s.start_provider(p, b, 0).unwrap();
+        assert_eq!(remaining.steps, 0);
+        drop(remaining);
+        assert_eq!(s.provider, Some(ProviderPhase::Ready));
+        s.instantiate(
+            p,
+            crate::dex::Component::Activity,
+            &mut Budget::new(&s).unwrap(),
+        )
+        .unwrap();
+        s.attached = true;
+        s.event(p, s.screen.create, &[Value::This, Value::Int(0)])
+            .unwrap();
+        assert_eq!(s.visible(p).unwrap().0[0].text, "Authority OK");
+    }
+    let mut s = fresh(p);
+    let mut b = budget(&s);
+    b.steps = 54;
+    assert!(s.start_provider(p, b, 0).is_err());
+    assert!(!s.initialized && !s.attached);
+}
+
+#[test]
+fn origin_metadata_and_real_failure_helpers_guard_the_super_call() {
+    use factory::ProviderPhase;
+    let mut package = origin();
+    let p = package.program.as_mut().unwrap();
+    let attach = p.provider.as_ref().unwrap().attach.unwrap();
+    let mut s = fresh(p);
+    assert!(
+        s.attach_provider(
+            p,
+            attach,
+            &[Value::Provider, Value::Application, Value::ProviderInfo]
+        )
+        .is_err()
+    );
+    s.provider = Some(ProviderPhase::Checking);
+    for args in [
+        [Value::Provider, Value::Application, Value::Int(0)],
+        [Value::Provider, Value::Provider, Value::ProviderInfo],
+        [Value::This, Value::Application, Value::ProviderInfo],
+    ] {
+        assert!(s.attach_provider(p, attach, &args).is_err());
+    }
+    // Only the host semantics receives these deliberately invalid inputs.
+    // A launcher never accepts metadata from its caller or a DEX register.
+    let null = Frame::new(
+        p,
+        attach,
+        &[Value::Provider, Value::Application, Value::Int(0)],
+    )
+    .unwrap();
+    assert!(matches!(
+        s.run(p, null, &mut Budget::new(&s).unwrap()),
+        Err(Error::Framework)
+    ));
+    assert_eq!(s.provider, Some(ProviderPhase::Checking));
+    p.provider.as_mut().unwrap().authority = Some("dev.orbita.origin.missing".into());
+    let mut s = fresh(p);
+    assert!(matches!(
+        s.start_provider(p, budget(&s), 0),
+        Err(Error::Framework)
+    ));
+    assert_eq!(s.provider, Some(ProviderPhase::Checking));
+    assert!(!s.attached && !s.initialized);
+    p.provider.as_mut().unwrap().authority = None;
+    let mut s = fresh(p);
+    assert!(s.start_provider(p, budget(&s), 0).is_err());
+    assert_eq!(s.provider, Some(ProviderPhase::Constructed));
+}

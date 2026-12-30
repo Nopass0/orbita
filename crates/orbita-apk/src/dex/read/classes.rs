@@ -153,6 +153,7 @@ fn builtin(owner: &str, name: &str, ty: &str) -> Option<Field> {
         .or_else(|| bytes::field(owner, name, ty))
         .or_else(|| display::field(owner, name, ty))
         .or_else(|| catalog::field(owner, name, ty))
+        .or_else(|| provider::authority::field(owner, name, ty))
 }
 
 // DEX may supply an encoded null when the field precedes a constant.

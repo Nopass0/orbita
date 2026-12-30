@@ -15,6 +15,7 @@ from test_qemu_apk_members import log
 from test_qemu_apk_timepiece import sample
 
 case = runpy.run_path(str(Path(__file__).with_name("qemu-apk-epoch.py")))
+origin = runpy.run_path(str(Path(__file__).with_name("qemu-apk-origin.py")))
 trace = case["trace"]
 
 
@@ -37,9 +38,23 @@ class Epoch(unittest.TestCase):
             self.assertIsNone(visible(pixels, "notice", case["PASS"], first))
         self.assertIsNone(visible(initial, "notice", "Restored", {}))
 
+    def test_origin_needs_provider_info_and_a_distinct_label(self):
+        apk = origin["APK"]
+        self.assertEqual(hashlib.sha256(apk.read_bytes()).hexdigest(), origin["SHA256"])
+        with ZipFile(apk) as contents:
+            dex = contents.read("classes.dex")
+            for name in (b"ProviderInfo;", b"authority", b"attachInfo", b"dev.orbita.origin.missing",
+                         b"IllegalStateException;", b"NullPointerException;", origin["PASS"].encode()):
+                self.assertIn(name, dex)
+        self.assertIsNone(origin["visible"](sample(width=110), "notice", origin["PASS"], {}))
+
     def test_reopen_requires_new_provider_and_both_activity_events(self):
+        self.reopen(case, (33, 44), 110)
+        self.reopen(origin, (42, 55), 96)
+
+    def reopen(self, case, start, width):
         source = case["APK"].read_bytes()
-        events = ((33, 44), (2, 2), (7, 9)) * 2
+        events = (start, (2, 2), (7, 9)) * 2
         with TemporaryDirectory() as folder:
             for arm in (False, True):
                 phone = Mock(out=Path(folder))
@@ -54,7 +69,7 @@ class Epoch(unittest.TestCase):
                     if name == "reopened-review":
                         self.assertTrue(ready(review_card(True)))
                         return review_card(True)
-                    pixels = sample(width=110)
+                    pixels = sample(width=width)
                     self.assertFalse(ready(pixels))
                     count[0] += 2
                     self.assertFalse(ready(pixels))
@@ -70,6 +85,6 @@ class Epoch(unittest.TestCase):
                 report = json.loads((phone.out / "result.json").read_text())
                 self.assertEqual(report["event_count"], 6)
                 for wrong in (events[:3], events[:3] + events[4:],
-                              events[:3] + ((33, 43),) + events[4:]):
+                              events[:3] + ((start[0], start[1] - 1),) + events[4:]):
                     with self.assertRaises(RuntimeError), redirect_stdout(io.StringIO()):
                         trace.audit(log(arm, wrong), arm, events)

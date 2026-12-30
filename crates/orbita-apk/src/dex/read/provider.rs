@@ -2,19 +2,22 @@
 //! are cold-start entry points. All abstract methods have to be present,
 //! typed, compiled and inert. No URI authority can be called externally.
 use super::*;
+pub(super) mod authority;
 pub(super) mod record;
+const ATTACH: &str = "(Landroid/content/Context;Landroid/content/pm/ProviderInfo;)V";
 
 pub(in crate::dex) const PROVIDER: &str = "Landroid/content/ContentProvider;";
 
 pub(in crate::dex) fn provider_import(name: &str, p: &Proto) -> Result<Target> {
     let call = match (name, p.descriptor.as_str(), p.count) {
         ("<init>", "()V", 0) => Call::ProviderInit,
+        ("attachInfo", ATTACH, 2) => Call::ProviderAttach,
         ("getContext", "()Landroid/content/Context;", 0) => Call::ProviderContext,
         _ => return Err(Error::Framework),
     };
     Ok(Target {
         call,
-        argc: 1,
+        argc: 1 + p.count,
         is_static: false,
         returns: call == Call::ProviderContext,
     })
@@ -24,6 +27,8 @@ pub(crate) struct Provider {
     pub name: String,
     pub init: usize,
     pub clinit: Option<usize>,
+    pub attach: Option<usize>,
+    pub authority: Option<String>,
     pub create: usize,
 }
 
@@ -31,6 +36,7 @@ pub(crate) struct Provider {
 enum Role {
     Static,
     Init,
+    Attach,
     Create,
     Query,
     Type,
@@ -45,6 +51,7 @@ impl Role {
             (true, 0x10008, "<clinit>", "()V") => Self::Static,
             (true, 0x10001, "<init>", "()V") => Self::Init,
             (false, 1 | 0x11, "onCreate", "()Z") => Self::Create,
+            (false, 1 | 0x11, "attachInfo", ATTACH) => Self::Attach,
             (
                 false,
                 1 | 0x11,
@@ -75,7 +82,7 @@ impl Role {
         let count = match role {
             Self::Static | Self::Init | Self::Create => 0,
             Self::Type => 1,
-            Self::Insert => 2,
+            Self::Insert | Self::Attach => 2,
             Self::Delete => 3,
             Self::Update => 4,
             Self::Query => 5,
@@ -95,7 +102,9 @@ pub(super) struct Definition {
 
 impl Definition {
     pub fn startup(&self, id: usize) -> bool {
-        self.record.is_some() && matches!(self.roles.get(&id), Some(Role::Static | Role::Create))
+        self.roles.get(&id) == Some(&Role::Attach)
+            || (self.record.is_some()
+                && matches!(self.roles.get(&id), Some(Role::Static | Role::Create)))
     }
 
     pub fn static_initializer(&self, id: usize) -> bool {
@@ -130,14 +139,15 @@ impl Definition {
             d.leb(&mut p)?,
         );
         // The optional pair must be final, owned, and initialized together.
-        // No instance fields, helpers, inherited overrides or extra bodies.
+        // attachInfo may accompany the six mandatory overrides. No other
+        // method can replace one of them or introduce another entry point.
         let record = match counts {
-            (0, 0, 1, 6) => None,
-            (2, 0, 2, 6) => Some(record::Fields::read(unit, owner, &mut p, instances)?),
+            (0, 0, 1, 6 | 7) => None,
+            (2, 0, 2, 6 | 7) => Some(record::Fields::read(unit, owner, &mut p, instances)?),
             _ => return Err(Error::Framework),
         };
         let mut roles = BTreeMap::new();
-        for (direct, count) in [(true, counts.2), (false, 6)] {
+        for (direct, count) in [(true, counts.2), (false, counts.3)] {
             let mut id = 0usize;
             for _ in 0..count {
                 id = id.checked_add(d.leb(&mut p)?).ok_or(Bad)?;
@@ -171,6 +181,9 @@ impl Definition {
                 }
             }
         }
+        if roles.values().any(|&r| r == Role::Attach) != (counts.3 == 7) {
+            return Err(Error::Framework);
+        }
         Ok(Self {
             owner,
             roles,
@@ -191,6 +204,11 @@ impl Definition {
             name,
             init: find(Role::Init)?,
             clinit: self.record.map(|_| find(Role::Static)).transpose()?,
+            attach: self
+                .roles
+                .iter()
+                .find_map(|(&i, &role)| (role == Role::Attach).then_some(base + i)),
+            authority: None,
             create: find(Role::Create)?,
         })
     }
@@ -200,7 +218,7 @@ impl Definition {
                 call: Call::Initializer,
                 argc: p.count + u8::from(*role != Role::Static),
                 is_static: *role == Role::Static,
-                returns: !matches!(role, Role::Static | Role::Init),
+                returns: !matches!(role, Role::Static | Role::Init | Role::Attach),
             });
         }
         // javac may name the local owner of an inherited final method.
@@ -220,13 +238,30 @@ pub(super) fn validate(
     guarded: bool,
 ) -> Result<()> {
     let Some(role) = definition.and_then(|d| d.roles.get(&id)).copied() else {
+        if ops.iter().any(|op| {
+            matches!(
+                op,
+                Op::NewFailure(..)
+                    | Op::ThrowFailure(_)
+                    | Op::Invoke {
+                        target: Call::FailureInit(_),
+                        ..
+                    }
+            )
+        }) {
+            if guarded {
+                return Err(Bad);
+            }
+            return authority::failure(registers, ops).map(|_| ());
+        }
         return if ops.iter().any(|op| {
             matches!(
                 op,
                 Op::Invoke {
-                    target: Call::ProviderInit | Call::ProviderContext,
+                    target: Call::ProviderInit | Call::ProviderContext | Call::ProviderAttach,
                     ..
                 } | Op::ProviderField { .. }
+                    | Op::ProviderAuthority { .. }
                     | Op::RecordInit { .. }
             )
         }) {
@@ -237,6 +272,9 @@ pub(super) fn validate(
     };
     if guarded {
         return Err(Error::Framework);
+    }
+    if role == Role::Attach {
+        return authority::attach(registers, ops).map(|_| ());
     }
     if let Some(record) = definition.and_then(|d| d.record) {
         match role {

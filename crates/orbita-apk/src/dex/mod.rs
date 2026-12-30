@@ -237,6 +237,7 @@ pub(super) enum Field {
     MemberLong(u8, u8),
     ProviderRecord(u8),
     ProviderFlag,
+    ProviderAuthority,
     Utf8,
     Package(Member),
     Configuration(Attribute),
@@ -279,6 +280,24 @@ pub(crate) const INSTANCE_FIELDS: usize = 4;
 pub(crate) const INSTANCE_INTS: usize = 64;
 pub(crate) const INSTANCES: usize = 12;
 
+// The only admitted throw sites are uncaught terminal provider checks.
+// No object, host error pointer or message escapes the current invocation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ProviderFailure {
+    Null,
+    State,
+}
+
+impl ProviderFailure {
+    fn of(ty: &str) -> Option<Self> {
+        match ty {
+            "Ljava/lang/NullPointerException;" => Some(Self::Null),
+            "Ljava/lang/IllegalStateException;" => Some(Self::State),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Call {
     Local(usize),
@@ -314,6 +333,8 @@ pub(super) enum Call {
     FactoryInit,
     ProviderInit,
     ProviderContext,
+    ProviderAttach,
+    FailureInit(ProviderFailure),
     FactorySuper(Component),
     FactoryHelper(usize),
     AppInit,
@@ -495,6 +516,12 @@ pub(super) enum Op {
     NewListener(u8, usize),
     NewFragment(u8),
     NewInstance(u8, u8),
+    ProviderAuthority {
+        dst: u8,
+        actor: u8,
+    },
+    NewFailure(u8, ProviderFailure),
+    ThrowFailure(u8),
     // Exact invoke-direct/range of (JJJ)V. Seven adjacent words including
     // the receiver. The usual non-range call stays bounded to five.
     RecordInit {
@@ -780,6 +807,18 @@ impl Target {
         use Call::*;
         if let Some(target) = read::fragment_import(owner, own, name, p) {
             return Ok(target);
+        }
+        if let Some(kind) = ProviderFailure::of(owner) {
+            return if name == "<init>" && p.descriptor == "(Ljava/lang/String;)V" && p.count == 1 {
+                Ok(Target {
+                    call: Call::FailureInit(kind),
+                    argc: 2,
+                    is_static: false,
+                    returns: false,
+                })
+            } else {
+                Err(Error::Framework)
+            };
         }
         if owner == read::PROVIDER {
             return read::provider_import(name, p);

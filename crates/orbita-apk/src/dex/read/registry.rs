@@ -56,6 +56,14 @@ pub(super) struct Registry<'a> {
 }
 
 impl<'a> Registry<'a> {
+    // Only needed for the three statically bounded provider checks. Match
+    // the linked APK-wide slot, never an unqualified method name or DEX id.
+    pub fn helper(&self, slot: usize, signature: &str) -> bool {
+        self.by_name.iter().any(|(key, def)| {
+            def.kind == Kind::Helper && def.site.slot == slot && key.2 == signature
+        })
+    }
+
     pub fn module(&mut self, types: usize, methods: usize) -> Result<Module> {
         if self.modules.len() >= 32 || types > 1 << 16 || methods > 1 << 16 {
             return Err(Error::Limit);

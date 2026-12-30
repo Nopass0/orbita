@@ -346,12 +346,19 @@ impl Program {
         {
             return Err(Error::Framework);
         }
+        let attach_steps = provider::authority::verify(
+            out.provider.as_ref().and_then(|p| p.attach),
+            &out.methods,
+            &links.registry,
+        )?;
         // Include the whole factory prologue in the short bootstrap's
         // shared fuel bound. No helper may be counted once and called twice.
         if let Some(app) = &mut out.application {
             let method = |id: usize| out.methods.get(id).and_then(Option::as_ref).ok_or(Bad);
             if let Some(provider) = &out.provider {
-                app.steps += method(provider.init)?.ops.len() + method(provider.create)?.ops.len();
+                app.steps += method(provider.init)?.ops.len()
+                    + method(provider.create)?.ops.len()
+                    + attach_steps;
                 if let Some(id) = provider.clinit {
                     let init = &method(id)?.ops;
                     app.steps += init.len();
@@ -1099,8 +1106,8 @@ impl<'a> Tables<'a> {
                 return Err(Error::Version);
             }
             provider::validate(provider.as_ref(), i, registers, code, &ops, guard.is_some())?;
-            // This provider's two startup methods have their own stricter
-            // straight-line verification, including their only object handle.
+            // Each supported provider startup method has a separate,
+            // stricter check for its complete control flow and handles.
             if !links.instances.is_empty() && !provider_start {
                 let current = &methods[i];
                 let constructor = string(current.name)? == "<init>"

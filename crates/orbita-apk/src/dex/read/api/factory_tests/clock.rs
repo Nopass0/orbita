@@ -26,6 +26,7 @@ fn telegram_x_clock_provider_complete_methods_compile_without_execution() {
     let sample = index.class(SAMPLE).unwrap().unwrap();
     assert_eq!((startup.file, sample.file), (1, 1));
     assert_eq!(startup.parent.as_deref(), Some(PROVIDER));
+    verify_authority(&index);
     let mut unit = selected(&index.parts[0]);
     let d = &unit.d;
     let mut work = SYMBOL_WORK;
@@ -86,8 +87,8 @@ fn telegram_x_clock_provider_complete_methods_compile_without_execution() {
         owners: vec![usize::MAX; d.word(80).unwrap()],
     };
     let at = index.find(START).unwrap().offset(d).unwrap();
-    // Seven virtual methods include attachInfo. The complete provider must
-    // continue to fail normal admission until that API is supported.
+    // The original onCreate still has unsupported guarded Firebase calls.
+    // The complete provider must not pass normal admission.
     assert!(provider::Definition::read(&unit, at, &mut BTreeMap::new(), &slots.instances).is_err());
     let owner = d.word(at).unwrap();
     let mut p = d.word(at + 24).unwrap();
@@ -165,6 +166,149 @@ fn telegram_x_clock_provider_complete_methods_compile_without_execution() {
             "Telegram X 1817 DEX1 {class}->{}{} {offset:#x} units={units} ops={count} x86_64={x86} aarch64={arm}",
             method.name,
             method.signature
+        );
+    }
+}
+
+fn verify_authority(index: &DexIndex<'_>) {
+    const ATTACH: &str = "(Landroid/content/Context;Landroid/content/pm/ProviderInfo;)V";
+    const CHECK: &str = "(Ljava/lang/Object;Ljava/lang/String;)V";
+    const FAIL: &str = "(Ljava/lang/String;)V";
+    let mut unit = selected(&index.parts[0]);
+    let d = &unit.d;
+    let mut targets = denied(&unit);
+    let mut work = SYMBOL_WORK;
+    let mut symbols = Symbols::checked(d, &mut work).unwrap();
+    let mut registry = registry::Registry::default();
+    let module = registry
+        .module(unit.types.len(), unit.methods.len())
+        .unwrap();
+    let entries = [
+        (START, "attachInfo", ATTACH, 0x7450d8, 25, 12, 0x11),
+        ("Llp8;", "g", CHECK, 0x84bac4, 7, 4, 9),
+        ("Ln8;", "C", FAIL, 0x1e7bb0, 6, 3, 0x1009),
+        ("Lqo3;", "l", FAIL, 0x4afea4, 6, 3, 0x1009),
+    ];
+    let mut ids = Vec::new();
+    for (owner, name, sig, offset, units, _, access) in entries {
+        let class = index.class(owner).unwrap().unwrap();
+        assert_eq!(class.file, 1);
+        let method = class.method(name, sig).unwrap();
+        assert_eq!(
+            (
+                method.code_offset,
+                method.code_units,
+                method.access,
+                method.direct
+            ),
+            (Some(offset), units, access, owner != START)
+        );
+        ids.push(usize::from(method.id));
+    }
+    let imports = [
+        (0x659a, STRING, "equals", "(Ljava/lang/Object;)Z"),
+        (0x6a1, PROVIDER, "attachInfo", ATTACH),
+        (0x6555, "Ljava/lang/NullPointerException;", "<init>", FAIL),
+        (0x64ed, "Ljava/lang/IllegalStateException;", "<init>", FAIL),
+    ];
+    for (id, owner, name, sig) in imports.into_iter().chain(
+        entries
+            .iter()
+            .enumerate()
+            .map(|(i, row)| (ids[i], row.0, row.1, row.2)),
+    ) {
+        let m = &unit.methods[id];
+        assert_eq!(unit.class(m.class).unwrap(), owner);
+        let (member, proto) = symbols.signature(symbols.methods.at(id).unwrap()).unwrap();
+        assert_eq!((member.as_str(), proto.descriptor.as_str()), (name, sig));
+        targets[id] = if id == ids[0] {
+            Target {
+                call: Call::Initializer,
+                argc: proto.count + 1,
+                is_static: false,
+                returns: false,
+            }
+        } else if ids.contains(&id) {
+            registry
+                .declare(
+                    module,
+                    m.class,
+                    id,
+                    (owner, name, sig),
+                    registry::Kind::Helper,
+                )
+                .unwrap();
+            Target {
+                call: Call::Local(id),
+                argc: proto.count,
+                is_static: true,
+                returns: false,
+            }
+        } else {
+            Target::framework(owner, false, name, &proto).unwrap()
+        };
+        unit.strings[m.name] = member;
+        unit.protos[m.signature] = proto;
+    }
+    for id in [0x2a67, 0xae8f, 0x3189] {
+        unit.strings[id] = symbols.symbol(id).unwrap();
+        assert!(!unit.strings[id].is_empty());
+    }
+    assert_eq!(
+        unit.strings[0xae8f],
+        "com.google.firebase.firebaseinitprovider"
+    );
+    let mut slots = Slots {
+        fields: vec![Field::Static(0); d.word(80).unwrap()],
+        owners: vec![usize::MAX; d.word(80).unwrap()],
+        ..Default::default()
+    };
+    let field = 0x306;
+    let row = d.word(84).unwrap() + field * 8;
+    slots.owners[field] = d.u16(row).unwrap();
+    slots.fields[field] = provider::authority::field(
+        unit.class(slots.owners[field]).unwrap(),
+        &symbols.symbol(d.word(row + 4).unwrap()).unwrap(),
+        unit.class(d.u16(row + 2).unwrap()).unwrap(),
+    )
+    .unwrap();
+    let mut methods = Vec::new();
+    methods.resize_with(unit.methods.len(), || None);
+    for (i, &id) in ids.iter().enumerate() {
+        let (_, _, _, offset, units, count, _) = entries[i];
+        let (code, body) = compile_with_slots(&unit, &targets, id, offset, None, &slots);
+        assert_eq!((code.len(), body.ops.len()), (units * 2, count));
+        if i != 0 {
+            provider::validate(
+                None,
+                id,
+                usize::from(body.registers),
+                code,
+                &body.ops,
+                false,
+            )
+            .unwrap();
+        }
+        methods[id] = Some(body);
+    }
+    assert_eq!(
+        provider::authority::verify(Some(ids[0]), &methods, &registry).unwrap(),
+        22
+    );
+    assert!(provider::authority::verify(None, &methods, &registry).is_err());
+    assert!(
+        provider::authority::verify(Some(ids[0]), &methods, &registry::Registry::default())
+            .is_err()
+    );
+    for (i, &id) in ids.iter().enumerate() {
+        let (owner, name, sig, offset, units, count, _) = entries[i];
+        let mut calls = vec![true; count];
+        if i < 2 {
+            calls[if i == 0 { 6 } else { 0 }] = false;
+        }
+        let (x86, arm) = crate::native::method_sizes(methods[id].take().unwrap(), calls);
+        std::println!(
+            "Telegram X 1817 DEX1 {owner}->{name}{sig} {offset:#x} units={units} ops={count} x86_64={x86} aarch64={arm}"
         );
     }
 }

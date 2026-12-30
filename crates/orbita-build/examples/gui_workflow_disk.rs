@@ -497,7 +497,7 @@ fn main() {
         | "seed-inherited-base" | "seed-android-launchbase" | "seed-android-tickets"
         | "seed-android-launchcount" | "seed-android-sessionowner" | "seed-android-typenames"
         | "seed-android-pocket" | "seed-android-selfapk"
-        | "seed-android-factory" | "seed-android-classpath" | "seed-android-members" | "seed-android-defaults" | "seed-android-panels" | "seed-android-voyage" | "seed-android-margin" | "seed-android-timepiece" | "seed-android-epoch"
+        | "seed-android-factory" | "seed-android-classpath" | "seed-android-members" | "seed-android-defaults" | "seed-android-panels" | "seed-android-voyage" | "seed-android-margin" | "seed-android-timepiece" | "seed-android-epoch" | "seed-android-origin"
         | "seed-android-logbook" | "seed-android-notesize" | "seed-android-tune" | "seed-android-palette"
         | "seed-android-frame" | "seed-android-shade" | "seed-android-fragment" | "seed-android-args"
         | "seed-android-choice" | "seed-android-caption" | "seed-android-fields"
@@ -587,6 +587,8 @@ fn main() {
                 ("/home/user/Загрузки/Notesize.apk", include_bytes!("../../orbita-apk/tests/notesize/Notesize.apk"))
             } else if action == "seed-android-logbook" {
                 ("/home/user/Загрузки/Logbook.apk", include_bytes!("../../orbita-apk/tests/logbook/Logbook.apk"))
+            } else if action == "seed-android-origin" {
+                ("/home/user/Загрузки/Origin.apk", include_bytes!("../../orbita-apk/tests/origin/Origin.apk"))
             } else if action == "seed-android-epoch" {
                 ("/home/user/Загрузки/Epoch.apk", include_bytes!("../../orbita-apk/tests/epoch/Epoch.apk"))
             } else if action == "seed-android-timepiece" {

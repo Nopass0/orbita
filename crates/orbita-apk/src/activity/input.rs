@@ -192,6 +192,12 @@ impl Value {
             Self::Empty => Cow::Borrowed(""),
             Self::Platform(text) => Cow::Borrowed(text),
             Self::PackageName => Cow::Borrowed(&p.package_name),
+            Self::ProviderAuthority => Cow::Borrowed(
+                p.provider
+                    .as_ref()
+                    .and_then(|plan| plan.authority.as_deref())
+                    .ok_or(Bad)?,
+            ),
             Self::ClassName(id) => Cow::Borrowed(id.name(p)?),
             Self::Input(i) => Cow::Borrowed(state.inputs.get(usize::from(i)).ok_or(Bad)?.as_ref()),
             _ => return Err(Bad),
