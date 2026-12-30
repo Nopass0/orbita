@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <title>Лунная станция</title>
+  <style>
+    body { margin: 0; padding: 24px; color: #16334a; background: #f0f5f4; }
+    main { max-width: 292px; margin: auto; }
+    header { padding: 18px; border-radius: 18px; background: #17374f; color: white; }
+    small { font-size: 13px; font-weight: 600; color: #82e1d5; }
+    h1 { margin: 6px 0 0; font-size: 27px; }
+    section { padding: 18px; margin: 12px 0; background: white; border-radius: 18px; }
+    label { display: block; font-size: 15px; font-weight: 600; }
+    strong { display: block; font-size: 21px; margin: 6px 0; }
+    progress, meter { display: block; width: 256px; height: 20px; }
+    button { display: block; width: 292px; height: 46px; color: white;
+             background: #09685f; font-size: 16px; border: 0; border-radius: 12px; }
+    @media(max-height:530px) {
+      body { padding: 10px; }
+      h1 { font-size: 21px; margin: 2px 0; }
+      header, section { padding: 8px 18px; }
+      section { margin: 7px 0; }
+      strong { margin: 3px 0; font-size: 18px; }
+    }
+  </style>
+</head>
+<body>
+<main>
+  <header><small>ОРБИТА &nbsp; / &nbsp; НАБЛЮДЕНИЯ</small><h1>Лунная станция</h1></header>
+  <section>
+    <label for="packets">Снимки поверхности</label>
+    <strong id="count">3 из 12</strong>
+    <progress id="packets" max="12" value="3"></progress>
+  </section>
+  <section>
+    <label for="link">Уровень сигнала</label>
+    <strong id="power">25 %</strong>
+    <meter id="link" min="0" max="100" low="40" high="65" optimum="85" value="25"></meter>
+  </section>
+  <button id="next" type="button">Получить сводку</button>
+</main>
+<script>
+  const packets = document.getElementById("packets"), link = document.getElementById("link");
+  const button = document.getElementById("next");
+  const note = document.createProcessingInstruction("station", "orbit");
+  if (note.nodeType !== 7 || note.target !== "station" || packets.position !== 0.25 ||
+      link.optimum !== 85 || packets.labels.length !== 1 || link.labels.length !== 1) throw Error("DOM");
+  const payload = "π".repeat(6144);
+  let rejected = false;
+  try { new Request("/oversize", {method:"POST", body:payload+"x"}); }
+  catch (error) { rejected = error instanceof RangeError; }
+  if (!rejected) throw Error("size");
+  button.onclick = async () => {
+    const request = new Request("/sample", {method:"POST", body:payload});
+    if ((await request.clone().bytes()).length !== 12288 || request.bodyUsed) throw Error("reader");
+    const response = await fetch(request);
+    if (!request.bodyUsed || !response.ok) throw Error("transfer");
+    const value = await response.json();
+    packets.value = value.count;
+    link.value = value.power;
+    document.getElementById("count").textContent = packets.value + " из " + packets.max;
+    document.getElementById("power").textContent = link.value + " %";
+    button.textContent = "Сводка получена";
+    if (packets.position !== 0.75 || link.value !== 75) throw Error("update");
+    await fetch("/updated");
+  };
+  fetch("/ready");
+</script>
+</body>
+</html>

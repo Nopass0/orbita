@@ -17,6 +17,11 @@
 [Состояние libc, libm и Rust std](#libc-libm-и-rust-std) ·
 [Дорожная карта](docs/roadmap.md) · [История изменений](CHANGELOG.md)
 
+В [браузере с V8](docs/screenshots.md#dec30-v8) можно отфильтровать ответ,
+сравнить запросы на общей шкале и выгрузить журнал в папку «Загрузки».
+
+[![Панель сети браузера Orbita](docs/media/orbita-dec30-bytes.webp)](docs/screenshots.md#dec30-v8)
+
 [Orbita Office](docs/office.md) открывает и сохраняет документы DOCX,
 таблицы XLSX с локальными формулами и презентации PPTX.
 [Снимки трёх редакторов](docs/screenshots.md#dec27-office)

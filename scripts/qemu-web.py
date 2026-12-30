@@ -964,6 +964,10 @@ def exercise(qmp, out, root, server, verifier, portrait=False):
             raise RuntimeError("empty inspector ran a page on Home")
     key("ctrl", "l")
     gui["wait_for_gui_cycles"](serial, 1)
+    if getattr(server, "indicators", False):
+        from web_indicators import check
+        return check(tap, server, command, capture, serial, base, wait_for, button_center,
+                     lambda n: gui["wait_for_gui_cycles"](serial, n), out)
     if getattr(server, "v8_async", False):
         from web_v8_async import check
         return check(tap, server, command, capture, serial, base, wait_for, button_center, require_area)
@@ -1221,6 +1225,8 @@ def main():
                           help="test native V8 input and fetch while a parser async script downloads")
     scenario.add_argument("--canvas", action="store_true", help="paint and update a native 2D canvas")
     scenario.add_argument("--storage", action="store_true", help="exercise local and session storage with DevTools")
+    scenario.add_argument("--indicators", action="store_true",
+                          help="verify one V8 document, a 12 KiB POST and live progress and meter fills")
     scenario.add_argument("--journal", action="store_true", help="check DevTools logs on OrbitaFS")
     scenario.add_argument("--inspect", action="store_true", help="test DOM inspection and the sandbox console")
     scenario.add_argument("--component", action="store_true", help="render LitElement inside a shadow root")
@@ -1385,6 +1391,10 @@ def main():
                 "/report?station=7": ("application/json", b'{"wind":13}'),
                 "/ready": ("text/plain", b"ok"),
             }
+        server.indicators = args.indicators
+        if server.indicators:
+            from web_indicators import prepare as prepare_indicators
+            prepare_indicators(server, TEST_SITE)
         server.current_date = args.current_date
         server.phone = args.phone
         server.brotli = args.brotli
@@ -1392,7 +1402,7 @@ def main():
         worker = threading.Thread(target=server.serve_forever, daemon=True)
         worker.start()
         try:
-            native = server.v8 or args.v8_inspector or args.v8_journal
+            native = server.v8 or args.v8_inspector or args.v8_journal or args.indicators
             machine = {"cpus": 2, "memory_mib": 3072} if native else {}
             if args.memory_mib is not None:
                 machine["memory_mib"] = args.memory_mib
