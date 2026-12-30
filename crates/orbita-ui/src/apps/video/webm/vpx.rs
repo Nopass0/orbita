@@ -188,13 +188,21 @@ pub(in crate::apps::video) struct Cursor {
 // reference slots, motion fields, entropy contexts and RGBA conversion.
 // No decoder is constructed until the shared budget accepts the charge.
 pub(super) fn charge(codec: Codec, w: usize, h: usize) -> Result<usize> {
-    if !(1..=1280).contains(&w) || !(1..=1280).contains(&h) || w * h > 1280 * 720 {
-        return Err(Error::Limit);
-    }
     let (block, cost, overhead_mib) = match codec {
-        Codec::Vp8 => (64, 20, 1),
-        Codec::Vp9 => (64, 52, 1),
-        Codec::Av1(_) => (128, 72, 4),
+        Codec::Vp8 if fabric_vp8::Decoder::supports_fixed_size(w, h) => (64, 20, 1),
+        // Fixed 8-bit 4:2:0 only. Eight VP9 slots and a current frame,
+        // three u16 planes per frame (3 B/px). Active refs alias slots.
+        // Include two cropped u8 pictures even for a rejected superframe,
+        // block maps (asserted in fabric_vp9) and three RGBA surfaces.
+        Codec::Vp9 if fabric_vp9::Decoder::supports_fixed_size(w, h) => {
+            (64, 9 * 3 + 2 * 3 / 2 + 2 + 3 * 4, 2)
+        }
+        Codec::Av1(_)
+            if (1..=1280).contains(&w) && (1..=1280).contains(&h) && w * h <= 1280 * 720 =>
+        {
+            (128, 72, 4)
+        }
+        _ => return Err(Error::Limit),
     };
     Ok(1024 * 1024 * overhead_mib + w.next_multiple_of(block) * h.next_multiple_of(block) * cost)
 }
@@ -274,5 +282,82 @@ impl Cursor {
             .ok_or(Error::Frame)?
             .picture(index, movie, config)
             .map(Some)
+    }
+}
+
+#[cfg(test)]
+mod hd {
+    use super::*;
+    use crate::apps::video::{Append, MediaSource};
+    use crate::gfx::bitmap::crc32;
+
+    const VP8: &[u8] = include_bytes!("../fixtures/hd-vp8.webm");
+    const VP9: &[u8] = include_bytes!("../fixtures/hd-vp9.webm");
+    const MP4: &[u8] = include_bytes!("../fixtures/hd-vp9.mp4");
+
+    fn fragment(input: &[u8], mut source: MediaSource) -> Movie {
+        let Append::Ready(group) = source.append(0, input).unwrap() else {
+            panic!("expected a complete Full HD fragment");
+        };
+        group.0
+    }
+
+    #[test]
+    fn full_hd_bounds_precede_plane_allocation_in_both_containers() {
+        for (src, source, size) in [
+            (VP8, MediaSource::webm(), (1080, 1920)),
+            (VP9, MediaSource::webm(), (1920, 1080)),
+            (MP4, MediaSource::new(), (1920, 1080)),
+        ] {
+            let movie = fragment(src, source);
+            assert_eq!((movie.width, movie.height), size);
+            assert_eq!(movie.frames.len(), 2);
+        }
+        for (w, h) in [
+            (0, 1080),
+            (1921, 1080),
+            (1920, 1081),
+            (1080, 1921),
+            (usize::MAX, usize::MAX),
+        ] {
+            assert_eq!(charge(Codec::Vp8, w, h), Err(Error::Limit));
+            assert_eq!(charge(Codec::Vp9, w, h), Err(Error::Limit));
+            assert!(fabric_vp8::Decoder::fixed(w, h).is_err());
+            assert!(fabric_vp9::Decoder::fixed(w, h).is_err());
+        }
+        assert_eq!(
+            charge(Codec::Vp9, 1920, 1080).unwrap(),
+            44 * 1920 * 1088 + 2 * 1024 * 1024
+        );
+        assert_eq!(
+            charge(Codec::Vp8, 1080, 1920).unwrap(),
+            20 * 1920 * 1088 + 1024 * 1024
+        );
+    }
+
+    #[test]
+    #[ignore = "run full_hd_decode tests serially with the shared 96 MiB decoder budget"]
+    fn full_hd_decode_webm_and_mp4_match_ffmpeg() {
+        let vp9 = [0x52522f51, 0x7f8c3870];
+        for (src, source, checksums) in [
+            (VP8, MediaSource::webm(), [0x4118a4ba, 0x841e8df0]),
+            (VP9, MediaSource::webm(), vp9),
+            (MP4, MediaSource::new(), vp9),
+        ] {
+            let movie = fragment(src, source);
+            let cfg = movie.webm.as_ref().unwrap();
+            let mut cursor = Cursor::new(&movie, cfg, 0).unwrap();
+            if matches!(cfg.codec, Codec::Vp9) {
+                assert!(matches!(Cursor::new(&movie, cfg, 0), Err(Error::Limit)));
+            }
+            for (i, expected) in checksums.into_iter().enumerate() {
+                let frame = cursor.packet(&movie, cfg).unwrap().unwrap();
+                assert_eq!(crc32(&frame.yuv()), expected);
+                let p = frame.picture(i, &movie, cfg).unwrap();
+                assert_eq!(p.image.dimensions(), (movie.width, movie.height));
+            }
+            drop(cursor);
+            assert!(Cursor::new(&movie, cfg, 0).is_ok());
+        }
     }
 }

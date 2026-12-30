@@ -115,7 +115,7 @@ fn variant(s: &str) -> Option<(Variant, Option<&str>)> {
             "RESOLUTION" => {
                 let (w, h) = value.split_once('x')?;
                 let (w, h) = (integer(w)?, integer(h)?);
-                if w > 1280 || h > 1280 || w * h > 1280 * 720 {
+                if w > 1920 || h > 1080 {
                     playable = false;
                 }
                 size = Some((w, h));
@@ -325,6 +325,17 @@ mod tests {
     const GROUP: &str =
         r#"#EXT-X-MEDIA:TYPE=VIDEO,GROUP-ID="main",NAME="Camera, A",AUTOSELECT=YES,DEFAULT=YES"#;
     const STREAM: &str = r#"#EXT-X-STREAM-INF:BANDWIDTH=420000,VIDEO="main",RESOLUTION=96x64"#;
+
+    #[test]
+    fn full_hd_avc_variants_obey_the_viewport_and_size_limits() {
+        let full = MASTER.replace("320x180", "1920x1080");
+        assert_eq!(parse(&full, (1920, 1080)).unwrap().first(), "large.m3u8");
+        assert_eq!(parse(&full, (1280, 720)).unwrap().first(), "chart.m3u8");
+        for size in ["1922x1080", "1920x1082", "4294967295x4294967295"] {
+            let over = full.replace("1920x1080", size);
+            assert_eq!(parse(&over, (3840, 2160)).unwrap().first(), "chart.m3u8");
+        }
+    }
 
     #[test]
     fn in_band_video_keeps_quality_selection_and_live_timing() {

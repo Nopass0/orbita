@@ -19,7 +19,7 @@
 | Размер | До 8 МиБ для файла, до 4 МиБ для встроенного видео |
 | Контейнер | Один полный сегмент WebM, до 4096 кластеров, один видеопоток, необязательный звук |
 | Изображение | VP8, VP9 профиль 0 или AV1 Main, 8 бит, YUV 4:2:0, без альфа-канала |
-| Разрешение | До 1280 пикселей на сторону и до 921 600 пикселей всего, без смены размера |
+| Размер без смены разрешения | VP8 и VP9 до 1920×1080 или 1080×1920, AV1 до 1280 на сторону и 921 600 пикселей всего |
 | Длительность | До 10 минут, до 4096 видимых кадров и 8192 пакетов, до 1 МиБ на пакет |
 | Звук | Opus, 48 кГц, моно или стерео, до 32 768 пакетов по 8192 байта |
 | Платформа | VP8, VP9 и AV1 работают в программном декодере. Для Opus в UEFI требуется штатная сборка с SSE2 |
@@ -73,6 +73,22 @@ flowchart TD
 для следующей попытки. На одном процессоре доступна синхронная обработка.
 У VP8, VP9, AV1 и H.264 общий расчётный предел памяти 96 МиБ для видеодекодеров.
 Перед выделением буферов каждой картинки проверяется неизменность размера.
+
+### Память VP8 и VP9
+
+При [резервировании памяти](../crates/orbita-ui/src/apps/video/webm/vpx.rs)
+стороны округляются вверх до кратных 64. Для VP8 расчёт составляет 20 байт
+на пиксель плюс 1 МиБ, для VP9 профиля 0 — 44 байта на пиксель плюс 2 МиБ.
+При 1920×1080 это 40,84 МиБ и 89,66 МиБ соответственно. Резервирование
+любой второй дорожки, которая превысит общий лимит, вернёт ошибку до
+создания декодера. При закрытии курсора резерв освобождается.
+
+У VP9 восемь опорных кадров и один текущий занимают до 27 байт на пиксель
+из-за хранения отсчётов в 16 битах. В оценку входят также две копии
+YUV 4:2:0 по 8 бит на отсчёт, карты блоков и три поверхности RGBA.
+[Проверка при компиляции](../vendor/fabric_vp9/src/lib.rs) ограничивает
+сумму размеров данных блока 8×8. Если пакет содержит две видимые
+картинки, декодер отклоняет его. Расчёт учитывает момент до отказа.
 
 ### Видео AV1
 
@@ -136,6 +152,7 @@ flowchart TD
 
 ```sh
 cargo test --locked -p orbita-ui --lib apps::video::webm
+cargo test --locked -p orbita-ui --lib full_hd_ -- --include-ignored --test-threads=1
 cargo test --locked -p orbita-ui --lib apps::browser::integration::direct_webm
 python3 scripts/qemu-hls.py --webm vp8 --efi ПУТЬ_К_EFI --out ПРОВЕРКА_VP8
 python3 scripts/qemu-hls.py --webm vp9 --efi ПУТЬ_К_EFI --out ПРОВЕРКА_VP9
@@ -213,5 +230,47 @@ do
     ffmpeg -nostdin -loglevel error -threads 1 -copyts -i "chart-$codec.webm" \
         -i chart.mp4 -map 0:v:0 -map 1:a:0 -map_metadata -1 -c copy \
         -fflags +bitexact -movflags +faststart "chart-$codec.mp4"
+done
+```
+
+### Проверка Full HD
+
+[Проверки VP8 и VP9](../crates/orbita-ui/src/apps/video/webm/vpx.rs)
+и [проверка AVC](../crates/orbita-ui/src/apps/video/avc.rs) передают
+локальные фрагменты без звука в MediaSource. Декодирование ключевого
+и зависимого кадров проверяется по CRC32 плоскостей Y, U и V, затем
+по размерам поверхности RGBA. Тесты декодирования запускаются отдельно
+с `--include-ignored --test-threads=1`, чтобы во время проверки отказа
+второго курсора другие тесты не занимали общий бюджет памяти.
+
+В каталоге `crates/orbita-ui/src/apps/video/fixtures` ролики можно
+создать заново с FFmpeg 7.1.5. У прямоугольников разный цвет, второй
+появляется только на зависимом кадре. Байты после кодирования могут
+зависеть от версии библиотек.
+
+```bash
+full_hd_fixture() {
+    local out="$1" size="$2"
+    shift 2
+    ffmpeg -nostdin -loglevel error -filter_threads 1 -threads 1 -f lavfi \
+        -i "color=c=navy:size=$size:rate=6,drawbox=x=40:y=30:w=160:h=90:c=white:t=fill,drawbox=x=400:y=200:w=320:h=180:c=red:t=fill:enable='gte(n,1)'" \
+        -an -pix_fmt yuv420p -frames:v 2 -g 12 -threads 1 -flags +bitexact \
+        -fflags +bitexact -map_metadata -1 "$@" "$out"
+}
+flags=+frag_keyframe+empty_moov+default_base_moof
+full_hd_fixture hd-vp8.webm 1080x1920 -c:v libvpx -deadline good -cpu-used 4 -b:v 1M -lag-in-frames 0
+full_hd_fixture hd-vp9.webm 1920x1080 -c:v libvpx-vp9 -deadline good -cpu-used 4 -lossless 1 -lag-in-frames 0
+full_hd_fixture hd-avc.mp4 1920x1080 -c:v libx264 -profile:v high -level 4.0 \
+    -tune zerolatency -refs 3 -bf 0 -crf 23 -movflags "$flags"
+ffmpeg -nostdin -loglevel error -i hd-vp9.webm -an -c:v copy -fflags +bitexact \
+    -map_metadata -1 -movflags "$flags" hd-vp9.mp4
+for clip in hd-vp8.webm hd-vp9.webm hd-vp9.mp4 hd-avc.mp4
+do
+    ffmpeg -nostdin -loglevel error -threads 1 -i "$clip" -f rawvideo -an -pix_fmt yuv420p -threads 1 - |
+        python3 -c 'import sys,zlib
+for _ in range(2):
+    frame = sys.stdin.buffer.read(1920 * 1080 * 3 // 2)
+    assert len(frame) == 3110400
+    print(hex(zlib.crc32(frame)))'
 done
 ```

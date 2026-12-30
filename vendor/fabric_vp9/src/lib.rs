@@ -91,6 +91,11 @@ impl fmt::Display for Vp9Error {
 
 impl core::error::Error for Vp9Error {}
 
+// Keep the fixed decoder's two bytes per padded pixel for block maps
+// in sync with video/webm/vpx.rs. One 8x8 block holds a current mode,
+// previous motion vectors and a byte in each of the two segment maps.
+const _: () = assert!(size_of::<MiInfo>() + size_of::<PrevMv>() + 2 <= 2 * 8 * 8);
+
 /// Decodes a VP9 stream one packet at a time, keeping the reference frames, probabilities and block information
 /// later frames build on.
 pub struct Decoder {
@@ -114,12 +119,16 @@ impl Default for Decoder {
 }
 
 impl Decoder {
+    /// Bound both axes before computing any padded plane sizes.
+    pub const fn supports_fixed_size(width: usize, height: usize) -> bool {
+        width != 0 && height != 0
+            && ((width <= 1920 && height <= 1080) || (width <= 1080 && height <= 1920))
+    }
+
     /// Accept a single bounded frame geometry for the lifetime of the
     /// decoder. Check every in-band size change before allocating a frame.
     pub fn fixed(width: usize, height: usize) -> Result<Self, Vp9Error> {
-        if !(1..=1280).contains(&width) || !(1..=1280).contains(&height)
-            || width * height > 1280 * 720
-        {
+        if !Self::supports_fixed_size(width, height) {
             return Err(Vp9Error::Unsupported("Orbita decoder dimensions"));
         }
         let mut decoder = Self::new();

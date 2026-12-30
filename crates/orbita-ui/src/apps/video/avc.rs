@@ -25,6 +25,29 @@ pub(super) struct Config {
     id: usize,
 }
 
+// Count the padded macroblocks, including the eight cropped rows at
+// 1080p. Check the SPS during indexing, before any DPB allocation.
+fn charge(info: &SpsInfo) -> Result<usize, Error> {
+    if !(1..=1920).contains(&info.coded_width)
+        || !(1..=1088).contains(&info.coded_height)
+        || info.height > 1080
+        || info.reference_frames > 8
+        || info
+            .max_reorder_frames
+            .is_some_and(|n| n as usize > MAX_REORDER)
+    {
+        return Err(Error::Limit);
+    }
+    let pixels = (info.coded_width * info.coded_height) as usize;
+    let refs = info.reference_frames as usize;
+    // Preserve the previous 720p reference budget. At larger sizes
+    // permit up to three full-HD references (four exceed 96 MiB).
+    if pixels * refs > (5 * 1280 * 720).max(3 * pixels) {
+        return Err(Error::Limit);
+    }
+    Ok(pixels * (24 + 6 * refs) + 1024 * 1024)
+}
+
 impl Config {
     pub(super) fn new(
         setup: &[u8],
@@ -59,16 +82,7 @@ impl Config {
         {
             return Err(Error::Codec);
         }
-        if info.coded_width > 1280
-            || info.coded_height > 720
-            || info.reference_frames > 8
-            || info.coded_width * info.coded_height * info.reference_frames > 5 * 1280 * 720
-            || info
-                .max_reorder_frames
-                .is_some_and(|n| n as usize > MAX_REORDER)
-        {
-            return Err(Error::Limit);
-        }
+        charge(&info)?;
         let mut keys = Vec::new();
         for (i, frame) in frames.iter().enumerate() {
             if inspect(&source[frame.clone()], cfg.length_size)? {
@@ -187,13 +201,7 @@ pub(super) struct Cursor {
 
 impl Cursor {
     fn new(config: &Config, start: usize) -> Result<Self, Error> {
-        let info = &config.info;
-        // A conservative admission limit across windows and web videos.
-        // Account for frame storage, YUV reorder queue and per-block state.
-        let budget = (info.coded_width * info.coded_height) as usize
-            * (24 + 6 * info.reference_frames as usize)
-            + 1024 * 1024;
-        let budget = Reservation::new(budget)?;
+        let budget = Reservation::new(charge(&config.info)?)?;
         let mut state = Self {
             decoder: Box::new(Decoder::new()),
             next: start,
@@ -334,6 +342,51 @@ mod tests {
             assert_eq!(path, "/home/user/Изображения/Frame-1.png");
             assert_eq!(crc32(&sys.read_file(&path).unwrap()), expected[3]);
         }
+    }
+
+    fn full_hd_fragments() -> Movie {
+        use crate::apps::video::{Append, MediaSource};
+        let mut source = MediaSource::new();
+        let input = include_bytes!("fixtures/hd-avc.mp4");
+        let Append::Ready(group) = source.append(0, input).unwrap() else {
+            panic!("expected the first complete AVC fragment");
+        };
+        group.0
+    }
+
+    #[test]
+    fn full_hd_sps_charges_coded_rows_and_limits_reference_frames() {
+        let movie = full_hd_fragments();
+        assert_eq!((movie.width, movie.height), (1920, 1080));
+        let mut info = movie.avc.as_ref().unwrap().info;
+        assert_eq!((info.coded_height, info.reference_frames), (1088, 3));
+        assert_eq!(charge(&info).unwrap(), 1920 * 1088 * 42 + 1024 * 1024);
+        info.reference_frames = 4;
+        assert_eq!(charge(&info), Err(Error::Limit));
+        info.reference_frames = 1;
+        info.coded_height = u32::MAX;
+        assert_eq!(charge(&info), Err(Error::Limit));
+    }
+
+    #[test]
+    #[ignore = "run full_hd_decode tests serially with the shared 96 MiB decoder budget"]
+    fn full_hd_decode_avc_fragment_matches_ffmpeg() {
+        let movie = full_hd_fragments();
+        let cfg = movie.avc.as_ref().unwrap();
+        let mut cursor = Cursor::new(cfg, 0).unwrap();
+        assert!(Cursor::new(cfg, 0).is_err());
+        assert!(cursor.advance(&movie, cfg).unwrap().is_none());
+        for (i, expected) in [0x970230b8, 0x174bf5ea].into_iter().enumerate() {
+            let (at, f) = cursor.advance(&movie, cfg).unwrap().unwrap();
+            assert_eq!(at, i);
+            assert_eq!(
+                crc32(&[f.y.as_slice(), f.u.as_slice(), f.v.as_slice()].concat()),
+                expected
+            );
+            assert_eq!(cfg.picture(f, i).unwrap().image.dimensions(), (1920, 1080));
+        }
+        drop(cursor);
+        assert!(Cursor::new(cfg, 0).is_ok());
     }
 
     #[test]

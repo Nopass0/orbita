@@ -114,12 +114,16 @@ struct FrameSetup<'a> {
 }
 
 impl Decoder {
+    /// Bound both axes before computing any padded plane sizes.
+    pub const fn supports_fixed_size(width: usize, height: usize) -> bool {
+        width != 0 && height != 0
+            && ((width <= 1920 && height <= 1080) || (width <= 1080 && height <= 1920))
+    }
+
     /// Accept a single bounded frame geometry for the lifetime of the
     /// decoder. Check every in-band size change before allocating a frame.
     pub fn fixed(width: usize, height: usize) -> Result<Self, Vp8Error> {
-        if !(1..=1280).contains(&width) || !(1..=1280).contains(&height)
-            || width * height > 1280 * 720
-        {
+        if !Self::supports_fixed_size(width, height) {
             return Err(Vp8Error::Unsupported("Orbita decoder dimensions"));
         }
         let mut decoder = Self::new();

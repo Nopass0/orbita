@@ -182,8 +182,8 @@ fn choices<'a, 'i>(
             let width = decimal(attr("width"), 1)?;
             let height = decimal(attr("height"), 1)?;
             if attr("mimeType") != Some("video/mp4")
-                || !(1..=1280).contains(&width)
-                || !(1..=720).contains(&height)
+                || !(1..=1920).contains(&width)
+                || !(1..=1080).contains(&height)
             {
                 continue;
             }

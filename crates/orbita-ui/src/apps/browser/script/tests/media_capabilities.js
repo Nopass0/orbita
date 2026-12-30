@@ -48,12 +48,19 @@ async function chooseVideo() {
     check(result.supported && !result.smooth && !result.powerEfficient &&
         result.keySystemAccess===null && result.configuration.type===mse &&
         result.configuration.video.width===96 && !("ignored" in result.configuration.video),"snapshot");
+    const hd={...sample,width:1920,height:1080,framerate:30,bitrate:4000000};
+    const portrait={...hd,width:1080,height:1920};
     const valid=await Promise.all([
+        read(hd), read(portrait),
+        read({...portrait,contentType:"video/webm; codecs=vp8"},undefined,"file"),
+        read({...hd,contentType:"video/webm; codecs=vp09.00.40.08"}),
         read({...sample,width:720,height:1280,framerate:60}),
         read({...sample,contentType:"video/webm; codecs=av01.0.00M.08"},undefined,"file"),
         read(undefined,{contentType:"audio/wav",channels:1}, "file")
     ]);
-    check(valid.every(x=>x.supported),"valid file or stream");
+    check(valid.every(x=>x.supported && !x.smooth && !x.powerEfficient),"valid file or stream");
+    check((await read({...hd,contentType:"video/mp4; codecs=avc1.640028"})).supported===extra &&
+        (await read({...hd,contentType:"video/mp4; codecs=vp09.00.40.08"})).supported===extra,"HD fMP4");
     check((await read(avc,aac)).supported===extra && (await read(sample,opus)).supported===extra &&
         (await read(undefined,opus)).supported===extra,"feature flag");
     check((await read(avc,mp4Opus)).supported===extra &&
@@ -63,11 +70,14 @@ async function chooseVideo() {
     const copied=(await read(getter)).configuration.video;
     check(reads===1 && copied.width===96 && copied.bitrate===2**32+100,"conversion");
     const negative=await Promise.all([
-        read({...sample,width:1280,height:721}), read({...sample,framerate:120}),
+        read({...hd,width:1921}), read({...hd,height:1081}), read({...portrait,height:1921}),
+        read({...portrait,contentType:"video/mp4; codecs=vp09.00.40.08"}),
+        read({...hd,contentType:"video/webm; codecs=av01.0.08M.08"}),
+        read({...sample,framerate:120}),
         read({...sample,contentType:"video/webm; codecs=vp09.02.10.10"}),
         read({...sample,hdrMetadataType:"smpteSt2086"}), read({...sample,transferFunction:"hlg"}),
         read({...sample,hasAlphaChannel:true}), read({...sample,spatialScalability:true}),
-        read({...avc,width:97}), read({...avc,height:722}),
+        read({...avc,width:97}), read({...avc,height:1082}),
         read({...avc,contentType:"video/mp4; codecs=avc1.6e001f"}),
         read({...avc,contentType:"video/mp4; codecs=avc1.6400ff"}),
         read(sample,aac), read(avc,opus), read(sample,aac,"file"),
@@ -94,8 +104,7 @@ async function chooseVideo() {
         const info=await encrypted;
         check(info.keySystemAccess===null && !info.supported,"encrypted media");
     } else await rejects(encrypted,"SecurityError");
-    const hd={...sample,width:1920,height:1080};
-    const choices=await Promise.all([read(hd),read(sample)]);
+    const choices=await Promise.all([read({...hd,width:3840,height:2160}),read(sample)]);
     const choice=choices.find(x=>x.supported);
     check(choice?.configuration.video.width===96,"fallback");
     return choice.configuration.video.contentType;

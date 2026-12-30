@@ -141,10 +141,13 @@ function decodableTrack({track,mime,codec,format},source,audio) {
         const level=parseInt(codec.slice(-2),16);
         if(![10,11,12,13,20,21,22,30,31,32,40,41,42,50,51,52,60,61,62].includes(level))
             return deniedTrack(14);
-        return w<=1280 && h<=720 && !(w%2 || h%2) || deniedTrack(12);
+        return w<=1920 && h<=1080 && !(w%2 || h%2) || deniedTrack(12);
     }
-    if(codec==="vp8" || codec==="vp9" || packetVideoType(codec))
-        return w<=1280 && h<=1280 && w*h<=1280*720 && (mime==="video/webm" || h<=1080) || deniedTrack(12);
+    if(codec==="vp8" || codec==="vp9" || packetVideoType(codec)) {
+        if(codec.startsWith("av01."))
+            return w<=1280 && h<=1280 && w*h<=1280*720 && (mime==="video/webm" || h<=1080) || deniedTrack(12);
+        return w<=1920 && h<=1080 || mime==="video/webm" && w<=1080 && h<=1920 || deniedTrack(12);
+    }
     if(!["jpeg","mjpg","mjpeg"].includes(codec)) return deniedTrack(14);
     return w<=1920 && h<=1080 || deniedTrack(12);
 }

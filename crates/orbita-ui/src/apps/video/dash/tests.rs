@@ -96,6 +96,18 @@ fn independent_track_indices_reject_cross_file_ranges_gaps_and_substitution() {
 }
 
 #[test]
+fn full_hd_avc_representation_respects_dash_size_limits() {
+    for (height, expected) in [("1080", "init-v2.m4s"), ("1082", "init-v1.m4s")] {
+        let manifest = VIDEO.replace("1280", "1920").replace("720", height);
+        let plan = Plan::parse(manifest.as_bytes(), "a", (1920, 1080), 200_000, &|_, v| {
+            Some(String::from(v))
+        })
+        .unwrap();
+        assert_eq!(plan.urls[0], expected);
+    }
+}
+
+#[test]
 fn time_and_number_templates_choose_an_affordable_rendition() {
     let p = track(VIDEO).unwrap();
     assert_eq!(p.urls[0], "init-v1.m4s");

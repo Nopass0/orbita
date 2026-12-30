@@ -138,9 +138,8 @@ fn video<'a>(
         Ok(())
     })?;
     let (w, h) = (width.ok_or(Error::Format)?, height.ok_or(Error::Format)?);
-    if !(1..=1280).contains(&w) || !(1..=1280).contains(&h) || w * h > 1280 * 720 {
-        return Err(Error::Limit);
-    }
+    let w = u32::try_from(w).map_err(|_| Error::Limit)?;
+    let h = u32::try_from(h).map_err(|_| Error::Limit)?;
     let (codec, setup) = match raw {
         b"V_VP8" => (Codec::Vp8, &[][..]),
         b"V_VP9" => (Codec::Vp9, &[][..]),
@@ -148,12 +147,12 @@ fn video<'a>(
             if setup.len() > 4096 {
                 return Err(Error::Limit);
             }
-            let limits = fabric_av1::fixed::Limits::new(w as u32, h as u32, setup)
-                .map_err(|_| Error::Codec)?;
+            let limits = fabric_av1::fixed::Limits::new(w, h, setup).map_err(|_| Error::Codec)?;
             (Codec::Av1(limits), setup)
         }
         _ => return Err(Error::Codec),
     };
+    super::vpx::charge(codec, w as usize, h as usize)?;
     Ok(Video {
         setup,
         number,

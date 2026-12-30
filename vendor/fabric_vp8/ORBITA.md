@@ -10,8 +10,8 @@ Production builds use `core` for formatting, errors and utilities.
 Vectors and shared ownership come from `alloc`. Unit tests retain
 the standard prelude. Unsafe code is forbidden.
 
-The additional `Decoder::fixed` constructor rejects zero dimensions,
-sides above 1280 and areas above 921600 pixels. In-band dimensions
+The additional `Decoder::fixed` constructor and `supports_fixed_size`
+accept nonzero dimensions up to 1920×1080 or 1080×1920. In-band dimensions
 must agree with the selected size before frame storage is allocated.
 
 The normalized manifest disables publishing and omits the external
