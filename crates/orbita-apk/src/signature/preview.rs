@@ -14,6 +14,38 @@ pub(crate) use stream::Observation;
 #[cfg(feature = "stream-launch")]
 pub use stream::PreviewScan;
 
+// Only an owner-bound review requests a one-use module index. While
+// indexing, these are untrusted offsets. For a range source every header
+// read must also match the journal during the subsequent v2 pass. For a
+// resident source the parser and the verifier share the exact same Arc.
+#[derive(Default)]
+struct Report {
+    #[cfg(feature = "stream-launch")]
+    capture: bool,
+    #[cfg(feature = "stream-launch")]
+    modules: Option<Box<orbita_zip::AndroidModulePlan>>,
+}
+
+impl Report {
+    fn read(
+        &mut self,
+        size: usize,
+        read: impl FnMut(usize, &mut [u8]) -> Option<usize>,
+    ) -> Result<(Info, orbita_zip::Layout)> {
+        #[cfg(feature = "stream-launch")]
+        if self.capture {
+            let (info, layout, modules) =
+                orbita_zip::AndroidModulePlan::report(size, read, |raw, names| {
+                    Info::entries(raw, names).map(|(info, _)| info)
+                })?
+                .ok_or(crate::Error::Manifest)?;
+            self.modules = modules.map(Box::new);
+            return Ok((info?, layout));
+        }
+        Info::report_layout_at(size, read)
+    }
+}
+
 enum Input {
     Resident(Arc<Vec<u8>>),
     #[cfg(feature = "storage")]
@@ -48,12 +80,16 @@ pub struct Preview {
 impl Preview {
     /// Validate the index once. Never inflate an application, DEX or JNI library.
     pub fn new(bytes: Arc<Vec<u8>>) -> Result<Self> {
+        Self::from_snapshot(bytes, &mut Report::default())
+    }
+
+    fn from_snapshot(bytes: Arc<Vec<u8>>, report: &mut Report) -> Result<Self> {
         let (info, layout) = match orbita_zip::Index::open_with_layout(&bytes) {
             Ok((index, layout)) => (Info::from_index(&index, true)?, layout),
             // The ordinary index retains visuals and diagnostic headers.
             // Larger resident snapshots share the metadata-only ZIP rules
             // with range-backed previews, without duplicating the APK.
-            Err(orbita_zip::Error::Limit) => Info::report_layout_at(bytes.len(), |at, out| {
+            Err(orbita_zip::Error::Limit) => report.read(bytes.len(), |at, out| {
                 out.copy_from_slice(bytes.get(at..at.checked_add(out.len())?)?);
                 Some(out.len())
             })?,

@@ -687,9 +687,16 @@ impl SystemPort for KernelPort {
         #[cfg(all(feature = "phone", feature = "test-android-bootstrap"))]
         println!("APK v2 start ms={:?} workers={}", self.android_uptime_ms(),
             orbita_arch_x86_64::smp_ap::online_workers());
+        #[cfg(all(feature = "phone", feature = "test-android-bootstrap"))]
+        let lookup = self.android_uptime_ms();
         // SAFETY: the GUI thread exclusively borrows its volume for this call.
         // Only the checked immutable snapshot leaves this call.
-        orbita_apk::storage::preview(unsafe { &*self.k.fs }, path)
+        let result = orbita_apk::storage::preview(unsafe { &*self.k.fs }, path);
+        #[cfg(all(feature = "phone", feature = "test-android-bootstrap"))]
+        if let Ok(card) = &result {
+            println!("APK input lookup start={:?} end={:?} size={}", lookup, self.android_uptime_ms(), card.size());
+        }
+        result
     }
 
     #[cfg(feature = "phone")]
@@ -710,6 +717,10 @@ impl SystemPort for KernelPort {
         #[cfg(feature = "test-android-bootstrap")]
         println!("APK v2 finish ms={:?} size={} accepted={}", self.android_uptime_ms(),
             preview.size(), matches!(&result, Ok(Some(_))));
+        #[cfg(feature = "test-android-bootstrap")]
+        if matches!(&result, Ok(Some(_))) {
+            println!("APK input verified ms={:?}", self.android_uptime_ms());
+        }
         result
     }
     #[cfg(feature = "phone")]
@@ -742,6 +753,12 @@ impl SystemPort for KernelPort {
         #[cfg(feature = "test-android-bootstrap")]
         {
             let elapsed = _started_ms.zip(self.android_uptime_ms()).and_then(|(a, b)| b.checked_sub(a));
+            if matches!(action, orbita_apk::storage::StreamAction::Install)
+                && matches!(&result, Ok(None)) && let Some(io) = review.installed_reads()
+            {
+                println!("APK input linked source_calls={} source_bytes={} page_calls={} page_bytes={} selected={}",
+                    io.verification_calls, io.verification_bytes, io.page_calls, io.page_bytes, io.selected_bytes);
+            }
             println!("APK stream {action:?} elapsed_ms={elapsed:?} result={result:?}");
         }
         result

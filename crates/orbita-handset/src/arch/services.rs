@@ -375,7 +375,14 @@ impl SystemPort for Services {
         self.local.android_shortcut(id, tag)
     }
     fn android_preview(&mut self, path: &str) -> Result<orbita_apk::Preview, orbita_apk::Error> {
-        self.local.android_preview(path)
+        #[cfg(feature = "test-android-bootstrap")]
+        let lookup = self.android_uptime_ms();
+        let result = self.local.android_preview(path);
+        #[cfg(feature = "test-android-bootstrap")]
+        if let Ok(card) = &result {
+            log!("APK input lookup start={:?} end={:?} size={}", lookup, self.android_uptime_ms(), card.size());
+        }
+        result
     }
     fn android_stream_catalog(&mut self) -> Result<Vec<String>, orbita_apk::Error> {
         self.local.android_stream_catalog()
@@ -383,7 +390,12 @@ impl SystemPort for Services {
     fn android_stream_review(
         &mut self, path: &str, preview: &mut orbita_apk::Preview,
     ) -> Result<Option<orbita_apk::storage::StreamReview>, orbita_apk::Error> {
-        self.local.android_stream_review(path, preview)
+        let result = self.local.android_stream_review(path, preview);
+        #[cfg(feature = "test-android-bootstrap")]
+        if matches!(&result, Ok(Some(_))) {
+            log!("APK input verified ms={:?}", self.android_uptime_ms());
+        }
+        result
     }
     fn android_stream_apply(
         &mut self, review: &mut orbita_apk::storage::StreamReview,
@@ -393,6 +405,12 @@ impl SystemPort for Services {
         #[cfg(feature = "test-android-bootstrap")]
         {
             let elapsed = started_ms.zip(self.android_uptime_ms()).and_then(|(a, b)| b.checked_sub(a));
+            if matches!(action, orbita_apk::storage::StreamAction::Install)
+                && matches!(&result, Ok(None)) && let Some(io) = review.installed_reads()
+            {
+                log!("APK input linked source_calls={} source_bytes={} page_calls={} page_bytes={} selected={}",
+                    io.verification_calls, io.verification_bytes, io.page_calls, io.page_bytes, io.selected_bytes);
+            }
             log!("APK stream {action:?} elapsed_ms={elapsed:?} result={result:?}");
         }
         result

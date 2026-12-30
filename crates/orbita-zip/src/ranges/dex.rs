@@ -4,6 +4,9 @@ use super::*;
 use crate::{DecompressorOxide, TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF, TINFLStatus, decompress};
 use miniz_oxide::inflate::core::inflate_flags::TINFL_FLAG_HAS_MORE_INPUT;
 
+mod plan;
+pub use plan::AndroidModulePlan;
+
 const MAX_FILES: usize = 4;
 const MAX_DEX: usize = 16 << 20;
 const TOTAL: usize = 24 << 20;
@@ -27,6 +30,12 @@ impl<F: FnMut(usize, &mut [u8]) -> Option<usize>, const FILES: usize> Prefix
 
     fn member(&mut self, name: &str, offset: usize, entry: &[u8]) -> Result<()> {
         self.source.member(name, offset, entry)?;
+        self.record(name, offset, entry)
+    }
+}
+
+impl<F, const FILES: usize> AndroidDex<F, FILES> {
+    fn record(&mut self, name: &str, offset: usize, entry: &[u8]) -> Result<()> {
         // An unsupported optional index neither cancels DEX validation
         // nor exposes a partial file list. Every ZIP record is checked.
         if let Some(files) = &mut self.provider
@@ -136,6 +145,19 @@ impl AndroidPrimary {
 }
 
 impl<F: FnMut(usize, &mut [u8]) -> Option<usize>, const FILES: usize> AndroidDex<F, FILES> {
+    fn empty(size: usize, read_at: F, provider: bool) -> Self {
+        Self {
+            source: Parts {
+                end: size,
+                reader: read_at,
+                manifest: None,
+            },
+            count: 0,
+            provider: provider.then(Default::default),
+            members: [const { None }; FILES],
+        }
+    }
+
     fn checked(
         size: usize,
         read_at: F,
@@ -145,25 +167,22 @@ impl<F: FnMut(usize, &mut [u8]) -> Option<usize>, const FILES: usize> AndroidDex
         if size > limits.size {
             return Err(Error::Limit);
         }
-        let mut archive = Self {
-            source: Parts {
-                end: size,
-                reader: read_at,
-                manifest: None,
-            },
-            count: 0,
-            provider: provider.then(Default::default),
-            members: [const { None }; FILES],
-        };
+        let mut archive = Self::empty(size, read_at, provider);
         let layout = {
             let (dir, data) = archive.source.directory(limits.entries, limits.directory)?;
             dir.validate(&data, limits.expanded, &mut archive)?.1
         };
-        if archive.count == 0 {
+        archive.check_members(limits)?;
+        let manifest = archive.source.payload()?.ok_or(Bad)?;
+        Ok((manifest, archive, layout))
+    }
+
+    fn check_members(&self, limits: Limits) -> Result<()> {
+        if self.count == 0 {
             return Err(Bad);
         }
         let (mut decoded, mut packed) = (0usize, 0usize);
-        for item in &archive.members[..archive.count] {
+        for item in &self.members[..self.count] {
             let m = item.as_ref().ok_or(Bad)?;
             if m.size > MAX_DEX || m.packed > MAX_DEX + TRANSFER {
                 return Err(Error::Limit);
@@ -174,8 +193,7 @@ impl<F: FnMut(usize, &mut [u8]) -> Option<usize>, const FILES: usize> AndroidDex
         if decoded > limits.dex || packed > limits.dex + FILES * TRANSFER {
             return Err(Error::Limit);
         }
-        let manifest = archive.source.payload()?.ok_or(Bad)?;
-        Ok((manifest, archive, layout))
+        Ok(())
     }
 
     /// Number of contiguous canonical DEX members in this selector.

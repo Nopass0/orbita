@@ -386,6 +386,42 @@ class Prologue(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 scan(text.replace(old, new), arm=False, cpus=3, size=size)
 
+    def test_stream_input_accepts_both_backings_and_checks_the_fixed_six_dex_budget(self):
+        report = probe["apk_foss_stream"].input_report
+        size = probe["APK"][1]
+        lookup = f"APK input lookup start=Some(10) end=Some(20) size={size}"
+        verified = "APK input verified ms=Some(250)"
+        linked = ("APK input linked source_calls=0 source_bytes=0 "
+                  "page_calls=317 page_bytes=20681332 selected=19495101")
+        text = "\n".join((lookup, verified, linked, "APK stream Install"))
+        self.assertIsNone(report("", size=size))
+        with self.assertRaises(RuntimeError):
+            report("", size=size, strict=True)
+        expected = {"backing": "resident", "metadata_ms": 10, "verify_ms": 230, "review_ms": 240,
+                    "source_calls": 0, "source_bytes": 0, "dex_page_calls": 317,
+                    "dex_page_bytes": 20681332, "zip_payload_bytes": 19495101}
+        self.assertEqual(report(text, size=size, strict=True), expected)
+        deferred = text.replace("calls=0 source_bytes=0", "calls=11207 source_bytes=127314067")
+        expected.update(backing="ranges", source_calls=11207, source_bytes=127314067)
+        self.assertEqual(report(deferred, size=size), expected)
+        for old, new in ((lookup, ""), (linked, ""), (verified, verified + "\n" + verified),
+                         ("Some(10)", "None"), ("Some(20)", "Some(9)"),
+                         ("Some(250)", "Some(19)"), (str(size), "10"), ("calls=0", "calls=1"),
+                         ("source_bytes=0", "source_bytes=1"), ("317", "734"),
+                         ("20681332", "47963054"), ("19495101", "0"),
+                         ("APK stream Install", "APK stream Install\n" + verified)):
+            with self.assertRaises(RuntimeError):
+                report(text.replace(old, new), size=size)
+
+    def test_check_input_rejects_other_modes_before_contacting_a_source(self):
+        for flags in ([], ["--review"], ["--attach", "--arm"]):
+            argv = ["prologue", "--out", "unused", "--check-input", "--download", *flags]
+            with patch.object(sys, "argv", argv), patch.object(sys, "stderr", new_callable=StringIO), \
+                    patch.object(probe["subprocess"], "run") as run:
+                with self.assertRaises(SystemExit):
+                    probe["main"]()
+                run.assert_not_called()
+
     def test_check_scan_only_accepts_the_x86_stream_scenario(self):
         for flags in ([], ["--review"], ["--stream-launch", "--arm"]):
             argv = ["prologue", "--out", "unused", "--check-scan", "--download", *flags]

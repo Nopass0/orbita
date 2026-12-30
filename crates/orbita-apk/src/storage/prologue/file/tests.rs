@@ -395,6 +395,8 @@ fn phone_stream_install_opens_original_without_a_second_v2_scan() {
     assert_eq!(reads(), 0);
     let mut checked = inspect(&mut fs);
     let verified = reads();
+    let before_dex = source.calls.load(Ordering::Relaxed);
+    assert!(checked.installed_reads().is_none());
     assert!(!checked.registered());
     for wrong in [Open, Remove] {
         assert_eq!(checked.apply(&mut fs, wrong), Err(Error::Changed));
@@ -424,7 +426,19 @@ fn phone_stream_install_opens_original_without_a_second_v2_scan() {
     assert_eq!(fs.stat_path(REF).unwrap().size_bytes, 160);
     assert_eq!(stream_catalog(&mut fs).unwrap(), [PATH]);
     let indexed = reads() - verified;
-    assert!((1..=52 * 1024 * 1024).contains(&indexed));
+    // Previously 734 reads (47,963,054 bytes) on this exact APK.
+    // The original directory, manifest, six DEX and a final live-page
+    // check fit within 320 requests with no speculative DEX bytes.
+    let calls = source.calls.load(Ordering::Relaxed) - before_dex;
+    assert!((1..=320).contains(&calls));
+    assert!((1..=20 * 1024 * 1024).contains(&indexed));
+    let io = checked.installed_reads().unwrap();
+    assert_eq!((io.page_calls, io.page_bytes), (calls, indexed));
+    assert_eq!(io.selected_bytes, 19_495_101);
+    assert_eq!(
+        (io.verification_calls, io.verification_bytes),
+        (before_dex, verified)
+    );
     assert!(fs.read_file_path(REF).unwrap().starts_with(b"ORBREF\x02"));
     let installed = |review: &StreamReview| {
         let before = reads();
@@ -458,6 +472,7 @@ fn phone_stream_install_opens_original_without_a_second_v2_scan() {
     assert_eq!(fs.revision(), revision);
     fs.select_desktop_home(1000, [0; 16], false).unwrap();
     assert!(!checked.current(PATH));
+    assert!(checked.installed_reads().is_none());
     assert_eq!(
         checked.linked_for_test().native_image().err(),
         Some(Error::Changed)
@@ -482,7 +497,7 @@ fn phone_stream_install_opens_original_without_a_second_v2_scan() {
     );
     assert_eq!(fresh.apply(&mut fs, Open), Err(Error::Changed));
     std::println!(
-        "Phone v2 review={verified} B, 6 DEX link={indexed} B, registration=160 B, retained signed source, two warm directory reads and cold reopen, no host entry"
+        "Phone v2 review={verified} B, 6 DEX link={indexed} B/{calls} calls, registration=160 B, retained signed source, two warm directory reads and cold reopen, no host entry"
     );
 }
 
@@ -616,4 +631,41 @@ fn phone_stream_login_change_during_the_first_worker_read_revokes_publication() 
     assert!(stream_catalog(&mut fs).unwrap().is_empty());
     assert_eq!(fs.revision(), rev);
     assert_eq!(snapshot(&fs, PATH).err(), Some(Error::Limit));
+}
+
+#[cfg(feature = "stream-launch")]
+#[test]
+#[ignore = "requires original ORBITA_TELEGRAM_FOSS_APK"]
+fn phone_stream_module_plan_checks_the_logged_headers_and_the_actual_selected_pages() {
+    let (mut fs, source) = volume();
+    let original = fs.stat_path(PATH).unwrap();
+    let revision = fs.revision();
+    // Exact ZIP32 locations in this signed release. The same inode,
+    // owner, file length, directory metadata and login stay in force.
+    const HEADER: usize = 36_208_231;
+    const DIRECTORY: usize = 125_243_716;
+    const MANIFEST: usize = 16_369_021 + 49;
+    const PRIMARY: usize = HEADER + 41;
+    let mut card = preview(&fs, PATH).unwrap();
+    source.fault.store(HEADER, Ordering::Relaxed);
+    while !card.advance() {}
+    assert_eq!(card.error(), Some(Error::Changed));
+    assert!(card.signature().is_none() && card.file_sha256().is_none());
+    assert!(stream_review(&mut fs, PATH, &mut card).unwrap().is_none());
+    for at in [DIRECTORY, MANIFEST, PRIMARY] {
+        source.fault.store(usize::MAX, Ordering::Relaxed);
+        let mut card = preview(&fs, PATH).unwrap();
+        while !card.advance() {}
+        let mut review = stream_review(&mut fs, PATH, &mut card).unwrap().unwrap();
+        source.fault.store(at, Ordering::Relaxed);
+        assert_eq!(review.verify_dex(), Err(Error::Changed), "at {at}");
+        assert!(!review.current(PATH));
+        assert_eq!(
+            review.apply(&mut fs, StreamAction::Install),
+            Err(Error::Changed)
+        );
+        assert!(stream_catalog(&mut fs).unwrap().is_empty());
+        assert_eq!(fs.stat_path(PATH).unwrap(), original);
+        assert_eq!(fs.revision(), revision);
+    }
 }

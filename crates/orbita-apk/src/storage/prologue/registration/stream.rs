@@ -163,6 +163,17 @@ impl StreamReview {
         Ok(())
     }
 
+    /// Read counts for the original verification and DEX selection. Only
+    /// an installed, current card can report them. The resident path has
+    /// no deferred source calls during its initial verification.
+    #[cfg(any(test, feature = "startup-probe"))]
+    pub fn installed_reads(&self) -> Option<&crate::SignedReads> {
+        if self.kind() != Kind::Installation || !self.current(&self.source.path) {
+            return None;
+        }
+        Some(&self.linked.as_ref()?.loader().ok()?.reads)
+    }
+
     /// Whether an explicit install or cold open needs to verify DEX first.
     pub fn needs_dex(&self) -> bool {
         matches!(self.pending, Some(Pending::Pages(..)))

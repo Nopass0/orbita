@@ -41,6 +41,7 @@ impl Prefix for &[u8] {
     }
 }
 
+#[derive(Clone)]
 struct Member {
     offset: usize,
     packed: usize,

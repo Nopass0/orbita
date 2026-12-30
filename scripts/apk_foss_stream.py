@@ -94,6 +94,39 @@ def scan_report(text, *, arm, cpus, size, strict=False):
             "scan_workers": sorted(workers), "worker_turns": turns, "page_bytes": 65536}
 
 
+def input_report(text, *, size, strict=False):
+    """Counters for this exact signed fixture, with no dependency on its UI timings."""
+    rows, action = [], False
+    for line in text.splitlines():
+        action |= MARK in line
+        if "APK input " in line:
+            require(not action and line.count("APK input ") == 1, "late or ambiguous source measurement")
+            rows.append(line[line.index("APK input "):].rstrip())
+    if not rows:
+        require(not strict, "missing APK input measurements")
+        return None
+    require(len(rows) == 3, "incomplete or repeated source measurements")
+    lookup = re.fullmatch(r"APK input lookup start=Some\(([0-9]{1,20})\) end=Some\(([0-9]{1,20})\) "
+                          r"size=([0-9]{1,10})", rows[0])
+    checked = re.fullmatch(r"APK input verified ms=Some\(([0-9]{1,20})\)", rows[1])
+    link = re.fullmatch(r"APK input linked source_calls=([0-9]{1,10}) source_bytes=([0-9]{1,10}) "
+                        r"page_calls=([0-9]{1,10}) page_bytes=([0-9]{1,10}) selected=([0-9]{1,10})", rows[2])
+    require(lookup and checked and link and int(lookup[3]) == size, "malformed measurements or wrong APK")
+    start, end, final = int(lookup[1]), int(lookup[2]), int(checked[1])
+    require(start <= end <= final < 2**64, "APK verification clock moved backwards")
+    calls, total, pages, copied, selected = map(int, link.groups())
+    # Initial source calls only exist on a deferred file. The resident
+    # mirror and the deferred variant both hash the full original APK.
+    require((calls, total) in ((0, 0), (11207, size + 1335129)), "invalid deferred source count")
+    # Exactly 12 pages of directory, one of manifest, 303 DEX pages
+    # and one final live check. The last page is short on both reads.
+    require((pages, copied, selected) == (317, 20681332, 19495101), "unexpected DEX read amplification")
+    return {"backing": "ranges" if calls else "resident", "metadata_ms": end - start,
+            "verify_ms": final - end, "review_ms": final - start,
+            "source_calls": calls, "source_bytes": total, "dex_page_calls": pages,
+            "dex_page_bytes": copied, "zip_payload_bytes": selected}
+
+
 def wait_action(phone, arm, totals, count):
     # Linking six signed DEX members may outlast a normal frame deadline.
     limit = time.monotonic() + (1200 if count == 1 else 150)
@@ -127,7 +160,8 @@ def same_open_button(first, again):
     return ink is not None and ink == label(again)
 
 
-def exercise(phone, read, android, apk, cert, package, totals, *, arm, cpus=2, check_scan=False):
+def exercise(phone, read, android, apk, cert, package, totals, *, arm, cpus=2, check_scan=False,
+             check_input=False):
     name = "/home/user/Android/" + package
     ref, copy = name + ".ref", name + ".apk"
     expected = receipt(apk, cert, package)
@@ -180,6 +214,7 @@ def exercise(phone, read, android, apk, cert, package, totals, *, arm, cpus=2, c
             "scan changed during execution")
     return {"architecture": "aarch64" if arm else "x86_64", "file_sha256": apk[2],
             "certificate_sha256": cert, "apk_bytes": apk[1], "reference_bytes": len(expected),
+            "guest_input": input_report(text, size=apk[1], strict=check_input),
             "guest_scan": scan, "guest_install_ms": times[0], "guest_open_ms": times[1:3], "guest_unlink_ms": times[3],
             "code_bytes": totals[0], "calls": totals[1], "steps": totals[2], "dex_files": 6,
             "method": 779, "unit": 139, "exception": CAUSE, "activity": False}

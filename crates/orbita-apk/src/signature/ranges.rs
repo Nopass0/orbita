@@ -228,6 +228,7 @@ pub(crate) struct CheckedPages {
     verified: VerifiedSignature,
     stats: SignedReads,
     seal: PageSeal,
+    modules: Option<alloc::boxed::Box<orbita_zip::AndroidModulePlan>>,
 }
 
 #[cfg(feature = "stream-launch")]
@@ -238,6 +239,7 @@ impl CheckedPages {
         hashes: Vec<[u8; 32]>,
         verified: VerifiedSignature,
         mut stats: SignedReads,
+        modules: Option<alloc::boxed::Box<orbita_zip::AndroidModulePlan>>,
     ) -> crate::Result<Self> {
         if size == 0
             || size > orbita_zip::MAX_MANIFEST_REPORT
@@ -250,6 +252,7 @@ impl CheckedPages {
         Ok(Self {
             verified,
             stats,
+            modules,
             seal: PageSeal {
                 size,
                 hashes,
@@ -487,7 +490,7 @@ pub(crate) fn sealed_modules<T: ModuleReview>(
     manifest_review: impl FnOnce(Info) -> crate::Result<T>,
 ) -> Result<(VerifiedSignature, SignedReads, T, PageSeal)> {
     let (pages, verified) = Pages::verify(size, read)?;
-    scan_modules(pages, verified, manifest_review)
+    scan_modules(pages, verified, None, manifest_review)
 }
 
 #[cfg(feature = "stream-launch")]
@@ -500,6 +503,7 @@ pub(crate) fn checked_modules<T: ModuleReview>(
         verified,
         mut stats,
         seal,
+        modules,
     } = checked;
     let cache = buffer(TRANSFER.min(seal.size))?;
     stats.cache_bytes = cache.capacity();
@@ -510,18 +514,27 @@ pub(crate) fn checked_modules<T: ModuleReview>(
         page: None,
         stats,
     };
-    scan_modules(pages, verified, manifest_review)
+    scan_modules(pages, verified, modules, manifest_review)
 }
 
 fn scan_modules<T: ModuleReview>(
     mut pages: Pages<impl FnMut(usize, &mut [u8]) -> Option<usize>>,
     verified: VerifiedSignature,
+    modules: Option<alloc::boxed::Box<orbita_zip::AndroidModulePlan>>,
     manifest_review: impl FnOnce(Info) -> crate::Result<T>,
 ) -> Result<(VerifiedSignature, SignedReads, T, PageSeal)> {
     let size = pages.seal.size;
     let layout = pages.seal.layout;
     let mut error = None;
     let result = (|| -> crate::Result<T> {
+        if modules.is_some() {
+            // The plan is private to the v2 proof. Revalidate the entire
+            // central directory and EOCD against that proof on this
+            // medium. Every manifest and DEX page still uses Pages::read.
+            for page in layout.central / TRANSFER..pages.stats.pages {
+                pages.load(page)?;
+            }
+        }
         let read = |at, out: &mut [u8]| {
             if error.is_some() {
                 return None;
@@ -534,7 +547,9 @@ fn scan_modules<T: ModuleReview>(
                 }
             }
         };
-        let (manifest, mut members, current) = if T::PROVIDERS {
+        let (manifest, mut members, current) = if let Some(modules) = modules {
+            modules.resume(size, layout, read)?
+        } else if T::PROVIDERS {
             orbita_zip::AndroidModules::with_provider_files(size, read)?
         } else {
             orbita_zip::AndroidModules::open(size, read)?

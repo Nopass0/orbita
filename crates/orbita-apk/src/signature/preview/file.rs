@@ -4,7 +4,7 @@
 mod journal;
 use super::{Check, Input, Preview, Work};
 use crate::{
-    Error, Info, Result, SignatureError,
+    Error, Result, SignatureError,
     signature::ranges::{TRANSFER, sections},
 };
 use alloc::{boxed::Box, sync::Arc, vec::Vec};
@@ -125,9 +125,17 @@ impl Pages {
 
 impl Preview {
     pub(crate) fn from_ranges(size: usize, source: Arc<dyn FileSource>) -> Result<Self> {
+        Self::from_report(size, source, &mut super::Report::default())
+    }
+
+    pub(super) fn from_report(
+        size: usize,
+        source: Arc<dyn FileSource>,
+        report: &mut super::Report,
+    ) -> Result<Self> {
         let mut pages = Pages::new(size, source)?;
         let mut error = None;
-        let initial = Info::report_layout_at(size, |at, out| {
+        let initial = report.read(size, |at, out| {
             if error.is_some() {
                 return None;
             }

@@ -20,6 +20,7 @@ pub(crate) struct Observation {
     layout: orbita_zip::Layout,
     pub(super) hashes: Vec<[u8; 32]>,
     pub(super) stats: SignedReads,
+    modules: Option<Box<orbita_zip::AndroidModulePlan>>,
 }
 
 /// One owner-checked sequential verification in flight. The card keeps
@@ -105,11 +106,16 @@ impl Preview {
 
     pub(crate) fn for_owner(fs: &MemoryVolume, path: &str, size: usize) -> Result<Self> {
         let watch = fs.watch_desktop_read(path).map_err(|_| Error::Storage)?;
+        let mut report = super::Report {
+            capture: size > crate::MAX_APK,
+            modules: None,
+        };
         let mut preview = match fs.file_source(path) {
-            Ok(input) => Self::from_ranges(size, input)?,
-            Err(FsError::Unsupported) => {
-                Self::new(fs.file_version(path).map_err(|_| Error::Storage)?)?
-            }
+            Ok(input) => Self::from_report(size, input, &mut report)?,
+            Err(FsError::Unsupported) => Self::from_snapshot(
+                fs.file_version(path).map_err(|_| Error::Storage)?,
+                &mut report,
+            )?,
             Err(_) => return Err(Error::Storage),
         };
         watch.check().map_err(|_| Error::Changed)?;
@@ -131,6 +137,7 @@ impl Preview {
                 layout: preview.work.as_ref().ok_or(Error::Storage)?.layout,
                 hashes,
                 stats: SignedReads::default(),
+                modules: report.modules,
             }));
         }
         Ok(preview)
@@ -171,6 +178,7 @@ impl Preview {
                 file_sha256,
             },
             o.stats,
+            o.modules,
         )
         .map(Some)
     }
