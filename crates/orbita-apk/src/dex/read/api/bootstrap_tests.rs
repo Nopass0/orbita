@@ -40,15 +40,7 @@ fn attach_does_not_resolve_an_external_secondary_dex_helper() {
         .filter(|e| e.role == "Application")
         .collect();
     let unit = namespace(&index.parts[0], "", &chain).unwrap();
-    let mut targets = vec![
-        Target {
-            call: Call::Initializer,
-            argc: 0,
-            is_static: false,
-            returns: false
-        };
-        unit.methods.len()
-    ];
+    let mut targets = StartupTargets::new(unit.methods.len()).unwrap();
     let mut bodies = BTreeMap::new();
     let result = attach::select(
         origin(apk.len()),
@@ -60,8 +52,8 @@ fn attach_does_not_resolve_an_external_secondary_dex_helper() {
     );
     assert_eq!(result.err(), Some(Error::Framework));
     assert!(bodies.contains_key(&19));
-    assert_eq!(targets[3].call, Call::AppAttach);
-    assert_eq!(targets[22].call, Call::Initializer);
+    assert_eq!(targets.get(3).unwrap().call, Call::AppAttach);
+    assert_eq!(targets.get(22).unwrap().call, Call::Initializer);
 }
 
 #[test]
@@ -719,4 +711,120 @@ fn verified_foss_application_loader_uses_one_signed_scan_without_execution() {
     assert!(plan.application_class().is_err());
     plan.verified.file_sha256[0] ^= 1;
     assert!(plan.loader().is_err());
+}
+
+#[test]
+fn sparse_targets_keep_method_identity_and_reject_aliases() {
+    assert!(matches!(
+        StartupTargets::new(MAX_METHOD_IDS + 1),
+        Err(Error::Limit)
+    ));
+    let mut targets = StartupTargets::new(MAX_METHOD_IDS).unwrap();
+    let id = MAX_METHOD_IDS - 1;
+    let local = Target {
+        call: Call::Local(id),
+        argc: 2,
+        is_static: true,
+        returns: false,
+    };
+    let constructor = Target {
+        call: Call::Initializer,
+        argc: 1,
+        is_static: false,
+        returns: false,
+    };
+    targets.bind(id, local).unwrap();
+    targets.bind(0, constructor).unwrap();
+    assert_eq!(targets.entries.len(), 3);
+    assert_eq!(targets.get(id).unwrap().call, Call::Local(id));
+    assert_eq!(targets.get(0).unwrap().argc, 1);
+    for other in [1, 2, id - 1] {
+        let unlinked = targets.get(other).unwrap();
+        assert_eq!(unlinked.call, Call::Initializer);
+        assert_eq!(unlinked.argc, 0);
+    }
+    for invalid in [0, id, id + 1, usize::MAX] {
+        assert_eq!(targets.bind(invalid, local), Err(Bad));
+    }
+    assert_eq!(targets.entries.len(), 3);
+    assert!(targets.get(id + 1).is_err());
+    targets.slots[1] = u16::MAX;
+    assert!(targets.get(1).is_err());
+}
+
+#[test]
+fn sparse_owner_ranges_require_every_method_id_to_be_valid() {
+    let (_, index) = SignedStartup::inspect(APP.len(), |at, out| get(APP, at, out)).unwrap();
+    let bytes = &index.parts[0];
+    let unit = namespace(bytes, "", &[]).unwrap();
+    let first = unit.d.word(92).unwrap();
+    let last = first + 8 * (unit.methods.len() - 1);
+    assert!(first < last);
+    let groups = method_groups(&unit, |_, _| true);
+    assert_eq!(groups.len(), unit.types.len());
+    assert_eq!(
+        groups.iter().map(|r| r.len()).sum::<usize>(),
+        unit.methods.len()
+    );
+    for (id, m) in unit.methods.iter().enumerate() {
+        assert!(groups[m.class].contains(&id));
+    }
+    assert!(method_range(&unit.methods, unit.types.len()).is_empty());
+    // Exercise the raw table validator independently of signature checks.
+    // The last row has no selected owner or body in this namespace.
+    for (offset, width) in [(0, 2), (2, 2), (4, 4)] {
+        let mut broken = bytes.to_vec();
+        broken[last + offset..last + offset + width].fill(255);
+        assert!(matches!(namespace(&broken, "", &[]), Err(Bad)));
+    }
+    let mut duplicate = bytes.to_vec();
+    duplicate.copy_within(last - 8..last, last);
+    assert!(matches!(namespace(&duplicate, "", &[]), Err(Bad)));
+    let mut short = bytes.to_vec();
+    short[92..96].copy_from_slice(&((bytes.len() - 7) as u32).to_le_bytes());
+    assert!(matches!(namespace(&short, "", &[]), Err(Bad)));
+}
+
+#[test]
+fn sparse_decoder_uses_dex_method_ids_for_startup_ranges() {
+    let (_, index) = SignedStartup::inspect(APP.len(), |at, out| get(APP, at, out)).unwrap();
+    let unit = namespace(&index.parts[0], "", &[]).unwrap();
+    let id = unit.methods.len() - 1;
+    assert!(id > 1);
+    let mut targets = StartupTargets::new(unit.methods.len()).unwrap();
+    targets
+        .bind(
+            id,
+            Target {
+                call: Call::Local(id),
+                argc: 6,
+                is_static: true,
+                returns: false,
+            },
+        )
+        .unwrap();
+    let types = unit.type_names();
+    let lower = |targets: &StartupTargets, method: usize| {
+        let [a, b] = (method as u16).to_le_bytes();
+        decode(
+            &unit,
+            "",
+            &types,
+            targets,
+            0,
+            &[0x77, 6, a, b, 0, 0, 0x0e, 0],
+            (6, 6),
+        )
+    };
+    let ops = lower(&targets, id).unwrap();
+    assert!(
+        matches!(ops[0],Op::Startup(StartupOp::Range { method, first:0 }) if usize::from(method)==id)
+    );
+    for unbound in [0, 1, id - 1, id + 1, usize::from(u16::MAX)] {
+        assert!(lower(&targets, unbound).is_err());
+    }
+    targets.slots[id] = u16::MAX;
+    assert!(lower(&targets, id).is_err());
+    targets.slots.pop();
+    assert!(lower(&targets, id).is_err());
 }

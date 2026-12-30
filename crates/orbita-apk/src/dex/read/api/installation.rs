@@ -36,7 +36,7 @@ impl Boundary {
         class: &DexClass,
         method: &DexMethod,
         unit: &Tables<'_>,
-        targets: &mut [Target],
+        targets: &mut StartupTargets,
         services: &mut BTreeMap<usize, Service>,
     ) -> Result<()> {
         let id = usize::from(method.id);
@@ -49,7 +49,7 @@ impl Boundary {
             Self::Load => (0, 4, true),
             Self::Close => (1, 1, false),
         };
-        let target = targets.get_mut(id).ok_or(Bad)?;
+        let target = targets.get(id)?;
         if unit.class(reference.class)? != class.descriptor
             || method.access != access
             || method.direct != (self.opcode() != 0x6e)
@@ -60,13 +60,15 @@ impl Boundary {
         {
             return Err(Error::Framework);
         }
-        *target = Target {
-            call: Call::Local(id),
-            is_static: self.opcode() == 0x71,
-            argc,
-            returns,
-        };
-        Ok(())
+        targets.bind(
+            id,
+            Target {
+                call: Call::Local(id),
+                is_static: self.opcode() == 0x71,
+                argc,
+                returns,
+            },
+        )
     }
 }
 
@@ -95,7 +97,7 @@ pub(super) fn select(
     index: &DexIndex<'_>,
     unit: &Tables<'_>,
     owner: &DexClass,
-    targets: &mut [Target],
+    targets: &mut StartupTargets,
     services: &mut BTreeMap<usize, Service>,
 ) -> Result<Option<Installer>> {
     let Some((&id, _)) = services

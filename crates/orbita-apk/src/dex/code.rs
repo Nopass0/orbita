@@ -39,17 +39,23 @@ impl Compiler<'_> {
     }
 
     pub fn compile(self, guard: Option<read::io::Pending>) -> Result<(Vec<Op>, Option<Guard>)> {
-        self.lower(guard, false)
+        self.decode(guard, None, None, false, None)
     }
 
     // Additional operations require a separate, complete method check by
     // the primary-DEX linker. They are never enabled by the regular loader.
-    pub(in crate::dex) fn lower(
-        self,
-        guard: Option<read::io::Pending>,
-        _startup: bool,
-    ) -> Result<(Vec<Op>, Option<Guard>)> {
-        self.decode(guard, _startup, None, false, None)
+    #[cfg(any(
+        test,
+        all(
+            feature = "startup-probe",
+            any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
+        )
+    ))]
+    pub(in crate::dex) fn startup(self, slots: &[u16]) -> Result<(Vec<Op>, Option<Guard>)> {
+        if slots.len() != self.methods.len() {
+            return Err(Bad);
+        }
+        self.decode(None, Some(slots), None, false, None)
     }
 
     pub(super) fn linked(
@@ -63,21 +69,30 @@ impl Compiler<'_> {
             // extent also rejects all jumps into the handler.
             self.words = self.words.get(..region.handler * 2).ok_or(Bad)?;
         }
-        self.decode(guard, false, scope, false, Some(literal))
+        self.decode(guard, None, scope, false, Some(literal))
     }
 
     pub(super) fn selector(self) -> Result<(Vec<Op>, Option<Guard>)> {
-        self.decode(None, false, None, true, None)
+        self.decode(None, None, None, true, None)
     }
 
     fn decode(
         self,
         guard: Option<read::io::Pending>,
-        _startup: bool,
+        startup: Option<&[u16]>,
         scope: Option<read::monitor::Pending>,
         selector: bool,
         linked: Option<&dyn Fn(usize) -> Result<ClassId>>,
     ) -> Result<(Vec<Op>, Option<Guard>)> {
+        let _startup = startup.is_some();
+        let lookup_target = |id: u16| {
+            let index = usize::from(id);
+            let slot = match startup {
+                Some(slots) => usize::from(*slots.get(index).ok_or(Bad)?),
+                None => index,
+            };
+            self.targets.get(slot).ok_or(Bad)
+        };
         let relocated = self.listeners.get(&self.owner).filter(|h| h.relocated);
         let count = self.words.len() / 2;
         let mut starts = vec![u16::MAX; count];
@@ -470,7 +485,7 @@ impl Compiler<'_> {
                         return Err(Bad);
                     }
                     let method = take()?;
-                    let t = self.targets.get(usize::from(method)).ok_or(Bad)?;
+                    let t = lookup_target(method)?;
                     if !t.is_static
                         || t.argc != 6
                         || t.returns
@@ -566,7 +581,8 @@ impl Compiler<'_> {
                             return Err(Error::Framework);
                         }
                         Op::New(a()?, class)
-                    } else if self.owner == self.launcher
+                    } else if !_startup
+                        && self.owner == self.launcher
                         && self.methods.iter().zip(self.targets).any(|(m, t)| {
                             m.class == index && t.call == Call::Fragment(FragmentOp::Init)
                         })
@@ -877,7 +893,7 @@ impl Compiler<'_> {
                         }
                     } else {
                         let m = self.methods.get(usize::from(method)).ok_or(Bad)?;
-                        let target = *self.targets.get(usize::from(method)).ok_or(Bad)?;
+                        let target = *lookup_target(method)?;
                         // Only public framework UI operations in the callback.
                         // Object.<init> belongs exclusively to the constructor.
                         if let Some(handler) = relocated

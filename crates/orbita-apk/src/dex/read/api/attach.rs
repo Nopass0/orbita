@@ -35,7 +35,7 @@ pub(super) fn select(
     chain: &[&StartupClass],
     unit: &Tables<'_>,
     bodies: &mut BTreeMap<usize, Body>,
-    targets: &mut [Target],
+    targets: &mut StartupTargets,
 ) -> Result<Attachment> {
     if [
         "Landroid/content/Context;",
@@ -72,13 +72,16 @@ pub(super) fn select(
             return Err(Error::Framework);
         }
         let code = method.code_offset.ok_or(Bad)?;
-        let id = unit
-            .methods
-            .iter()
-            .position(|m| {
-                unit.class(m.class).ok() == Some(&entry.owner)
-                    && unit.strings[m.name] == NAME
-                    && unit.protos[m.signature].descriptor == SIGNATURE
+        let owner = unit
+            .d
+            .word(index.find(&entry.owner).ok_or(Bad)?.offset(&unit.d)?)?;
+        if unit.class(owner)? != entry.owner {
+            return Err(Bad);
+        }
+        let id = method_range(&unit.methods, owner)
+            .find(|&id| {
+                let m = &unit.methods[id];
+                unit.strings[m.name] == NAME && unit.protos[m.signature].descriptor == SIGNATURE
             })
             .ok_or(Bad)?;
         if bodies
@@ -94,12 +97,15 @@ pub(super) fn select(
         {
             return Err(Bad);
         }
-        targets[id] = Target {
-            call: Call::Local(id),
-            argc: 2,
-            is_static: false,
-            returns: false,
-        };
+        targets.bind(
+            id,
+            Target {
+                call: Call::Local(id),
+                argc: 2,
+                is_static: false,
+                returns: false,
+            },
+        )?;
         attach.method = Some(id);
         let parent = unit.d.u16(code + 18)?;
         let m = unit.methods.get(parent).ok_or(Bad)?;
@@ -110,19 +116,22 @@ pub(super) fn select(
         {
             return Err(Error::Framework);
         }
-        targets[parent] = Target::framework(APPLICATION, false, NAME, proto)?;
+        targets.bind(parent, Target::framework(APPLICATION, false, NAME, proto)?)?;
         if method.code_units == 7 {
             let id = unit.d.u16(code + 24)?;
             let pending = resolve(index, unit, &entry.owner, id)?;
-            if targets[id].call != Call::Initializer || bodies.contains_key(&id) {
+            if targets.get(id)?.call != Call::Initializer || bodies.contains_key(&id) {
                 return Err(Bad);
             }
-            targets[id] = Target {
-                call: Call::Local(id),
-                argc: 1,
-                is_static: true,
-                returns: false,
-            };
+            targets.bind(
+                id,
+                Target {
+                    call: Call::Local(id),
+                    argc: 1,
+                    is_static: true,
+                    returns: false,
+                },
+            )?;
             attach.pending = Some(pending);
         }
     }
@@ -152,8 +161,8 @@ fn resolve(index: &DexIndex<'_>, unit: &Tables<'_>, caller: &str, id: usize) -> 
     }
     // Reject duplicate method-id aliases even if a malicious table uses
     // distinct string or prototype indices to spell the same reference.
-    for (other, member) in unit.methods.iter().enumerate() {
-        if other != id && member.class == m.class {
+    for other in method_range(&unit.methods, m.class) {
+        if other != id {
             let (n, p) = symbols.signature(symbols.methods.at(other)?)?;
             if n == name && p.descriptor == SIGNATURE {
                 return Err(Bad);

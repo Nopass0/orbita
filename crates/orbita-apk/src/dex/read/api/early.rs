@@ -281,7 +281,7 @@ pub(super) fn select(
     unit: &mut Tables<'_>,
     pending: &attach::Pending,
     bodies: &mut BTreeMap<usize, Body>,
-    targets: &mut [Target],
+    targets: &mut StartupTargets,
     left: usize,
 ) -> Result<Option<Early>> {
     let owner = pending.owner.as_str();
@@ -307,10 +307,9 @@ pub(super) fn select(
     let mut initializer = None;
     let mut predicate = None;
     let mut lookup_id = None;
-    for (id, m) in unit.methods.iter().enumerate() {
-        let class_name = unit.class(m.class)?;
-        if class_name != owner
-            && !matches!(
+    let groups = method_groups(unit, |_, class_name| {
+        class_name == owner
+            || matches!(
                 class_name,
                 HASH | SET
                     | TOKENS
@@ -323,9 +322,10 @@ pub(super) fn select(
                     | FILE
                     | CONTEXT
             )
-        {
-            continue;
-        }
+    });
+    for id in groups.into_iter().flatten() {
+        let m = &unit.methods[id];
+        let class_name = unit.class(m.class)?;
         let (name, proto) = symbols.signature(symbols.methods.at(id)?)?;
         if class_name == SET {
             if let Some(target) = crate::dex::collections::resolve(SET, &name, &proto)
@@ -334,14 +334,14 @@ pub(super) fn select(
                     Call::Group(GroupOp::SetInterface(SetOp::Contains | SetOp::Add))
                 )
             {
-                if targets[id].call != Call::Initializer
+                if targets.get(id)?.call != Call::Initializer
                     || target.argc != 2
                     || target.is_static
                     || !target.returns
                 {
                     return Err(Bad);
                 }
-                targets[id] = target;
+                targets.bind(id, target)?;
             }
             continue;
         }
@@ -372,17 +372,20 @@ pub(super) fn select(
         // Only a verified direct call may request this private body. A
         // declaration alone cannot enlarge the executable startup image.
         if class_name == owner && proto.descriptor == LOADER {
-            if targets[id].call != Call::Initializer {
+            if targets.get(id)?.call != Call::Initializer {
                 return Err(Bad);
             }
             unit.strings[m.name] = name;
             services.insert(id, Service::Loader);
-            targets[id] = Target {
-                call: Call::Local(id),
-                argc: 1,
-                is_static: true,
-                returns: true,
-            };
+            targets.bind(
+                id,
+                Target {
+                    call: Call::Local(id),
+                    argc: 1,
+                    is_static: true,
+                    returns: true,
+                },
+            )?;
             continue;
         }
         if class_name == owner && matches!(proto.descriptor.as_str(), LOOKUP | EXTEND) {
@@ -398,7 +401,7 @@ pub(super) fn select(
                 || method.access != 0xa
                 || method.code_offset.is_none()
                 || services.values().any(|s| *s == kind)
-                || targets[id].call != Call::Initializer
+                || targets.get(id)?.call != Call::Initializer
             {
                 return Err(Error::Framework);
             }
@@ -420,12 +423,15 @@ pub(super) fn select(
             }
             unit.strings[m.name] = name;
             services.insert(id, kind);
-            targets[id] = Target {
-                call: Call::Local(id),
-                argc: if lookup { 1 } else { 6 },
-                is_static: true,
-                returns: lookup,
-            };
+            targets.bind(
+                id,
+                Target {
+                    call: Call::Local(id),
+                    argc: if lookup { 1 } else { 6 },
+                    is_static: true,
+                    returns: lookup,
+                },
+            )?;
             continue;
         }
         let (argc, is_static, returns) = if class_name == owner {
@@ -485,15 +491,18 @@ pub(super) fn select(
                 !matches!(kind, Service::Init(_)),
             )
         };
-        if targets[id].call != Call::Initializer {
+        if targets.get(id)?.call != Call::Initializer {
             return Err(Bad);
         }
-        targets[id] = Target {
-            call: Call::Local(id),
-            argc,
-            is_static,
-            returns,
-        };
+        targets.bind(
+            id,
+            Target {
+                call: Call::Local(id),
+                argc,
+                is_static,
+                returns,
+            },
+        )?;
     }
     let mut literals = BTreeMap::new();
     let def = index.find(owner).ok_or(Bad)?.offset(d)?;

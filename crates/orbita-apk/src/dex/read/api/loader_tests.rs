@@ -10,15 +10,7 @@ pub(super) fn check(index: &DexIndex<'_>, chain: &[&StartupClass], pending: &att
         chain,
     )
     .unwrap();
-    let mut targets = vec![
-        Target {
-            call: Call::Initializer,
-            argc: 0,
-            is_static: false,
-            returns: false,
-        };
-        unit.methods.len()
-    ];
+    let mut targets = StartupTargets::new(unit.methods.len()).unwrap();
     let mut bodies = BTreeMap::new();
     let mut query = early::select(
         index,

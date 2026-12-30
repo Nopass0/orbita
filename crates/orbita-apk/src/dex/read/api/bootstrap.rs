@@ -35,6 +35,7 @@ pub(super) fn platform_classes() -> impl Iterator<Item = &'static str> {
     .chain(early::platform_classes())
 }
 
+const MAX_METHOD_IDS: usize = 16384;
 const MAX_SLOTS: usize = 64;
 const MAX_UNITS: usize = 256;
 // A synchronized private helper and its direct loader query have a
@@ -195,15 +196,7 @@ impl Bootstrap {
         let definition = factory::Definition::read(&unit, at, &mut bodies)?;
         let factory = definition.bind(0)?;
         factory.application.ok_or(Error::Framework)?;
-        let mut targets = vec![
-            Target {
-                call: Call::Initializer,
-                argc: 0,
-                is_static: false,
-                returns: false
-            };
-            unit.methods.len()
-        ];
+        let mut targets = StartupTargets::new(unit.methods.len())?;
         let mut classes = Vec::new();
         let mut fields = Vec::new();
         for (n, entry) in chain.iter().enumerate() {
@@ -225,13 +218,10 @@ impl Bootstrap {
             select_fields(&unit, at, &mut fields)?;
             let mut add = |name: &str, access: usize| -> Result<usize> {
                 let method = class.method(name, "()V").ok_or(Bad)?;
-                let id = unit
-                    .methods
-                    .iter()
-                    .position(|m| {
-                        m.class == owner
-                            && unit.strings[m.name] == name
-                            && unit.protos[m.signature].descriptor == "()V"
+                let id = method_range(&unit.methods, owner)
+                    .find(|&id| {
+                        let m = &unit.methods[id];
+                        unit.strings[m.name] == name && unit.protos[m.signature].descriptor == "()V"
                     })
                     .ok_or(Bad)?;
                 let code = method.code_offset.ok_or(Bad)?;
@@ -258,12 +248,15 @@ impl Bootstrap {
             } else {
                 None
             };
-            targets[constructor] = Target {
-                call: Call::Local(constructor),
-                argc: 1,
-                is_static: false,
-                returns: false,
-            };
+            targets.bind(
+                constructor,
+                Target {
+                    call: Call::Local(constructor),
+                    argc: 1,
+                    is_static: false,
+                    returns: false,
+                },
+            )?;
             classes.push(AppClass {
                 owner: class.descriptor,
                 constructor,
@@ -271,16 +264,20 @@ impl Bootstrap {
                 interfaces: class.interfaces,
             });
         }
-        for (id, m) in unit.methods.iter().enumerate() {
+        let groups = method_groups(&unit, |id, name| {
+            id == definition.owner || matches!(name, FACTORY | APPLICATION)
+        });
+        for id in groups.into_iter().flatten() {
+            let m = &unit.methods[id];
             let owner = unit.class(m.class)?;
             let name = &unit.strings[m.name];
             let proto = &unit.protos[m.signature];
             if m.class == definition.owner {
-                targets[id] = definition.target(id, 0)?;
+                targets.bind(id, definition.target(id, 0)?)?;
             } else if owner == FACTORY
                 || (owner == APPLICATION && name == "<init>" && proto.descriptor == "()V")
             {
-                targets[id] = Target::framework(owner, false, name, proto)?;
+                targets.bind(id, Target::framework(owner, false, name, proto)?)?;
             }
         }
         let attach = source
@@ -348,7 +345,7 @@ impl Bootstrap {
             let mut end = code + 16 + units * 2;
             if units == 0
                 || !(params..=MAX_REGISTERS).contains(&registers)
-                || params != usize::from(targets[id].argc)
+                || params != usize::from(targets.get(id)?.argc)
                 || d.u16(code + 6)?
                     != installer.map_or_else(
                         || {
@@ -439,11 +436,51 @@ impl Bootstrap {
     }
 }
 
+// Keep original method IDs in every call and binding. Slot zero denotes a
+// non-callable entry. An explicit initializer may also be non-callable, but
+// it gets its own slot and must retain its checked argument and result shape.
+struct StartupTargets {
+    slots: Vec<u16>,
+    entries: Vec<Target>,
+}
+
+impl StartupTargets {
+    fn new(count: usize) -> Result<Self> {
+        if count > MAX_METHOD_IDS {
+            return Err(Error::Limit);
+        }
+        Ok(Self {
+            slots: vec![0; count],
+            entries: vec![Target {
+                call: Call::Initializer,
+                argc: 0,
+                is_static: false,
+                returns: false,
+            }],
+        })
+    }
+
+    fn get(&self, id: usize) -> Result<&Target> {
+        let slot = *self.slots.get(id).ok_or(Bad)?;
+        self.entries.get(usize::from(slot)).ok_or(Bad)
+    }
+
+    fn bind(&mut self, id: usize, target: Target) -> Result<()> {
+        let slot = self.slots.get_mut(id).ok_or(Bad)?;
+        if *slot != 0 {
+            return Err(Bad);
+        }
+        *slot = u16::try_from(self.entries.len()).map_err(|_| Error::Limit)?;
+        self.entries.push(target);
+        Ok(())
+    }
+}
+
 fn decode(
     unit: &Tables<'_>,
     app: &str,
     types: &[&str],
-    targets: &[Target],
+    targets: &StartupTargets,
     id: usize,
     words: &[u8],
     (registers, outs): (usize, usize),
@@ -466,18 +503,38 @@ fn decode(
         registers: registers as u8,
         outs: outs as u8,
         types,
-        targets,
+        targets: &targets.entries,
         fields: &[],
         strings: &unit.strings,
-        returns: targets[id].returns,
+        returns: targets.get(id)?.returns,
         wide_return: false,
         widths: &unit.widths,
     }
-    .lower(None, true)?;
+    .startup(&targets.slots)?;
     if guard.is_some() {
         return Err(Bad);
     }
     Ok(ops)
+}
+
+// namespace validates strict method-id order, including every row that
+// will not be linked. Equal class IDs therefore occupy one exact interval.
+fn method_range(methods: &[Ref], owner: usize) -> core::ops::Range<usize> {
+    let start = methods.partition_point(|m| m.class < owner);
+    let count = methods[start..].partition_point(|m| m.class == owner);
+    start..start + count
+}
+
+fn method_groups(
+    unit: &Tables<'_>,
+    matches: impl Fn(usize, &str) -> bool,
+) -> Vec<core::ops::Range<usize>> {
+    unit.types
+        .iter()
+        .enumerate()
+        .filter(|&(id, &name)| matches(id, &unit.strings[name]))
+        .map(|(id, _)| method_range(&unit.methods, id))
+        .collect()
 }
 
 // Retain the original table indices while resolving only the owners that
@@ -490,11 +547,12 @@ fn namespace<'a>(bytes: &'a [u8], factory: &str, chain: &[&StartupClass]) -> Res
     if symbols.strings.count > 32768
         || symbols.types.count > 8192
         || symbols.protos.count > 8192
-        || symbols.methods.count > 16384
+        || symbols.methods.count > MAX_METHOD_IDS
     {
         return Err(Error::Limit);
     }
-    let mut strings = vec![String::new(); symbols.strings.count];
+    let mut strings = Vec::with_capacity(symbols.strings.count);
+    strings.resize_with(symbols.strings.count, String::new);
     let mut types = Vec::with_capacity(symbols.types.count);
     for i in 0..symbols.types.count {
         let string = d.word(symbols.types.at(i)?)?;
@@ -520,11 +578,16 @@ fn namespace<'a>(bytes: &'a [u8], factory: &str, chain: &[&StartupClass]) -> Res
     });
     let mut prev = None;
     let mut selected = BTreeSet::new();
-    for id in 0..symbols.methods.count {
-        let row = symbols.methods.at(id)?;
-        let class = d.u16(row)?;
-        let name = d.word(row + 4)?;
-        let signature = d.u16(row + 2)?;
+    let mut current = None;
+    let mut eligible = false;
+    // Check the entire eight-byte method_id_item table before reading its
+    // rows. Name and prototype references still have independent checks.
+    let bytes = symbols.methods.count.checked_mul(8).ok_or(Bad)?;
+    let rows = d.at(symbols.methods.start, bytes)?.as_chunks::<8>().0;
+    for (id, row) in rows.iter().enumerate() {
+        let class = usize::from(u16::from_le_bytes([row[0], row[1]]));
+        let signature = usize::from(u16::from_le_bytes([row[2], row[3]]));
+        let name = u32::from_le_bytes([row[4], row[5], row[6], row[7]]) as usize;
         symbols.strings.at(name)?;
         symbols.protos.at(signature)?;
         let key = (class, name, signature);
@@ -532,12 +595,15 @@ fn namespace<'a>(bytes: &'a [u8], factory: &str, chain: &[&StartupClass]) -> Res
             return Err(Bad);
         }
         prev = Some(key);
-        let owner = &strings[*types.get(class).ok_or(Bad)?];
-        if owner == factory
-            || matches!(owner.as_str(), FACTORY | APPLICATION)
-            || chain.iter().any(|e| e.owner == *owner)
-        {
-            let (member, proto) = symbols.signature(row)?;
+        if current != Some(class) {
+            let owner = &strings[*types.get(class).ok_or(Bad)?];
+            eligible = owner == factory
+                || matches!(owner.as_str(), FACTORY | APPLICATION)
+                || chain.iter().any(|e| e.owner == *owner);
+            current = Some(class);
+        }
+        if eligible {
+            let (member, proto) = symbols.signature(symbols.methods.at(id)?)?;
             if !selected.insert((class, member.clone(), proto.descriptor.clone())) {
                 return Err(Bad);
             }
