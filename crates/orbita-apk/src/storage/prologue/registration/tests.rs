@@ -26,6 +26,25 @@ fn volume(blocks: u64) -> MemoryVolume {
     fs
 }
 
+#[cfg(feature = "stream-launch")]
+#[test]
+fn native_image_reuses_only_a_live_source_version() {
+    let mut fs = volume(64);
+    let attach = |fs: &mut MemoryVolume| {
+        prepare(fs, 1000, HOME, "apk-prologue --attach Загрузки/App.apk").unwrap()
+    };
+    let plan = attach(&mut fs);
+    let first = plan.native_image().unwrap();
+    assert!(!first.code().is_empty());
+    assert!(core::ptr::eq(first, plan.native_image().unwrap()));
+    fs.replace_file_path(SOURCE, APP).unwrap();
+    assert_eq!(plan.native_image().err(), Some(Error::Changed));
+    let fresh = attach(&mut fs);
+    let second = fresh.native_image().unwrap();
+    assert_eq!(first.code(), second.code());
+    assert_ne!(first.code().as_ptr(), second.code().as_ptr());
+}
+
 fn no_entry(_: &Bootstrap) -> Result<(u32, String)> {
     panic!("registration or rejection must not enter code")
 }

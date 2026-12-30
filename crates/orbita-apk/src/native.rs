@@ -123,6 +123,21 @@ impl Image {
         &self.code
     }
 
+    // Capacities, including the two production Vec headers. Exclude
+    // allocator bookkeeping and the test-only executor diagnostics.
+    #[cfg(all(test, feature = "stream-launch", target_os = "linux"))]
+    pub(crate) fn retained_bytes(&self) -> usize {
+        core::mem::size_of_val(&self.code)
+            + core::mem::size_of_val(&self.methods)
+            + self.code.capacity()
+            + self.methods.capacity() * core::mem::size_of::<Vec<Site>>()
+            + self
+                .methods
+                .iter()
+                .map(|m| m.capacity() * core::mem::size_of::<Site>())
+                .sum::<usize>()
+    }
+
     pub(crate) fn compile(methods: &[Option<Method>]) -> Result<Self> {
         let mut code = Vec::new();
         emit::gate(&mut code, 0);

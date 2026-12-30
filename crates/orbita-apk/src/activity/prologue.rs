@@ -822,15 +822,9 @@ fn execute(plan: &Bootstrap) -> Result<(u32, String, Option<StreamStop>)> {
         Err(Error::Framework)
     }
 
-    // A real attached entry always requires its selected OrbitaFS version,
-    // before compiling anything or invoking the native factory.
-    #[cfg(feature = "storage")]
-    if let Some(attachment) = &plan.attach {
-        attachment.file.as_ref().ok_or(Error::Storage)?.check()?;
-    }
-    let image = Image::compile(&plan.methods)?;
-    let mut executor = begin(&image)?;
-    Event::new(plan, &image, executor.as_mut()).run()
+    let image = plan.native_image()?;
+    let mut executor = begin(image)?;
+    Event::new(plan, image, executor.as_mut()).run()
 }
 
 #[cfg(test)]

@@ -82,6 +82,75 @@ fn volume() -> (MemoryVolume, Arc<Disk>) {
     (fs, source)
 }
 
+#[cfg(all(feature = "stream-launch", target_os = "linux"))]
+#[test]
+#[ignore = "requires original ORBITA_TELEGRAM_FOSS_APK"]
+fn phone_stream_native_image_reuses_verified_text_until_removal() {
+    use crate::native::Image;
+    use StreamAction::*;
+    use std::{hint::black_box, time::Instant};
+
+    let (mut fs, source) = volume();
+    let mut preview = preview(&fs, PATH).unwrap();
+    while !preview.advance() {}
+    assert_eq!(preview.info.dex_files, 6);
+    assert_eq!(preview.info.long_version_code(), 49279);
+    let mut card = stream_review(&mut fs, PATH, &mut preview).unwrap().unwrap();
+    assert_eq!(card.apply(&mut fs, Install), Ok(None));
+
+    // Measure just the normal Open path up to the host's process boundary.
+    // The receipt, source and signed directory must be checked on every hit.
+    let mut open = |card: &mut StreamReview| {
+        let before = source.bytes.load(Ordering::Relaxed);
+        let started = Instant::now();
+        let result = card.apply(&mut fs, Open);
+        let ns = started.elapsed().as_nanos();
+        assert_eq!(result, Err(Error::Framework));
+        assert_eq!(source.bytes.load(Ordering::Relaxed) - before, 65536);
+        ns
+    };
+    let first = open(&mut card);
+    let image = card.linked_for_test().native_image().unwrap();
+    let text = image.code().len();
+    let retained = image.retained_bytes();
+    let pointer = image.code().as_ptr();
+    let mut warm = [0; 31];
+    for ns in &mut warm {
+        *ns = open(&mut card);
+        let image = card.linked_for_test().native_image().unwrap();
+        assert_eq!(image.code().as_ptr(), pointer);
+    }
+    warm.sort_unstable();
+
+    // Isolate code generation from unrelated directory I/O. Keep timings
+    // informational. Host scheduling must never decide a correctness test.
+    let plan = card.linked_for_test();
+    let mut compile = [0; 101];
+    let mut lookup = [0; 101];
+    for (compile_ns, lookup_ns) in compile.iter_mut().zip(&mut lookup) {
+        let started = Instant::now();
+        let before = black_box(Image::compile(&plan.methods).unwrap());
+        *compile_ns = started.elapsed().as_nanos();
+        let started = Instant::now();
+        let cached = black_box(plan.native_image().unwrap());
+        *lookup_ns = started.elapsed().as_nanos();
+        assert_eq!(before.code(), cached.code());
+    }
+    compile.sort_unstable();
+    lookup.sort_unstable();
+    assert_eq!(card.apply(&mut fs, Remove), Ok(None));
+    assert_eq!(
+        card.linked_for_test().native_image().err(),
+        Some(Error::Changed)
+    );
+    std::println!(
+        "host only, no process entry: first Open {first} ns, warm Open median {} ns (31), 65536 B each, compile median {} ns and checked lookup median {} ns (101), text {text} B, retained {retained} B",
+        warm[15],
+        compile[50],
+        lookup[50]
+    );
+}
+
 #[test]
 #[ignore = "requires original ORBITA_TELEGRAM_FOSS_APK"]
 fn verified_foss_range_reopens_the_authenticated_pages_without_installation() {
@@ -385,6 +454,10 @@ fn phone_stream_install_opens_original_without_a_second_v2_scan() {
     assert_eq!(fs.revision(), revision);
     fs.select_desktop_home(1000, [0; 16], false).unwrap();
     assert!(!checked.current(PATH));
+    assert_eq!(
+        checked.linked_for_test().native_image().err(),
+        Some(Error::Changed)
+    );
     let before = reads();
     assert_eq!(checked.apply(&mut fs, Open), Err(Error::Changed));
     assert_eq!(checked.apply(&mut fs, Remove), Err(Error::Changed));

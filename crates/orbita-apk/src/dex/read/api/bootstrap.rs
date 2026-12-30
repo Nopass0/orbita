@@ -100,9 +100,32 @@ pub(crate) struct Bootstrap {
     pub fields: Vec<Slot>,
     pub bindings: Vec<Binding>,
     pub methods: Vec<Option<Method>>,
+    #[cfg(feature = "stream-launch")]
+    image: core::cell::OnceCell<crate::native::Image>,
 }
 
 impl Bootstrap {
+    // The plan owns fixed, linked methods. Only machine code and its
+    // trusted service map are reusable. A new event must revalidate its
+    // source and create a fresh process, even on an image hit.
+    #[cfg(feature = "stream-launch")]
+    pub(crate) fn native_image(&self) -> Result<&crate::native::Image> {
+        let check = || -> Result<()> {
+            if let Some(attachment) = &self.attach {
+                attachment.file.as_ref().ok_or(Error::Storage)?.check()?;
+            }
+            Ok(())
+        };
+        check()?;
+        if let Some(image) = self.image.get() {
+            return Ok(image);
+        }
+        let image = crate::native::Image::compile(&self.methods)?;
+        check()?;
+        self.image.set(image).map_err(|_| Error::State)?;
+        self.image.get().ok_or(Error::State)
+    }
+
     #[cfg(any(
         test,
         all(
@@ -357,6 +380,8 @@ impl Bootstrap {
             fields,
             bindings: Vec::new(),
             methods: Vec::new(),
+            #[cfg(feature = "stream-launch")]
+            image: core::cell::OnceCell::new(),
         };
         let types = unit.type_names();
         let mut remaining = MAX_UNITS;
