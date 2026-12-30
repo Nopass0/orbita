@@ -75,6 +75,7 @@ pub(in crate::runtime) struct ToolIo {
     read_only: u16,
     allocation: u16,
     detail: Allocation,
+    pub(in crate::runtime) blocks: crate::store::blocks::Sample,
     pending_growth: (u16, u16),
     pending: u8,
 }
@@ -157,6 +158,12 @@ impl fmt::Display for ToolIo {
             write!(f, " oom={}/{}/{}/{}/{}/{}/{}/{}",
                 d.mask, d.first, d.last, d.requested, d.free, d.resident, d.capacity, d.extent)?;
         }
+        if self.blocks != Default::default() {
+            write!(f, " blocks={}/{}", self.blocks.peaks[0], self.blocks.peaks[1])?;
+            for count in self.blocks.counts {
+                write!(f, "/{count}")?;
+            }
+        }
         Ok(())
     }
 }
@@ -165,6 +172,19 @@ impl fmt::Display for ToolIo {
 mod tests {
     use super::*;
     use crate::prelude::*;
+
+    #[test]
+    fn group_peaks_and_reasons_are_aggregate_and_reset_on_successful_exec() {
+        use crate::store::blocks::Sample;
+        let mut io = ToolIo::default();
+        io.blocks.merge(Sample { peaks: [8192, 9], counts: [65535, 1, 0, 0, 0, 0, 0, 0, 0] });
+        io.blocks.merge(Sample { peaks: [7, 12], counts: [1, 0, 1, 0, 0, 0, 0, 2, 0] });
+        assert!(io.to_string().ends_with(" blocks=8192/12/65535/1/1/0/0/0/0/2/0"));
+        io.record(59, 0, 0, Some(13));
+        assert_ne!(io.to_string(), "");
+        io.record(59, 0, 0, None);
+        assert_eq!(io.to_string(), "");
+    }
 
     #[test]
     fn only_ip_requests_and_selected_opens_survive_retries() {

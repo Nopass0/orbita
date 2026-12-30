@@ -12,6 +12,11 @@ const SIZE: usize = PAGE * BLOCK_PAGES;
 const THRESHOLD: usize = 1 << 20;
 const MAX: usize = 512 << 20;
 
+mod pool;
+
+#[cfg(all(feature = "source-outcome", feature = "source-tools", not(feature = "tools")))]
+pub(crate) use pool::Sample;
+
 /// Fresh, zero-filled file pages. The kernel retains exclusive ownership
 /// until drop and never maps these frames directly into a process.
 pub trait FileBlock {
@@ -22,13 +27,31 @@ pub trait FileBlock {
 }
 
 /// Allocate a complete block or return all partial allocations on failure.
-pub type AllocateBlock = fn() -> Option<Box<dyn FileBlock>>;
+pub type AllocateBlock = fn() -> core::result::Result<Box<dyn FileBlock>, FrameRefusal>;
+
+/// A stopped owner's frame allocator can decline an entire batch without
+/// transferring ownership. Either reason permits ordinary heap storage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    all(feature = "tools", not(test)),
+    expect(dead_code, reason = "only the kernel or a test can issue a frame batch")
+)]
+pub enum FrameRefusal {
+    /// A new batch would encroach on the scheduler's frame reserve.
+    Reserve,
+    /// The frame ledger issued only a prefix. It has been released.
+    Short,
+}
 
 #[derive(Clone, Default)]
 pub(crate) struct Pool {
     // Shared by every snapshot and every charged block. Retired files and
     // detached snapshots continue to count until their final owner drops.
     live: Rc<Cell<usize>>,
+    heap: Rc<Cell<usize>>,
+    sample: Cell<pool::Sample>,
+    #[cfg(test)]
+    test_heap: Option<(usize, usize)>,
     #[cfg(test)]
     allocate: Option<AllocateBlock>,
     #[cfg(test)]
@@ -45,23 +68,6 @@ impl Pool {
         return (crate::kernel::services()?.file_block)();
         #[cfg(feature = "tools")]
         None
-    }
-
-    fn take(&self) -> Result<Rc<Chunk>> {
-        let live = self.live.get();
-        #[cfg(test)]
-        if self.limit.is_some_and(|limit| live >= limit) {
-            return Err(12);
-        }
-        if live >= MAX / SIZE {
-            return Err(12);
-        }
-        let pages = self.allocator().and_then(|f| f()).ok_or(12)?;
-        self.live.set(live + 1);
-        Ok(Rc::new(Chunk {
-            pages,
-            live: self.live.clone(),
-        }))
     }
 }
 
@@ -275,6 +281,9 @@ impl Store {
         key: &str,
         edit: impl FnOnce(&mut File, &Pool) -> Result<()>,
     ) -> Result<()> {
+        // Observe this attempted edit only. Another process, even one
+        // sharing the same tree, never inherits the previous counters.
+        self.pool.sample.set(pool::Sample::default());
         if let Some(current) = self.blocks.get_mut(key) {
             if let Some(file) = Rc::get_mut(current) {
                 return edit(file, &self.pool);
@@ -302,6 +311,11 @@ impl Store {
 
 #[cfg(test)]
 impl Store {
+    pub(crate) fn test_heap_blocks(&mut self, limit: usize, free: usize) -> Rc<Cell<usize>> {
+        self.pool.test_heap = Some((limit, free));
+        self.pool.heap.clone()
+    }
+
     pub(crate) fn test_blocks(&mut self, limit: usize) -> Rc<Cell<usize>> {
         struct TestBlock(Vec<[u8; PAGE]>);
         impl FileBlock for TestBlock {
@@ -313,7 +327,7 @@ impl Store {
             }
         }
         self.pool.allocate =
-            Some(|| Some(Box::new(TestBlock(alloc::vec![[0; PAGE]; BLOCK_PAGES]))));
+            Some(|| Ok(Box::new(TestBlock(alloc::vec![[0; PAGE]; BLOCK_PAGES]))));
         self.pool.limit = Some(limit);
         self.pool.live.clone()
     }

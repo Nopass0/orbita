@@ -232,3 +232,47 @@ fn a_retired_file_can_grow_without_reusing_the_new_name_or_anonymous_memfd() {
     assert_eq!(m.files(3, [fd, 0, 0, 0, 0, 0]), Ok(0));
     assert_eq!(live.get(), 0);
 }
+
+#[test]
+fn a_shared_mapping_writes_across_the_boundary_between_frames_and_heap() {
+    let mut root = Store::new();
+    let (mut m, p, fd, physical) = open(&mut root, 16);
+    let heap = m.fs.test_heap_blocks(2, usize::MAX);
+    assert_eq!(m.files(18, [fd, p, 4, MIB - 2, 0, 0]), Ok(4));
+    assert_eq!((physical.get(), heap.get()), (16, 1));
+    let mapped = m.mmap([0, PAGE * 2, 3, 1, fd, MIB - PAGE]).unwrap();
+    assert_eq!(m.vm.read(mapped + PAGE - 2, 4).unwrap(), b"blob");
+    m.vm.write(mapped + PAGE - 2, b"host").unwrap();
+    assert_eq!(m.msync(mapped, PAGE * 2, 4), Ok(0));
+    assert_eq!(m.files(17, [fd, p + 64, 4, MIB - 2, 0, 0]), Ok(4));
+    assert_eq!(m.vm.read(p + 64, 4).unwrap(), b"host");
+    assert_eq!(m.files(77, [fd, MIB + 2 * BLOCK + 1, 0, 0, 0, 0]), Err(12));
+    assert_eq!(m.fs.file_len(KEY), Some(MIB as usize + 2));
+    assert_eq!((physical.get(), heap.get()), (16, 1));
+    assert_eq!(m.files(77, [fd, MIB, 0, 0, 0, 0]), Ok(0));
+    assert_eq!((physical.get(), heap.get()), (16, 0));
+    assert_eq!(m.files(77, [fd, 0, 0, 0, 0, 0]), Ok(0));
+    assert_eq!((physical.get(), heap.get()), (0, 0));
+}
+
+#[test]
+fn a_live_snapshot_and_failed_copy_keep_each_original_charge() {
+    let mut root = Store::new();
+    let (mut m, p, fd, physical) = open(&mut root, 16);
+    let heap = m.fs.test_heap_blocks(2, usize::MAX);
+    assert_eq!(m.files(18, [fd, p, 4, MIB - 2, 0, 0]), Ok(4));
+    let peer = (*m.fs).clone();
+    assert_eq!(m.files(18, [fd, p + 5, 4, MIB - 2, 0, 0]), Err(12));
+    assert_eq!((physical.get(), heap.get()), (16, 1));
+    assert!(Rc::ptr_eq(&m.fs.blocks[KEY], &peer.blocks[KEY]));
+    assert_eq!(m.files(18, [fd, p + 5, 2, MIB - 2, 0, 0]), Ok(2));
+    assert_eq!((physical.get(), heap.get()), (16, 2));
+    assert_eq!(m.files(17, [fd, p + 64, 4, MIB - 2, 0, 0]), Ok(4));
+    assert_eq!(m.vm.read(p + 64, 4).unwrap(), b"coob");
+    assert_eq!(&peer.file(KEY).unwrap()[MIB as usize - 2..], b"blob");
+    drop(peer);
+    assert_eq!((physical.get(), heap.get()), (15, 2));
+    assert_eq!(m.files(87, [p, 0, 0, 0, 0, 0]), Ok(0));
+    assert_eq!(m.files(3, [fd, 0, 0, 0, 0, 0]), Ok(0));
+    assert_eq!((physical.get(), heap.get()), (0, 0));
+}

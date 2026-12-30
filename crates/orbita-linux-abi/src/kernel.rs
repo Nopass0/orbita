@@ -8,7 +8,7 @@ use spin::Once;
 mod local;
 pub use local::{LocalCalls, LocalReplies};
 pub mod tcp;
-pub use crate::store::blocks::{AllocateBlock, BLOCK_PAGES, FileBlock};
+pub use crate::store::blocks::{AllocateBlock, BLOCK_PAGES, FileBlock, FrameRefusal};
 
 /// Why the isolated ring-3 process returned to the scheduler.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

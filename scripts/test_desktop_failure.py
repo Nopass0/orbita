@@ -183,6 +183,38 @@ class LaunchStop(unittest.TestCase):
             with self.assertRaises(ValueError):
                 observe("", before + bad + "\n")
 
+    def test_blocks_keep_only_bounded_peaks_and_saturating_counters(self):
+        wait = ("usb-wait: pid=2 error=0 children=0 protocol=0 exit_call=231 reaped=1 "
+                "api=1 copied=1 exec=1 status=33280")
+        io = " io=6/0/6/0/1/0/0/0/0/0/0/0/0/2"
+        zero = " io=" + "/".join(["0"] * 14)
+        marker = " blocks="
+        sample = marker + "8192/12/65535/1/1/0/0/0/0/2/0"
+        oom = " oom=128/7/7/1/695/200/184/185"
+        before = LOAD + WINDOW + wait
+        observe = TRIAL["observe"]
+        legacy = observe("", before + io + oom + "\n" + EXIT)
+        self.assertNotIn("blocks", legacy["child_io"])
+        job = observe("", before + io + oom + sample + "\n" + EXIT)
+        self.assertEqual(job["child_io"]["allocation"], legacy["child_io"]["allocation"])
+        self.assertEqual(job["child_io"]["blocks"], dict(
+            physical_peak_64k=8192, heap_peak_64k=12, physical_limit=65535, frame_reserve=1,
+            short_batch=1, heap_limit=0, heap_reserve=0, heap_allocation=0,
+            missing_owner=0, split_heap=2, other=0))
+        self.assertEqual(observe("", before + zero + sample + "\n")["child_io"]["blocks"],
+                         job["child_io"]["blocks"])
+        for bad in ("", "0/0/0/0/0/0/0/0/0/0/0", "8193/1/0/0/0/0/0/0/0/0/0",
+                    "1/8193/0/0/0/0/0/0/0/0/0", "8192/1/65536/0/0/0/0/0/0/0/0",
+                    "1/1/1/0/0/0/0/0/0/0/0", "1/1/0/0/0/1/0/0/0/0/0",
+                    "1/0/0/0/0/0/0/0/0/1/0", "1/1/-1/0/0/0/0/0/0/1/0",
+                    "1/1/0/0/0/0/0/0/0/0", "1/1/0/0/0/0/0/0/0/0/0/1",
+                    "1/1/0/0/0/0/0/0/0/0/0 path=private", "secret"):
+            with self.assertRaises(ValueError):
+                observe("", before + io + marker + bad + "\n")
+        for bad in (sample, io + sample + sample, io + sample + oom, zero + sample + oom):
+            with self.assertRaises(ValueError):
+                observe("", before + bad + "\n")
+
     def test_nested_wait_preserves_a_failed_exec_and_an_independent_exit(self):
         observe = TRIAL["observe"]
         base = LOAD + ROW + DETAILS + "\n"

@@ -907,11 +907,17 @@ impl Machine<'_> {
     }
     fn block_result(&mut self, _key: &str, _end: usize, result: Result<()>) -> Result<()> {
         #[cfg(all(feature = "source-outcome", feature = "source-tools", not(feature = "tools")))]
-        if result == Err(12) {
-            let capacity = self.fs.block(_key).map_or_else(
-                || self.fs.file_len(_key).unwrap_or(0), store::blocks::File::capacity,
-            );
-            self.family.record_tool_growth(capacity, _end);
+        {
+            self.family.record_tool_blocks(self.fs.block_sample(result == Err(12)));
+            if result == Err(12) {
+                let capacity = self.fs.block(_key).map_or_else(
+                    || self.fs.file_len(_key).unwrap_or(0), store::blocks::File::capacity,
+                );
+                // A snapshot edit can fail within the current capacity.
+                if _end > capacity {
+                    self.family.record_tool_growth(capacity, _end);
+                }
+            }
         }
         result
     }

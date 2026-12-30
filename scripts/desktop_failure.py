@@ -248,10 +248,26 @@ def allocation_failures(raw, count):
     return row
 
 
+def block_counts(raw):
+    """Group peaks and saturating event counters, with no file identities."""
+    keys = ("physical_peak_64k", "heap_peak_64k", "physical_limit", "frame_reserve",
+            "short_batch", "heap_limit", "heap_reserve", "heap_allocation",
+            "missing_owner", "split_heap", "other")
+    row = {key: number(value, maximum) for key, value, maximum in zip(
+        keys, raw.split("/"), (8192, 8192) + (65535,) * 9, strict=True)}
+    if (not any(row.values())
+            or row["physical_limit"] and row["physical_peak_64k"] != 8192
+            or row["heap_limit"] and row["heap_peak_64k"] != 8192
+            or row["split_heap"] and not row["heap_peak_64k"]):
+        raise ValueError("inconsistent file block report")
+    return row
+
+
 def child_io(raw):
     """Decode fixed syscall counters for the last reaped, exec'd child only."""
     fields = ("stream", "datagram", "resolver", "trust", "statfs")
     failures = ("enospc", "edquot", "erofs", "enomem")
+    raw, blocks, counts = raw.partition(" blocks=")
     raw, marker, oom = raw.partition(" oom=")
     columns = raw.split("/")
     if len(columns) != 2 * len(fields) + len(failures):
@@ -265,7 +281,9 @@ def child_io(raw):
         row[name] = dict(calls=calls, first_errno=first)
     for key, value in zip(failures, columns[2 * len(fields):], strict=True):
         row[key] = number(value, 65535)
-    if not any(number(item) for item in columns):
+    if blocks:
+        row["blocks"] = block_counts(counts)
+    elif not any(number(item) for item in columns):
         raise ValueError("empty child I/O report")
     if marker:
         row["allocation"] = allocation_failures(oom, row["enomem"])
@@ -291,7 +309,7 @@ WAYLAND_REASONS = (
 def consume_wait(line, job):
     """Preserve the raw exit status. A return to Files says nothing about installation."""
     if ("mount_ms" not in job or "wait" in job or "exit" in job or "failure" in job
-            or not line.startswith("usb-wait: ") or len(line) > 360):
+            or not line.startswith("usb-wait: ") or len(line) > 440):
         raise ValueError("unexpected post-window report")
     body, rejected, fields = line.partition(" reject=")
     base, marker, io = body.partition(" io=")

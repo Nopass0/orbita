@@ -18,6 +18,13 @@ pub(super) struct Receipt {
 
 impl Family {
     #[cfg(feature = "source-tools")]
+    pub(in crate::runtime) fn record_tool_blocks(&mut self, sample: crate::store::blocks::Sample) {
+        if self.pid() != 1 && self.active.execed {
+            self.active.io.blocks.merge(sample);
+        }
+    }
+
+    #[cfg(feature = "source-tools")]
     pub(in crate::runtime) fn record_tool_growth(&mut self, capacity: usize, extent: usize) {
         if self.pid() != 1 && self.active.execed {
             self.active.io.growth(capacity, extent);
