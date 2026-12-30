@@ -122,12 +122,10 @@ def create(image, efi, files, *, sectors=None, first=()):
     spc = cluster_sectors(sectors)
     capacity = START + sectors + 2048
     live = runpy.run_path(str(Path(__file__).with_name("make-live-usb.py")))
-    if not efi.is_file() or efi.is_symlink() or efi.stat().st_size > live["MAX_LOADER"]:
+    if not efi.is_file() or efi.is_symlink() or efi.stat().st_size > live["MAX_PROTECTED_LOADER"]:
         raise ValueError("expected an ordinary Live EFI file")
     loader = efi.read_bytes()
-    live["verify_loader"](loader)
-    if b"usb: protected BOT capacity=" not in loader:
-        raise ValueError("expected the protected USB source profile")
+    live["verify_protected_loader"](loader)
     disk = uuid.uuid4()
     table = bytearray(128 * 128)
     struct.pack_into("<16s16sQQQ", table, 0, live["ESP_GUID"].bytes_le,

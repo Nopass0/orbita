@@ -41,6 +41,29 @@ class DesktopUsbTests(unittest.TestCase):
         pins.start()
         self.addCleanup(pins.stop)
 
+    def test_large_efi_is_for_the_protected_disk_only(self):
+        live = runpy.run_path(str(Path(__file__).with_name("make-live-usb.py")))
+        self.assertEqual(live["MAX_LOADER"], 64 * MIB)
+        self.assertEqual(live["MAX_PROTECTED_LOADER"], 112 * MIB)
+        # Exercise both limits with small byte arrays, preserving the PE checks.
+        verify = live["verify_protected_loader"]
+        source = self.efi.read_bytes()
+        with patch.dict(verify.__globals__, MAX_LOADER=len(source)-1, MAX_PROTECTED_LOADER=len(source)):
+            verify(source)
+            with self.assertRaises(ValueError):
+                live["verify_loader"](source)
+            with self.assertRaises(ValueError):
+                verify(source + b"x")
+            with self.assertRaisesRegex(ValueError, "protected USB"):
+                verify(SAMPLE())
+            with self.assertRaisesRegex(ValueError, "PE header"):
+                verify(source.replace(b"PE\0\0", b"XX\0\0"))
+        with self.efi.open("wb") as f:
+            f.truncate(live["MAX_PROTECTED_LOADER"] + 1)
+        with self.assertRaises(ValueError):
+            desktop_usb.create(self.out, self.efi, [])
+        self.assertFalse(self.out.exists())
+
     def build(self, *programs):
         return BUILD(self.out, self.efi, self.system, self.index, programs)
 

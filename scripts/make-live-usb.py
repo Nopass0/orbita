@@ -24,6 +24,9 @@ TELEGRAM_PIN = Path(__file__).resolve().parents[1] / "crates/orbita-linux-abi/pr
 MAX_DESKTOP = 385 * MIB
 STANDARD_LOADER = 56 * MIB
 MAX_LOADER = 64 * MIB
+# The stand-alone protected disk reserves its own FAT partition. Its EFI
+# may also contain the compressed packages and a native browser engine.
+MAX_PROTECTED_LOADER = 112 * MIB
 
 
 class Layout:
@@ -68,10 +71,21 @@ RAM_ONLY_README = b"Orbita OS Live RAM-only\r\nx86-64 UEFI only. Files and setti
 
 
 def verify_loader(data, *, ram_only=False):
-    """Reject ordinary kernels, the wrong Live profile and malformed EFI files."""
+    """Verify a loader for the fixed Live layouts, including RAM-only media."""
+    _verify_loader(data, ram_only, MAX_LOADER)
+
+
+def verify_protected_loader(data):
+    """Verify a desktop USB loader outside the conventional Live layouts."""
+    _verify_loader(data, False, MAX_PROTECTED_LOADER)
+    if b"usb: protected BOT capacity=" not in data:
+        raise ValueError("expected the protected USB source profile")
+
+
+def _verify_loader(data, ram_only, limit):
     required = RAM_ONLY_MARKER if ram_only else LIVE_MARKER
     forbidden = LIVE_MARKER if ram_only else RAM_ONLY_MARKER
-    if (not 256 <= len(data) <= MAX_LOADER or data[:2] != b"MZ"
+    if (not 256 <= len(data) <= limit or data[:2] != b"MZ"
             or required not in data or forbidden in data):
         raise ValueError("expected the selected disk-isolated live-usb EFI, not another profile")
     pe = struct.unpack_from("<I", data, 0x3C)[0]
