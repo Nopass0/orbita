@@ -4,6 +4,8 @@ use crate::dex::bootstrap::{Bootstrap, Origin};
 use orbita_fs::{AccessRequest, DesktopFiles};
 mod file;
 mod registration;
+#[cfg(any(test, all(feature = "startup-probe-usb", target_os = "uefi")))]
+pub(crate) mod usb;
 pub(crate) use file::ProbeFile;
 use file::Selection;
 pub use registration::ProbeSession;
@@ -18,6 +20,21 @@ pub(crate) fn prepare(fs: &mut MemoryVolume, uid: u32, cwd: &str, line: &str) ->
 }
 
 fn prepare_file(
+    fs: &mut MemoryVolume,
+    uid: u32,
+    cwd: &str,
+    arg: &str,
+    attach: bool,
+) -> Check<Bootstrap> {
+    let plan = read_file(fs, uid, cwd, arg, attach)?;
+    #[cfg(any(test, all(feature = "startup-probe-usb", target_os = "uefi")))]
+    if arg == usb::SOURCE || cfg!(all(feature = "startup-probe-usb", target_os = "uefi")) {
+        usb::require_pinned(&plan)?;
+    }
+    Ok(plan)
+}
+
+fn read_file(
     fs: &mut MemoryVolume,
     uid: u32,
     cwd: &str,

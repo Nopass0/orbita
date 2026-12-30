@@ -10,6 +10,8 @@ authors.workspace = true
 storage = ["dep:orbita-fs"]
 # Explicit guest test profile. No entry point in regular builds or on the host.
 startup-probe = ["storage"]
+# Pinned Telegram FOSS APK on a protected desktop USB test image.
+startup-probe-usb = ["startup-probe"]
 
 [dependencies]
 adler2 = { version = "2", default-features = false }

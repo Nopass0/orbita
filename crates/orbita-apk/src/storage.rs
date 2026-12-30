@@ -9,6 +9,8 @@ use super::*;
     )
 ))]
 pub(crate) mod prologue;
+#[cfg(all(feature = "startup-probe-usb", target_os = "uefi"))]
+pub use prologue::usb::attach_usb_source;
 #[cfg(test)]
 pub(crate) use prologue::prepare as prepare_probe;
 mod state;

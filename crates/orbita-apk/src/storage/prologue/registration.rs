@@ -34,7 +34,13 @@ impl ProbeSession {
         {
             self.slot = None;
         }
-        if let Some(path) = line.strip_prefix("apk-prologue --install ") {
+        let install = line.strip_prefix("apk-prologue --install ");
+        #[cfg(any(test, all(feature = "startup-probe-usb", target_os = "uefi")))]
+        let install = match line {
+            "apk-prologue --install-usb" => Some(usb::selected(fs, uid)?),
+            _ => install,
+        };
+        if let Some(path) = install {
             let mut plan = prepare_file(fs, uid, cwd, path, true)?;
             let files = plan.loader()?.files;
             let size = plan.attach.as_ref().ok_or(Error::Storage)?.source.size;

@@ -251,6 +251,8 @@ parallel-quantum = ["test-kit", "orbita-linux-abi/parallel-quantum", "orbita-arc
 test-kit = ["orbita-ui/test-kit", "orbita-hw/bluetooth-lab", "orbita-linux-abi/launch-profile"]
 # Explicit terminal action only on a disposable test image.
 test-android-bootstrap = ["test-kit", "orbita-apk/startup-probe"]
+# Explicit x86-64 test image. The ordinary USB profiles never project APKs.
+test-android-source-usb = ["test-android-bootstrap", "desktop-usb-files", "orbita-apk/startup-probe-usb"]
 server = []
 phone = ["usb-debug"]
 usb-debug = ["xhci-firmware-probe"]

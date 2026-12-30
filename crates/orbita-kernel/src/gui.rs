@@ -173,12 +173,18 @@ impl KernelPort {
         {
             // Only the graphical terminal supplies settings and its own cwd.
             let uid = env.login_uid().unwrap_or(1000);
+            #[cfg(feature = "test-android-source-usb")]
+            let start = between::now_ns();
             let (status, report) = orbita_apk::storage::probe_command(
                 &mut self.apk_probe, fs, uid, env.cwd(), line,
             );
+            #[cfg(feature = "test-android-source-usb")]
+            let elapsed = between::now_ns().saturating_sub(start);
             env.set_last_status(status);
             let lines: Vec<String> = report.lines().map(String::from).collect();
             for row in &lines { println!("{row}"); }
+            #[cfg(feature = "test-android-source-usb")]
+            println!("apk-usb: command status={status} elapsed_ns={elapsed}");
             return (ExecOutput { status, lines, clear: false }, None);
         }
         let mut host = unsafe {

@@ -560,11 +560,17 @@ pub(crate) fn attach(fs: &mut MemoryVolume) -> Result<usize, &'static str> {
         return Err("conflicting boot profile");
     }
     let mount = readonly::open()?;
-    register(fs, &mount).map_err(|error| {
+    let count = register(fs, &mount).map_err(|error| {
         mount.retire();
         log_record_fmt(format_args!("desktop-usb: refused catalog {error:?}"));
         "invalid USB program catalog"
-    })
+    })?;
+    #[cfg(all(feature = "test-android-source-usb", target_os = "uefi"))]
+    match orbita_apk::storage::attach_usb_source(fs, &mount) {
+        Ok(()) => log_record_fmt(format_args!("apk-usb: Telegram FOSS deferred")),
+        Err(error) => log_record_fmt(format_args!("apk-usb: refused source {error:?}")),
+    }
+    Ok(count)
 }
 
 pub(crate) fn disk_source(fs: &MemoryVolume, path: &str) -> Result<Arc<dyn FileSource>, FsError> {
