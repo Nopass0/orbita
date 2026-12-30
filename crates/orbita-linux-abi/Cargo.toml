@@ -47,6 +47,8 @@ source-tools = ["source-resources", "source-system", "orbita-compat/source-deskt
 source-crashpad = ["source-tools", "source-desktop-extra", "orbita-compat/source-desktop-crashpad"]
 # One separately verified, private module for the checked browser pair.
 source-widget = ["source-crashpad"]
+# Compare immutable vendor file reads with the canonical module under mmap.
+source-widget-file = ["source-widget"]
 source-desktop-disk = ["source-desktop-pages", "orbita-compat/source-desktop-disk"]
 # Retain the selected file plan only for direct exec by its active image.
 source-reexec = ["source-desktop-disk"]

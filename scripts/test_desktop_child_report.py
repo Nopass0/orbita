@@ -21,6 +21,20 @@ class ChildReport(unittest.TestCase):
             with self.assertRaises(ValueError):
                 report.widget(before, after, job, requested)
 
+    def test_source_read_mode_only_matches_its_explicit_guest_receipt(self):
+        plain = "usb-widget: pid=3 verified=1\n"
+        file_mode = plain.rstrip() + " file_reads=1\r\n"
+        self.assertTrue(report.widget("", file_mode, JOB, True, file_reads=True))
+        self.assertFalse(report.widget("", file_mode.replace("verified=1", "verified=0"),
+                                       JOB, True, file_reads=True))
+        for line, requested, mode in [
+                (plain, True, True), (file_mode, True, False), (file_mode, True, 1),
+                (file_mode, False, True), (file_mode + file_mode, True, True),
+                (file_mode.replace("reads=1", "reads=0"), True, True),
+                (file_mode.replace("reads=1", "reads=01"), True, True)]:
+            with self.assertRaises(ValueError):
+                report.widget("", line, JOB, requested, file_reads=mode)
+
     def test_widget_maps_need_matching_stop_proof_and_separate_installed_from_denied(self):
         job = dict(JOB, window_stop={"error": 1}, exit=139)
         stop = "usb-window-stop: pid=3 error=1 ...\n"

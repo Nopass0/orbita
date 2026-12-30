@@ -24,6 +24,8 @@ pub(super) struct Installed {
     member: Rc<Member>,
     #[cfg(feature = "source-widget")]
     widget: Option<Rc<widget::Module>>,
+    #[cfg(feature = "source-widget-file")]
+    widget_file: Option<Rc<Member>>,
 }
 
 impl Queued {
@@ -80,10 +82,18 @@ impl Queued {
         let member = Rc::new(Member::new(path.clone(), self.input.len, file.clone()));
         store.pending.files.insert(path.clone(), member.clone());
         store.modes.insert(path.clone(), 0o555);
+        #[cfg(feature = "source-widget")]
+        let widget = self.widget.as_ref().map(|input| widget::Module::install(input, store)).transpose()?;
+        #[cfg(feature = "source-widget-file")]
+        let widget_file = self.widget.as_ref().map(|input| {
+            store.pending.files.get(&input.guest).cloned().ok_or(BAD)
+        }).transpose()?;
         Ok(Installed {
             file, member,
             #[cfg(feature = "source-widget")]
-            widget: self.widget.as_ref().map(|input| widget::Module::install(input, store)).transpose()?,
+            widget,
+            #[cfg(feature = "source-widget-file")]
+            widget_file,
         })
     }
 }

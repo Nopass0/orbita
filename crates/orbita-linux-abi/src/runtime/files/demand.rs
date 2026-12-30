@@ -11,7 +11,9 @@ impl Machine<'_> {
         start: usize,
         size: usize,
     ) -> Result<Option<Vec<u8>>> {
-        if self.fs.pending.files.is_empty() {
+        if self.fs.pending.files.is_empty()
+            && !cfg!(all(feature = "source-widget-file", not(target_os = "orbita")))
+        {
             return Ok(None);
         }
         // read/pread already checked the descriptor mode, including O_PATH.
@@ -20,6 +22,12 @@ impl Machine<'_> {
             return Ok(None);
         }
         let key = d.current_path();
+        #[cfg(all(feature = "source-widget-file", not(target_os = "orbita")))]
+        if let Some(resources) = &self.fs.resources
+            && resources.is_widget(&key)
+        {
+            return resources.widget_file(&self.fs, start, size).map(Some);
+        }
         self.fs
             .pending
             .files

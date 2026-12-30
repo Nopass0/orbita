@@ -14,6 +14,8 @@ const DISK: &str = "/programs/.yandex_browser.tools/yandex-widget.so";
 const GUEST: &str = "/opt/yandex_browser/widgets/common.so";
 const BYTES: usize = 9_585_568;
 const IO: i32 = 5;
+#[cfg(feature = "source-widget-file")]
+mod source;
 
 // Reviewed metadata from scripts/desktop_library_report.py, Yandex
 // 26.12.1.2549-1. The six ORBIMG4 records describe this digest only.
@@ -85,6 +87,8 @@ impl Queued {
 
 pub(super) struct Module {
     file: DesktopFile,
+    #[cfg(feature = "source-widget-file")]
+    edges: core::cell::OnceCell<source::Edges>,
     #[cfg(feature = "source-child-proof")]
     verified: Cell<Option<bool>>,
     #[cfg(feature = "source-child-proof")]
@@ -121,6 +125,8 @@ impl Module {
         }
         let module = Rc::new(Self {
             file: DesktopFile::open(input.source.clone()).map_err(|_| BAD)?,
+            #[cfg(feature = "source-widget-file")]
+            edges: core::cell::OnceCell::new(),
             #[cfg(feature = "source-child-proof")]
             verified: Cell::new(None),
             #[cfg(feature = "source-child-proof")]
@@ -141,10 +147,14 @@ impl Module {
         bytes.try_reserve_exact(BYTES).map_err(|_| 12)?;
         bytes.resize(BYTES, 0);
         self.file.read(0, &mut bytes)?;
+        #[cfg(feature = "source-widget-file")]
+        let edges = source::Edges::save(&bytes)?;
         native(&mut bytes, SOURCE, IMAGE)?;
         if !self.authorized() {
             return Err(IO);
         }
+        #[cfg(feature = "source-widget-file")]
+        self.edges.set(edges).map_err(|_| IO)?;
         Ok(bytes)
     }
 }

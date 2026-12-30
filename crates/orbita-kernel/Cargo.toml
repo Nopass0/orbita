@@ -58,6 +58,7 @@ desktop-usb-crashpad = [
 ]
 # Test one reviewed, on-demand module next to the sealed browser pair.
 desktop-usb-widget = ["desktop-usb-crashpad", "orbita-linux-abi/source-widget"]
+desktop-usb-widget-file = ["desktop-usb-widget", "orbita-linux-abi/source-widget-file"]
 # Optional direct re-exec of the already admitted, read-only application.
 desktop-usb-reexec = ["desktop-usb-files", "orbita-linux-abi/source-reexec"]
 # Allow the same admitted image to reuse unchanged RX/RO pages in a stopped peer.

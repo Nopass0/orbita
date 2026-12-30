@@ -96,6 +96,11 @@ pub(crate) struct Member {
 }
 
 impl Member {
+    #[cfg(all(feature = "source-widget-file", not(target_os = "orbita")))]
+    pub(crate) fn owns_cached(&self, bytes: &Bytes) -> bool {
+        self.ready.get().is_some_and(|v| Rc::ptr_eq(v, bytes))
+    }
+
     #[cfg(all(any(feature = "source-reexec", feature = "source-crashpad"), not(target_os = "orbita")))]
     pub(crate) fn owns_source(&self, source: &alloc::sync::Arc<dyn orbita_fs::FileSource>) -> bool {
         self.ready.get().is_none() && self.reader.owns_source(source)

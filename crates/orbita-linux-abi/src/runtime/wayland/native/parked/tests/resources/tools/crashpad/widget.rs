@@ -112,6 +112,8 @@ fn verified_private_widget_supports_the_native_linker_without_running_the_code()
     let raw = std::fs::read(path).unwrap();
     let mut native = raw.clone();
     crate::image::import_library(&mut native).unwrap();
+    #[cfg(feature = "source-widget-file")]
+    let original = raw.clone();
     let (volume, mut fs, data) = installed(raw);
     let mut m = Machine::new(&mut fs, false);
     m.resource_access = Some(Access::Volume(&volume));
@@ -119,7 +121,10 @@ fn verified_private_widget_supports_the_native_linker_without_running_the_code()
     let fd = open(&mut m, at, MODULE, 0).unwrap();
     assert_eq!(data.reads.load(Ordering::Relaxed), 0);
     assert_eq!(m.files(0, [fd, at, 8, 0, 0, 0]), Ok(8));
+    #[cfg(not(feature = "source-widget-file"))]
     assert_eq!(m.vm.read(at, 8).unwrap(), b"ORBIMG\x04\x01");
+    #[cfg(feature = "source-widget-file")]
+    assert_eq!(m.vm.read(at, 8).unwrap(), &original[..8]);
     assert_eq!(data.reads.load(Ordering::Relaxed), BYTES);
     assert_eq!(m.mmap([0, 4096, 7, 2, fd, 3_178_496]), Err(13));
     let mut regs = Registers { rax: 9, ..Default::default() };
@@ -141,6 +146,46 @@ fn verified_private_widget_supports_the_native_linker_without_running_the_code()
         assert_eq!(proof.widget_reads(), Some([[1, 2], [0; 2]]));
         assert_eq!(proof.take_widget_result(), None);
     }
+    #[cfg(feature = "source-widget-file")]
+    {
+        // A private source read remains stable after the first mapping
+        // consumed the pending entry. mmap still sees only the native image.
+        for (start, size) in [(0, 736), (455, 4), (BYTES - 801, 900), (BYTES, 1)] {
+            let count = size.min(BYTES - start);
+            assert_eq!(m.files(17, [fd, at, size as u64, start as u64, 0, 0]), Ok(count as u64));
+            assert_eq!(m.vm.read(at, count).unwrap(), &original[start..start + count]);
+        }
+        let header = m.mmap([0, 4096, 1, 2, fd, 0]).unwrap();
+        assert_eq!(m.vm.read(header, 4096).unwrap(), &native[..4096]);
+        assert_eq!(data.reads.load(Ordering::Relaxed), BYTES);
+        let replaced = m.fs.files.insert(MODULE.into(), Rc::new(native.into())).unwrap();
+        assert_eq!(m.files(17, [fd, at, 8, 0, 0, 0]), Err(5));
+        m.fs.files.insert(MODULE.into(), replaced);
+    }
+}
+
+#[cfg(feature = "source-widget-file")]
+#[test]
+fn a_stale_replaced_or_empty_read_cannot_prime_the_private_view() {
+    let (volume, mut fs, data) = installed(vec![0x55; BYTES]);
+    let mut m = Machine::new(&mut fs, false);
+    m.resource_access = Some(Access::Volume(&volume));
+    let at = m.vm.allocate(4096, 4096, 3).unwrap();
+    let fd = open(&mut m, at, MODULE, 0).unwrap();
+    for (start, size) in [(0, 0), (BYTES as u64, 1), (u64::MAX, 8)] {
+        assert_eq!(m.files(17, [fd, at, size, start, 0, 0]), Ok(0));
+    }
+    let member = m.fs.pending.files.remove(MODULE).unwrap();
+    assert_eq!(m.files(17, [fd, at, 8, 0, 0, 0]), Err(5));
+    let forged = Rc::new(vec![0x55; 8].into());
+    m.fs.files.insert(MODULE.into(), forged);
+    assert_eq!(m.files(17, [fd, at, 8, 0, 0, 0]), Err(5));
+    m.fs.pending.files.insert(MODULE.into(), member);
+    assert_eq!(m.files(17, [fd, at, 8, 0, 0, 0]), Err(5));
+    assert_eq!(data.reads.load(Ordering::Relaxed), 0);
+    m.fs.files.remove(MODULE);
+    assert_eq!(m.files(17, [fd, at, 8, 0, 0, 0]), Err(5));
+    assert_eq!(data.reads.load(Ordering::Relaxed), BYTES);
 }
 
 #[cfg(feature = "source-child-proof")]

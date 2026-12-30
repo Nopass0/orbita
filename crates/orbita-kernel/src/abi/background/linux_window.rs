@@ -1053,7 +1053,8 @@ impl Session {
             && let Some(verified) = app.take_widget_result()
         {
             orbita_platform::log_record_fmt(format_args!(
-                "usb-widget: pid={pid} verified={}", u8::from(verified)
+                "usb-widget: pid={pid} verified={}{}", u8::from(verified),
+                if cfg!(feature = "desktop-usb-widget-file") { " file_reads=1" } else { "" },
             ));
         }
         let step = match step {
