@@ -324,6 +324,33 @@ impl Memory {
         Ok((pages, publishing.elapsed().as_nanos() as u64, first))
     }
 
+    // A spatial hint only. Never request the previous pages or use them
+    // to authorize a new read. Check the still-resident prefix in this
+    // root, so an unmap, a hole or a private writable copy breaks the run.
+    #[cfg(feature = "source-r128")]
+    fn follows_data(&self, m: &Mapping, page: u64, start: u64) -> bool {
+        if !cfg!(feature = "source-r128-seq") {
+            return true;
+        }
+        if page != start {
+            return false;
+        }
+        let Some(previous) = start.checked_sub(16 * PAGE).filter(|&at| at >= m.base) else {
+            return false;
+        };
+        let Some(area) = self.areas.get(self.first(previous)) else {
+            return false;
+        };
+        area.lo <= previous
+            && area.hi == start
+            && area.prot == 1
+            && area.immutable
+            && area.file == FileSnapshot::None
+            && area.program_pages()
+            && m.file.primary_block((start - m.base) as usize)
+                .is_some_and(|block| block.start as u64 <= previous - m.base)
+    }
+
     #[cfg(feature = "demand-borrow")]
     fn borrow_primary(&mut self, page: u64, prot: u32) -> Result<Option<(u64, u64, u64)>> {
         // The same approved VMA, PT and block limits apply to borrowed
@@ -339,6 +366,7 @@ impl Memory {
                 && group.end - group.start == WIDE
                 && group.start.is_multiple_of(WIDE)
                 && group.start / super::MAP_CHUNK == (group.end - 1) / super::MAP_CHUNK
+                && self.follows_data(m, page, group.start)
                 && let Some(done) = self.borrow_group(page, prot, group, true)?
             {
                 return Ok(Some(done));

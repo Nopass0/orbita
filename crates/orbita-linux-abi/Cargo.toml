@@ -56,6 +56,8 @@ source-reuse-stats = ["source-reexec"]
 source-rx32 = ["source-desktop-disk"]
 # Exact 32-page data groups only through a paired immutable file.
 source-r128 = ["source-desktop-disk", "orbita-fs/protected-file-pair"]
+# Widen only when the preceding read-only group is already present.
+source-r128-seq = ["source-r128"]
 source-r128-profile = ["launch-groups"]
 # Count issued groups independently of activation, without a PTE pass.
 launch-groups = ["launch-profile", "source-desktop-disk"]

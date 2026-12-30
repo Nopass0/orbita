@@ -170,6 +170,19 @@ class Summary(unittest.TestCase):
         self.assertFalse(cases.valid_sample(trial, {"--fast-archive-pair"},
                                             run=True, full=True, profile=False))
 
+    def test_sequential_data_pairs_are_opt_in_and_keep_the_system_archive_unchanged(self):
+        trial, flag = cases.FAST_R128_SEQ, "--fast-r128-seq"
+        self.check_full_pair(trial, flag, "desktop-r128-seq")
+        crates = Path(__file__).resolve().parents[1] / "crates"
+        kernel = tomllib.loads((crates / "orbita-kernel/Cargo.toml").read_text())["features"]
+        abi = tomllib.loads((crates / "orbita-linux-abi/Cargo.toml").read_text())["features"]
+        self.assertEqual(kernel["desktop-r128-seq"], ["desktop-r128", "orbita-linux-abi/source-r128-seq"])
+        self.assertEqual(abi["source-r128-seq"], ["source-r128"])
+        self.assertNotIn("desktop-r128-seq", kernel[cases.FAST])
+        for name in (cases.FAST_ARCHIVE_PAIR, cases.FAST_ARCHIVE_QUAD, "usb-r128"):
+            self.assertFalse(cases.valid_sample(name, {flag}, run=True, full=True, profile=False))
+        self.assertFalse(cases.valid_sample(trial, {"--r128-pair"}, run=True, full=True, profile=False))
+
     def test_observed_archive_links_are_separate_from_payload_and_default_features(self):
         trial, flag = cases.FAST_ARCHIVE_LINKS, "--fast-archive-links"
         self.check_full_pair(trial, flag, "desktop-usb-links")

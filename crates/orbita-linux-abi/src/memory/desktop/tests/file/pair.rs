@@ -73,11 +73,22 @@ fn setup(four: bool, fault: usize) -> (Memory, Arc<Raw>, u64) {
     (vm, raw, base)
 }
 
+// Exercise both policies on the same two layouts. The sequential policy
+// requires a complete resident predecessor before the first wide read.
+fn target(vm: &mut Memory, base: u64, page: u64) -> u64 {
+    if cfg!(feature = "source-r128-seq") {
+        assert!(vm.fault_primary(base + 48 * PAGE, 4));
+        base + 64 * PAGE
+    } else {
+        base + page * PAGE
+    }
+}
+
 #[test]
 fn data_only_on_both_supported_layouts_with_original_permissions() {
     for four in [true, false] {
         let (mut vm, raw, base) = setup(four, 0);
-        let at = base + 86 * PAGE;
+        let at = target(&mut vm, base, 86);
         let first = base + 64 * PAGE;
         let (calls, _) = raw.counts();
         let resident = vm.pages.len();
@@ -104,14 +115,14 @@ fn data_only_on_both_supported_layouts_with_original_permissions() {
 #[test]
 fn enomem_publishes_only_one_verified_leaf_and_counts_full_transfer() {
     let (mut vm, raw, base) = setup(false, 0);
+    let at = target(&mut vm, base, 91);
     let resident = vm.pages.len();
-    let at = base + 91 * PAGE;
     vm.budget = Some(resident + 1);
     #[cfg(feature = "source-r128-profile")]
     vm.group_probe().unwrap().begin();
     assert!(vm.fault_primary(at, 4));
     assert_eq!(vm.pages.len(), resident + 1);
-    assert_eq!(vm.read(at, 1).unwrap(), [92]);
+    assert_eq!(vm.read(at, 1).unwrap(), [((at - base) / PAGE + 1) as u8]);
     assert_eq!(raw.counts().1, 1);
     #[cfg(feature = "source-r128-profile")]
     {
@@ -120,7 +131,7 @@ fn enomem_publishes_only_one_verified_leaf_and_counts_full_transfer() {
         assert!(alloc::format!("{report}").contains("r_reads=1 r_bytes=131072 r_max=131072 r_pages=1 "));
     }
     vm.budget = None;
-    assert!(vm.fault_primary(at - PAGE, 4));
+    assert!(vm.fault_primary(at + PAGE, 4));
     assert_eq!(raw.counts().1, 1);
 }
 
@@ -128,11 +139,12 @@ fn enomem_publishes_only_one_verified_leaf_and_counts_full_transfer() {
 fn pair_refusal_only_before_io_and_no_crossing_an_unmapped_hole() {
     for fault in [0, 1] {
         let (mut vm, raw, base) = setup(false, fault);
-        let hole = base + 65 * PAGE;
+        let at = target(&mut vm, base, 84);
+        let hole = base + if at == base + 64 * PAGE { 84 } else { 65 } * PAGE;
         if fault == 0 { vm.release(hole, PAGE).unwrap(); }
         let (calls, _) = raw.counts();
         let resident = vm.pages.len();
-        assert!(vm.fault_primary(base + 84 * PAGE, 4));
+        assert!(vm.fault_primary(at, 4));
         assert_eq!(vm.pages.len(), resident + 16);
         assert_eq!(raw.counts(), (calls + 1, fault));
         if fault == 0 { assert_eq!(vm.read(hole, 1), Err(EFAULT)); }
@@ -143,9 +155,9 @@ fn pair_refusal_only_before_io_and_no_crossing_an_unmapped_hole() {
 fn no_retry_or_publication_after_transport_or_owner_failure() {
     for fault in 2..=5 {
         let (mut vm, raw, base) = setup(false, fault);
+        let at = target(&mut vm, base, 68);
         let (calls, _) = raw.counts();
         let resident = vm.pages.len();
-        let at = base + 68 * PAGE;
         assert!(!vm.fault_primary(at, 4));
         TEST_ROOT.set(Some(4096));
         assert!(!vm.fault_primary(at, 4));
@@ -164,8 +176,8 @@ fn resident_or_non_hardware_reads_do_not_widen_and_cow_stays_private() {
     assert_eq!(vm.pages.len(), resident + 16);
 
     let (mut vm, raw, base) = setup(false, 0);
-    let at = base + 70 * PAGE;
-    assert_eq!(vm.read(at, 3).unwrap(), [71; 3]);
+    let at = target(&mut vm, base, 70);
+    assert_eq!(vm.read(at, 3).unwrap(), [((at - base) / PAGE + 1) as u8; 3]);
     assert_eq!(raw.counts().1, 0);
     let mut child = vm.fork(1).unwrap();
     assert!(!child.fault_primary(at, 4));
@@ -176,6 +188,50 @@ fn resident_or_non_hardware_reads_do_not_widen_and_cow_stays_private() {
     assert_eq!(raw.counts().1, 0);
     vm.exchange(&mut child).unwrap();
     assert!(vm.fault_primary(at, 4));
-    assert_eq!(vm.read(at, 1).unwrap(), [71]);
+    assert_eq!(vm.read(at, 1).unwrap(), [((at - base) / PAGE + 1) as u8]);
     assert_eq!(raw.counts().1, 1);
+}
+
+#[cfg(feature = "source-r128-seq")]
+#[test]
+fn widen_only_on_a_forward_boundary_after_a_resident_ro_group() {
+    let (mut vm, raw, base) = setup(false, 0);
+    let (initial, _) = raw.counts();
+    // A cold, aligned miss alone is not a reason to fetch the next 64 KiB.
+    assert!(vm.fault_primary(base + 64 * PAGE, 4));
+    assert_eq!(raw.counts(), (initial + 1, 0));
+    assert!(vm.fault_primary(base + 80 * PAGE, 4));
+    assert_eq!(raw.counts(), (initial + 2, 0));
+    // The first page of the next pair now follows a full resident group.
+    assert!(vm.fault_primary(base + 96 * PAGE + 128, 4));
+    assert_eq!(raw.counts(), (initial + 2, 1));
+    assert_eq!(vm.read(base + 127 * PAGE, 1).unwrap(), [128]);
+    assert!(!vm.executable_at(base + 127 * PAGE));
+    assert!(vm.write(base + 127 * PAGE, b"x").is_err());
+}
+
+#[cfg(feature = "source-r128-seq")]
+#[test]
+fn isolated_late_hole_and_replaced_predecessors_keep_the_ordinary_width() {
+    for case in 0..5 {
+        let (mut vm, raw, base) = setup(false, 0);
+        let mut at = target(&mut vm, base, 64);
+        let before = at - PAGE;
+        match case {
+            0 => at += PAGE,
+            1 => at += 18 * PAGE,
+            2 => vm.release(before, PAGE).unwrap(),
+            3 => vm.release(at - 16 * PAGE, PAGE).unwrap(),
+            _ => {
+                vm.protect(before, PAGE, 3).unwrap();
+                vm.write(before, b"Z").unwrap();
+                vm.protect(before, PAGE, 1).unwrap();
+            }
+        }
+        let (small, _) = raw.counts();
+        let resident = vm.pages.len();
+        assert!(vm.fault_primary(at, 4));
+        assert_eq!(raw.counts(), (small + 1, 0));
+        assert_eq!(vm.pages.len(), resident + 16);
+    }
 }
