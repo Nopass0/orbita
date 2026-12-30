@@ -8,6 +8,7 @@ use spin::Once;
 mod local;
 pub use local::{LocalCalls, LocalReplies};
 pub mod tcp;
+pub use crate::store::blocks::{AllocateBlock, BLOCK_PAGES, FileBlock};
 
 /// Why the isolated ring-3 process returned to the scheduler.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -240,6 +241,9 @@ pub struct Services {
     pub heap_bytes: usize,
     /// Currently available bytes in that same pool.
     pub free_heap: fn() -> usize,
+    /// The stopped direct owner may keep private data in uncommitted frames.
+    /// Query at each allocation. Never retain a capability across an entry.
+    pub file_block: fn() -> Option<AllocateBlock>,
     /// Optional per-job audio channel.
     pub sound: Option<Sound>,
     /// Optional per-job notification channel.

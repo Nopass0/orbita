@@ -27,20 +27,32 @@ impl Machine<'_> {
                 // mappings of this inode still access the shared pages.
                 continue;
             };
-            let Some(bytes) = self.fs.files.get_mut(name) else {
+            let Some(length) = self.fs.file_len(name) else {
                 continue;
             };
             // Do not extend through the zero-filled tail of a partial page
             // or through a range truncated after mmap.
             let start = offset as usize;
-            let n = (size as usize).min(bytes.len().saturating_sub(start));
+            let n = (size as usize).min(length.saturating_sub(start));
             let mut dirty = false;
             for i in (0..n).step_by(65536) {
                 let count = (n - i).min(65536);
                 scratch.resize(count, 0);
                 self.vm.copy_out(addr + i as u64, &mut scratch)?;
                 let range = start + i..start + i + count;
-                if bytes[range.clone()] != scratch {
+                if let Some(file) = self.fs.blocks.get(name) {
+                    let mut different = false;
+                    file.read(range.start, count, |delta, part| {
+                        different |= part != &scratch[delta..delta + part.len()];
+                        Ok(())
+                    })?;
+                    if different {
+                        self.fs.edit_blocks(name, |file, pool| file.write(pool, range.start, &scratch))?;
+                        dirty = true;
+                    }
+                } else if let Some(bytes) = self.fs.files.get_mut(name)
+                    && bytes[range.clone()] != scratch
+                {
                     crate::store::edit(bytes)?[range].copy_from_slice(&scratch);
                     dirty = true;
                 }

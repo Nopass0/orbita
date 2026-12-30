@@ -509,8 +509,16 @@ impl<'a> Machine<'a> {
         // mappings must still compare offsets in the original file.
         let shared_offset = offset;
         let offset = if fragment { 0 } else { offset };
+        let mut blocks = if !fragment && flags & 32 == 0 {
+            self.block_file(fd as i32)
+        } else {
+            None
+        };
         let mut file = if fragment {
             source
+        } else if blocks.is_some() {
+            self.check_mapping_access(fd as i32)?;
+            None
         } else if flags & 32 == 0 {
             Some(self.mapping_data(fd as i32)?)
         } else {
@@ -522,7 +530,8 @@ impl<'a> Machine<'a> {
             // Shared dirty mappings require live writeback to OrbitaFS.
             return Err(19);
         }
-        let noexec = file.is_some() && (user_file || self.is_memfd(fd as i32));
+        let backed = file.is_some() || blocks.is_some();
+        let noexec = blocks.is_some() || file.is_some() && (user_file || self.is_memfd(fd as i32));
         #[cfg(all(feature = "source-resources", not(any(feature = "tools", target_os = "orbita"))))]
         let noexec = noexec || file.is_some() && self.fds.get(&(fd as i32))
             .is_some_and(|d| self.fs.data_file(d.current_path().as_ref()));
@@ -533,7 +542,7 @@ impl<'a> Machine<'a> {
         }
         let shared = if flags & 3 == 2 {
             None
-        } else if file.is_some() {
+        } else if backed {
             shared_offset.checked_add(len).ok_or(22)?;
             Some(self.shared_inode(fd as i32, rights)?)
         } else {
@@ -550,11 +559,11 @@ impl<'a> Machine<'a> {
         };
         // Only MAP_PRIVATE | MAP_ANONYMOUS can participate in lazy
         // discard, wipe-on-fork and private remapping as zero-filled pages.
-        let anonymous = file.is_none() && flags & 3 == 2;
+        let anonymous = !backed && flags & 3 == 2;
         let prot = rights as u32;
         #[cfg(not(feature = "tools"))]
         let private_file = file.is_some() && shared.is_none() && !noexec && flags & 0x100000 == 0;
-        let initial = if file.is_some() || shared.is_some() { 3 } else { prot };
+        let initial = if backed || shared.is_some() { 3 } else { prot };
         // Reserve only the virtual interval for a regular private file.
         // A low fixed command overlay, a parked root, shared mappings and
         // sealed descriptors retain the original installation path.
@@ -575,7 +584,11 @@ impl<'a> Machine<'a> {
                 // An authenticated fragment has no writable aliases. Its
                 // original owner must be promoted before any shared map.
                 let reload = !fragment && file.take().is_some();
+                let reload_blocks = blocks.take().is_some();
                 self.writeback(hint, len, true)?;
+                if reload_blocks {
+                    blocks = Some(self.block_file(fd as i32).ok_or(9)?);
+                }
                 if reload {
                     let data = self.mapping_data(fd as i32)?;
                     #[cfg(not(feature = "tools"))]
@@ -597,7 +610,14 @@ impl<'a> Machine<'a> {
         } else {
             self.vm.allocate_as(len, PAGE, initial, anonymous)?
         };
-        if let Some(data) = &file {
+        if let Some(data) = blocks {
+            if let Err(error) = data.read(offset as usize, len as usize, |delta, part| {
+                self.vm.write(at + delta as u64, part)
+            }) {
+                self.vm.release(at, len)?;
+                return Err(error);
+            }
+        } else if let Some(data) = &file {
             let bytes = data.get(offset as usize..).unwrap_or_default();
             let bytes = &bytes[..bytes.len().min(len as usize)];
             let install = match initial {

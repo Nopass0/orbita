@@ -21,7 +21,9 @@ impl Machine<'_> {
         if let Some(file) = self.fs.pending.files.remove(from) {
             self.fs.pending.files.insert(to.into(), file);
         }
-        if let Some(data) = self.fs.files.remove(from) {
+        if let Some(data) = self.fs.blocks.remove(from) {
+            self.fs.blocks.insert(to.into(), data);
+        } else if let Some(data) = self.fs.files.remove(from) {
             self.fs.files.insert(to.into(), data);
         } else if self.fs.dirs.remove(from) {
             self.fs.dirs.insert(to.into());
@@ -49,6 +51,7 @@ impl Machine<'_> {
         } else {
             #[cfg(all(feature = "demand-libraries", not(feature = "tools")))]
             self.fs.pending.files.remove(key);
+            self.fs.blocks.remove(key);
             self.fs.files.remove(key);
             self.fs.dirs.remove(key);
             self.fs.links.remove(key);

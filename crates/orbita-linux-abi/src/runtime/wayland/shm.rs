@@ -287,10 +287,21 @@ impl Buffer {
                 }
                 let name = self.file.descriptor.current_path();
                 let offset = self.offset as usize;
-                let bytes = cx.fs.files.get(name.as_ref())
-                    .and_then(|file| file.get(offset..offset + need))
-                    .ok_or("missing committed shared file")?;
-                raw[span.clone()].copy_from_slice(&bytes[span]);
+                if let Some(file) = cx.fs.block(name.as_ref()) {
+                    let out = &mut raw[span.clone()];
+                    let read = file.read(offset + span.start, out.len(), |delta, part| {
+                        out[delta..delta + part.len()].copy_from_slice(part);
+                        Ok(())
+                    });
+                    if read != Ok(out.len()) {
+                        return Err("missing committed shared file");
+                    }
+                } else {
+                    let bytes = cx.fs.files.get(name.as_ref())
+                        .and_then(|file| file.get(offset..offset + need))
+                        .ok_or("missing committed shared file")?;
+                    raw[span.clone()].copy_from_slice(&bytes[span]);
+                }
             }
         }
         Ok(Snapshot {

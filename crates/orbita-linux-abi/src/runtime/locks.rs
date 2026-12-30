@@ -166,6 +166,7 @@ impl Registry {
             }
             #[cfg(all(feature = "demand-libraries", not(feature = "tools")))]
             fs.pending.files.remove(key);
+            fs.blocks.remove(key);
             fs.files.remove(key);
             fs.dirs.remove(key);
             fs.modes.remove(key);

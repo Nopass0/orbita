@@ -13,6 +13,8 @@ use core::cell::{Cell, RefCell};
 use alloc::rc::Rc;
 
 mod audio;
+#[cfg(test)]
+mod blocks;
 mod directory;
 mod desktop;
 #[cfg(all(feature = "demand-libraries", not(feature = "tools")))]
@@ -347,7 +349,21 @@ impl Machine<'_> {
         self.file_data(fd)
     }
 
+    pub(super) fn block_file(&self, fd: i32) -> Option<Rc<store::blocks::File>> {
+        if self.fs.blocks.is_empty() {
+            return None;
+        }
+        let d = self.fds.get(&fd)?;
+        if d.desktop.is_some() || d.proc_data.is_some() || d.memfd.is_some() || d.audio.is_some() {
+            return None;
+        }
+        self.fs.blocks.get(d.current_path().as_ref()).cloned()
+    }
+
     fn descriptor_len(&self, fd: i32) -> Result<usize> {
+        if let Some(file) = self.block_file(fd) {
+            return Ok(file.len());
+        }
         if let Some(file) = &self.fd(fd)?.desktop {
             let stat = file.stat(self.desktop_files.as_ref().ok_or(9)?).map_err(desktop::errno)?;
             return usize::try_from(stat.size_bytes).map_err(|_| 75);
@@ -733,6 +749,12 @@ impl Machine<'_> {
                     if let Some(bytes) = pending {
                         self.vm.write(at, &bytes)?;
                         bytes.len()
+                    } else if let Some(file) = self.block_file(n) {
+                        let count = want.min(file.len().saturating_sub(start));
+                        if count != 0 {
+                            self.vm.writable(at, count)?;
+                        }
+                        file.read(start, count, |delta, part| self.vm.write(at + delta as u64, part))?
                     } else {
                         let bytes = self.file_data(n)?;
                         let slice = bytes.get(start..).unwrap_or_default();
@@ -832,9 +854,10 @@ impl Machine<'_> {
                 if f.sealed_for_writes() {
                     return Err(1);
                 }
-                let bytes = self.fs.files.get_mut(f.current_path().as_ref()).ok_or(9)?;
+                let key = f.current_path();
+                let old = self.fs.file_len(&key).ok_or(9)?;
                 let start = pos.unwrap_or(if f.status() & 1024 != 0 {
-                    bytes.len()
+                    old
                 } else {
                     f.offset.get()
                 });
@@ -842,20 +865,39 @@ impl Machine<'_> {
                     .checked_add(len)
                     .filter(|n| *n <= 512 << 20)
                     .ok_or(27)?;
-                if end > bytes.len() && !f.resize_allowed(bytes.len(), end) {
+                if end > old && !f.resize_allowed(old, end) {
                     return Err(1);
                 }
-                let input = input.prepare(&self.vm, bytes, start)?;
-                let bytes = store::edit(bytes)?;
-                if bytes.len() < end {
-                    growth::reserve(bytes, end).map_err(|_| {
-                        #[cfg(all(feature = "source-outcome", feature = "source-tools", not(feature = "tools")))]
-                        self.family.record_tool_growth(bytes.capacity(), end);
-                        12
-                    })?;
+                if f.memfd.is_none() && self.fs.use_blocks(&key, end) {
+                    let result = match input {
+                        Input::Process(at, _) if start >= old => {
+                            let vm = &self.vm;
+                            self.fs.edit_blocks(&key, |file, pool| {
+                                file.append(pool, start, end, |delta, part| {
+                                    vm.copy_out(at + delta as u64, part)
+                                })
+                            })
+                        }
+                        _ => {
+                            let data = input.bytes(&self.vm)?;
+                            self.fs.edit_blocks(&key, |file, pool| file.write(pool, start, &data))
+                        }
+                    };
+                    self.block_result(&key, end, result)?;
+                } else {
+                    let bytes = self.fs.files.get_mut(key.as_ref()).ok_or(9)?;
+                    let input = input.prepare(&self.vm, bytes, start)?;
+                    let bytes = store::edit(bytes)?;
+                    if bytes.len() < end {
+                        growth::reserve(bytes, end).map_err(|_| {
+                            #[cfg(all(feature = "source-outcome", feature = "source-tools", not(feature = "tools")))]
+                            self.family.record_tool_growth(bytes.capacity(), end);
+                            12
+                        })?;
+                    }
+                    input.commit(&self.vm, bytes, start, end)?;
                 }
-                input.commit(&self.vm, bytes, start, end)?;
-                self.changed(f.current_path().as_ref(), false);
+                self.changed(&key, false);
                 if pos.is_none() {
                     self.fd(n)?.offset.set(end)
                 }
@@ -863,6 +905,17 @@ impl Machine<'_> {
         }
         Ok(len as u64)
     }
+    fn block_result(&mut self, _key: &str, _end: usize, result: Result<()>) -> Result<()> {
+        #[cfg(all(feature = "source-outcome", feature = "source-tools", not(feature = "tools")))]
+        if result == Err(12) {
+            let capacity = self.fs.block(_key).map_or_else(
+                || self.fs.file_len(_key).unwrap_or(0), store::blocks::File::capacity,
+            );
+            self.family.record_tool_growth(capacity, _end);
+        }
+        result
+    }
+
     pub(super) fn flush(&mut self, done: bool) {
         while !self.output.is_empty() {
             let take = match self.output.iter().take(1024).position(|&b| b == b'\n') {
@@ -1369,15 +1422,23 @@ impl Machine<'_> {
                 }
                 let key = desc.current_path().into_owned();
                 let end = c.checked_add(d).filter(|&end| end <= 512 << 20).ok_or(27)? as usize;
-                let old = self.fs.files.get(&key).ok_or(19)?.len();
+                let old = self.fs.file_len(&key).ok_or(19)?;
                 if desc.sealed_for_writes() || (end > old && !desc.resize_allowed(old, end)) {
                     return Err(1);
                 }
-                let file = self.fs.files.get_mut(&key).ok_or(19)?;
-                if end <= file.len() {
+                if end <= old {
                     return Ok(0);
                 }
-                let bytes = store::edit(file)?;
+                if desc.memfd.is_none() && self.fs.use_blocks(&key, end) {
+                    let keep = b & KEEP_SIZE != 0;
+                    let result = self.fs.edit_blocks(&key, |file, pool| file.resize(pool, end, keep));
+                    self.block_result(&key, end, result)?;
+                    if !keep {
+                        self.changed(&key, false);
+                    }
+                    return Ok(0);
+                }
+                let bytes = store::edit(self.fs.files.get_mut(&key).ok_or(19)?)?;
                 bytes.try_reserve_exact(end - bytes.len()).map_err(|_| {
                     #[cfg(all(feature = "source-outcome", feature = "source-tools", not(feature = "tools")))]
                     self.family.record_tool_growth(bytes.capacity(), end);
@@ -1433,10 +1494,19 @@ impl Machine<'_> {
                 #[cfg(all(feature = "demand-libraries", not(feature = "tools")))]
                 self.fs.promote(&key)?;
                 if n == 77 {
-                    let old = self.fs.files.get(&key).ok_or(2)?.len();
+                    let old = self.fs.file_len(&key).ok_or(2)?;
                     if !self.fd(fd)?.resize_allowed(old, size) {
                         return Err(1);
                     }
+                }
+                if (n == 76 || !self.is_memfd(fd)) && self.fs.use_blocks(&key, size) {
+                    if !self.fs.has_file(&key) {
+                        return Err(2);
+                    }
+                    let result = self.fs.edit_blocks(&key, |file, pool| file.resize(pool, size, false));
+                    self.block_result(&key, size, result)?;
+                    self.changed(&key, false);
+                    return Ok(0);
                 }
                 let bytes = store::edit(self.fs.files.get_mut(&key).ok_or(2)?)?;
                 if size > bytes.len() {

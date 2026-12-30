@@ -16,6 +16,9 @@ use orbita_linux_abi::kernel::{self, LocalCalls, Notices, Services, Sound, Stop}
 use orbita_mm::paging::{PageTableMapper, Virt, fixed, sparse};
 use spin::Once;
 
+#[cfg(feature = "desktop-usb-files")]
+mod file_blocks;
+
 #[cfg(feature = "parallel-quantum")]
 pub(in crate::abi) mod pair;
 
@@ -169,6 +172,10 @@ pub(in crate::abi) fn install(notices: Notices, sound: Sound, heap_bytes: usize)
         memory_info: os_info_snapshot,
         heap_bytes,
         free_heap: || crate::ALLOCATOR.stats().free_bytes,
+        #[cfg(feature = "desktop-usb-files")]
+        file_block: || library_root().map(|_| file_blocks::allocate as kernel::AllocateBlock),
+        #[cfg(not(feature = "desktop-usb-files"))]
+        file_block: || None,
         sound: Some(sound),
         notices: Some(notices),
     })

@@ -14,6 +14,7 @@ mod directory;
 pub(crate) use directory::{Directory, Record};
 #[cfg(all(feature = "source-desktop", not(any(feature = "tools", target_os = "orbita"))))]
 pub(crate) mod desktop;
+pub(crate) mod blocks;
 mod input;
 #[cfg(all(feature = "source-dynamic", not(any(feature = "tools", target_os = "orbita"))))]
 pub(crate) mod linked;
@@ -84,6 +85,10 @@ pub(crate) fn is_kernel_tree(key: &str) -> bool {
 pub struct Store {
     /// File contents indexed by canonical guest path.
     pub files: BTreeMap<String, Bytes>,
+    // A private, writable file has exactly one backing. Additional names
+    // for a block file resolve to its primary key in the hardlink table.
+    pub(crate) blocks: BTreeMap<String, Rc<blocks::File>>,
+    pool: blocks::Pool,
     // Separate, typed handles. No missing body can masquerade as Content.
     #[cfg(all(feature = "demand-libraries", not(feature = "tools")))]
     pub(crate) pending: pending::Pending,
@@ -264,7 +269,7 @@ impl Store {
         if self.resources.as_ref().is_some_and(|r| r.is_tool(&resolved)) { return Err(13); }
         #[cfg(all(feature = "source-widget", not(any(feature = "tools", target_os = "orbita"))))]
         if self.resources.as_ref().is_some_and(|r| r.is_widget(&resolved)) { return Err(13); }
-        if is_kernel_tree(&resolved) {
+        if is_kernel_tree(&resolved) || self.blocks.contains_key(&resolved) {
             return Err(13);
         }
         let bytes = self.resolved_file(&resolved)?;
@@ -303,7 +308,7 @@ impl Store {
         #[cfg(all(feature = "demand-libraries", not(feature = "tools")))]
         self.pending.files.remove(key);
         self.links.remove(key);
-        if !self.files.contains_key(key) {
+        if self.blocks.remove(key).is_none() && !self.files.contains_key(key) {
             self.times.remove(key);
         }
         self.files.insert(key.into(), Rc::new(data));
@@ -399,7 +404,15 @@ impl Store {
         if !self.pending.files.is_empty() && self.pending.files.contains_key(key) {
             return true;
         }
-        self.files.contains_key(key)
+        self.files.contains_key(key) || self.block(key).is_some()
+    }
+
+    pub(crate) fn block(&self, key: &str) -> Option<&blocks::File> {
+        if self.blocks.is_empty() {
+            return None;
+        }
+        let key = self.hardlinks.get(key).map_or(key, String::as_str);
+        self.blocks.get(key).map(Rc::as_ref)
     }
 
     pub(crate) fn file_len(&self, key: &str) -> Option<usize> {
@@ -407,11 +420,13 @@ impl Store {
         if let Some(file) = self.pending.files.get(key) {
             return Some(file.len);
         }
-        self.files.get(key).map(|v| v.len())
+        self.files.get(key).map(|v| v.len()).or_else(|| self.block(key).map(blocks::File::len))
     }
 
     pub(crate) fn file_names(&self) -> impl Iterator<Item = &String> {
-        let names = self.files.keys();
+        let names = self.files.keys().chain(self.blocks.keys()).chain(
+            self.hardlinks.iter().filter(|(_, key)| self.blocks.contains_key(*key)).map(|(k, _)| k),
+        );
         #[cfg(all(feature = "demand-libraries", not(feature = "tools")))]
         let names = names.chain(self.pending.files.keys());
         names
@@ -419,7 +434,12 @@ impl Store {
 
     pub(crate) fn under(&self, prefix: &str) -> impl Iterator<Item = &String> {
         let names = self.files.range(prefix.to_owned()..)
-            .map(|(k, _)| k).take_while(move |k| k.starts_with(prefix));
+            .map(|(k, _)| k).take_while(move |k| k.starts_with(prefix))
+            .chain(self.blocks.range(prefix.to_owned()..)
+                .map(|(k, _)| k).take_while(move |k| k.starts_with(prefix)))
+            .chain(self.hardlinks.range(prefix.to_owned()..)
+                .take_while(move |(k, _)| k.starts_with(prefix))
+                .filter(|(_, key)| self.blocks.contains_key(*key)).map(|(k, _)| k));
         #[cfg(all(feature = "demand-libraries", not(feature = "tools")))]
         let names = names.chain(self.pending.files.range(prefix.to_owned()..)
             .map(|(k, _)| k).take_while(move |k| k.starts_with(prefix)));
@@ -433,6 +453,9 @@ impl Store {
     }
 
     fn resolved_file(&self, key: &str) -> Result<Bytes> {
+        if let Some(file) = self.block(key) {
+            return file.snapshot();
+        }
         #[cfg(all(feature = "demand-libraries", not(feature = "tools")))]
         if let Some(file) = self.pending.files.get(key) {
             return file.full();

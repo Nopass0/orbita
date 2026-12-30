@@ -35,10 +35,12 @@ impl Store {
             return;
         };
         for (alias, primary) in &self.hardlinks {
-            if primary == key
-                && let Some(data) = self.files.get_mut(alias)
-            {
-                *data = file.clone();
+            if primary == key {
+                if let Some(data) = self.files.get_mut(alias) {
+                    *data = file.clone();
+                } else {
+                    self.files.insert(alias.clone(), file.clone());
+                }
             }
         }
     }
@@ -96,7 +98,10 @@ impl Machine<'_> {
         if self.fs.immutable_path(&key) { return Err(18); }
         #[cfg(all(feature = "demand-libraries", not(feature = "tools")))]
         self.fs.promote(&key)?;
-        let data = self.fs.files.get(&key).cloned().ok_or(2)?;
+        let data = self.fs.files.get(&key).cloned();
+        if data.is_none() && !self.fs.blocks.contains_key(&key) {
+            return Err(2);
+        }
         let dest = self.unfollowed(&self.key(dest_dir, &to)?)?;
         for path in [&key, &dest] {
             if self.desktop_path(path) || path.starts_with("/dev/") || self.fs.immutable_path(path)
@@ -123,7 +128,9 @@ impl Machine<'_> {
         if self.fs.hardlinks.len() >= MAX_NAMES {
             return Err(31);
         }
-        self.fs.files.insert(dest.clone(), data);
+        if let Some(data) = data {
+            self.fs.files.insert(dest.clone(), data);
+        }
         self.fs.hardlinks.insert(dest.clone(), key.clone());
         self.changes.attributes(&key, false);
         self.changes.created(&dest, false);
