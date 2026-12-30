@@ -32,6 +32,23 @@ fn window(fs: &mut MemoryVolume) -> ParkedDesktop {
     ParkedDesktop::open_in(&bundle(), &[], grant, fs).unwrap()
 }
 
+#[cfg(feature = "source-key-proof")]
+#[test]
+fn startup_phase_observes_existing_display_progress_without_entering_the_client() {
+    let mut fs = workspace();
+    let mut app = window(&mut fs);
+    assert_eq!(app.startup_phase(), 1);
+    app.state().machine.display.as_mut().unwrap().frame.metrics.as_mut().unwrap().connected = 1;
+    assert_eq!(app.startup_phase(), 2);
+    app.state().machine.display.as_mut().unwrap().frame.metrics.as_mut().unwrap().initial_configure = true;
+    assert_eq!(app.startup_phase(), 3);
+    app.state().machine.display.as_mut().unwrap().frame.metrics.as_mut().unwrap().commits = 1;
+    assert_eq!(app.startup_phase(), 4);
+    assert_eq!(app.statistics().syscalls, 0);
+    app.state().machine.display.as_mut().unwrap().frame.metrics = None;
+    assert_eq!(app.startup_phase(), 0);
+}
+
 #[test]
 fn bound_window_preserves_cwd_descriptions_and_versions_across_real_borrows() {
     let mut fs = workspace();

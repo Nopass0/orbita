@@ -22,23 +22,44 @@ PROTECTION = (None, "writable_code", "no_exec", "shared_ceiling", "read_only", "
 LOADING = "usb-loading:"
 START_FIELDS = ("pid", "turns", "calls", "timers", "unsupported", "children",
                 "clients", "protocol", "commits", "read", "mapped")
-START_ROW = re.compile(re.escape(LOADING) + "".join(
-    rf" {key}=(0|[1-9][0-9]{{0,19}})" for key in START_FIELDS))
+DETAIL_FIELDS = START_FIELDS + ("phase", "free_bytes", "free_blocks", "used_frames")
 TURN_COUNTS = (0, *(1 << i for i in range(13)))
+DETAIL_TURNS = tuple(sorted((*TURN_COUNTS, *range(288, 512, 32))))
+
+
+def _loading(fields):
+    return re.compile(re.escape(LOADING) + "".join(
+        rf" {key}=(0|[1-9][0-9]{{0,19}})" for key in fields))
+
+
+START_ROW, DETAIL_ROW = map(_loading, (START_FIELDS, DETAIL_FIELDS))
 
 
 def startup(line, job):
     """Accept a bounded prefix of pre-window samples for one mapped owner."""
-    match = START_ROW.fullmatch(line)
+    match = DETAIL_ROW.fullmatch(line) or START_ROW.fullmatch(line)
     if (not match or type(job.get("pid")) is not int or not 0 < job["pid"] < 1 << 32
             or "mapping_ms" not in job or any(k in job for k in ("exit", "mount_ms", "failure"))):
         raise ValueError("invalid startup sample or owner")
-    fields = dict(zip(START_FIELDS, map(detail.number, match.groups()), strict=True))
+    detailed = match.re is DETAIL_ROW
+    keys, turns = (DETAIL_FIELDS, DETAIL_TURNS) if detailed else (START_FIELDS, TURN_COUNTS)
+    fields = dict(zip(keys, map(detail.number, match.groups()), strict=True))
     prior = job.get("startup", [])
-    if (fields.pop("pid") != job["pid"] or len(prior) >= len(TURN_COUNTS)
-            or fields["turns"] != TURN_COUNTS[len(prior)] or fields["unsupported"] > fields["calls"]
-            or prior and any(value < prior[-1][key] for key, value in fields.items())):
+    if (fields.pop("pid") != job["pid"] or len(prior) >= len(turns)
+            or fields["turns"] != turns[len(prior)] or fields["unsupported"] > fields["calls"]
+            or prior and (detailed != ("phase" in prior[-1])
+                          or any(fields[k] < prior[-1][k] for k in START_FIELDS[1:]))):
         raise ValueError("inconsistent startup samples")
+    if detailed:
+        # Available memory can grow or shrink between turns. Every free
+        # block contains two machine words and all blocks are word aligned.
+        phase = fields["phase"]
+        free, blocks = fields["free_bytes"], fields["free_blocks"]
+        if (phase > 4 or (phase >= 2) != bool(fields["clients"])
+                or (phase == 4) != bool(fields["commits"]) or prior and phase < prior[-1]["phase"]
+                or bool(free) != bool(blocks) or free < 16*blocks or free % 8
+                or fields["used_frames"] >= 1 << 52):
+            raise ValueError("inconsistent startup phase or memory")
     job.setdefault("startup", []).append(fields)
 
 

@@ -22,7 +22,10 @@ fn pre_window_samples_are_bounded_and_tied_to_the_mapped_owner() {
         }
         t.turn(64 + turn, 65 + turn);
     }
-    assert_eq!(samples, [0, 1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096]);
+    assert_eq!(
+        samples,
+        [0, 1, 2, 4, 8, 16, 32, 64, 128, 256, 288, 320, 352, 384, 416, 448, 480, 512, 1024, 2048, 4096]
+    );
 }
 
 #[cfg(feature = "desktop-usb-key-proof")]

@@ -148,7 +148,8 @@ impl Timing {
         (self.state == State::Running
             && self.pid == owner
             && self.turns <= 4096
-            && (self.turns == 0 || self.turns.is_power_of_two()))
+            && (self.turns == 0 || self.turns.is_power_of_two()
+                || ((256..512).contains(&self.turns) && self.turns.is_multiple_of(32))))
         .then_some(self.turns)
     }
 

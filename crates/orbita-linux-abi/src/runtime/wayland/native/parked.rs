@@ -192,6 +192,14 @@ impl ParkedDesktop {
             .map_err(WindowFailure::Client)
     }
 
+    /// Display progress while the application is stopped between turns.
+    /// 0 means unavailable, 1 before connection, 2 connected, 3 initial
+    /// configure sent and 4 a nonempty buffer committed. None imply scanout.
+    #[cfg(feature = "source-key-proof")]
+    pub fn startup_phase(&self) -> u8 {
+        self.machine.outcome_phase()
+    }
+
     /// If the first keyboard packet has been fully read by the current
     /// surface's client before any second stroke, report its prior Wayland
     /// focus. This establishes socket delivery only, not text acceptance.

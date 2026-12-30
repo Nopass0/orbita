@@ -193,6 +193,35 @@ class Lifecycle(unittest.TestCase):
         with self.assertRaises(ValueError):
             observe(first, first+start, final=True)
 
+    def test_pre_window_memory_is_a_snapshot_and_display_progress_is_cumulative(self):
+        observe = TRIAL["observe"]
+        def sample(n, phase, extra):
+            return (f"usb-loading: pid=2 turns={n} calls={n} timers=0 unsupported=0 children=0 "
+                    f"clients={int(phase >= 2)} protocol=0 commits={int(phase == 4)} read=0 mapped=0"
+                    f" phase={phase} free_bytes={32+extra*8} free_blocks={1+extra} used_frames={8-extra}\n")
+        turns = (0, 1, 2, 4, 8, 16, 32, 64, 128, *range(256, 513, 32), 1024, 2048, 4096)
+        rows = [sample(n, min(4, i), i % 3) for i, n in enumerate(turns)]
+        job = observe("", LOAD + "".join(rows) + WINDOW, final=True)
+        self.assertEqual([item["turns"] for item in job["startup"]], list(turns))
+        self.assertEqual([item["phase"] for item in job["startup"][:5]], list(range(5)))
+        self.assertEqual(job["startup"][-1]["used_frames"], 6)
+        for index in range(len(rows)-1):
+            with self.assertRaises(ValueError):
+                observe("", LOAD + "".join(rows[:index] + rows[index+1:]))
+        old = rows[0].split(" phase=")[0] + "\n"
+        second = rows[1].split(" phase=")[0] + "\n"
+        for bad in (old+rows[1], rows[0]+second, sample(0, 3, 0)+sample(1, 2, 0),
+                    sample(0, 5, 0), rows[2].replace("turns=2", "turns=0").replace("clients=1", "clients=0"),
+                    sample(0, 4, 0).replace("commits=1", "commits=0"),
+                    rows[0].replace("free_bytes=32", "free_bytes=0"),
+                    rows[0].replace("free_bytes=32", "free_bytes=33"),
+                    rows[0].replace("free_blocks=1", "free_blocks=3"),
+                    rows[0].replace("free_blocks=1", "free_blocks=0"),
+                    rows[0].replace("used_frames=8", f"used_frames={1<<52}"),
+                    rows[0].replace("used_frames=8", "used_frames=8 data=test")):
+            with self.subTest(row=bad), self.assertRaises(ValueError):
+                observe("", LOAD+bad, final=True)
+
     def test_missing_browser_window_saves_public_evidence_and_fails(self):
         trial = TRIAL["trial"]
         ns = trial.__globals__
