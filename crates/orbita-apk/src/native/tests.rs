@@ -2498,3 +2498,51 @@ fn settings_holder_starts_only_on_the_first_preview_on_both_backends() {
         0
     );
 }
+
+#[test]
+fn main_queue_handler_and_runnable_compile_on_both_targets() {
+    use crate::dex::{Call, ListenerKind, LooperOp};
+    let pkg =
+        crate::Package::inspect(include_bytes!("../../tests/mainqueue/MainQueue.apk").to_vec())
+            .unwrap();
+    pkg.installable().unwrap();
+    let p = pkg.program.as_ref().unwrap();
+    let sites = inherited_services(p);
+    let mut calls = Vec::new();
+    for (slot, method) in p.methods.iter().enumerate() {
+        let Some(body) = method else { continue };
+        for (i, op) in body.ops.iter().enumerate() {
+            match op {
+                Op::NewHandler(_) => assert!(sites[slot][i]),
+                Op::Invoke {
+                    target: Call::Looper(code),
+                    ..
+                } => {
+                    assert!(sites[slot][i]);
+                    calls.push(*code);
+                }
+                _ => {}
+            }
+        }
+    }
+    for op in [
+        LooperOp::Context,
+        LooperOp::Main,
+        LooperOp::Current,
+        LooperOp::Construct,
+        LooperOp::OnLooper,
+        LooperOp::Post,
+        LooperOp::Delayed,
+        LooperOp::Remove,
+        LooperOp::Get,
+    ] {
+        assert!(calls.contains(&op), "{op:?}");
+    }
+    let task = p
+        .listeners
+        .values()
+        .find(|l| l.kind == ListenerKind::Runnable)
+        .unwrap();
+    assert_eq!(p.methods[task.click].as_ref().unwrap().params, 1);
+    assert!(sites[task.click].iter().any(|&s| s));
+}

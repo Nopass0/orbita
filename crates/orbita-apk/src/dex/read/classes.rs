@@ -237,6 +237,9 @@ pub(super) fn read(
     for def in d.section(96, 32, MAX_CLASSES)? {
         let owner = d.word(def)?;
         let name = class(owner)?;
+        if matches!(name, looper::HANDLER | looper::LOOPER | looper::RUNNABLE) {
+            return Err(Error::Framework);
+        }
         if LoaderClass::resolve(name).is_some() {
             return Err(Error::Framework);
         }
@@ -403,14 +406,15 @@ pub(super) fn read(
                     ListenerKind::Activity,
                 )
             };
-            let interface = if kind == ListenerKind::Preference {
-                PREFERENCE_CLICK
-            } else {
-                LISTENER
-            };
-            if d.word(interfaces)? != 1 || class(d.u16(interfaces + 4)?)? != interface {
+            if d.word(interfaces)? != 1 {
                 return Err(Error::Framework);
             }
+            let kind = match (kind, class(d.u16(interfaces + 4)?)?) {
+                (ListenerKind::Activity, looper::RUNNABLE) if !relocated => ListenerKind::Runnable,
+                (ListenerKind::Preference, PREFERENCE_CLICK) => kind,
+                (ListenerKind::Activity | ListenerKind::Document, LISTENER) => kind,
+                _ => return Err(Error::Framework),
+            };
             symbols
                 .listeners
                 .insert(owner, listeners::Definition::new(host, relocated, kind));
@@ -621,6 +625,7 @@ pub(super) fn read(
                     (false, ty) if client && ty == activity => Field::ClientOwner,
                     _ if client => return Err(Error::Framework),
                     (false, web::CALLBACK) if entry => Field::WebCallback,
+                    (false, looper::HANDLER) if screen => Field::Handler,
                     (false, web::WEB | camera::IMAGE) if screen => Field::View,
                     (true, CONTEXT) if helper && inheritance::valid_base(name) => {
                         let initial = if i < supplied {
@@ -747,11 +752,12 @@ pub(super) fn read(
                             || string(method.name)?
                                 != if direct_method {
                                     "<init>"
-                                } else if symbols.listeners[&owner].kind == ListenerKind::Preference
-                                {
-                                    "onPreferenceClick"
                                 } else {
-                                    "onClick"
+                                    match symbols.listeners[&owner].kind {
+                                        ListenerKind::Preference => "onPreferenceClick",
+                                        ListenerKind::Runnable => "run",
+                                        _ => "onClick",
+                                    }
                                 }))
                     || (base && access & 0x10 != 0)
                     || (needs_public && !matches!(access & 7, 1 | 4))

@@ -4,7 +4,7 @@
 use super::*;
 use crate::dex::ListenerKind;
 
-const MAX_HANDLERS: usize = 32;
+pub(super) const MAX_HANDLERS: usize = 32;
 
 #[derive(Clone)]
 pub(super) enum Click {
@@ -13,6 +13,7 @@ pub(super) enum Click {
 }
 
 pub(super) struct Bound {
+    kind: ListenerKind,
     page: Option<usize>,
     owner: alloc::sync::Weak<()>,
     init: usize,
@@ -25,6 +26,30 @@ pub(super) struct Pending {
 }
 
 impl Bound {
+    pub(super) fn values(&self) -> impl Iterator<Item = Value> + '_ {
+        self.values.iter().map(|&(_, value)| value)
+    }
+
+    fn runnable(&self, p: &Program, state: &State) -> Result<usize> {
+        self.current(state)?;
+        let spec = p.listeners.get(&self.init).ok_or(Bad)?;
+        if self.kind != ListenerKind::Runnable || spec.kind != self.kind || self.page.is_some() {
+            return Err(Bad);
+        }
+        Ok(spec.click)
+    }
+
+    pub(super) fn task_frame(
+        self: &Arc<Self>,
+        p: &Program,
+        state: &State,
+        b: &mut Budget,
+    ) -> Result<Frame> {
+        let method = self.runnable(p, state)?;
+        let receiver = b.listener_slot(self.init, Some(Arc::clone(self)))?;
+        Frame::new(p, method, &[receiver])
+    }
+
     fn current(&self, state: &State) -> Result<()> {
         if self
             .owner
@@ -134,7 +159,7 @@ impl Budget {
         if spec.captures.len() + 1 != args.len() {
             return Err(Bad);
         }
-        let page = if spec.kind != ListenerKind::Activity {
+        let page = if !spec.kind.screen() {
             if !state.attached
                 || !state.created
                 || self.transfer.is_some()
@@ -161,8 +186,8 @@ impl Budget {
             let kind = *p.fields.get(usize::from(field)).ok_or(Bad)?;
             let value = *args.get(usize::from(arg)).ok_or(Bad)?;
             match (kind, value) {
-                (Field::ListenerOwner, Value::Fragment) if spec.kind != ListenerKind::Activity => {}
-                (Field::ListenerOwner, Value::This) if spec.kind == ListenerKind::Activity => {}
+                (Field::ListenerOwner, Value::Fragment) if !spec.kind.screen() => {}
+                (Field::ListenerOwner, Value::This) if spec.kind.screen() => {}
                 (Field::Int, Value::Int(_)) | (Field::View, Value::Int(0)) => {}
                 (Field::View, Value::Object(id)) => {
                     state.object(id)?;
@@ -174,6 +199,7 @@ impl Budget {
         }
         let owner = Arc::downgrade(state.listener_owner.as_ref().ok_or(Bad)?);
         slot.bound = Some(Arc::new(Bound {
+            kind: spec.kind,
             page,
             owner,
             init,
@@ -223,6 +249,15 @@ impl Budget {
         Ok(Click::Bound(Arc::clone(handler)))
     }
 
+    pub(super) fn task(&self, p: &Program, state: &State, receiver: Value) -> Result<Arc<Bound>> {
+        let Value::Listener(id) = receiver else {
+            return Err(Bad);
+        };
+        let task = self.bound(id)?;
+        task.runnable(p, state)?;
+        Ok(Arc::clone(task))
+    }
+
     fn bound(&self, index: u8) -> Result<&Arc<Bound>> {
         self.handlers
             .get(usize::from(index))
@@ -261,6 +296,9 @@ impl State {
             Value::Listener(id) => {
                 let callback = b.bound(id)?;
                 callback.current(self)?;
+                if callback.kind == ListenerKind::Runnable {
+                    return Err(Bad);
+                }
                 if let Some(root) = callback.page
                     && (self.fragments.binding_root()? != root
                         || !matches!(kind, Node::Button | Node::Text)

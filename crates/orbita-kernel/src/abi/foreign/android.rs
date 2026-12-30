@@ -150,10 +150,7 @@ impl Executor for Event {
             native::Clock::Unix => super::desktop::wall_ns()
                 .or_else(|| crate::gui::unix_time()?.checked_mul(1_000_000_000)),
             // This target has no suspend path. Idle time advances both.
-            native::Clock::Elapsed | native::Clock::Awake => {
-                let now = crate::gui::now_s();
-                (now.is_finite() && now > 0.).then(|| (now * 1_000_000_000.) as u64)
-            }
+            native::Clock::Elapsed | native::Clock::Awake => crate::gui::android_uptime_ns(),
         }
     }
 

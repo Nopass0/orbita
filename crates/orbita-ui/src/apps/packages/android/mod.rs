@@ -914,6 +914,36 @@ impl Android {
         }
     }
 
+    // Run posted work before new input. A tap that posts a Runnable must
+    // finish and publish its state before that Runnable can receive a turn.
+    fn poll_main_queue(&mut self, cx: &mut AppCx) -> Result<(), Error> {
+        let Page::Running { activity, editors, .. } = &mut self.page else {
+            return Ok(());
+        };
+        let Some(due) = activity.main_deadline_ms() else { return Ok(()) };
+        if !cx.focused || editors.menu_scroll.is_some() || self.web.is_some()
+            || self.web_prompt.is_some() || self.link.is_some() || self.offer.is_some()
+            || cx.ui.active.is_some() || cx.ui.input.buttons.0 != 0 || cx.ui.left_released()
+        {
+            return Ok(());
+        }
+        let now = cx.sys.android_uptime_ms().ok_or(Error::Framework)?;
+        if due > now {
+            // Use the idle heartbeat for distant timers. Avoid spinning a
+            // full-rate animation for the duration of a long delay.
+            if due - now <= 125 { cx.ui.anims.mark_active(); }
+            return Ok(());
+        }
+        if self.receiver.as_ref().and_then(|r| r.current_id(cx.sys)).is_none() {
+            return Err(Error::Changed);
+        }
+        if activity.dispatch_main(now)? {
+            if activity.needs_save() { cx.sys.android_save(activity)?; }
+            cx.ui.anims.mark_active();
+        }
+        Ok(())
+    }
+
     pub(super) fn ui(&mut self, cx: &mut AppCx, body: Rect, show_tabs: bool) -> Frame {
         // A confirmation belongs to this frame's foreground dispatch only.
         self.approved_download = None;
@@ -948,7 +978,7 @@ impl Android {
         if self.web_consent(cx, body) {
             return Frame::Rendered;
         }
-        if let Err(error) = self.notify_configuration(cx) {
+        if let Err(error) = self.poll_main_queue(cx).and_then(|()| self.notify_configuration(cx)) {
             self.set(Page::Failed(error));
         }
         let was_visible = !matches!(self.page, Page::Hidden);

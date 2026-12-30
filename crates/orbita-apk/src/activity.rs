@@ -55,6 +55,7 @@ mod layout;
 mod list;
 mod listeners;
 mod logging;
+mod looper;
 mod meter;
 #[cfg(any(
     test,
@@ -420,6 +421,9 @@ enum Value {
     WebSettings(usize),
     WebClient,
     Listener(u8),
+    MainLooper,
+    NewHandler(u32),
+    Handler(u32),
     Layout(u8),
     JsResult,
     PermissionNames,
@@ -538,6 +542,7 @@ impl Value {
                 | (Self::This, Field::ClientOwner)
                 | (Self::Object(_), Field::View)
                 | (Self::Store(_), Field::Preferences)
+                | (Self::Handler(_), Field::Handler)
                 | (
                     Self::PackageName
                         | Self::ProviderAuthority
@@ -641,6 +646,7 @@ struct State {
     groups: collections::Groups,
     instances: Vec<instances::Instance>,
     listener_owner: Option<Arc<()>>,
+    main_queue: looper::Queue,
     web: web::WebState,
     camera: camera::CameraState,
     keys: keys::Keys,
@@ -1741,6 +1747,7 @@ impl State {
                     frame.put(dst, self.allocate_fragment(frame.method)?);
                 }
                 Op::NewListener(dst, init) => frame.put(dst, budget.listener_slot(init, None)?),
+                Op::NewHandler(dst) => frame.put(dst, self.main_queue.allocate()?),
                 Op::ReadListener {
                     dst,
                     actor,
@@ -2035,6 +2042,7 @@ impl State {
                             p.methods.get(id).and_then(Option::as_ref).ok_or(Bad)?.pairs
                         }
                         Call::LongString => 1,
+                        Call::Looper(op) if op.timed() => 0b100,
                         Call::Strings(crate::dex::StringOp::AppendLong) => 0b10,
                         _ => 0,
                     };
@@ -2330,6 +2338,10 @@ impl State {
                         }
                         Call::Network(op) => {
                             frame.result = Some(network::query(p, op, params)?);
+                            None
+                        }
+                        Call::Looper(op) => {
+                            frame.result = self.looper_call(p, op, params, budget, frame)?;
                             None
                         }
                         Call::Millis(source) | Call::Nanos(source) => {

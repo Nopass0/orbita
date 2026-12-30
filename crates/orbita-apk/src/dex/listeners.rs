@@ -69,8 +69,17 @@ impl Definition {
             {
                 Ok(Call::Initializer)
             }
+            "run"
+                if self.kind == ListenerKind::Runnable
+                    && proto.descriptor == "()V"
+                    && proto.count == 0
+                    && matches!(access, 1 | 0x11)
+                    && self.click.replace(id).is_none() =>
+            {
+                Ok(Call::Initializer)
+            }
             "onClick"
-                if self.kind != ListenerKind::Preference
+                if matches!(self.kind, ListenerKind::Activity | ListenerKind::Document)
                     && proto.descriptor == ONE_VIEW
                     && access & 7 == 1
                     && self.click.replace(id).is_none() =>

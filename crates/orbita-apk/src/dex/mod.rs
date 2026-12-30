@@ -9,6 +9,8 @@ pub(crate) use catalog::{CatalogOp, Member};
 mod camera;
 pub(crate) use camera::CameraOp;
 mod code;
+mod looper;
+pub(crate) use looper::LooperOp;
 
 /// Operating-system time sources. Keep the two boot clocks distinct for
 /// platforms with system suspend. Ordinary idle time counts on both.
@@ -292,6 +294,7 @@ pub(super) enum Field {
     Int,
     ClientOwner,
     ListenerOwner,
+    Handler,
     WebCallback,
     View,
     String,
@@ -340,6 +343,7 @@ pub(super) enum Call {
     Local(usize),
     Instance(u8, u16, InstanceResult),
     ListenerInit(usize),
+    Looper(LooperOp),
     Fragment(FragmentOp),
     Web(WebCall),
     Camera(CameraOp),
@@ -578,6 +582,7 @@ pub(super) enum Op {
     NewColorSpan(u8),
     NewClient(u8),
     NewListener(u8, usize),
+    NewHandler(u8),
     NewFragment(u8),
     NewInstance(u8, u8),
     ProviderAuthority {
@@ -784,8 +789,15 @@ pub(crate) fn callback_name(name: &str) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ListenerKind {
     Activity,
+    Runnable,
     Document,
     Preference,
+}
+
+impl ListenerKind {
+    pub(crate) fn screen(self) -> bool {
+        matches!(self, Self::Activity | Self::Runnable)
+    }
 }
 
 pub(super) struct Listener {
@@ -911,6 +923,9 @@ impl Target {
         }
         if owner == read::FACTORY {
             return read::factory_import(name, p);
+        }
+        if let Some(target) = looper::resolve(owner, own, name, p) {
+            return Ok(target);
         }
         if let Some(target) = spans::resolve(owner, name, p) {
             return Ok(target);

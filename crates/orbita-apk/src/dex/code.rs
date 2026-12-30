@@ -147,6 +147,10 @@ impl Compiler<'_> {
                 0x04 => long(Long::Move(x()?, y()?))?,
                 0x05 => long(Long::Move(a()?, self.reg(take()?)?))?,
                 0x06 if high == 0 => long(Long::Move(self.reg(take()?)?, self.reg(take()?)?))?,
+                0x0a | 0x0c if matches!(ops.last(), Some(Op::Invoke { target:Call::Looper(op), .. }) if op.object_result() != (code == 0x0c)) =>
+                {
+                    return Err(Bad);
+                }
                 0x0a if matches!(
                     ops.last(),
                     Some(
@@ -527,6 +531,8 @@ impl Compiler<'_> {
                         Op::NewClient(a()?)
                     } else if let Some(kind) = ProviderFailure::of(ty) {
                         Op::NewFailure(a()?, kind)
+                    } else if ty == looper::HANDLER {
+                        Op::NewHandler(a()?)
                     } else if ty == collections::ARRAY {
                         Op::NewGroup(a()?, GroupKind::List)
                     } else if ty == collections::HASH_SET {
@@ -1035,6 +1041,9 @@ impl Compiler<'_> {
                     } {
                         return Err(Bad);
                     }
+                    if matches!(info.call, Call::Looper(op) if !op.accepts(code)) {
+                        return Err(Bad);
+                    }
                     if matches!(info.call, Call::Preferences(op) if !op.accepts_invoke(code)) {
                         return Err(Bad);
                     }
@@ -1150,6 +1159,15 @@ impl Compiler<'_> {
                                 .ok_or(Bad)?
                         };
                         width.check_words(info.is_static, &args[..usize::from(argc)])?;
+                        if let Call::Looper(op) = info.call
+                            && (width.result
+                                || width.pairs(false) != if op.timed() { 0b100 } else { 0 }
+                                || (op.timed()
+                                    && (argc != 4
+                                        || args[..2].iter().any(|r| args[2..4].contains(r)))))
+                        {
+                            return Err(Bad);
+                        }
                         if info.call == Call::Strings(StringOp::AppendLong)
                             && (argc != 3
                                 || width.pairs(false) != 0b10
@@ -1702,6 +1720,69 @@ mod tests {
             (0x0378, 0),
         ] {
             assert!(compile(invoke, packed, 0x0c, width, 3).is_err());
+        }
+    }
+
+    #[test]
+    fn main_queue_requires_exact_signature_opcode_and_result_kind() {
+        let resolve = |owner, name, desc: &str, count| {
+            Target::framework(
+                owner,
+                false,
+                name,
+                &Proto {
+                    descriptor: desc.into(),
+                    count,
+                },
+            )
+        };
+        let methods = [Ref {
+            class: 1,
+            name: 0,
+            signature: 0,
+        }];
+        let compile = |target, words: &[u16]| {
+            typed(
+                words,
+                &[],
+                &methods,
+                &[target],
+                &[],
+                &[Widths::default()],
+                None,
+            )
+        };
+        let looper = "()Landroid/os/Looper;";
+        let main = resolve(looper::LOOPER, "getMainLooper", looper, 0).unwrap();
+        for valid in [0x71, 0x77] {
+            assert!(compile(main, &[valid, 0, 0, 0x0c, 0x0e]).is_ok());
+            assert!(compile(main, &[valid, 0, 0, 0x0a, 0x0e]).is_err());
+        }
+        assert!(compile(main, &[0x106e, 0, 0, 0x0c, 0x0e]).is_err());
+        let init = resolve(looper::HANDLER, "<init>", "(Landroid/os/Looper;)V", 1).unwrap();
+        for (op, packed) in [(0x2070, 0x10), (0x0276, 0)] {
+            assert!(compile(init, &[op, 0, packed, 0x0e]).is_ok());
+            assert!(compile(init, &[op, 0, packed, 0x0c, 0x0e]).is_err());
+        }
+        assert!(compile(init, &[0x206e, 0, 0x10, 0x0e]).is_err());
+        let signature = "(Ljava/lang/Runnable;)Z";
+        let post = resolve(looper::HANDLER, "post", signature, 1).unwrap();
+        for (op, packed) in [(0x206e, 0x10), (0x0274, 0)] {
+            assert!(compile(post, &[op, 0, packed, 0x0a, 0x0e]).is_ok());
+            assert!(compile(post, &[op, 0, packed, 0x0c, 0x0e]).is_err());
+        }
+        assert!(compile(post, &[0x2070, 0, 0x10, 0x0e]).is_err());
+        assert!(resolve(looper::HANDLER, "post", signature, 2).is_err());
+        assert!(resolve("Lx/Handler;", "post", signature, 1).is_err());
+        for malformed in [
+            "(Ljava/lang/Object;)Z",
+            "(Ljava/lang/Runnable;)I",
+            "(Ljava/lang/Runnable;)V",
+        ] {
+            assert!(resolve(looper::HANDLER, "post", malformed, 1).is_err());
+        }
+        for invalid in ["(Ljava/lang/Runnable;I)Z", "(JLjava/lang/Runnable;)Z"] {
+            assert!(resolve(looper::HANDLER, "postDelayed", invalid, 3).is_err());
         }
     }
 

@@ -374,6 +374,7 @@ impl State {
             }),
             instances: Vec::new(),
             listener_owner: (!p.listeners.is_empty()).then(|| Arc::new(())),
+            main_queue: Default::default(),
             web: Default::default(),
             camera: Default::default(),
             media: None,

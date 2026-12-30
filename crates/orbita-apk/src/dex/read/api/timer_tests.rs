@@ -2,10 +2,12 @@
 //! lower two complete methods that use this same builder overload. Never
 //! re-enter onCreate in its middle or issue a launchable program here.
 use super::*;
-use crate::dex::{CatalogOp, Clock, Member, StringOp, catalog, strings::BUILDER};
+use crate::dex::{CatalogOp, Clock, LooperOp, Member, StringOp, catalog, strings::BUILDER};
 
 const APP: &str = "Lorg/telegram/messenger/ApplicationLoader;";
 const UTIL: &str = "Lorg/telegram/messenger/AndroidUtilities;";
+const HANDLER: &str = "Landroid/os/Handler;";
+const LOOPER: &str = "Landroid/os/Looper;";
 const CLOCK: &str = "Landroid/os/SystemClock;";
 const PM: &str = "Landroid/content/pm/PackageManager;";
 const FORMAT: &str = "(JI)Ljava/lang/String;";
@@ -15,7 +17,16 @@ pub(super) fn check(index: &DexIndex<'_>, unit: &Tables<'_>) {
     let app = index.class(APP).unwrap().unwrap();
     let util = index.class(UTIL).unwrap().unwrap();
     assert_eq!((app.file, util.file), (1, 1));
-    for platform in [CLOCK, BUILDER, STRING, CONTEXT, PM, catalog::INFO] {
+    for platform in [
+        CLOCK,
+        BUILDER,
+        STRING,
+        CONTEXT,
+        PM,
+        catalog::INFO,
+        LOOPER,
+        HANDLER,
+    ] {
         assert!(index.find(platform).is_none());
     }
     let d = &unit.d;
@@ -32,6 +43,7 @@ pub(super) fn check(index: &DexIndex<'_>, unit: &Tables<'_>) {
         unit.methods.len()
     ];
     for (id, owner, name, desc) in [
+        (101, CONTEXT, "getMainLooper", "()Landroid/os/Looper;"),
         (
             102,
             CONTEXT,
@@ -45,6 +57,7 @@ pub(super) fn check(index: &DexIndex<'_>, unit: &Tables<'_>) {
             "getPackageInfo",
             "(Ljava/lang/String;I)Landroid/content/pm/PackageInfo;",
         ),
+        (328, HANDLER, "<init>", "(Landroid/os/Looper;)V"),
         (345, CLOCK, "elapsedRealtime", "()J"),
         (1203, BUILDER, "<init>", "()V"),
         (1210, BUILDER, "append", "(I)Ljava/lang/StringBuilder;"),
@@ -279,6 +292,47 @@ pub(super) fn check(index: &DexIndex<'_>, unit: &Tables<'_>) {
     std::println!(
         "verified version 9446 pc 44..79, context 771, PackageInfo.versionCode 7, no partial entry"
     );
+
+    // This follows native library setup and logging in the original code.
+    // Inspect the unchanged Handler constructor without entering onCreate or
+    // substituting a value for the subsequent static field.
+    assert_eq!(unit.class(op(143)).unwrap(), HANDLER);
+    assert_eq!(
+        [142, 144, 145, 147, 151, 153, 154].map(op),
+        [0x22, 0x262, 771, 101, 328, 0x69, 772]
+    );
+    let row = table.at(op(154)).unwrap();
+    assert_eq!(unit.class(d.u16(row).unwrap()).unwrap(), APP);
+    assert_eq!(unit.class(d.u16(row + 2).unwrap()).unwrap(), HANDLER);
+    assert_eq!(
+        symbols.symbol(d.word(row + 4).unwrap()).unwrap(),
+        "applicationHandler"
+    );
+    let (init, guard) = inspect(d.at(code + 2 * 142, 2 * (153 - 142)).unwrap());
+    assert!(guard.is_none());
+    assert!(matches!(
+        init.as_slice(),
+        [
+            Op::NewHandler(0),
+            Op::StaticContext {
+                register: 2,
+                field: 771,
+                store: false
+            },
+            Op::Invoke {
+                target: Call::Looper(LooperOp::Context),
+                argc: 1,
+                args: [2, ..]
+            },
+            Op::Result(2),
+            Op::Invoke {
+                target: Call::Looper(LooperOp::OnLooper),
+                argc: 2,
+                args: [0, 2, ..]
+            },
+        ]
+    ));
+    std::println!("verified Handler 9446 pc 142..153, context 771, no partial entry");
 
     let part = util.method("normalizeTimePart", PART).unwrap();
     let format = util.method("formatTimerDurationFast", FORMAT).unwrap();

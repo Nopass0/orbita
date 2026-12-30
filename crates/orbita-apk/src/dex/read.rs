@@ -634,7 +634,7 @@ impl<'a> Tables<'a> {
         let mut handlers = listeners;
         for (&id, listener) in &mut handlers {
             listener.fields = field_owners.iter().filter(|&&i| i == id).count();
-            if listener.kind != ListenerKind::Activity {
+            if !listener.kind.screen() {
                 let settings = listener.kind == ListenerKind::Preference;
                 if listener.fields != 1
                     || fragment.as_ref().map(|page| (page.owner, page.settings))
@@ -1103,7 +1103,7 @@ impl<'a> Tables<'a> {
             };
             let callback = handlers
                 .get(&methods[i].class)
-                .filter(|h| h.kind != ListenerKind::Activity && h.click == Some(method_base + i));
+                .filter(|h| !h.kind.screen() && h.click == Some(method_base + i));
             let preference = callback.is_some_and(|h| h.kind == ListenerKind::Preference);
             let literal = |ty| links.literal(module, &types, class(methods[i].class)?, ty);
             let (mut ops, guard) =

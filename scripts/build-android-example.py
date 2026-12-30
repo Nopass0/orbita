@@ -28,6 +28,7 @@ EXAMPLES = {
     "epoch": ("Epoch", "EpochActivity"),
     "origin": ("Origin", "OriginActivity"),
     "timepiece": ("Timepiece", "TimepieceActivity"),
+    "mainqueue": ("MainQueue", "MainQueueActivity"),
     "measure": ("Measure", "MeasureActivity"),
     "detached": ("Detached", "DetachedActivity"),
     "intervals": ("Intervals", "IntervalsActivity"),
@@ -262,7 +263,7 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
         run(*compiler, "-proc:none", "-source", "8", "-target", "8", "-Xlint:-options", "-g:none",
             "-classpath", android_classpath(tools, example), "-d", root, *classes)
         classes_dir = root / "dev/orbita" / source.name
-        dex_classes = (sorted(classes_dir.glob("*.class")) if example in {"epoch", "origin", "intervals", "blocks", "pnginfo", "basket", "jot", "fares", "web", "pin", "relay", "viewport", "charge", "envelope", "application", "launchcount", "apkpaths", "bootslots", "sessionowner", "typenames", "classpath", "classlinks", "inherited", "defaults", "logbook", "notesize"}
+        dex_classes = (sorted(classes_dir.glob("*.class")) if example in {"mainqueue", "epoch", "origin", "intervals", "blocks", "pnginfo", "basket", "jot", "fares", "web", "pin", "relay", "viewport", "charge", "envelope", "application", "launchcount", "apkpaths", "bootslots", "sessionowner", "typenames", "classpath", "classlinks", "inherited", "defaults", "logbook", "notesize"}
                        else [classes_dir / f"{name}.class"])
         if example in {"capture", "leaf", "byline", "voyage"}:
             dex_classes.append(root / "actions/Open.class")
@@ -362,6 +363,8 @@ if __name__ == "__main__":
                          help="sample system clocks in a private provider class initializer")
     samples.add_argument("--origin", action="store_const", dest="example", const="origin",
                          help="validate a private authority before attaching the provider")
+    samples.add_argument("--main-queue", action="store_const", dest="example", const="mainqueue",
+                         help="verify main-thread Handler ordering, cancellation and delayed delivery")
     samples.add_argument("--timepiece", action="store_const", dest="example", const="timepiece",
                          help="sample Android and Java clocks in one button callback")
     samples.add_argument("--png-info", action="store_const", dest="example", const="pnginfo",

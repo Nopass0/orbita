@@ -792,6 +792,9 @@ pub trait SystemPort {
     }
     /// Commit the terminal exit status after a foreground program ends.
     fn program_status(&mut self, _status: u32) {}
+    /// Main-thread Handler deadlines use Android uptime, in milliseconds.
+    /// This must use the same origin as the native SystemClock service.
+    fn android_uptime_ms(&self) -> Option<u64> { None }
     /// Read the APK filenames in this user's private application directory.
     fn android_catalog(&mut self) -> Result<Vec<String>, orbita_apk::Error> {
         Err(orbita_apk::Error::Storage)

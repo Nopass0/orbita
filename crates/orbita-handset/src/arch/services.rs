@@ -365,6 +365,9 @@ impl SystemPort for Services {
     fn program_status(&mut self, status: u32) {
         self.local.program_status(status)
     }
+    fn android_uptime_ms(&self) -> Option<u64> {
+        super::time::android_ns(orbita_apk::native::Clock::Awake).map(|ns| ns / 1_000_000)
+    }
     fn android_catalog(&mut self) -> Result<Vec<String>, orbita_apk::Error> {
         self.local.android_catalog()
     }

@@ -666,6 +666,10 @@ impl SystemPort for KernelPort {
         unsafe { (*self.k.env).set_last_status(status) }
     }
 
+    fn android_uptime_ms(&self) -> Option<u64> {
+        android_uptime_ns().map(|ns| ns / 1_000_000)
+    }
+
     fn android_catalog(&mut self) -> Result<Vec<String>, orbita_apk::Error> {
         // SAFETY: only the GUI thread can access this volume during a frame.
         orbita_apk::storage::catalog(unsafe { &*self.k.fs })
@@ -1554,6 +1558,12 @@ static TSC_HZ: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::ne
 pub(crate) fn now_s() -> f64 {
     let hz = f64::from_bits(TSC_HZ.load(core::sync::atomic::Ordering::Relaxed));
     if hz > 0.0 { rdtsc() as f64 / hz } else { 0.0 }
+}
+
+/// Shared by Android's SystemClock service and the main-thread queue.
+pub(crate) fn android_uptime_ns() -> Option<u64> {
+    let now = now_s();
+    (now.is_finite() && now > 0.).then(|| (now * 1_000_000_000.) as u64)
 }
 
 /// Convert an interval read on a single CPU using the boot calibration.
