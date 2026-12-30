@@ -170,3 +170,6 @@ fn signed_members_monitor_is_event_local_and_checks_the_live_owner() {
     assert!(!next.held());
     assert!(next.transition(true, 1, set, &state.groups, &b).is_ok());
 }
+
+#[path = "file_members_tests.rs"]
+mod file_members;

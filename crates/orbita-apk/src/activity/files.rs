@@ -3,6 +3,8 @@
 use super::*;
 use crate::dex::{Fault, FileOp, Flavor};
 use alloc::format;
+mod keys;
+pub(super) use keys::FileKey;
 pub(crate) mod tree;
 use tree::{Node as Entry, Tree};
 

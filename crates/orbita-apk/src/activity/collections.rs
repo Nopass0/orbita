@@ -14,7 +14,10 @@ enum Cell {
     Vacant,
     References(Vec<Value>),
     // A list or an AtomicReference handle must never access set members.
-    Members(Vec<Value>),
+    Members {
+        values: Vec<Value>,
+        files: Vec<files::FileKey>,
+    },
     Scalar(ScalarKind, i32),
 }
 
@@ -93,7 +96,7 @@ impl Groups {
                     .iter()
                     .any(|v| matches!(v, Value::Group(_, i) if usize::from(*i) == id));
                 match slot {
-                    Cell::References(values) | Cell::Members(values) if live => Some(values),
+                    Cell::References(values) | Cell::Members { values, .. } if live => Some(values),
                     _ => None,
                 }
             })
@@ -118,7 +121,7 @@ impl Groups {
                 Ok(())
             }
             (Kind::List | Kind::Atomic, Some(Cell::References(_))) => Ok(()),
-            (Kind::HashSet, Some(Cell::Members(_))) => Ok(()),
+            (Kind::HashSet, Some(Cell::Members { .. })) => Ok(()),
             _ => Err(Bad),
         }
     }
@@ -285,7 +288,10 @@ impl State {
                 if !matches!(cell, Cell::Vacant) {
                     return Err(Bad);
                 }
-                *cell = Cell::Members(Vec::new());
+                *cell = Cell::Members {
+                    values: Vec::new(),
+                    files: Vec::new(),
+                };
                 return Ok(None);
             }
             (Kind::HashSet, SetInterface(operation) | SetVirtual(operation)) => {
@@ -404,8 +410,8 @@ impl State {
         Ok(Some(result))
     }
 
-    // A bounded flat set uses Java value equality for the same immutable
-    // elements as lists. No application hashCode or equals callback runs.
+    // Both vectors share one size limit. A File and its display string
+    // are different keys. Neither application hashCode nor equals runs.
     fn members(
         &mut self,
         p: &Program,
@@ -416,14 +422,20 @@ impl State {
     ) -> Result<Option<Value>> {
         use SetOp::*;
         let slot = usize::from(id);
-        let Some(Cell::Members(values)) = self.groups.cells.get(slot) else {
+        let Some(Cell::Members { values, files }) = self.groups.cells.get(slot) else {
             return Err(Bad);
         };
-        let len = values.len();
+        let len = values.len() + files.len();
+        let mut file = None;
         let found = match (op, args) {
             (Size, []) => return Ok(Some(Value::Int(len as i32))),
             (Empty, []) => return Ok(Some(Value::Int(i32::from(len == 0)))),
             (Clear, []) => None,
+            (Contains | Add | Remove, &[key @ (Value::Private(_) | Value::ListedFile(..))]) => {
+                file = Some(key);
+                budget.charge(len)?;
+                budget.file_member(files, key)?
+            }
             (Contains | Add | Remove, &[v]) => {
                 let key = item(v)?;
                 budget.charge(len)?;
@@ -438,7 +450,7 @@ impl State {
             }
             _ => return Err(Bad),
         };
-        let Some(Cell::Members(values)) = self.groups.cells.get_mut(slot) else {
+        let Some(Cell::Members { values, files }) = self.groups.cells.get_mut(slot) else {
             return Err(Bad);
         };
         let changed = match (op, found) {
@@ -447,16 +459,25 @@ impl State {
                     return Err(Error::Budget);
                 }
                 budget.charge(1)?;
-                values.push(args[0]);
+                if let Some(key) = file {
+                    files.push(budget.files.retain_name(key)?);
+                } else {
+                    values.push(args[0]);
+                }
                 true
             }
             (Remove, Some(i)) => {
-                values.swap_remove(i);
+                if file.is_some() {
+                    files.swap_remove(i);
+                } else {
+                    values.swap_remove(i);
+                }
                 true
             }
             (Clear, _) => {
                 budget.charge(len)?;
                 values.clear();
+                files.clear();
                 return Ok(None);
             }
             (Contains, _) => found.is_some(),
