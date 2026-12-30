@@ -9,6 +9,9 @@ authors.workspace = true
 [features]
 source-plan = []
 source-desktop-disk = ["source-desktop", "storage"]
+# One measured 4 KiB page table, with an optional two-buffer transport.
+source-verified-pages = ["source-desktop-disk", "dep:sha2"]
+source-verified-pair = ["source-verified-pages", "orbita-fs/protected-file-pair"]
 # Dedicated reply for a pinned secondary process, separate from the desktop catalog.
 source-desktop-tool = ["source-desktop-disk"]
 source-desktop-crashpad = ["source-desktop-extra"]

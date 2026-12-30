@@ -61,13 +61,15 @@ desktop-usb-resource-stats = [
 # Hold a full, already requested private data object within one admitted job.
 desktop-usb-resource-reuse = ["desktop-usb-resources", "orbita-linux-abi/source-resource-reuse"]
 # One explicitly pinned, independently verified subordinate program.
-desktop-usb-tools = ["desktop-usb-resources", "orbita-linux-abi/source-tool-network"]
+desktop-usb-tools = [
+    "desktop-usb-resources", "orbita-linux-abi/source-tool-network", "orbita-compat/source-verified-pages",
+]
 # Paired experiment only. Verify all 32 pages before publishing any byte.
-desktop-tool-pair = ["desktop-usb-tools", "desktop-r128-seq"]
+desktop-tool-pair = ["desktop-usb-tools", "desktop-r128-seq", "orbita-compat/source-verified-pair"]
 # Independently pinned, range-verified browser and its sole crash reporter.
 desktop-usb-crashpad = [
     "desktop-usb-extra", "desktop-usb-resources", "orbita-linux-abi/source-crashpad",
-    "orbita-compat/source-desktop-crashpad",
+    "orbita-compat/source-desktop-crashpad", "orbita-compat/source-verified-pages",
 ]
 # Test one reviewed, on-demand module next to the sealed browser pair.
 desktop-usb-widget = ["desktop-usb-crashpad", "orbita-linux-abi/source-widget"]

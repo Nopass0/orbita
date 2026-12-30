@@ -3,7 +3,7 @@
 //! Only a launch of the exact parent may obtain this checked file.
 use super::{
     Arc, CATALOG, FatDirEntry, FatVolume, FileSource, FsError, InodePermissions, MemoryVolume,
-    Mount, Program, String, Vec, disk_source, format, install,
+    Mount, Program, String, disk_source, format, install,
 };
 use orbita_fs::{AccessRequest, InodeId};
 #[cfg(feature = "desktop-usb-tools")]
@@ -13,7 +13,9 @@ use orbita_compat::native::image::source::crashpad::{
     OWNER, HANDLER as NAME, BROWSER_BYTES as OWNER_BYTES, HANDLER_BYTES as SIZE,
 };
 
-mod pages;
+use orbita_compat::native::image::source::pages;
+#[cfg(feature = "desktop-usb-widget")]
+use alloc::vec::Vec;
 #[cfg(feature = "desktop-usb-widget")]
 mod widget;
 

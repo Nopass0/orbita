@@ -15,6 +15,9 @@ const HEADER: usize = 24;
 const MAX_REGIONS: usize = 48;
 const MAX_REPLY: usize = HEADER + MAX_REGIONS * RECORD;
 
+#[cfg(feature = "source-verified-pages")]
+pub mod pages;
+
 mod pin;
 pub use pin::{READER_BYTES, READER_DIGEST};
 
