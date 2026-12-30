@@ -15,6 +15,8 @@ use crate::{
 use core::fmt::Write;
 
 mod early;
+#[cfg(all(test, feature = "stream-launch"))]
+pub(crate) use early::checked_reference_paths;
 
 #[cfg(test)]
 pub(crate) fn startup_property(name: &str) -> Result<Option<&'static str>> {

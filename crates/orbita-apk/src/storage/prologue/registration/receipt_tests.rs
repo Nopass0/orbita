@@ -1,0 +1,139 @@
+//! Lower-level publication tests with a small, genuinely signed fixture.
+//! The stream UI remains restricted to large packages.
+use super::*;
+use crate::activity::prologue::checked_reference_paths;
+use crate::{Package, storage};
+use record::Kind;
+
+const ID: &str = "dev.orbita.application";
+const CANONICAL: &str = "/home/user/Android/dev.orbita.application.apk";
+const PRIVATE: &str = "/home/user/Android/.storage/dev.orbita.application.prs";
+
+fn plan(fs: &mut MemoryVolume) -> Bootstrap {
+    prepare_file(fs, 1000, HOME, SOURCE, true).unwrap()
+}
+
+fn installed() -> (MemoryVolume, Bootstrap) {
+    let mut fs = volume(1024);
+    let mut program = plan(&mut fs);
+    record::publish(&mut fs, 1000, &mut program, Kind::Installation).unwrap();
+    (fs, program)
+}
+
+fn cold(fs: &mut MemoryVolume) -> Result<Bootstrap> {
+    let mut program = plan(fs);
+    let files = program.loader()?.files;
+    let a = program.attach.as_mut().unwrap();
+    let receipt = record::reviewed(
+        fs,
+        &a.source,
+        &program.package,
+        program.version_code,
+        files,
+        &program.verified,
+    )?
+    .ok_or(Error::Changed)?;
+    a.file.as_mut().unwrap().register(receipt)?;
+    Ok(program)
+}
+
+fn paths(program: &Bootstrap) {
+    let file = program.attach.as_ref().unwrap().file.as_ref().unwrap();
+    assert!(file.installed_reference());
+    assert_eq!(file.installed_size(), Ok(APP.len()));
+    assert_eq!(
+        checked_reference_paths(program),
+        Ok((
+            "/data/app/dev.orbita.application/base.apk".into(),
+            "/data/user/0/dev.orbita.application".into(),
+        ))
+    );
+}
+
+#[test]
+fn installed_reference_is_owner_only_and_registration_commands_cannot_open_or_remove_it() {
+    let (mut fs, program) = installed();
+    let bytes = fs.read_file_path(REF).unwrap();
+    assert!(bytes.starts_with(b"ORBREF\x02"));
+    let revision = fs.revision();
+    paths(&program);
+    paths(&cold(&mut fs).unwrap());
+    assert!(record::reopen(&mut fs, 1000, ID).is_err());
+    assert!(record::remove(&mut fs, 1000, ID, Kind::Registration).is_err());
+    assert_eq!(fs.revision(), revision);
+    record::remove(&mut fs, 1000, ID, Kind::Installation).unwrap();
+    assert_eq!(checked_reference_paths(&program), Err(Error::Changed));
+    assert_eq!(fs.read_file_path(SOURCE).unwrap(), APP);
+    let mut legacy = plan(&mut fs);
+    record::publish(&mut fs, 1000, &mut legacy, Kind::Registration).unwrap();
+    assert!(fs.read_file_path(REF).unwrap().starts_with(b"ORBREF\x01"));
+    for old in [legacy, cold(&mut fs).unwrap()] {
+        inspect(&old).unwrap();
+        assert_eq!(checked_reference_paths(&old), Err(Error::Storage));
+    }
+    assert!(record::remove(&mut fs, 1000, ID, Kind::Installation).is_err());
+}
+
+#[test]
+fn installed_reference_rechecks_record_owner_source_and_conflicting_names() {
+    for case in 0..10 {
+        let (mut fs, program) = installed();
+        paths(&program);
+        let mut record = fs.read_file_path(REF).unwrap().to_vec();
+        match case {
+            0 => fs.replace_file_path(REF, &record).unwrap(),
+            1 => fs.replace_file_path(SOURCE, APP).unwrap(),
+            2 => fs.set_owner_path(REF, 1001, 1001).unwrap(),
+            3 => fs
+                .set_permissions_path(REF, InodePermissions(0o644))
+                .unwrap(),
+            4 => fs.replace_file_path(CANONICAL, APP).unwrap(),
+            5 => {
+                fs.create_dir_all("/home/user/Android/.storage").unwrap();
+                fs.replace_file_path(PRIVATE, b"untrusted").unwrap();
+            }
+            6..=9 => {
+                let fields = 7 + 4 + ID.len() + 1;
+                let index = [6, fields, fields + 17, fields + 49][case - 6];
+                record[index] ^= 4;
+                fs.replace_file_path(REF, &record).unwrap();
+            }
+            _ => unreachable!(),
+        }
+        assert_eq!(
+            checked_reference_paths(&program),
+            Err(Error::Changed),
+            "case {case}"
+        );
+        if case <= 1 {
+            paths(&cold(&mut fs).unwrap());
+        } else {
+            assert!(cold(&mut fs).is_err(), "case {case}");
+        }
+    }
+}
+
+#[test]
+fn installed_reference_requires_matching_live_private_state_on_cold_reopen() {
+    // Save genuine state in an independent volume using the normal installer.
+    let mut original = volume(1024);
+    storage::install(&mut original, &Package::inspect(APP.to_vec()).unwrap()).unwrap();
+    let pkg = Package::inspect_snapshot(storage::snapshot(&original, CANONICAL).unwrap()).unwrap();
+    let prefs = storage::preferences(&original, &pkg).unwrap();
+    let mut app = pkg.launch_with(prefs).unwrap();
+    storage::save_preferences(&mut original, &mut app).unwrap();
+    let mut saved = original.read_file_path(PRIVATE).unwrap().to_vec();
+    let (mut fs, program) = installed();
+    fs.create_dir_all("/home/user/Android/.storage").unwrap();
+    fs.replace_file_path(PRIVATE, &saved).unwrap();
+    assert_eq!(checked_reference_paths(&program), Err(Error::Changed));
+    let fresh = cold(&mut fs).unwrap();
+    paths(&fresh);
+    fs.replace_file_path(PRIVATE, &saved).unwrap();
+    assert_eq!(checked_reference_paths(&fresh), Err(Error::Changed));
+    paths(&cold(&mut fs).unwrap());
+    saved[9 + ID.len()] ^= 1;
+    fs.replace_file_path(PRIVATE, &saved).unwrap();
+    assert!(cold(&mut fs).is_err());
+    assert_eq!(fs.read_file_path(PRIVATE).unwrap(), saved);
+}

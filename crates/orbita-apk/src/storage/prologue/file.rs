@@ -1,5 +1,6 @@
 //! A signed BaseContext can keep one revocable version of its own APK.
 //! No raw volume, file name lookup or permission to open another file.
+use super::registration::Receipt;
 use super::*;
 use crate::signature::PageSeal;
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -35,11 +36,11 @@ impl Selection {
     }
 }
 
-// A reference and a regular installation have different authority.
-// Neither can acquire the other's rights by retaining a path string.
+// Only the publication and review paths can issue a receipt. Retaining a
+// path string cannot convert a source-only registration to an installation.
 enum Binding {
     Detached,
-    Registered(FileVersionView),
+    Registered(Receipt),
     Installed(FileAccessWatch),
 }
 
@@ -66,7 +67,7 @@ impl ProbeFile {
         Ok(file)
     }
 
-    pub(super) fn register(&mut self, record: FileVersionView) -> Result<()> {
+    pub(super) fn register(&mut self, record: Receipt) -> Result<()> {
         if !matches!(self.binding, Binding::Detached) {
             return Err(Error::Storage);
         }
@@ -78,10 +79,14 @@ impl ProbeFile {
         matches!(self.binding, Binding::Registered(_))
     }
 
+    pub(crate) fn installed_reference(&self) -> bool {
+        matches!(&self.binding, Binding::Registered(receipt) if receipt.installed())
+    }
+
     pub(crate) fn check(&self) -> Result<()> {
         match &self.binding {
             Binding::Detached => (),
-            Binding::Registered(record) => record.with_bytes(|_| ()).map_err(|_| Error::Changed)?,
+            Binding::Registered(record) => record.check()?,
             Binding::Installed(private) => private.check().map_err(|_| Error::Changed)?,
         }
         if self.failed.load(Ordering::Acquire) || self.input.size()? != self.seal.size() {
@@ -91,7 +96,7 @@ impl ProbeFile {
     }
 
     pub(crate) fn installed_size(&self) -> Result<usize> {
-        if !matches!(self.binding, Binding::Installed(_)) {
+        if !matches!(self.binding, Binding::Installed(_)) && !self.installed_reference() {
             return Err(Error::Storage);
         }
         self.check()?;

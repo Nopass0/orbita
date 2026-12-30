@@ -317,7 +317,29 @@ fn phone_stream_install_opens_original_without_a_second_v2_scan() {
     assert_eq!(stream_catalog(&mut fs).unwrap(), [PATH]);
     let indexed = reads() - verified;
     assert!((1..=52 * 1024 * 1024).contains(&indexed));
+    assert!(fs.read_file_path(REF).unwrap().starts_with(b"ORBREF\x02"));
+    let installed = |review: &StreamReview| {
+        let before = reads();
+        let plan = review.linked_for_test();
+        let loader = plan.loader().unwrap();
+        assert_eq!((loader.files, loader.classes()), (6, 32710));
+        assert_eq!(
+            loader
+                .lookup("org.telegram.messenger.ApplicationLoaderImpl")
+                .unwrap(),
+            Some(plan.application_class().unwrap())
+        );
+        assert_eq!(
+            crate::activity::prologue::checked_reference_paths(plan),
+            Ok((
+                "/data/app/org.telegram.messenger.beta/base.apk".into(),
+                "/data/user/0/org.telegram.messenger.beta".into(),
+            ))
+        );
+        assert_eq!(reads() - before, 65536);
+    };
     let revision = fs.revision();
+    installed(&checked);
     // A host has no Orbita process backend. The request reaches the real
     // signed directory and native compiler, then stops before CPU entry.
     for _ in 0..2 {
@@ -337,10 +359,15 @@ fn phone_stream_install_opens_original_without_a_second_v2_scan() {
     let before = reads();
     assert_eq!(fresh.apply(&mut fs, Open), Err(Error::Framework));
     assert_eq!(reads() - before, indexed + 65536);
+    installed(&fresh);
     assert_eq!(fresh.apply(&mut fs, Remove), Ok(None));
     assert_eq!(fs.stat_path(PATH).unwrap(), original);
     assert_eq!(fs.stat_path(REF), Err(FsError::NotFound));
     assert!(!fresh.current(PATH));
+    assert_eq!(
+        crate::activity::prologue::checked_reference_paths(fresh.linked_for_test()),
+        Err(Error::Changed)
+    );
     assert_eq!(fresh.apply(&mut fs, Open), Err(Error::Changed));
     std::println!(
         "Phone v2 review={verified} B, 6 DEX link={indexed} B, registration=160 B, retained signed source, two warm directory reads and cold reopen, no host entry"

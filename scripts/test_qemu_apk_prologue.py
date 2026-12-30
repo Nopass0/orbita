@@ -302,7 +302,7 @@ class Prologue(unittest.TestCase):
     def test_stream_owner_and_source_bind_the_full_receipt(self):
         stream = probe["apk_foss_stream"]
         data = stream.receipt(probe["APK"], probe["CERT"], probe["PACKAGE"])
-        self.assertTrue(data.startswith(b"ORBREF\1\xe8\x03\0\0org.telegram.messenger.beta\0"))
+        self.assertTrue(data.startswith(b"ORBREF\2\xe8\x03\0\0org.telegram.messenger.beta\0"))
         self.assertTrue(data.endswith(b"/home/user/probe.apk"))
         self.assertIn(bytes.fromhex(probe["CERT"]) + bytes.fromhex(probe["APK"][2]), data)
         self.assertEqual(len(data), 140)

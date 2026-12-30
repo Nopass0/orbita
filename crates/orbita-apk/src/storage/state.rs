@@ -152,6 +152,17 @@ pub(super) fn checked_probe_source(
     digest: [u8; 32],
 ) -> Result<orbita_fs::FileAccessWatch> {
     installed(fs, id)?;
+    checked_private(fs, id, digest)
+}
+
+// Both installation formats observe this exact private state version.
+// A registration alone is never allowed to request it.
+#[cfg(any(test, feature = "stream-launch"))]
+pub(super) fn checked_private(
+    fs: &MemoryVolume,
+    id: &str,
+    digest: [u8; 32],
+) -> Result<orbita_fs::FileAccessWatch> {
     owned(fs, DIRECTORY, AccessRequest::EXECUTE)?;
     let name = path(id)?;
     if let Some(saved) = record(fs, &name)? {

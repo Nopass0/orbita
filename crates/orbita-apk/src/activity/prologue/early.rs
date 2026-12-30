@@ -411,21 +411,38 @@ fn application_info(plan: &Bootstrap) -> Result<()> {
     installed(plan)
 }
 
+#[cfg(all(test, feature = "stream-launch"))]
+pub(crate) fn checked_reference_paths(plan: &Bootstrap) -> Result<(String, String)> {
+    let empty = Early::default();
+    let e = plan.early.as_ref().unwrap_or(&empty);
+    let mut r = Runtime::new(e);
+    let owner = Value::ApplicationInfo(0);
+    let source = r.read_path(plan, Member::SourceDir, owner)?;
+    let data = r.read_path(plan, Member::DataDir, owner)?;
+    Ok((r.string(e, source)?.into(), r.string(e, data)?.into()))
+}
+
 fn installed(plan: &Bootstrap) -> Result<()> {
-    let attach = plan.attach.as_ref().ok_or(Error::Storage)?;
-    if crate::installed_path(&plan.package).as_deref() != Some(attach.source.path.as_str()) {
-        return Err(Error::Storage);
-    }
     #[cfg(feature = "storage")]
     {
-        let size = installed_file(plan)?.installed_size()?;
+        let attach = plan.attach.as_ref().ok_or(Error::Storage)?;
+        let file = installed_file(plan)?;
+        if !file.installed_reference()
+            && crate::installed_path(&plan.package).as_deref() != Some(attach.source.path.as_str())
+        {
+            return Err(Error::Storage);
+        }
+        let size = file.installed_size()?;
         if size != attach.source.size {
             return Err(Error::Changed);
         }
         Ok(())
     }
     #[cfg(not(feature = "storage"))]
-    Err(Error::Storage)
+    {
+        let _ = plan;
+        Err(Error::Storage)
+    }
 }
 
 impl Event<'_> {

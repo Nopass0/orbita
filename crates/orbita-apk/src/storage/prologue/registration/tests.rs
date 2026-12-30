@@ -256,3 +256,7 @@ fn a_phone_preview_cannot_cross_the_size_boundary_or_replace_a_reference() {
             .is_err()
     );
 }
+
+#[cfg(feature = "stream-launch")]
+#[path = "receipt_tests.rs"]
+mod installed;

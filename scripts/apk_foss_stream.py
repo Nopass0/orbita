@@ -16,7 +16,7 @@ ACTIONS = ("Install", "Open", "Open", "Remove")
 
 def receipt(apk, cert, package):
     """Compare the full owner, signed identity and source, including both digests."""
-    return (b"ORBREF\1" + struct.pack("<I", 1000) + package.encode() + b"\0"
+    return (b"ORBREF\2" + struct.pack("<I", 1000) + package.encode() + b"\0"
             + struct.pack("<QQB", 49279, apk[1], 6)
             + bytes.fromhex(cert) + bytes.fromhex(apk[2]) + review.SOURCE.encode())
 

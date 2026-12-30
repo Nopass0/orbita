@@ -3,7 +3,8 @@
 //! publish a record, remove it or enter the native Application event.
 use super::*;
 use crate::signature::CheckedPages;
-use orbita_fs::{FileAccessWatch, FileVersionView};
+use orbita_fs::FileAccessWatch;
+use record::Kind;
 
 pub use crate::activity::prologue::StreamStop;
 
@@ -28,7 +29,7 @@ pub struct StreamReview {
     version: u64,
     files: usize,
     verified: VerifiedSignature,
-    receipt: Option<FileVersionView>,
+    receipt: Option<Receipt>,
     pending: Option<CheckedPages>,
     linked: Option<Box<Bootstrap>>,
 }
@@ -72,23 +73,7 @@ pub fn stream_review(
         file_sha256: preview.file_sha256().ok_or(Error::Integrity)?,
     };
     let version = preview.info.long_version_code();
-    record::available(fs, entry.uid, id)?;
-    let reference = record::path(id)?;
-    let receipt = match fs.stat_path_nofollow(&reference) {
-        Err(FsError::NotFound) => None,
-        Ok(_) => {
-            let bytes = record::read(fs, entry.uid, &reference)?;
-            if *bytes != record::expected(&source, id, version, files, &verified)? {
-                return Err(Error::Changed);
-            }
-            Some(
-                fs.watch_file_version(&reference, &bytes)
-                    .and_then(|v| v.open())
-                    .map_err(|_| Error::Changed)?,
-            )
-        }
-        _ => return Err(Error::Storage),
-    };
+    let receipt = record::reviewed(fs, &source, id, version, files, &verified)?;
     Ok(Some(StreamReview {
         source,
         epoch: fs.desktop_epoch(),
@@ -110,15 +95,27 @@ impl StreamReview {
         self.receipt.is_some() || self.bound().is_some_and(ProbeFile::registered)
     }
 
+    fn kind(&self) -> Kind {
+        if self.receipt.as_ref().is_some_and(Receipt::installed)
+            || self.bound().is_some_and(ProbeFile::installed_reference)
+        {
+            Kind::Installation
+        } else {
+            Kind::Registration
+        }
+    }
+
     /// Revoke a stale card without another pathname lookup or media read.
     pub fn current(&self, path: &str) -> bool {
         self.source.path == path
             && self.watch.check().is_ok()
-            && self
-                .receipt
-                .as_ref()
-                .is_none_or(|v| v.with_bytes(|_| ()).is_ok())
+            && self.receipt.as_ref().is_none_or(|v| v.check().is_ok())
             && (self.pending.is_some() || self.bound().is_some_and(|f| f.check().is_ok()))
+    }
+
+    #[cfg(all(test, unix, target_os = "linux"))]
+    pub(in crate::storage::prologue) fn linked_for_test(&self) -> &Bootstrap {
+        self.linked.as_deref().unwrap()
     }
 
     fn bound(&self) -> Option<&ProbeFile> {
@@ -138,7 +135,10 @@ impl StreamReview {
         {
             return Err(Error::Changed);
         }
-        record::available(fs, self.source.uid, &self.id)
+        if self.kind() == Kind::Registration {
+            record::available(fs, self.source.uid, &self.id)?;
+        }
+        Ok(())
     }
 
     fn link(&mut self, fs: &MemoryVolume) -> Result<&mut Bootstrap> {
@@ -205,7 +205,7 @@ impl StreamReview {
             (StreamAction::Install, false) => {
                 room(fs, &self.id, entries(fs)?.0.len())?;
                 let plan = self.link(fs)?;
-                record::publish(fs, uid, plan)?;
+                record::publish(fs, uid, plan, Kind::Installation)?;
                 Ok(None)
             }
             (StreamAction::Open, true) => {
@@ -214,7 +214,7 @@ impl StreamReview {
                 crate::activity::prologue::open_source(plan).map(Some)
             }
             (StreamAction::Remove, true) => {
-                record::remove(fs, uid, &self.id)?;
+                record::remove(fs, uid, &self.id, self.kind())?;
                 Ok(None)
             }
             _ => Err(Error::Changed),

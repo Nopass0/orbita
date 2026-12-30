@@ -4,6 +4,7 @@ use super::*;
 use alloc::boxed::Box;
 
 mod record;
+pub(super) use record::Receipt;
 #[cfg(feature = "stream-launch")]
 pub(super) mod stream;
 
@@ -67,7 +68,7 @@ impl ProbeSession {
             let mut plan = prepare_file(fs, uid, cwd, path, true)?;
             let files = plan.loader()?.files;
             let size = plan.attach.as_ref().ok_or(Error::Storage)?.source.size;
-            record::publish(fs, uid, &mut plan)?;
+            record::publish(fs, uid, &mut plan, record::Kind::Registration)?;
             let message = format!(
                 "APK registration added {} version={} dex={files} bytes={size} uid={uid}. Original file retained. No entry.",
                 plan.package, plan.version_code
@@ -76,7 +77,7 @@ impl ProbeSession {
             return Ok((0, message));
         }
         if let Some(id) = line.strip_prefix("apk-prologue --remove ") {
-            record::remove(fs, uid, id)?;
+            record::remove(fs, uid, id, record::Kind::Registration)?;
             if self.contains(id) {
                 self.slot = None;
             }
