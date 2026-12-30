@@ -3,6 +3,8 @@ from pathlib import Path
 import runpy
 import sys
 import unittest
+from unittest.mock import patch
+from subprocess import CompletedProcess
 
 sys.path.insert(0, str(Path(__file__).parent))
 probe = runpy.run_path(str(Path(__file__).with_name("qemu-desktop-files.py")))
@@ -18,6 +20,21 @@ class DesktopFilesTest(unittest.TestCase):
         "native: PE32+ console bytes=2048 regions=3",
         "native: Windows ring3 pid=2 calls=11 exit=0 load_ms=3 run_ms=2 peak_threads=1 unknown=0",
     ]
+
+    def test_sync_requires_deleted_entries_to_reach_disk_and_a_fresh_listing(self):
+        written = [CompletedProcess([], 0, x) for x in (b"tree\0", b"kept\0", b"receipt\0")]
+        stale = [CompletedProcess([], 0, b"tree\0prior\0"), *written[1:]]
+        pending = [CompletedProcess([], 1), *stale]
+        with (patch("subprocess.run", side_effect=pending + written) as read,
+              patch("time.sleep") as wait):
+            listing = probe["synced_tree"]("tool", "disk")
+            self.assertEqual(read.call_count, 7)
+            self.assertEqual(wait.call_count, 2)
+            self.assertEqual(listing["/home/user"], b"tree\0")
+        with (patch("subprocess.run", side_effect=stale),
+              patch("time.monotonic", side_effect=[0, 0, 36]), patch("time.sleep")):
+            with self.assertRaisesRegex(AssertionError, "stale"):
+                probe["synced_tree"]("tool", "disk")
 
     def test_direct_pe_needs_a_distinct_late_read_and_original_size(self):
         check = probe["check"]

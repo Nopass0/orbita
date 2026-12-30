@@ -15,6 +15,7 @@ import json
 import re
 import secrets
 import subprocess
+import time
 
 from gui_fixture import actions, arguments, gui, run
 from orbita_disk import create
@@ -171,15 +172,37 @@ def resize_results(windows, report, length, timestamps):
     windows.update(extended_to=8193, restored_to=length, checked_zero_tail=2)
 
 
+def tree_ready(listing):
+    home = listing["/home/user"].split(b"\0")
+    return (not home[-1] and b"prior" not in home and home.count(b"tree") == 1
+            and listing["/home/user/tree"] == b"kept\0"
+            and listing["/home/user/tree/kept"] == b"receipt\0")
+
+
+def synced_tree(verifier, disk):
+    # File contents and the removal of older names may reach disk in
+    # different frames. Never reboot based on the new receipt alone.
+    until = time.monotonic() + 35
+    while time.monotonic() < until:
+        listing = {}
+        for name in ("/home/user", "/home/user/tree", "/home/user/tree/kept"):
+            result = subprocess.run([verifier, "list", disk, name], capture_output=True, timeout=5)
+            if result.returncode:
+                break
+            listing[name] = result.stdout
+        else:
+            if tree_ready(listing):
+                return listing
+        time.sleep(0.25)
+    raise AssertionError("missing native tree sync or stale home entries")
+
+
 def tree_results(results, seed, cache, receipt, listing, resize, allocate):
     # Four Linux calls create and populate the old directory on disk.
     # The PE makes 28 more calls including failing operations and their
     # GetLastError checks. The reader requires two ENOENTs and a fresh read.
-    home = listing["/home/user"].split(b"\0")
     if (not re.fullmatch(rb"[0-9a-f]{16}", seed) or cache != seed or receipt != seed[::-1]
-            or home[-1] or b"prior" in home or home.count(b"tree") != 1
-            or listing["/home/user/tree"] != b"kept\0"
-            or listing["/home/user/tree/kept"] != b"receipt\0"
+            or not tree_ready(listing)
             or results["Linux"]["calls"] < (23 if allocate else 16)
             or results["Windows"]["calls"] < (64 if resize else 55)
             or results["LinuxReader"]["calls"] < 14):
@@ -298,6 +321,8 @@ def exercise(qmp, out, root, verifier, *, windows, pe_bytes, search=False, stack
             else:
                 verify("tree/kept/receipt", seed.encode("ascii")[::-1], output="receipt")
         if phase == "write" and (not win_info or tag == "win"):
+            if win_tree:
+                synced_tree(verifier, root / "disk.img")
             return
     if win_info:
         command("lincheck > checkreport; cat checkreport")
@@ -321,9 +346,7 @@ def exercise(qmp, out, root, verifier, *, windows, pe_bytes, search=False, stack
         info_results(results, (out / "winreport.txt").read_bytes(),
                      (out / "checkreport.txt").read_bytes(), win_resize, win_tree)
     if win_tree:
-        listing = {name: subprocess.check_output([verifier, "list", root / "disk.img", name],
-                                                 timeout=5)
-                   for name in ("/home/user", "/home/user/tree", "/home/user/tree/kept")}
+        listing = synced_tree(verifier, root / "disk.img")
         tree_results(results, seed.encode("ascii"), (out / "prior-cache.txt").read_bytes(),
                      (out / "receipt.txt").read_bytes(), listing, win_resize, allocate)
     if search:
