@@ -1443,6 +1443,45 @@ flowchart TD
 привязку окна. Разрешение читать `base.apk` проверяется отдельно.
 Регистрация источника `.ref` не создаёт личной записи и не открывает её.
 
+#### Чтение своего каталога при запуске
+
+После проверенного `super` можно прочитать список имён через
+`Context.fileList()` или `File.list()`, а также получить массив объектов
+из `File.listFiles()`. Перечисляются только непосредственные потомки
+выбранного каталога. В `dataDir` видны только `cache` и `files`.
+При чтении размера и элемента массива снова проверяются права на личную
+запись. Строка имени не даёт полномочий объекта `File`. Проверка DEX
+запрещает использовать эти массивы как буферы входного потока и
+по-прежнему отклоняет удаление и изменение файлов в этих вызовах.
+
+```mermaid
+flowchart LR
+    A["Собственный контекст после super"] --> B["fileList и list"]
+    A --> C["listFiles"]
+    B --> D["Имена"]
+    C --> E["Локальные объекты File"]
+    D --> F["Проверить версию и границы перед чтением"]
+    E --> F
+    F --> G["Открытый сеанс и действующая запись"]
+    F --> H["Остановить после отзыва"]
+```
+
+[Подписанный AppList](../crates/orbita-apk/tests/apkpaths/list/PathApplication.java)
+сохраняет число записей при привязке контекста и при создании
+приложения. В чистом профиле ожидается ноль. После **Save header** и
+повторного открытия ожидается единица. Второй пользователь по-прежнему
+видит пустой каталог. Пример использует тот же идентификатор, что
+ApkPaths и AppRead, с независимым тестовым ключом.
+
+```sh
+python3 -B scripts/build-android-example.py --tools "$SDK" --apk-paths-list \
+  --verify-only --out crates/orbita-apk/tests/apkpaths/list/AppList.apk
+cargo test --locked -p orbita-apk --lib --features storage signed_startup_lists
+cargo test --locked -p orbita-apk --lib --features storage directory_snapshots
+```
+
+#### Чтение заголовка APK при запуске
+
 [AppRead](../crates/orbita-apk/tests/apkpaths/read/PathApplication.java)
 использует ту же Activity и ресурсы, что и ApkPaths. В `attachBaseContext`
 он читает первый байт собственного APK. При первом входе в `onCreate`

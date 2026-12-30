@@ -27,6 +27,8 @@ pub(super) enum Kind {
     Input,
     Count,
     Bytes,
+    Names,
+    FileList,
     Length,
 }
 
@@ -71,8 +73,19 @@ pub(super) fn verify(op: Op, values: &mut [Kind; MAX_REGISTERS]) -> Result<Kind>
         Op::NewBytes(dst, n) if matches!(values[usize::from(n)], Null | Count) => {
             values[usize::from(dst)] = Bytes;
         }
-        Op::ArrayLength(dst, bytes) if values[usize::from(bytes)] == Bytes => {
+        Op::ArrayLength(dst, array)
+            if matches!(values[usize::from(array)], Bytes | Names | FileList) =>
+        {
             values[usize::from(dst)] = Count;
+        }
+        // Directory arrays are immutable and last only for this event.
+        // A String returned by list() is neither a literal nor a path.
+        Op::GetObject(dst, array, index) if matches!(values[usize::from(index)], Count | Null) => {
+            values[usize::from(dst)] = match values[usize::from(array)] {
+                FileList => File,
+                Names => Other,
+                _ => return Err(Unsupported),
+            };
         }
         Op::GetByte(dst, bytes, index)
             if values[usize::from(bytes)] == Bytes
@@ -100,6 +113,9 @@ pub(super) fn verify(op: Op, values: &mut [Kind; MAX_REGISTERS]) -> Result<Kind>
                 (Call::File(FileOp::Files | FileOp::Cache | FileOp::DataDir), [Context]) => {
                     result = File
                 }
+                (Call::File(FileOp::ContextList), [Context])
+                | (Call::File(FileOp::List), [File]) => result = Names,
+                (Call::File(FileOp::ListFiles), [File]) => result = FileList,
                 (Call::File(FileOp::StreamPath), [Context, Literal]) => result = File,
                 (Call::File(FileOp::OpenInput), [Context, Literal]) => result = Input,
                 (Call::File(FileOp::Init), [NewFile, Data | Source | Path])
@@ -116,7 +132,7 @@ pub(super) fn verify(op: Op, values: &mut [Kind; MAX_REGISTERS]) -> Result<Kind>
                 (Call::File(FileOp::Absolute), [File]) => result = Path,
                 (Call::File(FileOp::SameFile), [File]) => result = File,
                 (Call::File(FileOp::Length), [File]) => result = Length,
-                // These observations cannot create, truncate, mutate or list a file.
+                // These observations cannot create, truncate or mutate a file.
                 // Their results are neither Context handles nor path capabilities.
                 (
                     Call::File(
@@ -190,7 +206,7 @@ fn apkpaths_screen_accepts_only_owner_metadata_and_read_only_file_observations()
             (5, call(File(FileOp::Name), &[0])),
             (6, call(File(FileOp::MakeDirs), &[0])),
             (6, call(File(FileOp::Delete), &[0])),
-            (6, call(File(FileOp::ListFiles), &[0])),
+            (6, call(File(FileOp::ListFiles), &[1])),
             (6, call(File(FileOp::Init), &[0, 1])),
             (6, call(Call::GetClassLoader, &[0])),
         ] {
@@ -355,4 +371,68 @@ fn a_file_catch_never_masks_super_or_resumes_with_the_failed_result() {
         assert!(guarded_input(kind, 0, &altered, g).is_err());
     }
     assert!(guarded_input(AppInit, 0, &ops, g).is_err());
+}
+
+#[test]
+fn directory_snapshots_distinguish_file_objects_names_and_input_bytes() {
+    use Call::{AppAttach, AppCreate, AppInit, File};
+    use FileOp::*;
+    let get = |op, receiver| Op::Invoke {
+        target: File(op),
+        argc: 1,
+        args: [receiver, 0, 0, 0, 0],
+    };
+    let code = [
+        get(Files, 8),
+        Op::Result(0),
+        get(ListFiles, 0),
+        Op::Result(1),
+        Op::ArrayLength(2, 1),
+        Op::Const(3, 0),
+        Op::GetObject(4, 1, 3),
+        get(IsDirectory, 4),
+        get(List, 0),
+        Op::Result(5),
+        Op::ArrayLength(6, 5),
+        Op::GetObject(4, 5, 3),
+        get(ContextList, 8),
+        Op::Result(5),
+        Op::ArrayLength(6, 5),
+    ];
+    let check = |kind, ops: &[Op]| {
+        body_ops(
+            kind,
+            9,
+            if kind == AppAttach { 2 } else { 1 },
+            ops,
+            no_helpers,
+        )
+    };
+    for kind in [AppAttach, AppCreate] {
+        check(kind, &code).unwrap();
+        for (position, wrong) in [
+            (0, get(Files, 1)),
+            (2, get(List, 0)),
+            (2, get(ListFiles, 8)),
+            (2, get(ContextList, 0)),
+            (4, Op::ArrayLength(2, 0)),
+            (5, Op::Const(3, -1)),
+            (6, Op::GetObject(4, 0, 3)),
+            (6, Op::GetObject(4, 1, 8)),
+            (6, Op::GetByte(4, 1, 3)),
+            (7, get(Delete, 4)),
+            (7, get(MakeDirs, 4)),
+            (8, get(List, 1)),
+            (10, Op::GetByte(6, 5, 3)),
+            (12, get(IsDirectory, 4)),
+            (12, get(Absolute, 4)),
+            (12, get(ListFiles, 5)),
+            (12, get(ContextList, 4)),
+        ] {
+            let mut candidate = code;
+            candidate[position] = wrong;
+            assert!(check(kind, &candidate).is_err(), "op {position}");
+        }
+    }
+    assert!(check(AppInit, &code).is_err());
 }

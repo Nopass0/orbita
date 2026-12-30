@@ -399,7 +399,7 @@ impl State {
     ) -> core::result::Result<Option<Value>, Failure> {
         use FileOp::*;
         use Handle::{Closed, File, Reader, Writer};
-        use Value::{Int, This};
+        use Value::Int;
         let arg = |i| args.get(i).copied().ok_or(Bad);
         let first = arg(0)?;
         // An APK source is independently pinned. Never tie access to its
@@ -431,9 +431,7 @@ impl State {
             Files | Cache if self.local_context(p, first) => b
                 .files
                 .push(File(Location::Stored(Path::root(op == Cache))))?,
-            ContextList
-                if matches!(first, This | Value::Application) && self.local_context(p, first) =>
-            {
+            ContextList if self.local_context(p, first) => {
                 self.directory_list(&Path::root(false), false, b)?
             }
             List | ListFiles if b.files.is_source(first) => Int(0),

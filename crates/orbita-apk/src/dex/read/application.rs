@@ -851,6 +851,7 @@ fn body_with_contexts(
             | Op::NewPrivate(..)
             | Op::NewBytes(..)
             | Op::GetByte(..)
+            | Op::GetObject(..)
             | Op::ArrayLength(..)
             | Op::Invoke {
                 target: Catalog(_) | File(_) | Drop(_),

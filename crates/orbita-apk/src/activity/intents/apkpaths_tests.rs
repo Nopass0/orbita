@@ -48,6 +48,7 @@ fn apkpaths_screen_matches_the_current_orbitafs_version_and_only_its_private_fil
                 .is_err()
         );
         assert!(s.file_call(&p, Files, &[actor], &mut b).is_err());
+        assert!(s.file_call(&p, ContextList, &[actor], &mut b).is_err());
     }
     let app = p.application.as_ref().unwrap();
     s.application_super(
@@ -343,4 +344,99 @@ fn signed_startup_inputs_read_the_installed_package_then_the_saved_header() {
     let staged = storage::preferences(&fs, &pkg).unwrap();
     fs.select_desktop_home(1000, [0; 16], false).unwrap();
     assert_eq!(pkg.launch_with(staged).err(), Some(Error::Changed));
+}
+
+#[test]
+fn signed_startup_lists_only_live_private_entries_for_the_active_owner() {
+    use crate::activity::preferences::Scalar;
+    let block_size = BlockSize(4096);
+    let mut fs = MemoryVolume::new(
+        VolumeId(1),
+        block_size,
+        1024,
+        FsCapabilities {
+            block_size,
+            features: &[],
+        },
+    );
+    fs.select_desktop_home(1000, [0; 16], false).unwrap();
+    fs.create_file_path("/home/user/foreign", b"outside")
+        .unwrap();
+    let apk = include_bytes!("../../../tests/apkpaths/list/AppList.apk");
+    let pkg = Package::inspect(apk.to_vec()).unwrap();
+    pkg.installable().unwrap();
+    storage::install(&mut fs, &pkg).unwrap();
+    let open = |fs: &MemoryVolume, expected| {
+        let original = fs.revision();
+        let pkg = Package::inspect_snapshot(storage::snapshot(fs, INSTALLED).unwrap()).unwrap();
+        let prefs = storage::preferences(fs, &pkg).unwrap();
+        let app = pkg.launch_with(prefs).unwrap();
+        let values = &app.state.preferences.data;
+        let key = |name: &str| (String::from("startup"), String::from(name));
+        for name in ["before", "entries", "names"] {
+            assert_eq!(values[&key(name)], Scalar::Integer(expected), "{name}");
+        }
+        assert_eq!(values[&key("backups")], Scalar::Flag(false));
+        assert_eq!(values[&key("roots")], Scalar::Integer(2));
+        assert_eq!(values[&key("directory0")], Scalar::Flag(true));
+        for name in ["first", "root0"] {
+            assert_eq!(values[&key(name)], Scalar::Text(String::from("cache")));
+        }
+        assert_eq!(fs.revision(), original);
+        app
+    };
+    let mut first = open(&fs, 0);
+    assert_eq!(first.views()[0].text, "Ready");
+    first.click(1).unwrap();
+    storage::save_preferences(&mut fs, &mut first).unwrap();
+    let mut second = open(&fs, 1);
+    assert_eq!(second.views()[0].text, "Header verified");
+    let mut budget = Budget::new(&second.state).unwrap();
+    let root = second
+        .state
+        .file_call(&second.program, Files, &[Application], &mut budget)
+        .unwrap()
+        .unwrap();
+    let Some(Value::Directory(slot)) = second
+        .state
+        .file_call(&second.program, ListFiles, &[root], &mut budget)
+        .unwrap()
+    else {
+        panic!("missing listing")
+    };
+    let child = budget.directory_at(slot, Int(0)).unwrap();
+    assert!(budget.directory_at(slot, Int(1)).is_err());
+    assert_eq!(
+        second
+            .state
+            .file_call(&second.program, IsFile, &[child], &mut budget)
+            .unwrap(),
+        Some(Int(1))
+    );
+    assert!(
+        second
+            .state
+            .file_call(&second.program, ContextList, &[BaseContext], &mut budget)
+            .is_err()
+    );
+    fs.select_desktop_home(1001, [1; 16], false).unwrap();
+    for (op, actor) in [
+        (ListFiles, root),
+        (ContextList, Application),
+        (IsFile, child),
+    ] {
+        assert!(
+            second
+                .state
+                .file_call(&second.program, op, &[actor], &mut budget)
+                .is_err()
+        );
+    }
+    storage::install(&mut fs, &pkg).unwrap();
+    assert_eq!(open(&fs, 0).views()[0].text, "Ready");
+    fs.select_desktop_home(1000, [0; 16], false).unwrap();
+    let mut resumed = open(&fs, 1);
+    resumed.click(2).unwrap();
+    storage::save_preferences(&mut fs, &mut resumed).unwrap();
+    assert_eq!(open(&fs, 0).views()[0].text, "Ready");
 }

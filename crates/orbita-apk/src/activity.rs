@@ -1634,7 +1634,11 @@ impl State {
                         Value::Bytes(i) => budget.bytes(i)?.len(),
                         Value::IntArray(i) => budget.int_array(i)?.len(),
                         Value::Ints(i) => self.ints(frame, i)?.len(),
-                        Value::Array(i) | Value::Directory(i) | Value::ResourceArray(i) => {
+                        Value::Directory(i) => {
+                            self.preferences.check_private()?;
+                            budget.arrays.get(usize::from(i)).ok_or(Bad)?.len()
+                        }
+                        Value::Array(i) | Value::ResourceArray(i) => {
                             budget.arrays.get(usize::from(i)).ok_or(Bad)?.len()
                         }
                         a => p.words(a)?.len(),
@@ -1804,7 +1808,10 @@ impl State {
                         (Value::PermissionNames, Value::Int(0)) => {
                             Value::Platform(camera::PERMISSION)
                         }
-                        (Value::Directory(slot), index) => budget.directory_at(slot, index)?,
+                        (Value::Directory(slot), index) => {
+                            self.preferences.check_private()?;
+                            budget.directory_at(slot, index)?
+                        }
                         (Value::ResourceArray(slot), index) => budget.resource_item(slot, index)?,
                         (a, i) => p.word(a, i)?,
                     };

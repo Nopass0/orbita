@@ -1415,6 +1415,53 @@ fn signed_installed_apk_paths_and_reads_are_services_in_both_native_images() {
 }
 
 #[test]
+fn signed_startup_lists_preserve_directory_services_on_both_targets() {
+    use crate::dex::{Call, FileOp::*};
+    let pkg =
+        crate::Package::inspect(include_bytes!("../../tests/apkpaths/list/AppList.apk").to_vec())
+            .unwrap();
+    pkg.installable().unwrap();
+    let program = pkg.program.as_ref().unwrap();
+    assert!(program.persistent && !program.reads_catalog);
+    let app = program.application.as_ref().unwrap();
+    let services = inherited_services(program);
+    for (slot, counts) in [
+        (app.attach.unwrap(), [1, 0, 0, 1, 0]),
+        (app.create.unwrap(), [0, 2, 2, 3, 3]),
+    ] {
+        let mut seen = [0; 5];
+        for (ip, op) in program.methods[slot]
+            .as_ref()
+            .unwrap()
+            .ops
+            .iter()
+            .enumerate()
+        {
+            let index = match *op {
+                Op::Invoke {
+                    target: Call::File(ContextList),
+                    ..
+                } => 0,
+                Op::Invoke {
+                    target: Call::File(ListFiles),
+                    ..
+                } => 1,
+                Op::Invoke {
+                    target: Call::File(List),
+                    ..
+                } => 2,
+                Op::ArrayLength(..) => 3,
+                Op::GetObject(..) => 4,
+                _ => continue,
+            };
+            assert!(services[slot][ip]);
+            seen[index] += 1;
+        }
+        assert_eq!(seen, counts);
+    }
+}
+
+#[test]
 fn signed_application_inputs_preserve_io_handlers_on_both_targets() {
     use crate::dex::{Call, Fault, FileOp};
     let pkg =
