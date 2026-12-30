@@ -1,17 +1,20 @@
-//! Application primitive fields live for one process. Initializers write
-//! once before construction. Nested Activities share the completed values
-//! and cannot mutate them. Relaunching creates an independent set of cells.
+//! Application primitive fields live for one process. Initializers run
+//! before construction. A checked onCreate may record its clock samples.
+//! Nested Activities share the completed values and cannot mutate them.
+//! Relaunching creates an independent set of cells.
 use super::*;
 use crate::dex::{ApplicationNumber as Kind, Component};
 
 #[derive(Clone, Default)]
 pub(super) struct Values(Option<Arc<Cells>>);
 
+mod clock;
 mod settings;
 
 #[derive(Clone)]
 struct Cells {
     settings: settings::Settings,
+    clock: clock::Phase,
     owner: Arc<()>,
     next: usize,
     previous: usize,
@@ -44,6 +47,7 @@ impl Values {
             settings: Default::default(),
             next: 0,
             previous: 0,
+            clock: clock::Phase::Inactive,
             published: false,
             values: vec![0; p.fields.len()],
         }))))
@@ -65,6 +69,15 @@ impl Values {
         {
             return Err(Bad);
         }
+        let expected = if app.clock_stores.is_empty() {
+            clock::Phase::Inactive
+        } else {
+            clock::Phase::Waiting(app.clock_stores.len())
+        };
+        if cells.clock != expected {
+            return Err(Bad);
+        }
+        cells.clock = clock::Phase::Inactive;
         cells.published = true;
         Ok(())
     }
@@ -164,6 +177,14 @@ impl Values {
             return Err(Bad);
         }
         if store {
+            if *kind == Kind::Long
+                && self
+                    .0
+                    .as_ref()
+                    .is_some_and(|c| c.clock != clock::Phase::Inactive)
+            {
+                return self.write_clock(p, frame, slot, register);
+            }
             let cells = self.writing(p, frame)?;
             let value = match kind {
                 Kind::Long => frame.long(register)?,

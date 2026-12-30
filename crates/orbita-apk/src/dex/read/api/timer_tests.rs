@@ -95,6 +95,86 @@ pub(super) fn check(index: &DexIndex<'_>, unit: &Tables<'_>) {
         "startTime"
     );
 
+    // Verify the real static declaration and the unchanged instruction
+    // sequence from new-instance through move-result-object. These ops
+    // have no return and must never become an independent method.
+    use crate::dex::read::application::{numbers, owner};
+    let def = index.find(APP).unwrap().offset(d).unwrap();
+    assert_eq!(d.word(def + 28).unwrap(), 0);
+    let owner = d.word(def).unwrap();
+    let flags = d.word(def + 4).unwrap();
+    let mut pos = d.word(def + 24).unwrap();
+    let n = d.leb(&mut pos).unwrap();
+    for _ in 0..3 {
+        d.leb(&mut pos).unwrap();
+    }
+    let table = Table::read(d, 80, 8).unwrap();
+    let mut fields = vec![Field::ClientOwner; table.count];
+    let mut owners = vec![usize::MAX; table.count];
+    let mut field = 0;
+    for i in 0..n {
+        field = next_id(d, &mut pos, field, i).unwrap();
+        let access = d.leb(&mut pos).unwrap();
+        if field == op(33) {
+            assert_eq!((flags, access), (1, 9));
+            let row = table.at(field).unwrap();
+            let ty = unit.class(d.u16(row + 2).unwrap()).unwrap();
+            owners[field] = d.u16(row).unwrap();
+            assert_eq!(owners[field], owner);
+            fields[field] = numbers::field(ty, flags, access).unwrap();
+        }
+    }
+    let words = d.at(code + 2 * 18, 2 * (41 - 18)).unwrap();
+    let types = unit.type_names();
+    let (ops, guard) = code::Compiler {
+        owner,
+        application: Some(APP),
+        listeners: &Default::default(),
+        instances: &Default::default(),
+        method: usize::from(create.id),
+        client: None,
+        client_init: None,
+        launcher: usize::MAX,
+        file_callback: false,
+        screens: &Default::default(),
+        methods: &unit.methods,
+        field_owners: &owners,
+        inherited: None,
+        words,
+        registers: d.u16(code - 16).unwrap() as u8,
+        outs: d.u16(code - 12).unwrap() as u8,
+        types: &types,
+        targets: &targets,
+        fields: &fields,
+        strings: &unit.strings,
+        returns: false,
+        wide_return: false,
+        widths: &widths,
+    }
+    .compile(None)
+    .unwrap();
+    assert_eq!(ops.len(), 10);
+    assert!(guard.is_none());
+    let input = owner::Input {
+        code: words,
+        ops: &ops,
+        fields: &fields,
+        registers: 7,
+        guard,
+    };
+    numbers::check_clock_fields(&input, true).unwrap();
+    assert!(numbers::check_clock_fields(&input, false).is_err());
+    assert_eq!(numbers::clock_store(&ops[4..]).unwrap(), (2, 791));
+    assert!(matches!(
+        ops[7],
+        Op::Invoke {
+            target: Call::Strings(StringOp::AppendLong),
+            argc: 3,
+            args: [0, 2, 3, ..]
+        }
+    ));
+    std::println!("verified timer 9446 pc 18..41, field 791, clock pair v2/v3, no partial entry");
+
     let part = util.method("normalizeTimePart", PART).unwrap();
     let format = util.method("formatTimerDurationFast", FORMAT).unwrap();
     assert!(part.direct && format.direct && part.access == 9 && format.access == 9);
@@ -105,7 +185,6 @@ pub(super) fn check(index: &DexIndex<'_>, unit: &Tables<'_>) {
         argc: 3,
         returns: false,
     };
-    let types = unit.type_names();
     for (method, registers, pairs, count) in [(part, 6, 0b10, 20), (format, 12, 1, 71)] {
         let id = usize::from(method.id);
         let at = method.code_offset.unwrap();

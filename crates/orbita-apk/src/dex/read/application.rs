@@ -16,6 +16,9 @@ pub(crate) struct Application {
     // Validated in superclass order, never callable through invoke-*.
     pub initializers: Vec<usize>,
     pub number_owner: Option<Arc<()>>,
+    // (method, continuation after sput-wide) in actual execution order.
+    // The superclass completes its writes before a child can proceed.
+    pub clock_stores: Vec<(usize, usize)>,
     pub settings: Option<usize>,
     pub attach: Option<usize>,
     pub create: Option<usize>,
@@ -259,6 +262,7 @@ impl<'a> Chain<'a> {
         };
         let mut terminal = Methods::default();
         let mut slot_prefixes = Vec::new();
+        let mut clock_stores = Vec::new();
         let mut initializers = Vec::new();
         let mut entry = Methods::default();
         let mut public_attach = false;
@@ -352,6 +356,13 @@ impl<'a> Chain<'a> {
                             Ok(())
                         })?;
                     }
+                    if kind == Call::AppCreate {
+                        for (i, op) in method.ops.iter().enumerate() {
+                            if matches!(op, Op::ApplicationNumber { store: true, .. }) {
+                                clock_stores.push((id, i + 1));
+                            }
+                        }
+                    }
                     let method = methods[id].as_mut().ok_or(Bad)?;
                     let prefix = m.prelude(kind);
                     if prefix.ops != 0 {
@@ -398,6 +409,7 @@ impl<'a> Chain<'a> {
                 || links.settings.is_some())
             .then(|| Arc::new(())),
             initializers,
+            clock_stores,
             attach: entry.attach,
             create: entry.create,
             steps,
@@ -497,7 +509,15 @@ impl Methods {
         {
             return Err(Error::Framework);
         }
-        body_with_contexts(expected, registers, params, body, prefix.contexts, helper)
+        body_with_contexts(
+            expected,
+            registers,
+            params,
+            body,
+            prefix.contexts,
+            expected == AppCreate,
+            helper,
+        )
     }
 }
 
@@ -613,7 +633,7 @@ fn body_ops(
     body: &[Op],
     helper: impl FnMut(usize) -> Result<()>,
 ) -> Result<()> {
-    body_with_contexts(kind, registers, params, body, 0, helper)
+    body_with_contexts(kind, registers, params, body, 0, false, helper)
 }
 
 fn body_with_contexts(
@@ -622,6 +642,7 @@ fn body_with_contexts(
     params: usize,
     body: &[Op],
     initialized: u64,
+    clock_stores: bool,
     mut helper: impl FnMut(usize) -> Result<()>,
 ) -> Result<()> {
     use Call::*;
@@ -638,9 +659,27 @@ fn body_with_contexts(
         .ok_or(Bad)?
         .fill(Kind::Context);
     let mut result = Kind::Other;
+    let mut checked = 0;
     for (index, &op) in body.iter().enumerate() {
+        if index < checked {
+            continue;
+        }
         let previous = core::mem::take(&mut result);
         match op {
+            Op::Invoke {
+                target: Millis(_) | Nanos(_),
+                ..
+            } if clock_stores => {
+                let (reg, _) = numbers::clock_store(&body[index..])?;
+                let lo = usize::from(reg);
+                // A pair may reuse locals but never the receiver. Neither
+                // word can retain a Context, class loader or path proof.
+                if lo + 2 > first {
+                    return Err(Error::Framework);
+                }
+                values[lo..lo + 2].fill(Kind::Other);
+                checked = index + 3;
+            }
             // A class field never supplies the proof of a literal, a live
             // Context or an authorized path required by bootstrap services.
             Op::SettingsField {
@@ -764,6 +803,89 @@ mod tests {
             argc: 1,
             args: [receiver, 0, 0, 0, 0],
         }
+    }
+
+    #[test]
+    fn application_clock_is_only_available_after_super_in_the_real_create_callback() {
+        let callbacks = Methods {
+            init: Some(1),
+            attach: Some(2),
+            create: Some(3),
+            ..Default::default()
+        };
+        let read = Op::Invoke {
+            target: Call::Millis(Clock::Elapsed),
+            argc: 0,
+            args: [0; 5],
+        };
+        let store = |register| Op::ApplicationNumber {
+            register,
+            field: 0,
+            store: true,
+        };
+        let base = call(Call::AppCreate, 3);
+        let end = Op::Return(None);
+        let pair = Op::WideResult(1);
+        let valid = [base, read, pair, store(1), end];
+        let verify = |body: &[Op]| callbacks.validate(3, 4, body, no_helpers);
+        verify(&valid).unwrap();
+        for code in [
+            &[base, read, pair, end][..],
+            &[base, read, Op::Result(1), store(1), end],
+            &[base, read, pair, store(0), end],
+            &[base, read, Op::WideResult(2), store(2), end],
+            &[base, read, pair, Op::Nop, store(1), end],
+            &[read, pair, store(1), base, end],
+            &[base, read, pair, store(1), store(1), end],
+            &[
+                base,
+                Op::Move(2, 3),
+                read,
+                pair,
+                store(1),
+                call(Call::GetClassLoader, 2),
+                end,
+            ],
+        ] {
+            assert!(verify(code).is_err());
+        }
+        assert!(body_ops(Call::AppCreate, 4, 1, &valid[1..4], no_helpers).is_err());
+        assert!(
+            callbacks
+                .validate(
+                    1,
+                    4,
+                    &[call(Call::AppInit, 3), read, pair, store(1), end],
+                    no_helpers
+                )
+                .is_err()
+        );
+        let attach = Op::Invoke {
+            target: Call::AppAttach,
+            argc: 2,
+            args: [3, 4, 0, 0, 0],
+        };
+        assert!(
+            callbacks
+                .validate(2, 5, &[attach, read, pair, store(1), end], no_helpers)
+                .is_err()
+        );
+        let fields = |ty: &str, create| {
+            numbers::check_clock_fields(
+                &owner::Input {
+                    code: &[],
+                    ops: &valid,
+                    fields: &[numbers::field(ty, 1, 9).unwrap()],
+                    registers: 4,
+                    guard: None,
+                },
+                create,
+            )
+        };
+        fields("J", true).unwrap();
+        assert!(fields("J", false).is_err());
+        assert!(fields("I", true).is_err());
+        assert!(fields("Z", true).is_err());
     }
 
     #[test]

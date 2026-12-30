@@ -99,6 +99,146 @@ mod tests {
         }
     }
 
+    fn clock_process() -> (Activity, usize, usize, u16) {
+        use crate::dex::{ApplicationNumber, Method};
+        // Model a second launch in the host dispatcher using the existing
+        // Journal process and navigation. Neither the APK nor its native
+        // image is rewritten, and no generated instructions are executed.
+        let bytes = include_bytes!("../../tests/application/Application.apk");
+        let mut app = crate::Package::inspect(bytes.to_vec())
+            .unwrap()
+            .launch()
+            .unwrap();
+        let p = &mut app.program;
+        let owner = p.application.as_mut().unwrap();
+        let id = owner.create.unwrap();
+        let body = p.methods[id].as_mut().unwrap();
+        assert!(matches!(
+            body.ops[0],
+            Op::Invoke {
+                target: Call::AppCreate,
+                ..
+            }
+        ));
+        assert!(body.registers >= 5);
+        let field = p.fields.len() as u16;
+        p.fields
+            .push(Field::ApplicationNumber(ApplicationNumber::Long, true));
+        app.state.fields.push(Value::Int(0));
+        body.ops.splice(
+            1..1,
+            [
+                Op::Invoke {
+                    target: Call::Millis(Clock::Elapsed),
+                    argc: 0,
+                    args: [0; 5],
+                },
+                Op::WideResult(2),
+                Op::ApplicationNumber {
+                    field,
+                    register: 2,
+                    store: true,
+                },
+            ],
+        );
+        owner.clock_stores.push((id, 4));
+        owner.number_owner = Some(Arc::new(()));
+        owner.steps += 3;
+        let read = p.methods.len();
+        p.methods.push(Some(Method {
+            pairs: 0,
+            guard: None,
+            registers: 2,
+            params: 0,
+            ops: vec![
+                Op::ApplicationNumber {
+                    field,
+                    register: 0,
+                    store: false,
+                },
+                Op::WideReturn(0),
+            ],
+        }));
+        app.state.numbers = numbers::Values::new(p, None).unwrap();
+        (app, id, read, field)
+    }
+
+    #[test]
+    fn application_clock_enters_the_child_only_after_a_complete_launch() {
+        for sample in [4_294_967_297_999_999, 51_000_001] {
+            let (mut app, id, read, _) = clock_process();
+            let p = &app.program;
+            let mut b = Budget::new(&app.state).unwrap();
+            b.executor = Some(Box::new(Samples {
+                next: Cell::new(0),
+                values: vec![(Clock::Elapsed, sample)],
+            }));
+            let frame = Frame::new(p, id, &[Value::Application]).unwrap();
+            assert_eq!(app.state.run(p, frame, &mut b), Ok(None));
+            drop(b);
+            assert!(numbers::Values::new(p, Some(&app.state.numbers)).is_err());
+            app.state.numbers.publish(p).unwrap();
+            for (step, depth) in [1, 2, 1].into_iter().enumerate() {
+                assert_eq!(app.depth(), depth);
+                let p = &app.program;
+                let mut b = Budget::new(&app.state).unwrap();
+                let frame = Frame::new(p, read, &[]).unwrap();
+                assert_eq!(
+                    app.state.run(p, frame, &mut b),
+                    Ok(Some(Value::Long((sample / 1_000_000) as i64)))
+                );
+                drop(b);
+                if step == 0 {
+                    app.click(3).unwrap();
+                } else if step == 1 {
+                    assert!(app.back().unwrap());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn application_clock_rejects_missing_source_replay_wrong_owner_and_torn_sample() {
+        let (mut app, id, _, field) = clock_process();
+        let p = &app.program;
+        let frame = || Frame::new(p, id, &[Value::Application]).unwrap();
+        let mut b = Budget::new(&app.state).unwrap();
+        assert_eq!(app.state.run(p, frame(), &mut b), Err(Error::Framework));
+        drop(b);
+        assert!(app.state.numbers.publish(p).is_err());
+        assert!(numbers::Values::new(p, Some(&app.state.numbers)).is_err());
+        // A failed callback is discarded. Exercise trap validation on
+        // fresh process cells, without ever resuming the failed invocation.
+        let cells = &mut numbers::Values::new(p, None).unwrap();
+        cells.begin_clocks(p).unwrap();
+        assert!(cells.begin_clocks(p).is_err());
+        let mut f = frame();
+        let sample = Value::Long(1_i64 << 32);
+        f.ip = 1;
+        assert!(cells.sample_clock(p, &f, sample).is_err());
+        f.ip = 2;
+        assert!(cells.sample_clock(p, &f, Value::Int(0)).is_err());
+        cells.sample_clock(p, &f, sample).unwrap();
+        assert!(cells.sample_clock(p, &f, sample).is_err());
+        assert!(cells.publish(p).is_err());
+        f.ip = 4;
+        f.put_long(2, 0).unwrap();
+        assert!(cells.access(p, &mut f, field, 2, true).is_err());
+        f.put_long(2, 1_i64 << 32).unwrap();
+        assert!(cells.access(p, &mut f, field, 3, true).is_err());
+        let (other, _, _, _) = clock_process();
+        assert!(
+            cells
+                .access(&other.program, &mut f, field, 2, true)
+                .is_err()
+        );
+        cells.access(p, &mut f, field, 2, true).unwrap();
+        assert!(cells.access(p, &mut f, field, 2, true).is_err());
+        cells.publish(p).unwrap();
+        assert!(cells.begin_clocks(p).is_err());
+        assert!(numbers::Values::new(&other.program, Some(cells)).is_err());
+    }
+
     #[test]
     fn append_long_uses_both_words_of_the_event_clock() {
         use crate::dex::{Method, StringOp};

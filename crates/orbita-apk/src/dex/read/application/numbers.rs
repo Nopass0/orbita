@@ -5,7 +5,7 @@ use ApplicationNumber as Kind;
 
 pub(in crate::dex::read) fn field(ty: &str, class: usize, access: usize) -> Result<Field> {
     // No encoded values. Restrict external reads to public fields on
-    // public classes. Only the owning initializer can write.
+    // public classes. Stores require the owner and a verified launch phase.
     if !matches!(access & !0x40, 8 | 9 | 10 | 12) {
         return Err(Error::Framework);
     }
@@ -16,6 +16,58 @@ pub(in crate::dex::read) fn field(ty: &str, class: usize, access: usize) -> Resu
         _ => return Err(Error::Framework),
     };
     Ok(Field::ApplicationNumber(kind, class & access & 1 != 0))
+}
+
+// Accept the actual service result, including its second register. No
+// intervening move, narrow truncation or unrelated value may be stored.
+pub(in crate::dex::read) fn clock_store(ops: &[Op]) -> Result<(u8, u16)> {
+    let [
+        Op::Invoke {
+            target: Call::Millis(_) | Call::Nanos(_),
+            argc: 0,
+            ..
+        },
+        Op::WideResult(dst),
+        Op::ApplicationNumber {
+            store: true,
+            register,
+            field,
+        },
+        ..,
+    ] = ops
+    else {
+        return Err(Error::Framework);
+    };
+    if dst != register {
+        return Err(Error::Framework);
+    }
+    Ok((*register, *field))
+}
+
+// Before relocation, the compiler has required the declaring class to
+// own every write. The complete callback is checked again after linking.
+pub(in crate::dex::read) fn check_clock_fields(
+    input: &owner::Input<'_>,
+    create: bool,
+) -> Result<()> {
+    for (i, op) in input.ops.iter().enumerate() {
+        let Op::ApplicationNumber {
+            store: true, field, ..
+        } = *op
+        else {
+            continue;
+        };
+        if !create
+            || !matches!(
+                input.fields.get(usize::from(field)),
+                Some(Field::ApplicationNumber(Kind::Long, _))
+            )
+        {
+            return Err(Error::Framework);
+        }
+        clock_store(&input.ops[i.checked_sub(2).ok_or(Error::Framework)?..])?;
+    }
+    Ok(())
 }
 
 pub(super) fn validate(input: &owner::Input<'_>) -> Result<()> {

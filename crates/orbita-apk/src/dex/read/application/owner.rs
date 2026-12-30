@@ -50,15 +50,10 @@ impl Chain<'_> {
         if level.methods.initializer == Some(global) {
             return super::numbers::validate(&input);
         }
-        // An owner may read its private scalar fields. Only the exact
-        // static initializer checked above may change them.
-        if input
-            .ops
-            .iter()
-            .any(|op| matches!(op, Op::ApplicationNumber { store: true, .. }))
-        {
-            return Err(Unsupported);
-        }
+        super::numbers::check_clock_fields(
+            &input,
+            level.methods.create == Some(global) && !level.bridge_create,
+        )?;
         let guarded = input
             .guard
             .is_some_and(|guard| guard.kind == Fault::ContextSetup);

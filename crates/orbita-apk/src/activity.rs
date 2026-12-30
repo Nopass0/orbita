@@ -845,6 +845,11 @@ impl State {
                 return Err(Bad);
             }
             self.application_bound = true;
+        } else if target == Call::AppCreate && !app.clock_stores.is_empty() {
+            if !self.application_bound {
+                return Err(Bad);
+            }
+            self.numbers.begin_clocks(p)?;
         }
         Ok(())
     }
@@ -2324,11 +2329,10 @@ impl State {
                             None
                         }
                         Call::Millis(source) | Call::Nanos(source) => {
-                            frame.result = Some(budget.time(
-                                source,
-                                matches!(target, Call::Millis(_)),
-                                params,
-                            )?);
+                            let sample =
+                                budget.time(source, matches!(target, Call::Millis(_)), params)?;
+                            self.numbers.sample_clock(p, frame, sample)?;
+                            frame.result = Some(sample);
                             None
                         }
                         Call::Power(op) => {
