@@ -1703,6 +1703,7 @@ class Document extends Node {
             case "customevent": Ctor=CustomEvent; break;
             case "uievent": case "uievents": Ctor=UIEvent; break;
             case "mouseevent": case "mouseevents": Ctor=MouseEvent; break;
+            case "wheelevent": Ctor=WheelEvent; break;
             case "keyboardevent": case "keyboardevents": Ctor=KeyboardEvent; break;
             case "focusevent": Ctor=FocusEvent; break;
             case "hashchangeevent": Ctor=HashChangeEvent; break;
@@ -1804,7 +1805,7 @@ Object.assign(win, {
     HTMLFormElement, SVGAElement, SVGAnimatedString,
     HTMLAnchorElement, HTMLAreaElement, HTMLCollection, HTMLOptionsCollection, Option:HTMLOptionElement,
     Text, CDATASection, ProcessingInstruction, Comment, Document, HTMLDocument, XMLDocument, DocumentType, DOMImplementation, DocumentFragment,
-    Event, NodeList, UIEvent, FocusEvent, KeyboardEvent, MouseEvent, PointerEvent, CustomEvent,
+    Event, NodeList, UIEvent, FocusEvent, KeyboardEvent, MouseEvent, WheelEvent, PointerEvent, CustomEvent,
     AnimationEvent, TransitionEvent, EventTarget, CSSStyleDeclaration, DOMTokenList,
     getComputedStyle: el => new Proxy(new ComputedStyle(el),styleProxy)
 });

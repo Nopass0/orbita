@@ -324,6 +324,11 @@ flowchart LR
 У синтетического события мыши есть координаты, номер кнопки и
 модификаторы. Скрипт может создавать `FocusEvent`, `WheelEvent` и
 читать `getModifierState` у событий мыши и клавиатуры.
+Событие `WheelEvent` наследует `MouseEvent`. Величины прокрутки
+`deltaX`, `deltaY`, `deltaZ` доступны только для чтения. Ориентируйтесь
+на `deltaMode` и константы `DOM_DELTA_PIXEL`, `DOM_DELTA_LINE`,
+`DOM_DELTA_PAGE`. При отправке скриптом окно само не прокручивается.
+
 Для `AnimationEvent` доступно поле `animationName`, для `TransitionEvent`
 доступно `propertyName`. У обоих есть `pseudoElement` и `elapsedTime`
 в секундах. Все четыре поля доступны только для чтения. События,

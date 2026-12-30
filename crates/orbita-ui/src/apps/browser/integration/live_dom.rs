@@ -133,6 +133,11 @@ fn character_data_uses_utf16_and_notifies_observers() {
 }
 
 #[test]
+fn wheel_events_keep_mouse_coordinates_and_finite_deltas() {
+    check(include_str!("../script/tests/wheel_events.js"));
+}
+
+#[test]
 fn css_events_are_typed_read_only_and_untrusted() {
     check(include_str!("../script/tests/css_events.js"));
 }

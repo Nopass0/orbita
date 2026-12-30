@@ -184,7 +184,7 @@ function elapsedSeconds(value) {
     if (!Number.isFinite(seconds)) throw TypeError("Expected a finite duration");
     return seconds;
 }
-function cssEventOptions(init) {
+function eventOptions(init) {
     if (init != null && typeof init !== "object" && typeof init !== "function")
         throw TypeError("Expected an event dictionary");
     return init ?? {};
@@ -192,7 +192,7 @@ function cssEventOptions(init) {
 class AnimationEvent extends Event {
     constructor(type, init = {}) {
         if (!arguments.length) throw TypeError("Expected an event type");
-        super(type, cssEventOptions(init));
+        super(type, eventOptions(init));
         animationInfo.set(this, {
             animationName: cssEventString(init?.animationName),
             elapsedTime: elapsedSeconds(init?.elapsedTime),
@@ -204,7 +204,7 @@ class AnimationEvent extends Event {
 class TransitionEvent extends Event {
     constructor(type, init = {}) {
         if (!arguments.length) throw TypeError("Expected an event type");
-        super(type, cssEventOptions(init));
+        super(type, eventOptions(init));
         transitionInfo.set(this, {
             elapsedTime: elapsedSeconds(init?.elapsedTime),
             propertyName: cssEventString(init?.propertyName),
@@ -293,6 +293,39 @@ class MouseEvent extends UIEvent {
         this.button = init.button || 0;
         this.buttons = init.buttons || 0;
     }
+}
+const wheelInfo = new WeakMap();
+function wheelDelta(value) {
+    const delta = value === undefined ? 0 : +value;
+    if (!Number.isFinite(delta)) throw TypeError("Expected a finite wheel delta");
+    return delta;
+}
+class WheelEvent extends MouseEvent {
+    constructor(type, init = {}) {
+        if (!arguments.length) throw TypeError("Expected an event type");
+        super(type, eventOptions(init));
+        wheelInfo.set(this, {
+            deltaMode: init?.deltaMode >>> 0,
+            deltaX: wheelDelta(init?.deltaX),
+            deltaY: wheelDelta(init?.deltaY),
+            deltaZ: wheelDelta(init?.deltaZ)
+        });
+    }
+    get [Symbol.toStringTag]() { return "WheelEvent"; }
+}
+for (const field of ["deltaX","deltaY","deltaZ","deltaMode"]) {
+    Object.defineProperty(WheelEvent.prototype, field, {
+        enumerable:true, configurable:true,
+        get() {
+            const info = wheelInfo.get(this);
+            if (!info) throw TypeError("Expected a wheel event");
+            return info[field];
+        }
+    });
+}
+for (const [field,value] of [["DOM_DELTA_PIXEL",0],["DOM_DELTA_LINE",1],["DOM_DELTA_PAGE",2]]) {
+    for (const target of [WheelEvent,WheelEvent.prototype])
+        Object.defineProperty(target, field, {value,enumerable:true});
 }
 class PointerEvent extends MouseEvent {
     constructor(type, init = {}) {
