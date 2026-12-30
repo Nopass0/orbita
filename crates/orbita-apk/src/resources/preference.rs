@@ -307,6 +307,7 @@ impl Resources {
         package: &str,
         prefs: &Preferences,
     ) -> Result<PreferenceScreen<'_>> {
+        prefs.check_private()?;
         let mut screen = Screen {
             res: self,
             prefs,

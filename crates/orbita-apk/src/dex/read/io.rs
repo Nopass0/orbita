@@ -158,6 +158,10 @@ impl Guard {
 }
 
 impl Pending {
+    pub(super) fn file_io(self) -> bool {
+        matches!(self.kind, Fault::Io | Fault::Missing)
+    }
+
     pub(super) fn decimal(self) -> bool {
         self.kind == Fault::Number
     }

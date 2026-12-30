@@ -66,6 +66,14 @@ pub struct Preferences {
 }
 
 impl Preferences {
+    pub(crate) fn check_private(&self) -> Result<()> {
+        #[cfg(feature = "storage")]
+        if let Some(binding) = &self.binding {
+            binding.check_private()?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn size(&self) -> Result<usize> {
         let total = self
             .data
@@ -195,6 +203,7 @@ impl State {
                 return Ok(None);
             }
             (Contains | Int | Flag | Text, Value::Store(i)) => {
+                self.preferences.check_private()?;
                 let store = self.stores.get(usize::from(i)).ok_or(Bad)?.clone();
                 let wanted = self.name(p, arg(1)?, b)?;
                 let value = self.preferences.data.get(&(store, wanted));
@@ -244,6 +253,7 @@ impl State {
                 receiver
             }
             (Apply, Value::Editor(i)) => {
+                self.preferences.check_private()?;
                 let editor = b.editors.get_mut(usize::from(i)).ok_or(Bad)?;
                 let slot = editor.store;
                 let store = self.stores.get(usize::from(slot)).ok_or(Bad)?;

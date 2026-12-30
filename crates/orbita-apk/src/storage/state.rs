@@ -18,9 +18,21 @@ pub(crate) struct Binding {
     package: Stamp,
     saved: Option<Stamp>,
     source: Option<orbita_fs::FileVersionWatch>,
+    installation: orbita_fs::FileAccessWatch,
+    record: Option<orbita_fs::FileAccessWatch>,
 }
 
 impl Binding {
+    // The decoded tree can outlive its backing file. No read of private
+    // state may survive a policy, package, record or login change.
+    pub(crate) fn check_private(&self) -> Result<()> {
+        self.installation.check().map_err(|_| Error::Changed)?;
+        if let Some(record) = &self.record {
+            record.check().map_err(|_| Error::Changed)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn open_source(&self) -> Result<orbita_fs::FileVersionView> {
         self.source
             .as_ref()
@@ -30,7 +42,9 @@ impl Binding {
     }
 
     pub(crate) fn matches(&self, p: &Package) -> bool {
-        self.id == p.info().id && Some(self.fingerprint) == p.fingerprint
+        self.id == p.info().id
+            && Some(self.fingerprint) == p.fingerprint
+            && self.check_private().is_ok()
     }
 }
 
@@ -82,6 +96,8 @@ pub(super) fn prior(fs: &MemoryVolume, id: &str) -> Result<Option<String>> {
     let Some(saved) = record(fs, &name)? else {
         return Ok(None);
     };
+    owned(fs, ROOT, AccessRequest::CREATE)?;
+    owned(fs, &name, AccessRequest::READ)?;
     decode(read(fs, saved)?, id, None)?;
     Ok(Some(name))
 }
@@ -101,6 +117,7 @@ pub(super) fn migration(
     let (Some(previous), Some(next)) = (previous, next) else {
         return Err(Error::Changed);
     };
+    owned(fs, &name, AccessRequest::READ_WRITE)?;
     let raw = read(fs, saved)?;
     decode(raw, id, Some(previous))?;
     let offset = MAGIC.len() + 1 + id.len();
@@ -135,7 +152,9 @@ pub(super) fn probe_vacant(fs: &MemoryVolume, id: &str) -> Result<bool> {
 ))]
 pub(super) fn checked_probe_source(fs: &MemoryVolume, id: &str, digest: [u8; 32]) -> Result<()> {
     installed(fs, id)?;
-    if let Some(saved) = record(fs, &path(id)?)? {
+    let name = path(id)?;
+    if let Some(saved) = record(fs, &name)? {
+        owned(fs, &name, AccessRequest::READ)?;
         decode(read(fs, saved)?, id, Some(digest))?;
     }
     Ok(())
@@ -145,12 +164,14 @@ pub(super) fn checked_probe_source(fs: &MemoryVolume, id: &str, digest: [u8; 32]
 /// The SHA-256 here identifies the entire reviewed APK, not its publisher.
 pub fn preferences(fs: &MemoryVolume, p: &Package) -> Result<Preferences> {
     p.installable()?;
+    let id = &p.info().id;
+    let apk = installed_path(id).ok_or(Error::Storage)?;
+    let installation = fs.watch_desktop_read(&apk).map_err(|_| Error::Storage)?;
     // A source reader must refer to the installed verification buffer.
     // Reject a replaced or cold file before current() could load it.
     let source = if p.program.as_ref().is_ok_and(|program| program.reads_source) {
-        let path = installed_path(&p.info().id).ok_or(Error::Storage)?;
         Some(
-            fs.watch_file_version(&path, &p.bytes)
+            fs.watch_file_version(&apk, &p.bytes)
                 .map_err(|_| Error::Changed)?,
         )
     } else {
@@ -160,9 +181,12 @@ pub fn preferences(fs: &MemoryVolume, p: &Package) -> Result<Preferences> {
     let Some(fingerprint) = p.fingerprint else {
         return Ok(Preferences::default());
     };
-    let id = &p.info().id;
     let package = installed(fs, id)?;
-    let saved = record(fs, &path(id)?)?;
+    let name = path(id)?;
+    let saved = record(fs, &name)?;
+    let record = saved
+        .map(|_| fs.watch_desktop_read(&name).map_err(|_| Error::Storage))
+        .transpose()?;
     let mut prefs = if let Some(file) = saved {
         decode(read(fs, file)?, id, Some(fingerprint))?
     } else {
@@ -175,7 +199,10 @@ pub fn preferences(fs: &MemoryVolume, p: &Package) -> Result<Preferences> {
         package,
         saved,
         source,
+        installation,
+        record,
     });
+    prefs.check_private()?;
     Ok(prefs)
 }
 
@@ -195,12 +222,22 @@ pub fn save_preferences(fs: &mut MemoryVolume, activity: &mut Activity) -> Resul
     {
         return Err(Error::Changed);
     }
-    let bytes = encode(prefs, b)?;
-    fs.create_dir_all(ROOT).map_err(|_| Error::Storage)?;
-    require_directory(fs, ROOT)?;
-    fs.replace_file_path(&name, &bytes)
-        .map_err(|_| Error::Storage)?;
-    prefs.binding.as_mut().ok_or(Error::Storage)?.saved = stamp(fs, &name)?;
+    b.check_private()?;
+    let bytes = Arc::new(encode(prefs, b)?);
+    if b.saved.is_some() {
+        owned(fs, &name, AccessRequest::READ_WRITE)?;
+        fs.install_version(&name, bytes)
+            .map_err(|_| Error::Storage)?;
+    } else {
+        private_directory(fs, ROOT)?
+            .create_private_version(&name, bytes)
+            .map_err(|_| Error::Storage)?;
+    }
+    // Rebind only this successful writer. Other windows keep their
+    // invalidated observation and cannot read the superseded record.
+    let b = prefs.binding.as_mut().ok_or(Error::Storage)?;
+    b.saved = stamp(fs, &name)?;
+    b.record = Some(fs.watch_desktop_read(&name).map_err(|_| Error::Storage)?);
     prefs.dirty = false;
     Ok(())
 }

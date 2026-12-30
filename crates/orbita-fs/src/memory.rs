@@ -6,7 +6,7 @@ pub use desktop::{DesktopDescription, DesktopFiles, DesktopGrant, DesktopHandle}
 mod session;
 mod source;
 mod watch;
-pub use watch::{FileRangeView, FileVersionWatch, FileVersionView};
+pub use watch::{FileAccessWatch, FileRangeView, FileVersionWatch, FileVersionView};
 pub use source::{FileRead, FileSource};
 use source::FileData;
 

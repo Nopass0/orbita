@@ -335,7 +335,10 @@ impl<'a> Chain<'a> {
                     reads_settings |= method.ops.iter().any(is_settings_read);
                     steps = steps.checked_add(method.ops.len()).ok_or(Error::Limit)?;
                     if method.guard.is_some_and(|guard| {
-                        !matches!(guard.kind, Fault::ContextSetup | Fault::OwnPackage)
+                        !matches!(
+                            guard.kind,
+                            Fault::ContextSetup | Fault::OwnPackage | Fault::Io | Fault::Missing
+                        )
                     }) {
                         if kind != Call::AppCreate || m.role(id) != Some(kind) {
                             return Err(Error::Framework);
@@ -344,15 +347,20 @@ impl<'a> Chain<'a> {
                     } else {
                         // The checked Java handler consists solely of a
                         // discard and return. Its body remains in the image.
-                        let normal =
-                            if let Some(g) = method.guard.filter(|g| g.kind == Fault::OwnPackage) {
-                                if kind != Call::AppCreate {
-                                    return Err(Error::Framework);
-                                }
-                                method.ops.get(..usize::from(g.handler)).ok_or(Bad)?
-                            } else {
-                                &method.ops
-                            };
+                        let normal = if let Some(g) = method
+                            .guard
+                            .filter(|g| matches!(g.kind, Fault::Io | Fault::Missing))
+                        {
+                            paths::guarded_input(kind, m.prelude(kind).ops, &method.ops, g)?
+                        } else if let Some(g) = method.guard.filter(|g| g.kind == Fault::OwnPackage)
+                        {
+                            if kind != Call::AppCreate {
+                                return Err(Error::Framework);
+                            }
+                            method.ops.get(..usize::from(g.handler)).ok_or(Bad)?
+                        } else {
+                            &method.ops
+                        };
                         m.validate(id, usize::from(method.registers), normal, |callee| {
                             let &(owner, scope) =
                                 links.bootstrap.get(&callee).ok_or(Error::Framework)?;
@@ -461,7 +469,14 @@ pub(super) fn context(name: &str, proto: &Proto) -> Result<Target> {
         target.call,
         Call::Preferences(Access::Open)
             | Call::Catalog(CatalogOp::Owner | CatalogOp::Manager)
-            | Call::File(FileOp::DataDir | FileOp::Files | FileOp::Cache | FileOp::CodePath)
+            | Call::File(
+                FileOp::DataDir
+                    | FileOp::Files
+                    | FileOp::Cache
+                    | FileOp::CodePath
+                    | FileOp::StreamPath
+                    | FileOp::OpenInput
+            )
             | Call::ApplicationContext
             | Call::GetClassLoader
             | Call::GetPackageName
@@ -765,18 +780,34 @@ fn body_with_contexts(
             } if kind == AppCreate => values[usize::from(register)] = Kind::Other,
             Op::Label(dst, _) => values[usize::from(dst)] = Kind::Literal,
             Op::Const(dst, 0) => values[usize::from(dst)] = Kind::Null,
+            Op::Const(dst, n) if n > 0 => values[usize::from(dst)] = Kind::Count,
             Op::Const(dst, _) | Op::Literal { dst, .. } | Op::Math { dst, .. } => {
                 values[usize::from(dst)] = Kind::Other
             }
-            Op::Move(dst, src) if values[usize::from(src)] != Kind::NewFile => {
+            Op::Move(dst, src)
+                if !matches!(
+                    values[usize::from(src)],
+                    Kind::NewFile | Kind::NewInput | Kind::Input
+                ) =>
+            {
                 values[usize::from(dst)] = values[usize::from(src)]
             }
-            Op::Result(dst) => values[usize::from(dst)] = previous,
+            Op::Result(dst) if previous != Kind::Length => values[usize::from(dst)] = previous,
+            Op::WideResult(dst) if previous == Kind::Length => {
+                let lo = usize::from(dst);
+                if lo + 2 > first {
+                    return Err(Error::Framework);
+                }
+                values[lo..lo + 2].fill(Kind::Other);
+            }
             Op::Nop => {}
             Op::PackageRead { .. }
             | Op::NewPrivate(..)
+            | Op::NewBytes(..)
+            | Op::GetByte(..)
+            | Op::ArrayLength(..)
             | Op::Invoke {
-                target: Catalog(_) | File(_),
+                target: Catalog(_) | File(_) | Drop(_),
                 ..
             } if matches!(kind, AppAttach | AppCreate) => {
                 result = paths::verify(op, &mut values)?;

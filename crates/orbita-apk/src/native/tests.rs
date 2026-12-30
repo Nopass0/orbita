@@ -1415,6 +1415,50 @@ fn signed_installed_apk_paths_and_reads_are_services_in_both_native_images() {
 }
 
 #[test]
+fn signed_application_inputs_preserve_io_handlers_on_both_targets() {
+    use crate::dex::{Call, Fault, FileOp};
+    let pkg =
+        crate::Package::inspect(include_bytes!("../../tests/apkpaths/read/AppRead.apk").to_vec())
+            .unwrap();
+    pkg.installable().unwrap();
+    let program = pkg.program.as_ref().unwrap();
+    assert!(program.reads_source && program.persistent && !program.reads_catalog);
+    let app = program.application.as_ref().unwrap();
+    let services = inherited_services(program);
+    for (slot, expected) in [
+        (
+            app.attach.unwrap(),
+            [FileOp::StartInput, FileOp::Read, FileOp::CloseInput],
+        ),
+        (
+            app.create.unwrap(),
+            [FileOp::OpenInput, FileOp::ReadBlock, FileOp::CloseInput],
+        ),
+    ] {
+        let method = program.methods[slot].as_ref().unwrap();
+        let guard = method.guard.unwrap();
+        assert!(guard.kind == Fault::Io);
+        let mut observed = Vec::new();
+        for (ip, op) in method.ops.iter().enumerate() {
+            if let Op::Invoke {
+                target: Call::File(kind),
+                ..
+            } = op
+                && guard.catches(ip, Fault::Io)
+            {
+                assert!(services[slot][ip]);
+                observed.push(*kind);
+            }
+        }
+        assert_eq!(observed, expected);
+        assert!(matches!(
+            &method.ops[usize::from(guard.handler)..],
+            [Op::DiscardException(_), Op::Return(None)]
+        ));
+    }
+}
+
+#[test]
 fn signed_members_monitors_and_both_button_outcomes_emit_native_service_sites() {
     use crate::dex::{Call, GroupOp, SetOp};
     let package =

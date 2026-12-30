@@ -308,3 +308,141 @@ fn range_views_reject_short_reads_loss_of_media_and_policy_changes() {
         }
     }
 }
+
+#[test]
+fn desktop_read_requires_the_current_owner_and_literal_acl_checked_path() {
+    let mut fs = volume();
+    fs.select_desktop_home(1000, [0; 16], true).unwrap();
+    let bytes = Arc::new(b"private".to_vec());
+    fs.create_file_path(APP, b"root").unwrap();
+    assert!(fs.watch_desktop_read(APP).is_err());
+    fs.remove_path(APP).unwrap();
+    DesktopFiles::bind(&mut fs, 1000)
+        .unwrap()
+        .create_private_version(APP, bytes.clone())
+        .unwrap();
+    assert!(Arc::ptr_eq(&fs.file_version(APP).unwrap(), &bytes));
+    assert_eq!(
+        fs.stat_path(APP).unwrap().permissions,
+        InodePermissions(0o600)
+    );
+    let private = fs.watch_desktop_read(APP).unwrap();
+    let fresh = |fs: &MemoryVolume| fs.watch_desktop_read(APP);
+    fs.create_file_path("/home/user/apps/other", b"ok").unwrap();
+    private.check().unwrap();
+    fs.set_permissions_path("/home/user/apps", InodePermissions(0o600))
+        .unwrap();
+    assert_eq!(private.check(), Err(FsError::InvalidHandle));
+    assert!(matches!(fresh(&fs), Err(FsError::PermissionDenied)));
+    fs.set_permissions_path("/home/user/apps", InodePermissions(0o700))
+        .unwrap();
+    let current = fresh(&fs).unwrap();
+    fs.set_owner_path(APP, 1234, 1000).unwrap();
+    fs.set_permissions_path(APP, InodePermissions(0o644))
+        .unwrap();
+    assert!(matches!(fresh(&fs), Err(FsError::PermissionDenied)));
+    assert_eq!(current.check(), Err(FsError::InvalidHandle));
+    fs.set_owner_path(APP, 1000, 1000).unwrap();
+    let current = fresh(&fs).unwrap();
+    fs.set_permissions_path(APP, InodePermissions(0o200))
+        .unwrap();
+    assert_eq!(current.check(), Err(FsError::InvalidHandle));
+    assert!(matches!(fresh(&fs), Err(FsError::PermissionDenied)));
+    fs.set_acl_path(
+        APP,
+        &[
+            AclEntry::new(crate::ACL_USER_OBJ, 0, 0),
+            AclEntry::new(crate::ACL_GROUP_OBJ, 0, 7),
+            AclEntry::new(crate::ACL_OTHER, 0, 7),
+        ],
+    )
+    .unwrap();
+    assert!(matches!(fresh(&fs), Err(FsError::PermissionDenied)));
+    fs.clear_acl_path(APP).unwrap();
+    fs.set_permissions_path(APP, InodePermissions(0o400))
+        .unwrap();
+    assert!(fs.desktop_owned(APP, AccessRequest::WRITE).is_err());
+    let current = fresh(&fs).unwrap();
+    fs.create_symlink_path("/home/user/link", APP).unwrap();
+    for path in [
+        "/home/user/link",
+        "/home/user/apps",
+        "/home/user//apps/base.apk",
+        "/home/user/apps/../apps/base.apk",
+    ] {
+        assert!(fs.watch_desktop_read(path).is_err());
+    }
+    fs.create_hard_link_path(APP, "/home/user/alias").unwrap();
+    assert_eq!(current.check(), Err(FsError::InvalidHandle));
+    assert!(fresh(&fs).is_err());
+    fs.remove_path("/home/user/alias").unwrap();
+    let current = fresh(&fs).unwrap();
+    fs.select_desktop_home(1000, [0; 16], true).unwrap();
+    assert_eq!(current.check(), Err(FsError::InvalidHandle));
+    assert_eq!(private.check(), Err(FsError::InvalidHandle));
+}
+
+#[test]
+fn desktop_read_observes_cold_media_failures_without_loading_or_pinning() {
+    let mut fs = volume();
+    let source = Arc::new(Medium::default());
+    fs.install_source(APP, 3, source.clone()).unwrap();
+    let watch = fs.watch_desktop_read(APP).unwrap();
+    watch.check().unwrap();
+    let bytes = fs.file_version(APP).unwrap();
+    let weak = Arc::downgrade(&bytes);
+    drop(bytes);
+    assert!(weak.upgrade().is_none());
+    watch.check().unwrap();
+    source.failed.store(true, Relaxed);
+    assert_eq!(watch.check(), Err(FsError::InvalidHandle));
+    assert!(fs.watch_desktop_read(APP).is_err());
+    assert_eq!(source.loads.load(Relaxed), 1);
+}
+
+#[test]
+fn private_publication_rejects_aliases_quota_and_inherited_acl_without_replacement() {
+    let mut fs = volume();
+    let base = "/home/user/apps";
+    let mut home = DesktopFiles::bind(&mut fs, 1000).unwrap();
+    assert_eq!(
+        home.create_private_version(APP, Arc::new(vec![1; 1 << 18])),
+        Err(FsError::NoSpace)
+    );
+    assert_eq!(
+        home.lookup(APP, AccessRequest::NONE),
+        Err(FsError::NotFound)
+    );
+    let data = Arc::new(b"abc".to_vec());
+    fs.set_default_acl_path(
+        base,
+        &[
+            AclEntry::new(crate::ACL_USER_OBJ, 0, 4),
+            AclEntry::new(crate::ACL_GROUP_OBJ, 0, 7),
+            AclEntry::new(crate::ACL_OTHER, 0, 7),
+        ],
+    )
+    .unwrap();
+    let mut home = DesktopFiles::bind(&mut fs, 1000).unwrap();
+    assert_eq!(
+        home.create_private_version(APP, data.clone()),
+        Err(FsError::PermissionDenied)
+    );
+    assert_eq!(
+        home.lookup(APP, AccessRequest::NONE),
+        Err(FsError::NotFound)
+    );
+    fs.clear_default_acl_path(base).unwrap();
+    fs.create_file_path(APP, b"old").unwrap();
+    fs.create_symlink_path("/home/user/link", base).unwrap();
+    let mut home = DesktopFiles::bind(&mut fs, 1000).unwrap();
+    assert!(
+        home.create_private_version("/home/user/link/other", data.clone())
+            .is_err()
+    );
+    assert_eq!(
+        home.create_private_version(APP, data),
+        Err(FsError::AlreadyExists)
+    );
+    assert_eq!(fs.read_file_path(APP).unwrap(), b"old");
+}

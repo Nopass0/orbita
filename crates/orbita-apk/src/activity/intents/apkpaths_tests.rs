@@ -201,7 +201,15 @@ fn apkpaths_screen_matches_the_current_orbitafs_version_and_only_its_private_fil
     assert_eq!(&bytes[..], b"PK\x03\x04");
     assert_eq!(saved.files.len(), 1);
     assert_eq!(&storage::snapshot(&fs, INSTALLED).unwrap()[..], APK);
+    let (mut reader, program, mut budget, stream) = reopen_private(&fs, saved.clone());
     storage::remove(&mut fs, &pkg).unwrap();
+    assert!(matches!(
+        reader.file_call(&program, Read, &[stream], &mut budget),
+        Err(files::Failure::Checked(crate::dex::Fault::Io))
+    ));
+    reader
+        .file_call(&program, CloseInput, &[stream], &mut budget)
+        .unwrap();
     storage::install(&mut fs, &pkg).unwrap();
     assert_eq!(
         a.state
@@ -216,4 +224,123 @@ fn apkpaths_screen_matches_the_current_orbitafs_version_and_only_its_private_fil
             .is_err()
     );
     assert_eq!(package().bind_program(&saved).err(), Some(Error::Changed));
+}
+
+// Re-enter attachBaseContext with the exact private bytes from a previous
+// successful event. No native path or byte array comes from the test.
+fn reopen_private(fs: &MemoryVolume, saved: Preferences) -> (State, Program, Budget, Value) {
+    let pkg = Package::inspect_snapshot(storage::snapshot(fs, INSTALLED).unwrap()).unwrap();
+    let p = pkg.bind_program(&saved).unwrap();
+    let mut s = State::initial_state(&p, Intent::new(p.entry), saved, None, None).unwrap();
+    let mut b = Budget::new(&s).unwrap();
+    let name = S("header.bin");
+    for context in [BaseContext, Application] {
+        assert!(
+            s.file_call(&p, OpenInput, &[context, name], &mut b)
+                .is_err()
+        );
+    }
+    s.application_super(
+        &p,
+        Call::AppAttach,
+        p.application.as_ref().unwrap().attach.unwrap(),
+        1,
+        &[Application, BaseContext],
+    )
+    .unwrap();
+    for denied in [S("../header.bin"), S("/home/user/notes"), S("x/y")] {
+        assert!(
+            s.file_call(&p, OpenInput, &[BaseContext, denied], &mut b)
+                .is_err()
+        );
+    }
+    assert!(
+        s.file_call(&p, OpenOutput, &[BaseContext, name, Int(0)], &mut b)
+            .is_err()
+    );
+    assert!(
+        s.file_call(&p, Remove, &[BaseContext, name], &mut b)
+            .is_err()
+    );
+    let direct = s
+        .file_call(&p, OpenInput, &[BaseContext, name], &mut b)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        s.file_call(&p, Read, &[direct], &mut b).unwrap(),
+        Some(Int(80))
+    );
+    s.file_call(&p, CloseInput, &[direct], &mut b).unwrap();
+    let file = s
+        .file_call(&p, StreamPath, &[Application, name], &mut b)
+        .unwrap()
+        .unwrap();
+    let path = s.file_call(&p, Absolute, &[file], &mut b).unwrap().unwrap();
+    let stream = b.files.allocate(Flavor::Input).unwrap();
+    s.file_call(&p, StartInput, &[stream, path], &mut b)
+        .unwrap();
+    assert_eq!(
+        s.file_call(&p, Available, &[stream], &mut b).unwrap(),
+        Some(Int(4))
+    );
+    let buffer = b.new_bytes(Int(4)).unwrap();
+    assert_eq!(
+        s.file_call(&p, ReadBlock, &[stream, buffer, Int(1), Int(2)], &mut b)
+            .unwrap(),
+        Some(Int(2))
+    );
+    assert_eq!(&b.bytes[0], b"\0PK\0");
+    assert!(!s.preferences.dirty);
+    (s, p, b, stream)
+}
+
+#[test]
+fn signed_startup_inputs_read_the_installed_package_then_the_saved_header() {
+    use crate::activity::preferences::Scalar;
+    let block_size = BlockSize(4096);
+    let mut fs = MemoryVolume::new(
+        VolumeId(1),
+        block_size,
+        1024,
+        FsCapabilities {
+            block_size,
+            features: &[],
+        },
+    );
+    fs.select_desktop_home(1000, [0; 16], false).unwrap();
+    let apk = include_bytes!("../../../tests/apkpaths/read/AppRead.apk");
+    let pkg = Package::inspect(apk.to_vec()).unwrap();
+    pkg.installable().unwrap();
+    storage::install(&mut fs, &pkg).unwrap();
+    let load = |fs: &MemoryVolume| {
+        let pkg = Package::inspect_snapshot(storage::snapshot(fs, INSTALLED).unwrap()).unwrap();
+        let prefs = storage::preferences(fs, &pkg).unwrap();
+        pkg.launch_with(prefs).unwrap()
+    };
+    let key = |name: &str| (String::from("startup"), String::from(name));
+    let mut first = load(&fs);
+    assert_eq!(first.views()[0].text, "Ready");
+    assert_eq!(
+        first.state.preferences.data[&key("magic")],
+        Scalar::Integer(80)
+    );
+    assert!(!first.state.preferences.data.contains_key(&key("count")));
+    first.click(1).unwrap();
+    assert_eq!(first.views()[0].text, "Header verified");
+    storage::save_preferences(&mut fs, &mut first).unwrap();
+    drop(first);
+    let mut reopened = load(&fs);
+    assert_eq!(reopened.views()[0].text, "Header verified");
+    assert_eq!(
+        reopened.state.preferences.data[&key("count")],
+        Scalar::Integer(4)
+    );
+    assert_eq!(
+        reopened.state.preferences.data[&key("signature")],
+        Scalar::Integer(75)
+    );
+    storage::save_preferences(&mut fs, &mut reopened).unwrap();
+    let staged = storage::preferences(&fs, &pkg).unwrap();
+    fs.select_desktop_home(1000, [0; 16], false).unwrap();
+    assert_eq!(pkg.launch_with(staged).err(), Some(Error::Changed));
 }

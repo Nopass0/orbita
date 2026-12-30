@@ -1021,6 +1021,13 @@ impl<'a> Tables<'a> {
                 Some(io::Pending::context_setup(d, p + 16, count)?)
             } else if tries == 1 {
                 let mut guard = io::parse(d, p + 16, count, &types)?;
+                // A manifest callback may catch a private file error only
+                // after super. Verify its protected stream and both returns
+                // after decoding, before binding the Application chain.
+                let startup_input = guard.file_io()
+                    && matches!(targets[i].call, Call::AppAttach | Call::AppCreate)
+                    && !targets[i].is_static
+                    && app.contains(class(methods[i].class)?);
                 if guard.decimal() {
                     let m = &methods[i];
                     if targets[i].call != Call::AppCreate
@@ -1050,7 +1057,8 @@ impl<'a> Tables<'a> {
                         return Err(Error::Version);
                     }
                 } else if guard.dispatch()
-                    || !fragment_result
+                    || !startup_input
+                        && !fragment_result
                         && !screens.values().any(|screen| {
                             [screen.drag, screen.activity_result].contains(&Some(method_base + i))
                         })

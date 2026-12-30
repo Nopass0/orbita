@@ -47,13 +47,21 @@ impl Watches {
     }
 }
 
+/// Lifetime of one authorized desktop file, independent of its cache.
+/// This observer can only detect revocation. It cannot read or reopen a
+/// file, retain its contents, or grant access to any other object.
+#[derive(Clone)]
+pub struct FileAccessWatch {
+    state: Arc<State>,
+    source: Option<Weak<source::CheckedSource>>,
+}
+
 /// Weak observation of a single verified version. Keeping this object
 /// does not pin the payload, an inode, a mount or a desktop session.
 #[derive(Clone)]
 pub struct FileVersionWatch {
-    state: Arc<State>,
+    access: FileAccessWatch,
     bytes: Weak<Vec<u8>>,
-    source: Option<Weak<source::CheckedSource>>,
 }
 
 /// A revocable read pin. Neither the pin nor the originating watch can
@@ -86,18 +94,38 @@ impl MemoryVolume {
         if !Arc::ptr_eq(&current, verified) {
             return Err(FsError::InvalidHandle);
         }
+        Ok(FileVersionWatch {
+            access: self.observe(inode)?,
+            bytes: Arc::downgrade(verified),
+        })
+    }
+
+    /// Observe an owned regular file readable by the active login. Neither
+    /// a privileged desktop session nor aliases confer additional rights.
+    /// This never loads a file or holds a reference to the volume.
+    pub fn watch_desktop_read(&self, path: &str) -> Result<FileAccessWatch, FsError> {
+        let meta = self.desktop_owned(path, AccessRequest::READ)?;
+        if !meta.is_file() {
+            return Err(FsError::IsDirectory);
+        }
+        let watch = self.observe(meta.inode)?;
+        watch.check()?;
+        Ok(watch)
+    }
+
+    fn observe(&self, inode: InodeId) -> Result<FileAccessWatch, FsError> {
         let node = self.nodes.get(&inode).ok_or(FsError::Corrupted)?;
         let source = match &node.data {
             MemoryNodeData::File(FileData::Resident(_)) => None,
             MemoryNodeData::File(FileData::Deferred { source, .. }) => Some(Arc::downgrade(source)),
             _ => return Err(FsError::Corrupted),
         };
-        Ok(FileVersionWatch {
+        Ok(FileAccessWatch {
             state: self.watch_state(inode, node)?,
-            bytes: Arc::downgrade(verified),
             source,
         })
     }
+
     /// Observe only the exact range source returned by `file_source`.
     /// The caller must first check the login and access rights. No device
     /// I/O, link following, resident fallback or permanent mount pin.
@@ -158,7 +186,17 @@ impl MemoryVolume {
     }
 }
 
-impl FileVersionWatch {
+impl FileAccessWatch {
+    /// Reject changed access, a new login, replacement, removal or failed
+    /// media. As for a read pin, an operation already underway may finish.
+    pub fn check(&self) -> Result<(), FsError> {
+        self.check_source()?;
+        if self.state.lock().is_none() {
+            return Err(FsError::InvalidHandle);
+        }
+        Ok(())
+    }
+
     fn check_source(&self) -> Result<(), FsError> {
         if let Some(source) = &self.source
             && source.upgrade().is_none_or(|s| s.range_failed())
@@ -168,13 +206,15 @@ impl FileVersionWatch {
         }
         Ok(())
     }
+}
 
+impl FileVersionWatch {
     /// Start reading the same verification buffer, without any device I/O.
     /// A deferred file stays pinned only while one or more readers are live.
     pub fn open(&self) -> Result<FileVersionView, FsError> {
-        self.check_source()?;
+        self.access.check_source()?;
         let bytes = self.bytes.upgrade().ok_or(FsError::InvalidHandle)?;
-        let mut status = self.state.lock();
+        let mut status = self.access.state.lock();
         let live = status.as_mut().ok_or(FsError::InvalidHandle)?;
         let pin = live.upgrade().unwrap_or_else(|| {
             let pin = Arc::new(Mutex::new(Some(bytes)));
@@ -192,7 +232,7 @@ impl FileVersionView {
     /// Lend bytes for one operation. Only an in-progress operation may
     /// finish after revocation. Never run the caller under a volume lock.
     pub fn with_bytes<T>(&self, read: impl FnOnce(&[u8]) -> T) -> Result<T, FsError> {
-        self.watch.check_source()?;
+        self.watch.access.check_source()?;
         let bytes = self.pin.lock().clone().ok_or(FsError::InvalidHandle)?;
         Ok(read(&bytes))
     }

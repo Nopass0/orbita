@@ -52,7 +52,7 @@ pub use layout::{
     SpaceReservation,
 };
 pub use mount::{FsMountDescriptor, MountedVolumeState};
-pub use memory::{DesktopDescription, DesktopFiles, DesktopGrant, DesktopHandle, AccessRequest, FileCapabilitySets, FileRead, FileSource, FileRangeView, FileVersionWatch, FileVersionView, MemoryVolume, CAP_DAC_OVERRIDE, CAP_FOWNER};
+pub use memory::{DesktopDescription, DesktopFiles, DesktopGrant, DesktopHandle, AccessRequest, FileCapabilitySets, FileRead, FileSource, FileAccessWatch, FileRangeView, FileVersionWatch, FileVersionView, MemoryVolume, CAP_DAC_OVERRIDE, CAP_FOWNER};
 pub use process_files::{PreparedWrite, ProcessFiles, READ_DESCRIPTOR_LIMIT, ReadDescriptorError, WorkerFiles};
 pub use object::{FsObject, FsObjectHandle, ObjectAttributes, ObjectKind};
 pub use superblock::{FsChecksumPolicy, FsCompressionPolicy, Superblock, SuperblockFlags};

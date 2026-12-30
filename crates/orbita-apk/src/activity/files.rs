@@ -240,6 +240,9 @@ impl Handles {
     fn is_source(&self, v: Value) -> bool {
         matches!(v, Value::Private(i) if matches!(self.0.get(usize::from(i)), Some(Handle::File(Location::Source))))
     }
+    fn is_source_reader(&self, v: Value) -> bool {
+        matches!(v, Value::Private(i) if matches!(self.0.get(usize::from(i)), Some(Handle::Reader(Input::Source, _))))
+    }
     fn is_virtual(&self, v: Value) -> bool {
         self.is_data(v) || self.is_source(v)
     }
@@ -371,7 +374,7 @@ impl State {
 
     // The framework passes the base Context to attachBaseContext only.
     // It becomes usable after the verified super call and cannot reach an
-    // Activity or the general stream, mutation or package-list operations.
+    // Activity, an output stream, mutation or package-list operations.
     pub(super) fn local_context(&self, p: &Program, actor: Value) -> bool {
         match actor {
             Value::This => true,
@@ -399,6 +402,20 @@ impl State {
         use Value::{Int, This};
         let arg = |i| args.get(i).copied().ok_or(Bad);
         let first = arg(0)?;
+        // An APK source is independently pinned. Never tie access to its
+        // signed bytes to another window saving its own private record.
+        // Constructors check the destination once the path is resolved.
+        if !matches!(op, CodePath | Init | StartInput | CloseInput)
+            && !b.files.is_source(first)
+            && !b.files.is_source_reader(first)
+            && let Err(error) = self.preferences.check_private()
+        {
+            return Err(match op {
+                Read | ReadBlock | Available => Failure::Checked(Fault::Io),
+                OpenInput | OpenOutput | StartOutput => Failure::Checked(Fault::Missing),
+                _ => error.into(),
+            });
+        }
         let answer = match op {
             CodePath if self.local_context(p, first) => {
                 if let Some(path) = p.code_path()? {
@@ -414,7 +431,9 @@ impl State {
             Files | Cache if self.local_context(p, first) => b
                 .files
                 .push(File(Location::Stored(Path::root(op == Cache))))?,
-            ContextList if matches!(first, This | Value::Application) => {
+            ContextList
+                if matches!(first, This | Value::Application) && self.local_context(p, first) =>
+            {
                 self.directory_list(&Path::root(false), false, b)?
             }
             List | ListFiles if b.files.is_source(first) => Int(0),
@@ -433,7 +452,8 @@ impl State {
                 self.directory_list(&path, op == ListFiles, b)?
             }
             StreamPath | Remove | OpenInput | OpenOutput
-                if matches!(first, This | Value::Application) =>
+                if self.local_context(p, first)
+                    && (first != Value::BaseContext || matches!(op, StreamPath | OpenInput)) =>
             {
                 let name = self.name(p, arg(1)?, b)?;
                 let path = Path::root(false).child(&name)?;
@@ -472,6 +492,9 @@ impl State {
                     let text = arg(2)?.string_ref(p, self)?;
                     b.charge(text.len())?;
                     path = path.child(&text)?;
+                }
+                if op == Init && path != Location::Source {
+                    self.preferences.check_private()?;
                 }
                 b.files.init(first, Flavor::File, File(path))?;
                 return Ok(None);
@@ -609,6 +632,9 @@ impl State {
                     _ => return Err(Failure::Checked(Fault::Missing)),
                 };
                 let (kind, stream) = if op == StartInput {
+                    self.preferences
+                        .check_private()
+                        .map_err(|_| Failure::Checked(Fault::Missing))?;
                     (Flavor::Input, self.private_reader(path)?)
                 } else {
                     let append = match args.get(2) {
@@ -809,6 +835,9 @@ mod data;
 
 #[cfg(all(test, feature = "storage"))]
 mod source;
+
+#[cfg(all(test, feature = "storage"))]
+mod revocation;
 
 #[cfg(test)]
 mod moves;

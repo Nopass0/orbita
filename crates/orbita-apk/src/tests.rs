@@ -555,12 +555,18 @@ mod stored {
         assert_eq!(next.info().long_version_code(), 2);
         assert_eq!(storage::install(&mut fs, &next), Err(Error::Changed));
         assert_eq!(fs.read_file_path(&path).unwrap(), JOT1);
+        // Leave one uncommitted edit in the old Activity. The upgrade
+        // must reject both a subsequent apply() and this earlier draft.
+        running.replace_text(1, "pending").unwrap();
+        running.click(2).unwrap();
+        running.click(2).unwrap();
+        assert!(running.needs_save());
         storage::apply(&mut fs, Operation::Update, &next).unwrap();
         assert_eq!(fs.read_file_path(&path).unwrap(), JOT2);
         assert_eq!(storage::update(&mut fs, &next), Err(Error::Changed));
         running.replace_text(1, "late").unwrap();
         running.click(2).unwrap();
-        running.click(2).unwrap();
+        assert_eq!(running.click(2), Err(Error::Changed));
         assert_eq!(
             storage::save_preferences(&mut fs, &mut running),
             Err(Error::Changed)

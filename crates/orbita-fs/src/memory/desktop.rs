@@ -39,10 +39,18 @@ pub struct DesktopFiles<'a> {
     root: InodeId,
 }
 
-impl<'a> DesktopFiles<'a> {
+// The mutable desktop adapter and read-only version observers must use
+// the same login, literal names, parent traversal and ACL checks.
+struct Home<'a> {
+    fs: &'a MemoryVolume,
+    uid: u32,
+    root: InodeId,
+}
+
+impl<'a> Home<'a> {
     /// Bind to the active aliased home in constant space. Do not inherit an
     /// administrator's elevation or follow a substituted root directory.
-    pub fn bind(fs: &'a mut MemoryVolume, uid: u32) -> Result<Self, FsError> {
+    fn bind(fs: &'a MemoryVolume, uid: u32) -> Result<Self, FsError> {
         let session_uid = fs.session.map_or(1000, |session| session.uid);
         if uid != session_uid || uid < 1000 || uid == u32::MAX {
             return Err(FsError::PermissionDenied);
@@ -61,14 +69,7 @@ impl<'a> DesktopFiles<'a> {
         {
             return Err(FsError::PermissionDenied);
         }
-        fs.collect_desktop_orphans();
         Ok(Self { fs, uid, root })
-    }
-
-    /// Physical login identity. The caller may project it into a process
-    /// namespace for display, never in the other direction for authorization.
-    pub fn login_uid(&self) -> u32 {
-        self.uid
     }
 
     /// Reject aliases and links even when the volume is in single-user mode.
@@ -111,7 +112,7 @@ impl<'a> DesktopFiles<'a> {
 
     /// Check each directory before looking up its child. Only absolute,
     /// canonical names in the stable desktop mount are accepted.
-    pub fn lookup(&self, path: &str, request: AccessRequest) -> Result<InodeMetadata, FsError> {
+    fn lookup(&self, path: &str, request: AccessRequest) -> Result<InodeMetadata, FsError> {
         let mut at = self.root;
         if path != HOME {
             let tail = path
@@ -140,6 +141,71 @@ impl<'a> DesktopFiles<'a> {
             return Err(FsError::PermissionDenied);
         }
         Ok(())
+    }
+}
+
+impl MemoryVolume {
+    /// Check an owned literal entry as the active desktop user, without
+    /// elevation. Enforce the same path and ACL rules as [DesktopFiles].
+    /// The returned metadata conveys no authority over a later version.
+    pub fn desktop_owned(
+        &self,
+        path: &str,
+        request: AccessRequest,
+    ) -> Result<InodeMetadata, FsError> {
+        let uid = self.session.map_or(1000, |session| session.uid);
+        let metadata = Home::bind(self, uid)?.lookup(path, request)?;
+        if metadata.uid != uid {
+            return Err(FsError::PermissionDenied);
+        }
+        Ok(metadata)
+    }
+}
+
+impl<'a> DesktopFiles<'a> {
+    /// Bind to the active aliased home in constant space. Do not inherit an
+    /// administrator's elevation or follow a substituted root directory.
+    pub fn bind(fs: &'a mut MemoryVolume, uid: u32) -> Result<Self, FsError> {
+        let root = Home::bind(fs, uid)?.root;
+        fs.collect_desktop_orphans();
+        Ok(Self { fs, uid, root })
+    }
+
+    fn home(&self) -> Home<'_> {
+        // Preserve a narrower directory selected by DesktopGrant.
+        Home {
+            fs: self.fs,
+            uid: self.uid,
+            root: self.root,
+        }
+    }
+
+    /// Physical login identity. The caller may project it into a process
+    /// namespace for display, never in the other direction for authorization.
+    pub fn login_uid(&self) -> u32 {
+        self.uid
+    }
+
+    fn metadata(&self, inode: InodeId, node: &MemoryNode) -> Result<InodeMetadata, FsError> {
+        self.home().metadata(inode, node)
+    }
+
+    fn present(&self, m: InodeMetadata) -> InodeMetadata {
+        self.home().present(m)
+    }
+
+    fn authorize(&self, inode: InodeId, request: AccessRequest) -> Result<InodeMetadata, FsError> {
+        self.home().authorize(inode, request)
+    }
+
+    /// Check each directory before looking up its child. Only absolute,
+    /// canonical names in the stable desktop mount are accepted.
+    pub fn lookup(&self, path: &str, request: AccessRequest) -> Result<InodeMetadata, FsError> {
+        self.home().lookup(path, request)
+    }
+
+    fn name(&self, parent: InodeId, name: &str) -> Result<(), FsError> {
+        self.home().name(parent, name)
     }
 
     fn parent<'b>(&self, path: &'b str) -> Result<(InodeId, &'b str), FsError> {
@@ -196,6 +262,30 @@ impl<'a> DesktopFiles<'a> {
     /// Make one directory with the caller's already-masked permissions.
     pub fn mkdir(&mut self, path: &str, mode: u16) -> Result<(), FsError> {
         self.create(path, mode, true).map(|_| ())
+    }
+
+    /// Publish an immutable file exclusively as this login, mode 0600.
+    /// Never replace an existing name or copy a reviewed payload. Check
+    /// quota and inherited ACLs before attaching bytes to the new inode.
+    pub fn create_private_version(
+        &mut self,
+        path: &str,
+        data: Arc<Vec<u8>>,
+    ) -> Result<(), FsError> {
+        let block_size = self.block_size();
+        let required = (data.len() as u64).div_ceil(block_size.as_u64());
+        if required > self.space().free_blocks {
+            return Err(FsError::NoSpace);
+        }
+        let inode = self.create(path, 0o600, false)?.inode;
+        if let Err(error) = self.authorize(inode, AccessRequest::READ_WRITE) {
+            self.remove(path, false)?;
+            return Err(error);
+        }
+        let node = self.fs.node_mut(inode)?;
+        node.data = MemoryNodeData::File(FileData::Resident(data));
+        MemoryVolume::update_file_blocks(node, block_size);
+        Ok(())
     }
 
     /// Open an existing object or create a regular file. Check all requested

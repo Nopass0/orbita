@@ -9,12 +9,12 @@ use super::*;
     )
 ))]
 pub(crate) mod prologue;
-#[cfg(all(feature = "startup-probe-usb", target_os = "uefi"))]
-pub use prologue::usb::attach_usb_source;
 #[cfg(test)]
 pub(crate) use prologue::prepare as prepare_probe;
+#[cfg(all(feature = "startup-probe-usb", target_os = "uefi"))]
+pub use prologue::usb::attach_usb_source;
 mod state;
-use orbita_fs::{FileSource, FsError, MemoryVolume};
+use orbita_fs::{AccessRequest, DesktopFiles, FileSource, FsError, MemoryVolume};
 #[cfg(all(
     feature = "startup-probe",
     any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
@@ -270,6 +270,32 @@ pub fn catalog(fs: &MemoryVolume) -> Result<Vec<String>> {
     entries(fs).map(|(names, _)| names)
 }
 
+// Use only the actual desktop owner, even while the shell is elevated.
+// The caller chooses the two fixed directories, never a path from DEX.
+fn private_directory<'a>(fs: &'a mut MemoryVolume, root: &str) -> Result<DesktopFiles<'a>> {
+    let uid = fs
+        .desktop_owned("/home/user", AccessRequest::EXECUTE)
+        .map_err(|_| Error::Storage)?
+        .uid;
+    let mut home = DesktopFiles::bind(fs, uid).map_err(|_| Error::Storage)?;
+    if home.lookup(root, AccessRequest::NONE) == Err(FsError::NotFound) {
+        home.mkdir(root, 0o700).map_err(|_| Error::Storage)?;
+    }
+    let dir = home
+        .lookup(root, AccessRequest::CREATE)
+        .map_err(|_| Error::Storage)?;
+    if !dir.is_directory() || dir.uid != uid {
+        return Err(Error::Storage);
+    }
+    Ok(home)
+}
+
+fn owned(fs: &MemoryVolume, path: &str, access: AccessRequest) -> Result<()> {
+    fs.desktop_owned(path, access)
+        .map(|_| ())
+        .map_err(|_| Error::Storage)
+}
+
 /// Install only a compatible, explicitly confirmed snapshot. Never replace
 /// a user file, a symbolic link, an old version or an unreviewed package.
 pub fn install(fs: &mut MemoryVolume, package: &Package) -> Result<()> {
@@ -288,12 +314,13 @@ pub fn install(fs: &mut MemoryVolume, package: &Package) -> Result<()> {
     {
         return Err(Error::Limit);
     }
-    fs.create_dir_all(DIRECTORY).map_err(|_| Error::Storage)?;
+
     if fs.stat_path_nofollow(&dest) != Err(FsError::NotFound) {
         return Err(Error::Changed);
     }
     let prior = state::prior(fs, id)?;
-    fs.install_version(&dest, Arc::clone(&package.bytes))
+    private_directory(fs, DIRECTORY)?
+        .create_private_version(&dest, Arc::clone(&package.bytes))
         .map_err(|_| Error::Storage)?;
     // A manual file removal may have left an old preferences record.
     // Explicit reinstallation, even of identical bytes, must start fresh.
@@ -316,6 +343,7 @@ pub fn update(fs: &mut MemoryVolume, package: &Package) -> Result<()> {
     let dest = installed_path(id).ok_or(Error::Storage)?;
     // Comparing the pinned immutable file version is constant-time and
     // fails closed even after a remove/reinstall of identical bytes.
+    owned(fs, &dest, AccessRequest::READ_WRITE).map_err(|_| Error::Changed)?;
     let current = snapshot(fs, &dest).map_err(|_| Error::Changed)?;
     if !Arc::ptr_eq(&current, &old.bytes) {
         return Err(Error::Changed);
@@ -357,11 +385,13 @@ pub fn current(fs: &MemoryVolume, package: &Package) -> Result<()> {
 /// Remove only the confirmed installation. No archive contents or other
 /// user files are ever selected using paths originating inside an APK.
 pub fn remove(fs: &mut MemoryVolume, package: &Package) -> Result<()> {
+    let dest = installed_path(&package.info().id).ok_or(Error::Storage)?;
+    owned(fs, DIRECTORY, AccessRequest::CREATE)?;
+    owned(fs, &dest, AccessRequest::READ)?;
     current(fs, package)?;
     if let Some(path) = state::prior(fs, &package.info().id)? {
         fs.remove_path(&path).map_err(|_| Error::Storage)?;
     }
-    let dest = installed_path(&package.info().id).ok_or(Error::Storage)?;
     fs.remove_path(&dest).map_err(|_| Error::Storage)
 }
 

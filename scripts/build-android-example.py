@@ -56,6 +56,7 @@ EXAMPLES = {
     "launchcount": ("LaunchCount", "CountActivity"),
     "opentext": ("OpenText", "OpenTextActivity"),
     "apkpaths": ("ApkPaths", "PathActivity"),
+    "apkread": ("AppRead", "PathActivity"),
     "bootslots": ("BootSlots", "HomeActivity"),
     "sessionowner": ("SessionOwner", "HomeActivity"),
     "typenames": ("TypeNames", "NameActivity"),
@@ -159,6 +160,11 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
     with tempfile.TemporaryDirectory(prefix="orbita-android-") as tmp:
         root = Path(tmp)
         app, keys = root / "unsigned.apk", root / "test.p12"
+        # This variant changes only the Application callbacks. Reuse the
+        # activity, manifest, resource IDs and DEX packaging of ApkPaths.
+        startup_read = example == "apkread"
+        if startup_read:
+            example = "apkpaths"
         source = SRC.parent / example
         name = EXAMPLES[example][1]
         manifest = source / ("AliasManifest.xml" if alias else "AndroidManifest.xml")
@@ -207,7 +213,7 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
         if example == "typenames":
             classes.append(source / "NameApplication.java")
         if example == "apkpaths":
-            classes.append(source / "PathApplication.java")
+            classes.append((source / "read" if startup_read else source) / "PathApplication.java")
         if example == "bootslots":
             classes.extend([source / "Session.java", source / "SessionApplication.java"])
         if example == "sessionowner":
@@ -425,6 +431,8 @@ if __name__ == "__main__":
                          help="build a launch counter with static Application helpers in classes2.dex")
     samples.add_argument("--open-text", action="store_const", dest="example", const="opentext",
                          help="read a confirmed UTF-8 document through an in-memory byte stream")
+    samples.add_argument("--apk-paths-read", action="store_const", dest="example", const="apkread",
+                         help="read the signed APK and the saved header during Application startup")
     samples.add_argument("--apk-paths", action="store_const", dest="example", const="apkpaths",
                          help="use the current installed APK and files directory in Application callbacks")
     samples.add_argument("--boot-slots", action="store_const", dest="example", const="bootslots",
