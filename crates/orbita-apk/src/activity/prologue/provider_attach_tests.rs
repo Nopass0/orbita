@@ -166,3 +166,59 @@ fn provider_attach_split_and_monitor_cannot_substitute_another_authority_or_map(
     assert_eq!(state.attachment.as_ref().unwrap().waiting, Some(10));
     assert!(state.local_call(&p, &link, 10, &strategy).is_err());
 }
+
+#[test]
+fn provider_cache_private_parse_is_only_reachable_after_a_real_miss_under_the_same_lock() {
+    let mut p = ProviderStart::test_bindings();
+    p.test_cache();
+    let key = Value::ProviderAuthority;
+    let name = "app.private.provider";
+    let parse = [Value::Application, key, Value::Int(11)];
+    for hit in [false, true] {
+        let mut state = constructed(&p);
+        state.fields(&p, true).unwrap();
+        state.bind(&PARAMS, 42, (name, false, true)).unwrap();
+        state
+            .created(Op::Return(Some(0)), &callback(Value::Int(1)))
+            .unwrap();
+        let other = state.allocate(Object::Map(BTreeMap::new())).unwrap();
+        let mut entries = BTreeMap::new();
+        if hit {
+            entries.insert(name.into(), other);
+        }
+        let target = state.allocate(Object::Map(entries)).unwrap();
+        state.write(&p, 1, true, target).unwrap();
+        assert!(state.lookup(&p, 13, &[target, key]).is_err());
+        state.monitor(other, true).unwrap();
+        assert!(state.lookup(&p, 13, &[other, key]).is_err());
+        state.monitor(other, false).unwrap();
+        state.monitor(target, true).unwrap();
+        assert!(state.lookup(&p, 14, &parse).is_err());
+        assert!(state.lookup(&p, 13, &[target, Value::String(1)]).is_err());
+        assert!(state.lookup(&p, 13, &[other, key]).is_err());
+        assert_eq!(
+            state.lookup(&p, 13, &[target, key]),
+            Ok(Some(if hit { other } else { Value::Int(0) }))
+        );
+        if hit {
+            assert!(state.lookup(&p, 14, &parse).is_err());
+        } else {
+            state.monitor(target, false).unwrap();
+            state.monitor(target, true).unwrap();
+            assert!(state.lookup(&p, 14, &parse).is_err());
+            assert_eq!(
+                state.lookup(&p, 13, &[target, key]),
+                Ok(Some(Value::Int(0)))
+            );
+            assert_eq!(state.lookup(&p, 14, &parse), Ok(None));
+            let a = state.attachment.as_ref().unwrap();
+            assert_eq!(a.waiting, Some(14));
+            assert_eq!(a.miss, a.monitor);
+            assert!(state.lookup(&p, 14, &parse).is_err());
+        }
+        let mut fresh = constructed(&p);
+        fresh.fields(&p, true).unwrap();
+        assert!(fresh.attachment.is_none());
+        assert!(fresh.objects.is_empty());
+    }
+}

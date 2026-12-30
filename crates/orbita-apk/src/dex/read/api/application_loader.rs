@@ -96,6 +96,10 @@ impl ModuleReview for Application {
             // Retain the original pending provider on this path.
             catalog.initial = None;
         }
+        #[cfg(all(feature = "stream-launch", any(test, feature = "startup-probe")))]
+        if let Some(start) = self.providers.as_mut().and_then(|p| p.initial.as_mut()) {
+            start.finish_cache(|name| self.directory.get(name).map(|c| (c.file, c.ty, c.flags)));
+        }
         Ok(0)
     }
 

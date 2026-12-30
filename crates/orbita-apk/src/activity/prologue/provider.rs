@@ -26,8 +26,8 @@ pub(super) struct State {
     // No Context, authority or permission is available until attachInfo.
     detached: bool,
     writes: usize,
-    calls: [usize; 4],
-    steps: [usize; 4],
+    calls: [usize; 5],
+    steps: [usize; 5],
     attachment: Option<attach::Attachment>,
 }
 
@@ -235,16 +235,43 @@ impl State {
         write!(out,"APK prologue provider constructed clinit={init} calls={} steps={} init={ctor} calls={} steps={} writes={} strings={columns} files={files} maps={maps}",
             self.calls[0],self.steps[0],self.calls[1],self.steps[1],self.writes).map_err(|_|Bad)?;
         match (&self.attachment, &start.binding) {
-            (Some(a), Some(binding))
-                if !self.calls.contains(&0)
-                    && a.waiting == Some(binding.strategy)
-                    && a.monitor.is_none() =>
-            {
-                writeln!(out,"\nAPK prologue provider attachInfo={attach} calls={} steps={} uid={} super_bound=true onCreate={} calls={} steps={} returned={} monitor_held=false waiting={} {}",
-                    self.calls[3],self.steps[3],a.uid,start.create_id(),self.calls[2],self.steps[2],a.created.ok_or(Bad)?,binding.strategy,binding.strategy_name.escape_default()).map_err(|_|Bad)?;
+            (Some(a), Some(binding)) if !self.calls[..4].contains(&0) => {
+                write!(out,"\nAPK prologue provider attachInfo={attach} calls={} steps={} uid={} super_bound=true onCreate={} calls={} steps={} returned={}",
+                    self.calls[3],self.steps[3],a.uid,start.create_id(),self.calls[2],self.steps[2],a.created.ok_or(Bad)?).map_err(|_|Bad)?;
+                match &start.cache {
+                    Some(cache)
+                        if self.calls[4] > 0
+                            && a.waiting == Some(cache.parse)
+                            && a.miss.is_some()
+                            && a.miss == a.monitor =>
+                    {
+                        writeln!(
+                            out,
+                            " monitor_released=true invoked={} {}",
+                            binding.strategy,
+                            binding.strategy_name.escape_default()
+                        )
+                        .map_err(|_| Bad)?;
+                        writeln!(out,"APK prologue provider cache={} calls={} steps={} hit=false monitor_held=true waiting={} {}",
+                             binding.strategy,self.calls[4],self.steps[4],cache.parse,cache.parse_name.escape_default()).map_err(|_|Bad)?;
+                    }
+                    None if self.calls[4] == 0
+                        && a.waiting == Some(binding.strategy)
+                        && a.monitor.is_none() =>
+                    {
+                        writeln!(
+                            out,
+                            " monitor_held=false waiting={} {}",
+                            binding.strategy,
+                            binding.strategy_name.escape_default()
+                        )
+                        .map_err(|_| Bad)?;
+                    }
+                    _ => return Err(Bad),
+                }
                 Ok("inside")
             }
-            (None, None) if self.calls[2..] == [0, 0] => {
+            (None, None) if self.calls[2..] == [0, 0, 0] => {
                 writeln!(out, " detached=true waiting={attach}").map_err(|_| Bad)?;
                 Ok("before")
             }
@@ -316,8 +343,9 @@ impl Event<'_> {
             }) = body.ops.get(from)
             {
                 // Validate the site already selected by native code. The
-                // only admitted branches test a ProviderInfo boolean.
-                if index != 3
+                // admitted tests here use ProviderInfo booleans and the
+                // null result of the previous synchronized cache lookup.
+                if !matches!(index, 3 | 4)
                     || cost != 2
                     || changed != 0
                     || !attach::valid_site(*condition, frame.get(*left)?, from, *target, frame.ip)
@@ -343,9 +371,9 @@ impl Event<'_> {
                     }
                 }
                 2 => state.created(op, &frame)?,
-                3 => {
-                    // The unresolved APK-local strategy is not a return.
-                    if self.attach_service(state, start, op, &mut frame)? {
+                3 | 4 => {
+                    // A suspended private call has no result register.
+                    if self.attach_service(state, start, index, op, &mut frame)? {
                         return Ok(());
                     }
                     continue;

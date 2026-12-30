@@ -1,8 +1,12 @@
 //! Typed linking of an Android paths provider override. No code is admitted
 //! without both security branches, the catch-all release and final return.
-//! The private strategy method is only a declaration until separately linked.
+//! Unsupported helper bodies remain unresolved APK-local calls.
 use super::*;
 use crate::dex::StartupOp;
+
+#[path = "cache.rs"]
+mod cache;
+pub(crate) use cache::Cache;
 
 const SECURITY: &str = "Ljava/lang/SecurityException;";
 
@@ -95,10 +99,10 @@ impl Cursor<'_> {
             return Err(Bad);
         }
         let to = u16::try_from(self.ops.len()).map_err(|_| Bad)?;
-        let Some(Op::If { target, .. }) = self.ops.get_mut(ip) else {
-            return Err(Bad);
-        };
-        *target = to;
+        match self.ops.get_mut(ip) {
+            Some(Op::If { target, .. } | Op::Goto(target)) => *target = to,
+            _ => return Err(Bad),
+        }
         Ok(())
     }
     fn invoke(&mut self, opcode: u8, args: &[u8]) -> Result<u16> {
@@ -198,20 +202,39 @@ fn import(
     Ok(())
 }
 
-// Two monitor-protected regions lead to the same catch-all. The handler
-// releases the original map and rethrows the exact captured exception.
-fn guarded(d: &File<'_>, end: usize, regions: [(usize, usize); 2], handler: usize) -> Result<()> {
+// Match code-unit ranges and byte offsets relative to the encoded
+// handler list. Each method verifies the whole referenced list below.
+fn try_items<const N: usize>(
+    d: &File<'_>,
+    end: usize,
+    regions: [(usize, usize, usize); N],
+) -> Result<usize> {
     let aligned = end.next_multiple_of(4);
     if end != aligned && d.u16(end)? != 0 {
         return Err(Bad);
     }
-    for (i, (first, limit)) in regions.into_iter().enumerate() {
+    for (i, (first, limit, expected)) in regions.into_iter().enumerate() {
         let at = aligned + i * 8;
-        if d.word(at)? != first || d.u16(at + 4)? != limit - first || d.u16(at + 6)? != 1 {
+        if first >= limit
+            || d.word(at)? != first
+            || d.u16(at + 4)? != limit - first
+            || d.u16(at + 6)? != expected
+        {
             return Err(Bad);
         }
     }
-    let mut pos = aligned + 16;
+    Ok(aligned + N * 8)
+}
+
+// Two monitor-protected regions lead to the same catch-all. The handler
+// releases the original map and rethrows the exact captured exception.
+fn guarded(
+    d: &File<'_>,
+    end: usize,
+    regions: [(usize, usize); 2],
+    handler: usize,
+) -> Result<usize> {
+    let mut pos = try_items(d, end, regions.map(|(lo, hi)| (lo, hi, 1)))?;
     if d.at(pos, 2)? != [1, 0] {
         return Err(Bad);
     }
@@ -219,8 +242,22 @@ fn guarded(d: &File<'_>, end: usize, regions: [(usize, usize); 2], handler: usiz
     if d.leb(&mut pos)? != handler {
         return Err(Bad);
     }
+    Ok(pos)
+}
+
+fn isolated(class: &DexClass, method: &DexMethod, end: usize) -> Result<()> {
+    let at = method.code_offset.ok_or(Bad)?;
+    if class.methods.iter().any(|m| {
+        m.id != method.id
+            && m.code_offset
+                .is_some_and(|other| other < end && at < other + 16 + 2 * m.code_units)
+    }) {
+        return Err(Bad);
+    }
     Ok(())
 }
+
+type Compiled = (Method, Override, Option<(Method, Cache)>);
 
 pub(super) fn compile(
     symbols: &mut Symbols<'_, '_>,
@@ -228,7 +265,7 @@ pub(super) fn compile(
     class: &DexClass,
     method: &DexMethod,
     def: usize,
-) -> Result<(Method, Override)> {
+) -> Result<Compiled> {
     let d = symbols.d;
     let at = method.code_offset.ok_or(Bad)?;
     let n = method.code_units;
@@ -240,12 +277,6 @@ pub(super) fn compile(
         || outs != 3
         || d.u16(at + 6)? != 2
         || d.word(at + 12)? != n
-        || class.methods.iter().any(|m| {
-            m.id != method.id
-                && m.code_offset.is_some_and(|other| {
-                    other < at + 16 + 2 * n && at < other + 16 + 2 * m.code_units
-                })
-        })
     {
         return Err(Bad);
     }
@@ -388,12 +419,14 @@ pub(super) fn compile(
     if c.denied(symbols, scope)? != (exception, exception_init) || c.pc != n {
         return Err(Bad);
     }
-    guarded(
+    let end = guarded(
         d,
         at + 16 + 2 * n,
         [(protected, released), (cleanup, cleaned)],
         handler,
     )?;
+    isolated(class, method, end)?;
+    let lookup = cache::compile(symbols, scope, class, helper, cache).ok();
 
     Ok((
         Method {
@@ -414,6 +447,7 @@ pub(super) fn compile(
             exception,
             exception_init,
         },
+        lookup,
     ))
 }
 
@@ -436,7 +470,7 @@ mod tests {
             bytes[i] = n;
         }
         let check = |b: &[u8]| guarded(&File(b), 2, [(8, 11), (15, 16)], 14);
-        assert_eq!(check(&bytes), Ok(()));
+        assert_eq!(check(&bytes), Ok(bytes.len()));
         for i in 2..bytes.len() {
             let mut bad = bytes.clone();
             bad[i] ^= 1;

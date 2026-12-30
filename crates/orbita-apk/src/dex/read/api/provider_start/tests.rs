@@ -200,8 +200,9 @@ impl ProviderStart {
             ty: 1,
             owner: "Llocal/Example;".into(),
             ids: [20, 21, 22],
-            methods: [None, None, None, None],
+            methods: [None, None, None, None, None],
             binding: None,
+            cache: None,
             scope,
             attach: 23,
         }
@@ -209,6 +210,10 @@ impl ProviderStart {
 }
 
 impl ProviderStart {
+    pub(crate) fn test_cache(&mut self) {
+        self.cache = Some(Cache::fixture());
+    }
+
     pub(crate) fn test_separator(&mut self) -> u16 {
         let id = self.scope.strings.len();
         self.scope.strings.push((70002, ";".into()));

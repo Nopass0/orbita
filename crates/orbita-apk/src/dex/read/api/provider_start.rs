@@ -9,7 +9,7 @@ mod attach;
 #[path = "provider_start/lower.rs"]
 mod lower;
 #[cfg(any(test, feature = "startup-probe"))]
-pub(crate) use attach::Override;
+pub(crate) use attach::{Cache, Override};
 #[cfg(test)]
 #[path = "provider_start/tests.rs"]
 mod tests;
@@ -230,9 +230,11 @@ pub(crate) struct ProviderStart {
     owner: String,
     // DEX identities are never used as primary method slots.
     ids: [u16; 3],
-    methods: [Option<Method>; 4],
+    methods: [Option<Method>; 5],
     #[cfg(any(test, feature = "startup-probe"))]
     pub(crate) binding: Option<Override>,
+    #[cfg(any(test, feature = "startup-probe"))]
+    pub(crate) cache: Option<Cache>,
     scope: Scope,
     attach: u16,
 }
@@ -296,7 +298,7 @@ impl ProviderStart {
         }
         let entries = [initializer, constructor, create];
         let mut total = 0;
-        let mut methods = [None, None, None, None];
+        let mut methods = [None, None, None, None, None];
         for (index, body) in entries.into_iter().enumerate() {
             let at = body.code_offset.ok_or(Bad)?;
             total += body.code_units;
@@ -325,15 +327,23 @@ impl ProviderStart {
         // A missing or unsupported override never authorizes a call to
         // onCreate. Only an exact body can add the final two entry points.
         #[cfg(any(test, feature = "startup-probe"))]
+        let mut cache = None;
+        #[cfg(any(test, feature = "startup-probe"))]
         let binding = attach::compile(&mut symbols, &mut scope, &class, attach, def)
             .ok()
-            .map(|(body, checked)| {
+            .map(|(body, checked, lookup)| {
                 methods[3] = Some(body);
+                if let Some((body, link)) = lookup {
+                    methods[4] = Some(body);
+                    cache = Some(link);
+                }
                 checked
             });
         Ok(Self {
             #[cfg(any(test, feature = "startup-probe"))]
             binding,
+            #[cfg(any(test, feature = "startup-probe"))]
+            cache,
             file,
             ty,
             owner: owner.into(),
@@ -384,7 +394,16 @@ impl ProviderStart {
                     let flags = m
                         .ops
                         .iter()
-                        .map(|op| !matches!(op, Op::Const(..) | Op::If { .. }))
+                        .map(|op| {
+                            !matches!(
+                                op,
+                                Op::Const(..)
+                                    | Op::If { .. }
+                                    | Op::Move(..)
+                                    | Op::Goto(_)
+                                    | Op::Nop
+                            )
+                        })
                         .collect();
                     crate::native::method_sizes(
                         Method {
@@ -457,11 +476,24 @@ impl Bootstrap {
 
 #[cfg(any(test, feature = "startup-probe"))]
 impl ProviderStart {
+    // The interface and all system exceptions are verified across the
+    // complete class path before a local cast or catch can use them.
+    pub(crate) fn finish_cache(&mut self, lookup: impl Fn(&str) -> Option<(u16, u16, u32)>) {
+        if self
+            .cache
+            .as_ref()
+            .is_some_and(|cache| !cache.admitted(self.file, lookup))
+        {
+            self.cache = None;
+            self.methods[4] = None;
+        }
+    }
+
     pub(crate) fn process_methods(&self) -> &[Option<Method>] {
-        if self.binding.is_some() {
-            &self.methods
-        } else {
-            self.construction()
+        match (&self.binding, &self.cache) {
+            (Some(_), Some(_)) => &self.methods,
+            (Some(_), None) => &self.methods[..4],
+            _ => self.construction(),
         }
     }
     pub(crate) fn create_id(&self) -> u16 {

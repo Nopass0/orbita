@@ -3,8 +3,8 @@
 The ordinary Phone card must first reach the original SDK 0 exception.
 The subsequent diagnostic enters the same signed methods with a scoped
 attach contract. With --providers the same process must also enter the
-first attachInfo, return from its virtual onCreate and stop at the real
-call to the private path strategy helper.
+first attachInfo, return from its virtual onCreate and execute the
+private lookup up to the call to its path strategy parser.
 """
 from functools import partial
 import hashlib
@@ -52,7 +52,7 @@ def counts(arm, providers=False):
     image = base["totals"](arm, True)[0]
     calls, steps = sum(m[3] for m in ROUTE), sum(m[4] for m in ROUTE)
     if providers:
-        return image + (1436 if arm else 1017), calls + 31, steps + 36
+        return image + (2188 if arm else 1556), calls + 37, steps + 43
     return image, calls, steps
 
 
@@ -90,7 +90,8 @@ def expected(arm, level, providers=False):
             "provider constructed clinit=12742 calls=13 steps=13 init=12743 calls=3 steps=4 "
             "writes=4 strings=2 files=1 maps=1",
             "provider attachInfo=12745 calls=14 steps=17 uid=1000 super_bound=true "
-            "onCreate=12757 calls=1 steps=2 returned=true monitor_held=false waiting=12751 getPathStrategy",
+            "onCreate=12757 calls=1 steps=2 returned=true monitor_released=true invoked=12751 getPathStrategy",
+            "provider cache=12751 calls=6 steps=7 hit=false monitor_held=true waiting=12759 parsePathStrategy",
             PENDING_ATTACH,
         ]
     return rows + [
@@ -137,10 +138,11 @@ def validate(text, arm, level, providers=False):
             "diagnostic_attach_api": level, "code_bytes": event[0], "calls": event[1], "steps": event[2],
             "completed_methods": len(ROUTE) + (3 if providers else 0), "pending_providers": len(PROVIDERS),
             "provider_xml": "res/xml/provider_paths.xml", "declared_roots": 4,
-            "provider_methods_compiled": 4 if providers else 3,
-            "provider_code_bytes": (1436 if arm else 1017) if providers else (568 if arm else 400),
+            "provider_methods_compiled": 5 if providers else 3,
+            "provider_code_bytes": (2188 if arm else 1556) if providers else (568 if arm else 400),
             "provider_invoked": providers, "provider_attached": False, "provider_on_create": providers,
-            "provider_super_bound": providers, "pending_provider_method": 12751 if providers else None,
+            "provider_super_bound": providers, "pending_provider_method": 12759 if providers else None,
+            "provider_cache_hit": False if providers else None,
             "uri_grants": 0,
             "application_on_create": False, "activity": False}
 
@@ -208,7 +210,7 @@ def main():
     parser.add_argument("--apk", type=Path, required=True)
     parser.add_argument("--contract", type=int, required=True, choices=(19, 20))
     parser.add_argument("--providers", action="store_true",
-                        help="enter the first attachInfo and stop before getPathStrategy")
+                        help="run the provider lookup and stop before parsePathStrategy")
     parser.add_argument("--verify-only", action="store_true")
     args = base["release"]["parse"](parser)
     apk = args.apk

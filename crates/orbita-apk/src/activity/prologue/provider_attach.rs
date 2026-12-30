@@ -11,6 +11,7 @@ pub(super) struct Attachment {
     pub(super) created: Option<bool>,
     // Only this event and its synchronous calls can own this private map.
     pub(super) monitor: Option<usize>,
+    pub(super) miss: Option<usize>,
     pub(super) waiting: Option<u16>,
 }
 
@@ -43,6 +44,7 @@ impl State {
             grants: info.2,
             created: None,
             monitor: None,
+            miss: None,
             waiting: None,
         });
         self.detached = false;
@@ -97,7 +99,10 @@ impl State {
         let slot = &mut self.attachment.as_mut().ok_or(Bad)?.monitor;
         match (enter, *slot) {
             (true, None) => *slot = Some(index),
-            (false, Some(held)) if held == index => *slot = None,
+            (false, Some(held)) if held == index => {
+                *slot = None;
+                self.attachment.as_mut().ok_or(Bad)?.miss = None;
+            }
             _ => return Err(Bad),
         }
         Ok(())
@@ -139,9 +144,11 @@ impl State {
             [Value::Application, Value::ProviderAuthority, Value::Int(_)]
                 if id == link.strategy && a.monitor.is_none() && !a.exported && a.grants =>
             {
-                // Preserve the call site. There is no strategy result to put
-                // in the following move-result or write to the instance.
-                a.waiting = Some(id);
+                // A linked helper receives these exact registers. No
+                // result is fabricated while a callee remains pending.
+                if start.cache.is_none() {
+                    a.waiting = Some(id);
+                }
             }
             [Value::Object(i), Value::String(text)] if id == link.exception_init => {
                 start.text(text)?;
@@ -154,6 +161,46 @@ impl State {
             _ => return Err(Error::Framework),
         }
         Ok(None)
+    }
+
+    fn lookup(
+        &mut self,
+        start: &ProviderStart,
+        id: usize,
+        params: &[Value],
+    ) -> Result<Option<Value>> {
+        let cache = start.cache.as_ref().ok_or(Bad)?;
+        let a = self.attachment.as_mut().ok_or(Bad)?;
+        if a.created.is_none() || a.waiting.is_some() || a.exported || !a.grants {
+            return Err(Bad);
+        }
+        let index = a.monitor.ok_or(Bad)?;
+        if self.fields.get(&cache.field) != Some(&Value::Object(index)) {
+            return Err(Bad);
+        }
+        let Some(Object::Map(map)) = self.objects.get(index) else {
+            return Err(Bad);
+        };
+        match *params {
+            [Value::Object(i), Value::ProviderAuthority]
+                if id == usize::from(cache.get) && i == index && a.miss.is_none() =>
+            {
+                let entry = map.get(&a.authority).copied();
+                if entry.is_none() {
+                    a.miss = Some(index);
+                }
+                Ok(Some(entry.unwrap_or(Value::Int(0))))
+            }
+            [Value::Application, Value::ProviderAuthority, Value::Int(_)]
+                if id == usize::from(cache.parse)
+                    && a.miss == Some(index)
+                    && !map.contains_key(&a.authority) =>
+            {
+                a.waiting = Some(cache.parse);
+                Ok(None)
+            }
+            _ => Err(Error::Framework),
+        }
     }
 
     fn part(&self, array: Value, index: Value) -> Result<Value> {
@@ -176,6 +223,7 @@ impl Event<'_> {
         &mut self,
         state: &mut State,
         start: &ProviderStart,
+        index: usize,
         op: Op,
         frame: &mut Frame,
     ) -> Result<bool> {
@@ -189,7 +237,7 @@ impl Event<'_> {
             args,
         } = op
         {
-            if frame.ip != 1 {
+            if index != 3 || frame.ip != 1 {
                 return Err(Bad);
             }
             let context = self.checked_context()?;
@@ -238,7 +286,20 @@ impl Event<'_> {
                 for (i, &r) in args.get(..count).ok_or(Bad)?.iter().enumerate() {
                     values[i] = frame.get(r)?;
                 }
-                frame.result = state.local_call(start, link, id, &values[..count])?;
+                let args = &values[..count];
+                match index {
+                    3 => {
+                        frame.result = state.local_call(start, link, id, args)?;
+                        if id == usize::from(link.strategy) && start.cache.is_some() {
+                            self.provider_frame(state, start, 4, args)?;
+                            if state.attachment.as_ref().ok_or(Bad)?.waiting.is_none() {
+                                return Err(Bad);
+                            }
+                        }
+                    }
+                    4 => frame.result = state.lookup(start, id, args)?,
+                    _ => return Err(Bad),
+                }
                 return Ok(state.attachment.as_ref().ok_or(Bad)?.waiting.is_some());
             }
             Op::Result(dst) => {
@@ -262,6 +323,15 @@ impl Event<'_> {
                 frame.put(dst, Value::Object(i));
             }
             Op::Monitor { enter, register } => state.monitor(frame.get(register)?, enter)?,
+            Op::Startup(StartupOp::Cast { object, interface })
+                if index == 4 && interface == start.cache.as_ref().ok_or(Bad)?.cast =>
+            {
+                // A Java null is castable to the verified interface. A
+                // non-null value requires a linked implementation.
+                if frame.get(object)? != Value::Int(0) || a.miss.is_none() || a.miss != a.monitor {
+                    return Err(Error::Framework);
+                }
+            }
             Op::Startup(StartupOp::Allocate { dst, kind }) if kind == link.exception => {
                 frame.put(dst, state.allocate(Object::SecurityException(None))?);
             }
