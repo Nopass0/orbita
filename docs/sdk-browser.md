@@ -323,7 +323,10 @@ flowchart LR
 `initEvent`, `initCustomEvent`, `initUIEvent`, `initMouseEvent`.
 У синтетического события мыши есть координаты, номер кнопки и
 модификаторы. Скрипт может создавать `FocusEvent`, `WheelEvent` и
-читать `getModifierState` у событий мыши и клавиатуры. События,
+читать `getModifierState` у событий мыши и клавиатуры.
+Для `AnimationEvent` доступно поле `animationName`, для `TransitionEvent`
+доступно `propertyName`. У обоих есть `pseudoElement` и `elapsedTime`
+в секундах. Все четыре поля доступны только для чтения. События,
 созданные страницей, имеют `isTrusted=false`. Для ошибок скриптов
 в консоли показываются номер строки и столбца, когда они присутствуют
 в стеке V8. Обработчик `window.onerror` может вернуть `true`,

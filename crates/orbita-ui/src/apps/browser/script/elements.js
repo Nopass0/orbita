@@ -1698,6 +1698,8 @@ class Document extends Node {
         let Ctor;
         switch(/^[A-Za-z]+$/.test(name)?name.toLowerCase():"") {
             case "event": case "events": case "htmlevents": Ctor=Event; break;
+            case "animationevent": Ctor=AnimationEvent; break;
+            case "transitionevent": Ctor=TransitionEvent; break;
             case "customevent": Ctor=CustomEvent; break;
             case "uievent": case "uievents": Ctor=UIEvent; break;
             case "mouseevent": case "mouseevents": Ctor=MouseEvent; break;
@@ -1802,6 +1804,7 @@ Object.assign(win, {
     HTMLFormElement, SVGAElement, SVGAnimatedString,
     HTMLAnchorElement, HTMLAreaElement, HTMLCollection, HTMLOptionsCollection, Option:HTMLOptionElement,
     Text, CDATASection, ProcessingInstruction, Comment, Document, HTMLDocument, XMLDocument, DocumentType, DOMImplementation, DocumentFragment,
-    Event, NodeList, UIEvent, FocusEvent, KeyboardEvent, MouseEvent, PointerEvent, CustomEvent, EventTarget, CSSStyleDeclaration, DOMTokenList,
+    Event, NodeList, UIEvent, FocusEvent, KeyboardEvent, MouseEvent, PointerEvent, CustomEvent,
+    AnimationEvent, TransitionEvent, EventTarget, CSSStyleDeclaration, DOMTokenList,
     getComputedStyle: el => new Proxy(new ComputedStyle(el),styleProxy)
 });

@@ -133,6 +133,11 @@ fn character_data_uses_utf16_and_notifies_observers() {
 }
 
 #[test]
+fn css_events_are_typed_read_only_and_untrusted() {
+    check(include_str!("../script/tests/css_events.js"));
+}
+
+#[test]
 fn legacy_event_factories_require_correct_initialization() {
     check(include_str!("../script/tests/legacy_events.js"));
 }

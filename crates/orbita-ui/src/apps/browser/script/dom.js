@@ -175,6 +175,57 @@ class Event {
     get returnValue() { return !this.defaultPrevented; }
     set returnValue(v) { if (!v) this.preventDefault(); }
 }
+// CSS events are distinct Event interfaces. Their IDL attributes are
+// read-only, including when a script reuses an event with initEvent().
+const animationInfo = new WeakMap(), transitionInfo = new WeakMap();
+function cssEventString(value) { return value === undefined ? "" : `${value}`; }
+function elapsedSeconds(value) {
+    const seconds = value === undefined ? 0 : +value;
+    if (!Number.isFinite(seconds)) throw TypeError("Expected a finite duration");
+    return seconds;
+}
+function cssEventOptions(init) {
+    if (init != null && typeof init !== "object" && typeof init !== "function")
+        throw TypeError("Expected an event dictionary");
+    return init ?? {};
+}
+class AnimationEvent extends Event {
+    constructor(type, init = {}) {
+        if (!arguments.length) throw TypeError("Expected an event type");
+        super(type, cssEventOptions(init));
+        animationInfo.set(this, {
+            animationName: cssEventString(init?.animationName),
+            elapsedTime: elapsedSeconds(init?.elapsedTime),
+            pseudoElement: cssEventString(init?.pseudoElement)
+        });
+    }
+    get [Symbol.toStringTag]() { return "AnimationEvent"; }
+}
+class TransitionEvent extends Event {
+    constructor(type, init = {}) {
+        if (!arguments.length) throw TypeError("Expected an event type");
+        super(type, cssEventOptions(init));
+        transitionInfo.set(this, {
+            elapsedTime: elapsedSeconds(init?.elapsedTime),
+            propertyName: cssEventString(init?.propertyName),
+            pseudoElement: cssEventString(init?.pseudoElement)
+        });
+    }
+    get [Symbol.toStringTag]() { return "TransitionEvent"; }
+}
+for (const [ctor, info, field] of [[AnimationEvent, animationInfo, "animationName"],
+                                    [TransitionEvent, transitionInfo, "propertyName"]]) {
+    for (const key of [field, "elapsedTime", "pseudoElement"]) {
+        Object.defineProperty(ctor.prototype, key, {
+            enumerable: true, configurable: true,
+            get() {
+                const record = info.get(this);
+                if (!record) throw TypeError("Incompatible event");
+                return record[key];
+            }
+        });
+    }
+}
 class CustomEvent extends Event {
     constructor(type, init = {}) {
         super(type, init);
