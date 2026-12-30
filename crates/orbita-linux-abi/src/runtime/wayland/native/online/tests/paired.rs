@@ -1,0 +1,161 @@
+//! The same digest and time budget apply on both sides of a chunk boundary.
+use super::*;
+
+#[derive(Clone, Copy)]
+enum Pair {
+    Complete,
+    Split,
+    Short,
+    Oversized,
+    Fault,
+    Removed,
+    Changed,
+    GoneBeforeIo,
+    WrongSecondHalf,
+}
+
+struct Program {
+    pair: Pair,
+    len: AtomicUsize,
+    retired: AtomicBool,
+    attempts: AtomicUsize,
+    bytes: AtomicUsize,
+    normal: AtomicUsize,
+}
+
+impl Program {
+    fn new(pair: Pair) -> Arc<Self> {
+        Arc::new(Self {
+            pair,
+            len: AtomicUsize::new(LOCAL.len),
+            retired: AtomicBool::new(false),
+            attempts: AtomicUsize::new(0),
+            bytes: AtomicUsize::new(0),
+            normal: AtomicUsize::new(0),
+        })
+    }
+    fn fill(&self, at: usize, out: &mut [u8]) {
+        assert_eq!(self.bytes.fetch_add(out.len(), SeqCst), at);
+        assert!(at + out.len() <= LOCAL.len);
+        out.fill(b'a');
+    }
+}
+
+impl FileSource for Program {
+    fn load(&self) -> Result<Arc<Vec<u8>>, FsError> {
+        panic!("not a whole-file loader")
+    }
+    fn range_len(&self) -> Option<usize> {
+        Some(self.len.load(SeqCst))
+    }
+    fn range_failed(&self) -> bool {
+        self.retired.load(SeqCst)
+    }
+    fn read_at(&self, at: usize, out: &mut [u8]) -> Result<usize, FsError> {
+        assert!(out.len() <= CHUNK);
+        self.normal.fetch_add(1, SeqCst);
+        self.fill(at, out);
+        Ok(out.len())
+    }
+    fn try_read_pair_at(&self, at: usize, out: &mut [u8]) -> Result<Option<usize>, FsError> {
+        assert_eq!(out.len(), PAIR);
+        assert!(at + PAIR <= LOCAL.len);
+        self.attempts.fetch_add(1, SeqCst);
+        match self.pair {
+            Pair::GoneBeforeIo => {
+                self.retired.store(true, SeqCst);
+                return Ok(None);
+            }
+            Pair::Split if at == 0 => return Ok(None),
+            _ => {}
+        }
+        self.fill(at, out);
+        match self.pair {
+            Pair::Short => return Ok(Some(CHUNK)),
+            Pair::Oversized => return Ok(Some(PAIR + 1)),
+            Pair::Fault => return Err(FsError::Corrupted),
+            Pair::Removed => self.retired.store(true, SeqCst),
+            Pair::Changed => self.len.store(LOCAL.len + 1, SeqCst),
+            Pair::WrongSecondHalf => out[CHUNK] ^= 1,
+            _ => {}
+        }
+        Ok(Some(PAIR))
+    }
+}
+
+#[test]
+fn contiguous_and_split_versions_hash_every_byte_once_inside_the_turn() {
+    let _guard = SUCCESS.lock();
+    for (pair, small, tries, normal) in [
+        (Pair::Complete, false, 8, 2),
+        (Pair::Split, false, 8, 4),
+        (Pair::Complete, true, 0, 18),
+    ] {
+        let disk = Program::new(pair);
+        let file: Arc<dyn FileSource> = disk.clone();
+        let mut check = SourceTcp::new(&LOCAL, file.clone()).unwrap();
+        assert_eq!(disk.attempts.load(SeqCst), 0);
+        assert_eq!(disk.bytes.load(SeqCst), 0);
+        if small {
+            // The optional allocation failed, leaving just one ordinary chunk.
+            check.buffer.resize(CHUNK, 0);
+        }
+        assert!(!check.advance(|| 0).unwrap());
+        assert_eq!(disk.bytes.load(SeqCst), MAX_BYTES);
+        assert!(check.advance(|| 0).unwrap());
+        assert_eq!(disk.bytes.load(SeqCst), LOCAL.len);
+        assert_eq!(disk.attempts.load(SeqCst), tries);
+        assert_eq!(disk.normal.load(SeqCst), normal);
+        check.admit("Local", &file).unwrap();
+        let mut again = SourceTcp::new(&LOCAL, file.clone()).unwrap();
+        assert!(again.advance(|| panic!("same immutable version")).unwrap());
+        assert_eq!(disk.attempts.load(SeqCst), tries);
+        assert_eq!(disk.normal.load(SeqCst), normal);
+        disk.retired.store(true, SeqCst);
+        assert!(again.admit("Local", &file).is_err());
+    }
+}
+
+#[test]
+fn expired_turn_stops_after_one_pair_and_corrupt_second_halves_never_admit() {
+    let disk = Program::new(Pair::WrongSecondHalf);
+    let file: Arc<dyn FileSource> = disk.clone();
+    let mut check = SourceTcp::new(&LOCAL, file.clone()).unwrap();
+    let clock = AtomicUsize::new(0);
+    assert!(
+        !check
+            .advance(|| clock.fetch_add(MAX_US as usize, SeqCst) as u64)
+            .unwrap()
+    );
+    assert_eq!(disk.bytes.load(SeqCst), PAIR);
+    assert_eq!(disk.normal.load(SeqCst), 0);
+    assert!(check.advance(|| 0).is_err());
+    assert_eq!(disk.bytes.load(SeqCst), LOCAL.len);
+    assert!(check.admit("Local", &file).is_err());
+    assert_eq!(SourceTcp::new(&LOCAL, file).unwrap().percent(), 0);
+}
+
+#[test]
+fn pair_errors_retirement_and_length_changes_prevent_both_retry_and_fallback() {
+    for pair in [
+        Pair::Short,
+        Pair::Oversized,
+        Pair::Fault,
+        Pair::Removed,
+        Pair::Changed,
+        Pair::GoneBeforeIo,
+    ] {
+        let disk = Program::new(pair);
+        let file: Arc<dyn FileSource> = disk.clone();
+        let mut check = SourceTcp::new(&LOCAL, file.clone()).unwrap();
+        assert!(check.advance(|| 0).is_err());
+        assert_eq!(check.percent(), 0);
+        disk.retired.store(false, SeqCst);
+        disk.len.store(LOCAL.len, SeqCst);
+        assert!(check.advance(|| 0).is_err());
+        assert_eq!(disk.attempts.load(SeqCst), 1);
+        assert_eq!(disk.normal.load(SeqCst), 0);
+        assert!(check.admit("Local", &file).is_err());
+        assert_eq!(SourceTcp::new(&LOCAL, file).unwrap().percent(), 0);
+    }
+}

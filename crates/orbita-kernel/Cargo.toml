@@ -122,6 +122,9 @@ desktop-r128 = [
 desktop-r128-seq = ["desktop-r128", "orbita-linux-abi/source-r128-seq"]
 # Wider hardware fetches only beside live immutable code of the same disk image.
 desktop-rx128-near = ["desktop-r128-seq", "orbita-linux-abi/source-rx128-near"]
+# Explicit consent only. Use the already supported 256-sector transfer
+# for a verified program's full identity check. Ordinary launches never scan.
+desktop-tcp-pair = ["desktop-r128", "orbita-linux-abi/source-tcp-pair"]
 desktop-r128-profile = [
     "desktop-group-profile", "orbita-fs/protected-file-pair",
     "orbita-linux-abi/source-r128-profile",

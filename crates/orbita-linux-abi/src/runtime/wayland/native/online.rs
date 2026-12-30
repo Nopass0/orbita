@@ -13,6 +13,8 @@ use spin::Mutex;
 
 const DENIED: &str = "network application identity unavailable";
 const CHUNK: usize = 64 << 10;
+#[cfg(feature = "source-tcp-pair")]
+const PAIR: usize = 2 * CHUNK;
 const MAX_BYTES: usize = 1 << 20;
 const MAX_US: u64 = 4_000;
 
@@ -93,8 +95,44 @@ impl SourceTcp {
         ((self.read as u64 * 100) / self.profile.len as u64) as u8
     }
 
+    fn source_live(&self) -> bool {
+        !self.file.range_failed() && self.file.range_len() == Some(self.profile.len)
+    }
+
     fn live(&self) -> bool {
-        !self.failed && !self.file.range_failed() && self.file.range_len() == Some(self.profile.len)
+        !self.failed && self.source_live()
+    }
+
+    fn reserve_buffer(&mut self) -> Result<(), &'static str> {
+        // Failure to get the optional second half does not disqualify a
+        // file. Keep the original bound when only a normal buffer fits.
+        #[cfg(feature = "source-tcp-pair")]
+        if self.profile.len >= PAIR && self.buffer.try_reserve_exact(PAIR).is_ok() {
+            self.buffer.resize(PAIR, 0);
+            return Ok(());
+        }
+        self.buffer.try_reserve_exact(CHUNK).map_err(|_| DENIED)?;
+        self.buffer.resize(CHUNK, 0);
+        Ok(())
+    }
+
+    fn transfer(&mut self, remaining: usize) -> Result<usize, &'static str> {
+        // The immutable source owns adjacency and media checks. Only a
+        // refusal *before* I/O allows a normal read. No partial pair or
+        // transport error can reach the digest or cause another command.
+        #[cfg(feature = "source-tcp-pair")]
+        if remaining >= PAIR && self.buffer.len() == PAIR {
+            match self.file.try_read_pair_at(self.read, &mut self.buffer) {
+                Ok(Some(PAIR)) => return Ok(PAIR),
+                Ok(None) if self.source_live() => {}
+                _ => return Err(DENIED),
+            }
+        }
+        let len = CHUNK.min(remaining);
+        if self.file.read_at(self.read, &mut self.buffer[..len]) != Ok(len) {
+            return Err(DENIED);
+        }
+        Ok(len)
     }
 
     /// Read at most one bounded turn. Return to the scheduler between turns
@@ -109,21 +147,16 @@ impl SourceTcp {
         }
         self.failed = true;
         if self.buffer.is_empty() {
-            self.buffer.try_reserve_exact(CHUNK).map_err(|_| DENIED)?;
-            self.buffer.resize(CHUNK, 0);
+            self.reserve_buffer()?;
         }
         let start = now_us();
         let end = self.profile.len.min(self.read + MAX_BYTES);
         while self.read < end {
-            let len = CHUNK.min(end - self.read);
-            let buf = &mut self.buffer[..len];
-            if self.file.read_at(self.read, buf) != Ok(len)
-                || self.file.range_failed()
-                || self.file.range_len() != Some(self.profile.len)
-            {
+            let len = self.transfer(end - self.read)?;
+            if !self.source_live() {
                 return Err(DENIED);
             }
-            self.hash.update(buf);
+            self.hash.update(&self.buffer[..len]);
             self.read += len;
             if now_us().saturating_sub(start) >= MAX_US {
                 break;

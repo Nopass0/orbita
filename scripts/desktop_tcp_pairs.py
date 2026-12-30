@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+"""Compare cold consent-to-window latency on the two isolated USB kernels.
+
+Each run receives a fresh disk, firmware and local TCP endpoint. Reject an
+unverifiable control, stale input, nonidentical layout or inherited grant.
+"""
+from argparse import Namespace
+from hashlib import sha256
+import json
+from pathlib import Path
+from statistics import median
+
+import desktop_files_tcp as tcp
+import desktop_usb_index as layout
+import desktop_usb_pairs as cases
+import frame_timing
+
+CLIENT, BUILD = tcp.CLIENT, tcp.BUILD
+POLICIES = ("release", "pair")
+RANKS = ("first", "second", "third")
+FRAMES = ("action_to_welcome", "start_release_to_form")
+SOCKET = ("action_to_first_syn_ns", "action_to_first_payload_ns")
+
+
+def schedule():
+    # One cancellation and ordinary cold launch per EFI. Then AB, BA, AB.
+    # Every consent is followed by a distinct ordinary reopen in that boot.
+    for rank in ("cancel", *RANKS):
+        for policy in reversed(POLICIES) if rank == "second" else POLICIES:
+            yield rank + "-" + policy, policy, rank != "cancel"
+
+
+def images(paths):
+    result = {p: sha256(paths[p].read_bytes()).hexdigest() for p in POLICIES}
+    if len(set(result.values())) != 2:
+        raise ValueError("identical kernel comparison")
+    return result
+
+
+def boot(options, efi, expected, sample, online):
+    """Bind a single verified image to one sample in a new output directory."""
+    loaded = {}
+
+    def disk(path):
+        if loaded:
+            raise ValueError("multiple disks for one sample")
+        files = BUILD["build"](path, efi, options.system, None, [options.program],
+                               first=layout.inputs(CLIENT))["files"]
+        layout.check_files(CLIENT, files, BUILD["LOADER"], False)
+        if files[BUILD["LOADER"]]["sha256"] != expected:
+            raise ValueError("different EFI bytes on FAT")
+        loaded.update(files)
+
+    def exercise(qmp, out, root, verifier, *, counters):
+        if not loaded:
+            raise ValueError("unverified disk")
+        tcp.exercise(qmp, out, root, verifier, online=online, efi=expected, counters=counters, sample=sample)
+
+    args = Namespace(**(vars(options) | dict(efi=efi, pkg=disk, out=options.out / sample)))
+    tcp.run(args, exercise, cpus=1, memory_mib=3072, network=False, usb_boot=True, usb_tcp=True)
+
+
+def positive(value):
+    return type(value) is int and 0 < value < 1 << 63
+
+
+def checked_run(row, allowed):
+    if (not positive(row["pid"]) or row["network"] is not allowed
+            or row["action"] != ("allow_once" if allowed else "double_click")
+            or not positive(row["read_operations"]) or not positive(row["read_bytes"])
+            or row["read_bytes"] % 512 or row["read_operations"] > row["read_bytes"] // 512
+            or set(row["host_observed_ns"]) != set(FRAMES)
+            or not frame_timing.checked(row, FRAMES)):
+        raise ValueError("invalid Files launch or time receipt")
+    peer = row["tcp"]
+    if allowed:
+        if (row["read_bytes"] < sum(CLIENT[f][0] for f in ("PROGRAM", "SYSTEM"))
+                or type(peer) is not dict
+                or any(not positive(peer[k]) for k in (*SOCKET, "received_bytes", "connected"))
+                or peer[SOCKET[0]] > peer[SOCKET[1]]):
+            raise ValueError("missing cold verification, TCP connection or payload")
+    elif peer is not None:
+        raise ValueError("unexpected offline traffic")
+
+
+def checked(report, expected, sample, online):
+    if (report["sample"] != sample or report["efi_sha256"] != expected
+            or report["sha256"] != CLIENT["PROGRAM"][1] or report["program"] != CLIENT["MAIN"]
+            or report["external_forwarding"] is not False or report["peer"] != "isolated Ethernet"
+            or any(type(report[k]) is not int or report[k] != value for k, value in
+                   (("device_writes", 0), ("network_approvals", int(online)), ("cancelled", int(not online))))):
+        raise ValueError("mismatched identity or consent")
+    cases.check_evidence(report["topology"], 1)
+    fat = layout.checked(report["common_fat"], CLIENT)
+    runs = report["runs"]
+    if len(runs) != 1 + int(online):
+        raise ValueError("wrong number of owners")
+    checked_run(runs[0], online)
+    if not online:
+        return fat, None
+    first, second = runs
+    checked_run(second, False)
+    if first["pid"] == second["pid"]:
+        raise ValueError("missing new owner after close")
+    values = {**first["host_observed_ns"], **{k: first["tcp"][k] for k in SOCKET},
+              "read_bytes": first["read_bytes"], "read_operations": first["read_operations"]}
+    return fat, values
+
+
+def summary(root, hashes):
+    if len(set(hashes.values())) != 2 or set(hashes) != set(POLICIES):
+        raise ValueError("missing distinct kernel pair")
+    samples, fat = {}, None
+    for sample, policy, online in schedule():
+        report = json.loads((root / sample / "results.json").read_text())
+        actual, values = checked(report, hashes[policy], sample, online)
+        if fat is not None and fat != actual:
+            raise ValueError("different USB allocation")
+        fat = actual
+        if online:
+            samples[sample] = values
+    keys = next(iter(samples.values())).keys()
+    by_policy = {p: {k: median(samples[r+"-"+p][k] for r in RANKS) for k in keys} for p in POLICIES}
+    changes = [{k: samples[r+"-pair"][k] - samples[r+"-release"][k] for k in keys} for r in RANKS]
+    return dict(efi_sha256=hashes, common_fat=fat, order=[s for s, _, _ in schedule()],
+                samples=samples, policy_median=by_policy, paired_change=changes,
+                paired_median={k: median(c[k] for c in changes) for k in keys})
+
+
+def main():
+    parser = tcp.arguments(__doc__)
+    parser.add_argument("--pair-efi", required=True, type=Path)
+    parser.add_argument("--program", required=True, type=Path)
+    parser.add_argument("--system", required=True, type=Path)
+    args = parser.parse_args()
+    if args.cpu_accelerator != "kvm" or args.program.name != "Telegram":
+        parser.error("requires KVM and the original Telegram")
+    paths = dict(release=args.efi, pair=args.pair_efi)
+    digests = images(paths)
+    CLIENT["validate"](args.program, CLIENT["PROGRAM"])
+    CLIENT["validate"](args.system, CLIENT["SYSTEM"])
+    args.out.mkdir(parents=True)
+    for sample, policy, online in schedule():
+        boot(args, paths[policy], digests[policy], sample, online)
+    stats = summary(args.out, digests)
+    dest = args.out / "summary"
+    dest.mkdir()
+    (dest / "results.json").write_text(json.dumps(stats, indent=2) + "\n")
+    print("DESKTOP_TCP_PAIRS_PASS", json.dumps(stats["paired_median"]), flush=True)
+
+
+if __name__ == "__main__":
+    main()

@@ -63,8 +63,15 @@ fn metadata_only_offers_the_pinned_original() {
     assert_eq!(file.reads.load(SeqCst), 0);
 }
 
+// Only one previous file is cached. Keep tests that publish a successful
+// digest from evicting each other's entries under the parallel runner.
+#[cfg(feature = "source-tcp-pair")]
+static SUCCESS: Mutex<()> = Mutex::new(());
+
 #[test]
 fn slow_and_fast_turns_reuse_only_the_same_immutable_version() {
+    #[cfg(feature = "source-tcp-pair")]
+    let _guard = SUCCESS.lock();
     let disk = Arc::new(Disk::default());
     let file: Arc<dyn FileSource> = disk.clone();
     let other: Arc<dyn FileSource> = Arc::new(Disk::default());
@@ -124,3 +131,6 @@ fn short_revoked_and_changed_tail_cannot_finish_or_retry() {
         assert_eq!(SourceTcp::new(&LOCAL, file).unwrap().percent(), 0);
     }
 }
+
+#[cfg(feature = "source-tcp-pair")]
+mod paired;

@@ -14,6 +14,8 @@ import runpy
 import time
 
 import desktop_usb
+import desktop_usb_index as layout
+import desktop_usb_pairs as cases
 import elf_telegram as tg
 import frame_timing
 from gui_fixture import actions, arguments, gui, move_pointer, run
@@ -113,7 +115,7 @@ def launch(qmp, serial, out, key, capture, target, counters, *, online, previous
     else:
         check_boot(before, previous)
     quiet(counters, baseline)
-    media = CLIENT["media_stats"](qmp)
+    media, commands = CLIENT["media_stats"](qmp, operations=True)
     start = time.monotonic_ns()
     if online:
         key("ret")
@@ -149,12 +151,14 @@ def launch(qmp, serial, out, key, capture, target, counters, *, online, previous
             break
         time.sleep(.1)
     pid = owner(before, current(), previous)
-    reads = CLIENT["media_stats"](qmp) - media
-    if reads <= 0 or online and reads < CLIENT["PROGRAM"][0]:
+    after, count = CLIENT["media_stats"](qmp, operations=True)
+    reads, operations = after - media, count - commands
+    if (not 0 < operations <= reads // 512 or reads % 512
+            or online and reads < CLIENT["PROGRAM"][0]):
         raise ValueError("missing original program reads")
     peer = transport(counters.copy(), start, time.monotonic_ns()) if online else None
     events = dict(action_to_welcome=first, start_release_to_form=login)
-    row = dict(pid=pid, network=online, tcp=peer, read_bytes=reads,
+    row = dict(pid=pid, network=online, tcp=peer, read_bytes=reads, read_operations=operations,
                action="allow_once" if online else "double_click",
                host_observed_ns={key: event["upper_ns"] for key, event in events.items()})
     frame_timing.add(row, events)
@@ -162,10 +166,10 @@ def launch(qmp, serial, out, key, capture, target, counters, *, online, previous
     return row
 
 
-def exercise(qmp, out, root, verifier, *, online, efi, counters):
+def exercise(qmp, out, root, verifier, *, online, efi, counters, sample=None):
     serial = root / "serial.log"
     key, _, capture, _ = actions(qmp, out, root, verifier, "desktop")
-    _, target = USB["select"](qmp, serial, key, capture)
+    before, target = USB["select"](qmp, serial, key, capture)
     first = launch(qmp, serial, out, key, capture, target, counters, online=online)
     runs = [first]
     if online:
@@ -186,6 +190,9 @@ def exercise(qmp, out, root, verifier, *, online, efi, counters):
     report = dict(efi_sha256=efi, program=CLIENT["MAIN"], sha256=CLIENT["PROGRAM"][1],
                   device_writes=0, external_forwarding=False, peer="isolated Ethernet",
                   network_approvals=int(online), cancelled=int(not online), runs=runs)
+    if sample is not None:
+        report.update(sample=sample, topology=cases.confirm(before, serial.read_text(errors="replace"), 1),
+                      common_fat=layout.allocation(root / "packages.img", CLIENT))
     (out / "results.json").write_text(json.dumps(report, indent=2) + "\n")
     print("DESKTOP_FILES_TCP_PASS", json.dumps(report), flush=True)
 

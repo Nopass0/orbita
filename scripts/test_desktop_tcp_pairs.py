@@ -1,0 +1,153 @@
+"""Check cold matched Ethernet evidence without launching QEMU or a network client."""
+from argparse import Namespace
+from copy import deepcopy
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import tomllib
+import unittest
+from unittest.mock import Mock, patch
+
+import desktop_tcp_pairs as series
+import desktop_usb_pairs as cases
+import frame_timing as ft
+
+
+CLIENT, BUILD = series.CLIENT, series.BUILD
+
+
+class Pairs(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        end = 7 + (CLIENT["SYSTEM"][0] - 1) // 4096
+        self.layout = dict(first_data_lba=3872, sectors_per_cluster=8, archive=[7, end],
+                           program=[end + 1, end + 1 + (CLIENT["PROGRAM"][0] - 1) // 4096])
+        paths = {name: self.root / name for name in series.POLICIES}
+        for key, path in paths.items():
+            path.write_text(key)
+        self.hashes = series.images(paths)
+        self.report = self.record("first-pair", "pair", True)
+
+    def record(self, sample, policy, online, diff=0):
+        def run(pid, allowed):
+            peer = dict(connected=2, received_bytes=120, action_to_first_syn_ns=200,
+                        action_to_first_payload_ns=250) if allowed else None
+            action = 500 + diff if allowed else 400
+            row = dict(pid=pid, network=allowed, tcp=peer,
+                       read_bytes=(450 if allowed else 150) << 20,
+                       read_operations=10000 if policy == "release" else 8000,
+                       action="allow_once" if allowed else "double_click",
+                       host_observed_ns=dict(action_to_welcome=action, start_release_to_form=100))
+            ft.add(row, dict(action_to_welcome=ft.bounds(0, ft.Sample(10, 30), ft.Sample(50, action)),
+                             start_release_to_form=ft.bounds(0, None, ft.Sample(90, 100))))
+            return row
+
+        runs = [run(2, online)] + ([run(4, False)] if online else [])
+        return dict(sample=sample, efi_sha256=self.hashes[policy], common_fat=deepcopy(self.layout),
+                    program=CLIENT["MAIN"], sha256=CLIENT["PROGRAM"][1], topology=cases.topology(1),
+                    device_writes=0, external_forwarding=False, peer="isolated Ethernet",
+                    network_approvals=int(online), cancelled=int(not online), runs=runs)
+
+    def test_three_pairs_keep_signed_changes_both_reopens_and_both_cancellations(self):
+        samples = list(series.schedule())
+        self.assertEqual([s for s, _, _ in samples], [
+            "cancel-release", "cancel-pair", "first-release", "first-pair", "second-pair",
+            "second-release", "third-release", "third-pair"])
+        for (sample, policy, online), diff in zip(samples, [0, 0, 30, -15, -10, 10, 0, 11], strict=True):
+            directory = self.root / sample
+            directory.mkdir()
+            (directory / "results.json").write_text(json.dumps(self.record(sample, policy, online, diff)))
+        summary = series.summary(self.root, self.hashes)
+        self.assertEqual([r["action_to_welcome"] for r in summary["paired_change"]], [-45, -20, 11])
+        self.assertEqual(summary["paired_median"]["action_to_welcome"], -20)
+        self.assertEqual(summary["paired_median"]["read_operations"], -2000)
+        self.assertEqual(summary["policy_median"]["pair"]["action_to_welcome"], 490)
+        self.assertEqual(len(summary["samples"]), 6)
+        path = self.root / "first-pair/results.json"
+        for name in ("program", "archive"):
+            self.report["common_fat"][name] = [n + 1 for n in self.layout[name]]
+        path.write_text(json.dumps(self.report))
+        with self.assertRaises(ValueError):
+            series.summary(self.root, self.hashes)
+
+    def test_cannot_compare_stale_identity_missing_frames_or_any_reused_permission(self):
+        expected = self.hashes["pair"], "first-pair", True
+        series.checked(self.report, *expected)
+        for bad in [dict(device_writes=1), dict(external_forwarding=True), dict(peer="user"),
+                    dict(sample="third-pair"), dict(sha256="c"*64), dict(efi_sha256="e"*64),
+                    dict(network_approvals=0), dict(cancelled=1), dict(topology=cases.topology(2)),
+                    dict(runs=self.report["runs"][:1])]:
+            with self.subTest(keys=bad.keys()), self.assertRaises(ValueError):
+                series.checked(self.report | bad, *expected)
+        for wrong in [dict(action="double_click"), dict(tcp=None), dict(network=False),
+                      dict(read_bytes=1024), dict(read_operations=0), dict(read_operations=1 << 20),
+                      dict(read_bytes=(450 << 20) + 1), dict(host_frame_bounds=None)]:
+            report = deepcopy(self.report)
+            report["runs"][0].update(wrong)
+            with self.subTest(bad=wrong), self.assertRaises(ValueError):
+                series.checked(report, *expected)
+        for wrong in [dict(action_to_first_syn_ns=251), dict(connected=0), dict(received_bytes=0)]:
+            report = deepcopy(self.report)
+            report["runs"][0]["tcp"].update(wrong)
+            with self.subTest(bad=wrong), self.assertRaises(ValueError):
+                series.checked(report, *expected)
+        for wrong in [dict(pid=2), dict(tcp=self.report["runs"][0]["tcp"]),
+                      dict(network=True), dict(action="allow_once"), dict(read_operations=-1)]:
+            report = deepcopy(self.report)
+            report["runs"][1].update(wrong)
+            with self.subTest(bad=wrong), self.assertRaises(ValueError):
+                series.checked(report, *expected)
+
+    def test_disk_creation_pins_both_file_order_and_efi_without_external_forwarding(self):
+        opts = Namespace(out=self.root, system="s", program="p")
+        files = {BUILD["LOADER"]: dict(sha256="a"*64)}
+        for key, source in (("LIBRARIES", "SYSTEM"), ("MAIN", "PROGRAM")):
+            files[CLIENT[key]] = dict(zip(("bytes", "sha256"), CLIENT[source], strict=True))
+        with patch.object(series.tcp, "run") as invoke, patch.object(series.tcp, "exercise") as exercise, \
+                patch.dict(BUILD, build=Mock(return_value={"files": files})):
+            series.boot(opts, "efi", "a"*64, "first-pair", True)
+            args, scenario = invoke.call_args.args
+            self.assertEqual(invoke.call_args.kwargs,
+                             dict(cpus=1, memory_mib=3072, network=False, usb_boot=True, usb_tcp=True))
+            with self.assertRaises(ValueError):
+                scenario(1, 2, 3, 4, counters=5)
+            files[BUILD["LOADER"]]["sha256"] = "b"*64
+            with self.assertRaises(ValueError):
+                args.pkg(1)
+            files[BUILD["LOADER"]]["sha256"] = "a"*64
+            args.pkg(1)
+            self.assertEqual(BUILD["build"].call_args.kwargs["first"], (CLIENT["LIBRARIES"], CLIENT["MAIN"]))
+            with self.assertRaises(ValueError):
+                args.pkg(1)
+            scenario(1, 2, 3, 4, counters=5)
+            exercise.assert_called_once_with(1, 2, 3, 4, online=True, efi="a"*64, counters=5,
+                                             sample="first-pair")
+
+    def test_opt_in_scan_does_not_change_release_or_publish_guest_data(self):
+        root = Path(__file__).resolve().parents[1]
+        kernel = tomllib.loads((root / "crates/orbita-kernel/Cargo.toml").read_text())["features"]
+        abi = tomllib.loads((root / "crates/orbita-linux-abi/Cargo.toml").read_text())["features"]
+        flag = "desktop-tcp-pair"
+        self.assertNotIn(flag, kernel["desktop-usb-release"])
+        self.assertEqual(kernel[flag], ["desktop-r128", "orbita-linux-abi/source-tcp-pair"])
+        self.assertEqual(abi["source-tcp-pair"], ["source-desktop-disk", "orbita-fs/protected-file-pair"])
+        flow = (root / ".github/workflows/source-desktop.yml").read_text().split("      - name: ")
+        build, trial, convert, failed, save = [s for s in flow if "inputs.release_pair == 'files-tcp-pair'" in s]
+        self.assertIn("cargo desktop-usb --features desktop-tcp-pair", build)
+        self.assertIn("--pair-efi target/desktop-files-tcp-pair.efi", trial)
+        self.assertIn("scripts/qemu-ci-kvm.sh", trial)
+        self.assertIn("failure()", convert)
+        self.assertEqual(failed.split("path: ", 1)[1].strip(), "target/files-tcp-pair/*/failure.png")
+        self.assertIn("success()", save)
+        self.assertEqual(save.split("path: |", 1)[1].split(), [
+            "target/files-tcp-pair/*/results.json", "target/files-tcp-pair/cancel-*/desktop-*.png",
+            "target/files-tcp-pair/first-*/desktop-*.png"])
+        for group in flow:
+            if "inputs.release_pair != 'files-tcp'" in group:
+                self.assertIn("inputs.release_pair != 'files-tcp-pair'", group)
+
+
+if __name__ == "__main__":
+    unittest.main()
