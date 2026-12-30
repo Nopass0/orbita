@@ -21,6 +21,8 @@ mod guide;
 mod hosted;
 mod worker_find;
 mod program;
+#[cfg(feature = "system")]
+mod question;
 mod search;
 mod selection;
 mod tabs;
@@ -158,6 +160,8 @@ pub struct Session {
     owner: Option<u64>,
     pub(crate) installing: Option<u8>,
     program: Option<program::Job>,
+    #[cfg(feature = "system")]
+    question: Option<question::Pending>,
     download: Option<download::Transfer>,
     history: History,
     search: Option<HistorySearch>,
@@ -268,6 +272,8 @@ impl Session {
             owner: None,
             installing: None,
             program: None,
+            #[cfg(feature = "system")]
+            question: None,
             download: None,
             history: History::default(),
             search: None,
@@ -339,6 +345,7 @@ impl Session {
         requests: &mut Vec<Request>,
         icons: Option<&super::icon_pack::Icons>,
     ) {
+        if self.awaiting_answer() { return; }
         let trimmed = line.trim();
         // Credentials are only accepted by the desktop's protected prompt.
         // Do not echo or retain accidental extra arguments in scrollback.
@@ -417,7 +424,7 @@ impl Session {
         requests: &mut Vec<Request>,
         icons: Option<&super::icon_pack::Icons>,
     ) {
-        if trimmed.is_empty() || self.program.is_some() {
+        if trimmed.is_empty() || self.program.is_some() || self.awaiting_answer() {
             return;
         }
         if trimmed.split_whitespace().next() == Some("speedtest") {
@@ -714,14 +721,33 @@ impl Session {
                 return;
             }
         }
-        let out = cx_sys.exec_session(&mut self.cwd, trimmed, settings);
+        #[cfg(feature = "system")]
+        {
+            let input = orbita_shell::TerminalInput::Line(trimmed);
+            self.terminal_turn(trimmed, cx_sys, settings, input);
+        }
+        #[cfg(not(feature = "system"))]
+        {
+            let out = cx_sys.exec_session(&mut self.cwd, trimmed, settings);
+            self.finish_command(trimmed, cx_sys, out);
+        }
+    }
+
+    fn awaiting_answer(&self) -> bool {
+        #[cfg(feature = "system")]
+        { self.question.is_some() }
+        #[cfg(not(feature = "system"))]
+        { false }
+    }
+
+    fn finish_command(&mut self, _line: &str, _sys: &mut dyn SystemPort, out: crate::system::ExecOutput) {
         if out.clear {
             self.lines.clear();
         }
         #[cfg(feature = "system")]
-        if out.status == 0 && self.table_output(trimmed, &out.lines) {
+        if out.status == 0 && self.table_output(_line, &out.lines) {
             #[cfg(feature = "terminal-result")]
-            cx_sys.terminal_result(out.status);
+            _sys.terminal_result(out.status);
             return;
         }
         for l in out.lines {
@@ -740,7 +766,7 @@ impl Session {
             });
         }
         #[cfg(feature = "terminal-result")]
-        cx_sys.terminal_result(out.status);
+        _sys.terminal_result(out.status);
     }
 
     /// Applies the frame's text editing to the current prompt. If Enter

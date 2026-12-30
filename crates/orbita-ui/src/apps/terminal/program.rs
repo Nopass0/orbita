@@ -171,6 +171,8 @@ impl TerminalApp {
     /// closing animation or sign-in screen can render another frame.
     pub(crate) fn cancel_programs(&mut self) {
         for tab in &mut self.sessions {
+            #[cfg(feature = "system")]
+            { tab.question = None; }
             tab.program = None;
         }
     }

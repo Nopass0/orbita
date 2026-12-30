@@ -110,14 +110,52 @@ pub fn run_script<O: ShellOutput>(
         output.write_line("script: nesting too deep");
         return 1;
     }
-    let Some(lines) = lines::collect(text) else {
-        output.write_line("script: unterminated quote or continuation");
-        env.set_last_status(2);
-        return 2;
+    run_inner(runtime, env, fs, output, host, depth, Entry::Start(text), None)
+}
+
+pub(crate) enum Entry<'a> {
+    Start(&'a str),
+    Answer(Pause, bool),
+}
+
+// Only the terminal owns a suspended script. It carries parsed source
+// lines, not an open file, a shell/volume reference or a host callback.
+pub(crate) struct Pause {
+    pub(crate) display: crate::runtime::question::Display,
+    lines: Vec<String>,
+    stack: Vec<Frame>,
+    index: usize,
+    errexit: bool,
+    negated: bool,
+}
+
+pub(crate) fn run_inner<O: ShellOutput>(
+    runtime: &ShellRuntime,
+    env: &mut ShellEnvironment,
+    fs: &mut MemoryVolume,
+    output: &mut O,
+    host: &mut dyn ShellHost,
+    depth: usize,
+    entry: Entry<'_>,
+    mut pause: Option<&mut Option<Pause>>,
+) -> u32 {
+    let (lines, mut stack, mut index, mut errexit) = match entry {
+        Entry::Answer(saved, yes) => {
+            let active = yes != saved.negated;
+            env.set_last_status(u32::from(!active));
+            let mut stack = saved.stack;
+            stack.push(Frame::If { parents: true, active, taken: active });
+            (saved.lines, stack, saved.index, saved.errexit)
+        }
+        Entry::Start(text) => {
+            let Some(lines) = lines::collect(text) else {
+                output.write_line("script: unterminated quote or continuation");
+                env.set_last_status(2);
+                return 2;
+            };
+            (lines, Vec::new(), 0, false)
+        }
     };
-    let mut errexit = false;
-    let mut stack: Vec<Frame> = Vec::new();
-    let mut index = 0usize;
 
     // A malformed condition is a syntax error. It must not silently select
     // an alternate branch, especially for an application asking permission.
@@ -141,6 +179,15 @@ pub fn run_script<O: ShellOutput>(
 
         match keyword {
             Some("if") => {
+                // Suspend only at the boundary of one whole condition. The
+                // reply will enter the matching branch without evaluating
+                // the command twice or repeating any earlier file writes.
+                if executing && let Some(slot) = pause.as_deref_mut()
+                    && let Some((display, negated)) = crate::runtime::question::condition(runtime, env, rest)
+                {
+                    *slot = Some(Pause { display, lines, stack, index: index + 1, errexit, negated });
+                    return env.last_status();
+                }
                 let cond_ok = executing && condition!(rest);
                 stack.push(Frame::If {
                     parents: executing,

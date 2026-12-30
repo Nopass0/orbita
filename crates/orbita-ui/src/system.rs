@@ -117,6 +117,11 @@ pub struct ExecOutput {
     pub status: u32,
 }
 
+/// A terminal turn can yield a pending question instead of a final status.
+/// Only the originating tab keeps this non-clonable continuation.
+#[cfg(feature = "system")]
+pub type TerminalOutput = (ExecOutput, Option<Box<orbita_shell::Question>>);
+
 /// Локальное время для часов верхней панели.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct WallClock {
@@ -818,6 +823,18 @@ pub trait SystemPort {
     fn exec_session(&mut self, cwd: &mut String, line: &str, _settings: &mut crate::shell::Settings) -> ExecOutput {
         self.exec_at(cwd, line)
     }
+    /// Noninteractive ports cannot answer a suspended condition.
+    #[cfg(feature = "system")]
+    fn exec_terminal(&mut self, cwd: &mut String, settings: &mut crate::shell::Settings,
+        input: orbita_shell::TerminalInput<'_>) -> TerminalOutput
+    {
+        use orbita_shell::TerminalInput;
+        match input {
+            TerminalInput::Line(line) => (self.exec_session(cwd, line, settings), None),
+            TerminalInput::Reply(..) => (ExecOutput { status: 125, ..Default::default() }, None),
+        }
+    }
+
     /// The terminal has consumed this line's output and final shell status.
     #[cfg(feature = "terminal-result")]
     fn terminal_result(&mut self, _status: u32) {}
@@ -1189,6 +1206,18 @@ mod shell_port {
             let output = self.exec(line);
             self.env.swap_cwd(cwd);
             output
+        }
+
+        fn exec_terminal(&mut self, cwd: &mut String, _settings: &mut crate::shell::Settings,
+            input: orbita_shell::TerminalInput<'_>) -> super::TerminalOutput
+        {
+            self.env.swap_cwd(cwd);
+            let mut out = Collect { lines: Vec::new(), clear: false };
+            let pending = self.runtime.execute_terminal(
+                &mut self.env, &mut self.fs, &mut out, self.host.as_mut(), input,
+            );
+            self.env.swap_cwd(cwd);
+            (ExecOutput { lines: out.lines, clear: out.clear, status: self.env.last_status() }, pending)
         }
 
         fn cwd(&self) -> String {

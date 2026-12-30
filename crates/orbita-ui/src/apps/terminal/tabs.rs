@@ -45,6 +45,8 @@ impl TerminalApp {
 
     fn activate(&mut self, cx: &mut AppCx, i: usize) {
         self.active = i;
+        #[cfg(feature = "system")]
+        self.reset_question_keys();
         self.ctrl_latch = false;
         self.dragging_input = false;
         self.find.focus = self.find.open;
@@ -69,6 +71,9 @@ impl TerminalApp {
     }
 
     pub(super) fn action(&mut self, cx: &mut AppCx, key: &str) {
+        if self.awaiting_answer() && matches!(key, "clear" | "history" | "paste" | "find") {
+            return;
+        }
         match key {
             "new" => {
                 if self.sessions.len() >= TAB_LIMIT {

@@ -1,6 +1,8 @@
 mod accounts;
 mod permissions;
 mod links;
+pub(crate) mod question;
+pub use question::{Question, TerminalInput};
 #[cfg(test)]
 mod batch_tests;
 mod vpn;
@@ -822,6 +824,9 @@ impl ShellRuntime {
             }
             "ps" => command_ps(host),
             "which" | "type" => command_which(env, fs, host, &args),
+            // Only a foreground terminal can suspend a supported question.
+            // A script, file or pipeline cannot provide its own reply.
+            "yad" => CommandResult::err("yad: interactive plain question required", None),
             "command" if args.len() == 2 && args[0] == "-v" => {
                 if builtin_command_names().contains(&args[1].as_str()) {
                     CommandResult::ok(args[1].clone(), None)
@@ -1610,7 +1615,7 @@ pub fn builtin_command_names() -> &'static [&'static str] {
         "services", "svcrun", "events", "desktop", "prefs", "launch", "toolchains", "netcfg", "ifconfig", "vpn", "ping",
         "pkg", "apt", "apt-get", "apk", "pacman", "dnf", "run", "bg", "jobs", "usb", "server", "fetch", "ps", "which", "type", "motd", "js", "ports", "cc", "telegram",
         "env", "set", "export", "true", "false", "grep", "wc", "head", "tail", "source", "sh",
-        "bash", "test", "[", ".", ":", "command",
+        "bash", "test", "[", ".", ":", "command", "yad",
     ]
 }
 

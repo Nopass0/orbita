@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the pinned Debian installer up to its first confirmation in offline Orbita."""
+"""Exercise the pinned Debian installer through an explicit cancellation in offline Orbita."""
 
 import hashlib
 from pathlib import Path
@@ -63,14 +63,35 @@ def exercise(qmp, out, root, verifier):
         key("ret")
         gui["wait_for_gui_cycles"](serial, 2)
 
-    # A fresh disk has no app, no dialog helpers, and no network interface.
-    # Do not send input to an unexpected application or approve a prompt.
+    # A redirected launcher has no interactive input. Verify that refusal
+    # first, without replacing the installer or injecting its reply.
+    pending = "Orbita OS: terminal question pending"
+    cancelled = "Orbita OS: terminal question cancelled status=1"
     capture("terminal")
     command("sh setup > log; echo $? $zenityish > status")
-    capture("cancelled")
+    capture("redirected")
     persisted("status", b"1 yad")
-    persisted("log", b"unknown command: yad\n")
+    persisted("log", b"yad: interactive plain question required\n")
     command("cat log")
+    command("test -e .steam/root/deb-installer; echo $? > before")
+    persisted("before", b"1")
+    if pending in serial.read_text(errors="replace"):
+        raise AssertionError("an unattended script prompted for input")
+
+    # The second call keeps its own control stack in the terminal tab.
+    # Esc is the only key sent during the question. No networking is attached.
+    command("sh setup")
+    capture("question")
+    log = serial.read_text(errors="replace")
+    if log.count(pending) != 1 or cancelled in log:
+        raise AssertionError("expected exactly one pending terminal question")
+    key("esc")
+    capture("cancelled")
+    log = serial.read_text(errors="replace")
+    if log.count(pending) != 1 or log.count(cancelled) != 1:
+        raise AssertionError("the pending question did not return through cancellation")
+    command("echo $? $zenityish > answer")
+    persisted("answer", b"1 yad")
     for name in ("steam", "root"):
         command(f"readlink .steam/{name} > {name}target")
         persisted(name + "target", b"/home/user/.steam/debian-installation")
@@ -82,7 +103,7 @@ def exercise(qmp, out, root, verifier):
     log = serial.read_text(errors="replace")
     if log.count("UEFI entry reached") != 1 or any(tag in log for tag in gui["GUEST_FAILURES"]):
         raise AssertionError("expected one clean Orbita boot")
-    print("STEAM_INSTALLER_OFFLINE_PASS installer_exit=1 links=2 dialog=yad "
+    print("STEAM_INSTALLER_OFFLINE_PASS installer_exit=1 links=2 dialog=yad reply=esc "
           "client_launched=false", flush=True)
 
 

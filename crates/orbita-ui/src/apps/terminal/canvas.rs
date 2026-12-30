@@ -77,7 +77,7 @@ impl TerminalApp {
         sheet = self.download_bar(cx, sheet);
         let style = v.font(touch, self.zoom);
         #[cfg(feature = "system")]
-        { sheet = self.guide_controls(cx, sheet, style); }
+        if !self.awaiting_answer() { sheet = self.guide_controls(cx, sheet, style); }
         let pad = if touch { v.phone_inset } else { v.inset };
         let area = sheet.inset_xy(pad, if touch { 9. } else { 13. });
         if area.h > 0. && area.w > 0. {
@@ -90,7 +90,7 @@ impl TerminalApp {
                 cx.requests.remove(start);
                 self.close_session(cx, self.active);
             }
-            if self.draw_output(cx, area, style) {
+            if self.draw_output(cx, area, style) && !self.awaiting_answer() {
                 self.menu(cx, cx.ui.mouse);
             }
         }
@@ -155,6 +155,8 @@ impl Session {
     }
 
     fn keys(&mut self, cx: &mut AppCx, area: Rect) {
+        #[cfg(feature = "system")]
+        if self.question_keys(cx) { return; }
         if !cx.focused || cx.ui.keys_taken || cx.ui.popup.is_some() {
             return;
         }
@@ -232,7 +234,9 @@ impl Session {
         #[cfg(feature = "system")]
         self.reveal_page(line_h);
         let base = self.columns.rows.len();
-        let prompt_text = if self.search.is_some() {
+        let prompt_text = if self.awaiting_answer() {
+            String::from("? ")
+        } else if self.search.is_some() {
             cx.settings.language.text("Поиск: ", "Search: ").into()
         } else {
             user_prompt(&self.cwd, self.principal.as_deref().unwrap_or("orbita"))

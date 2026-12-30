@@ -54,7 +54,7 @@ use orbita_hw::virtio_input::VirtioTablet;
 use orbita_hw::{PciInventory, VirtioDeviceType, poll_ps2_data};
 use orbita_net::NetworkStack;
 use orbita_process::ProcessEngine;
-use orbita_shell::{ShellEnvironment, ShellOutput, ShellRuntime};
+use orbita_shell::{ShellEnvironment, ShellOutput, ShellRuntime, TerminalInput};
 use orbita_std::println;
 mod monitors;
 mod raster;
@@ -73,7 +73,7 @@ use orbita_ui::input::set1::KeyDecoder;
 #[cfg(feature = "screenshot-notice-open-pilot")]
 use orbita_ui::input::layout_shortcut::LayoutShortcut;
 use orbita_ui::input::{FrameInput, MouseButtons};
-use orbita_ui::system::{DirEntry, ExecOutput, SysInfo, SystemPort, WallClock};
+use orbita_ui::system::{DirEntry, ExecOutput, SysInfo, SystemPort, TerminalOutput, WallClock};
 use orbita_ui::{Desktop, Vec2};
 use orbita_video::Framebuffer;
 use orbita_virgl::{GpuDevice, GpuRenderer, ResourceDesc};
@@ -159,19 +159,23 @@ impl KernelPort {
         Ok(pid)
     }
 
-    fn execute_shell(&mut self, line: &str, preferences: Option<&mut orbita_ui::shell::Settings>) -> ExecOutput {
+    fn execute_shell(&mut self, input: TerminalInput<'_>,
+        preferences: Option<&mut orbita_ui::shell::Settings>, interactive: bool) -> TerminalOutput
+    {
         let mut out = Collect { lines: Vec::new(), clear: false };
         // SAFETY: см. KernelRefs — однопоточно, ссылки только на время вызова.
         let (fs, env) = unsafe { (&mut *self.k.fs, &mut *self.k.env) };
         #[cfg(feature = "test-android-bootstrap")]
-        if preferences.is_some() && line.starts_with("apk-prologue ") {
+        if let TerminalInput::Line(line) = &input
+            && preferences.is_some() && line.starts_with("apk-prologue ")
+        {
             // Only the graphical terminal supplies settings and its own cwd.
             let uid = env.login_uid().unwrap_or(1000);
             let (status, report) = orbita_apk::storage::probe_command(fs, uid, env.cwd(), line);
             env.set_last_status(status);
             let lines: Vec<String> = report.lines().map(String::from).collect();
             for row in &lines { println!("{row}"); }
-            return ExecOutput { status, lines, clear: false };
+            return (ExecOutput { status, lines, clear: false }, None);
         }
         let mut host = unsafe {
             KernelShellHost {
@@ -186,8 +190,34 @@ impl KernelPort {
                 system_disk: (*self.k.disk).as_mut().map(|(fs, disk, _)| (fs, disk)),
             }
         };
-        self.runtime.execute_line(env, fs, &mut out, &mut host, line);
-        ExecOutput { lines: out.lines, clear: out.clear, status: env.last_status() }
+        let question = match input {
+            TerminalInput::Line(line) if !interactive => {
+                self.runtime.execute_line(env, fs, &mut out, &mut host, line);
+                None
+            }
+            other => self.runtime.execute_terminal(env, fs, &mut out, &mut host, other),
+        };
+        (ExecOutput { lines: out.lines, clear: out.clear, status: env.last_status() }, question)
+    }
+
+    fn terminal_turn(&mut self, cwd: &mut String, settings: &mut orbita_ui::shell::Settings,
+        input: TerminalInput<'_>, interactive: bool) -> TerminalOutput
+    {
+        #[cfg(feature = "test-source-return")]
+        { self.terminal = Default::default(); }
+        #[cfg(feature = "test-kit")]
+        let declined = matches!(&input, TerminalInput::Reply(_, false));
+        // SAFETY: the foreground shell owns this environment until the call returns.
+        unsafe { (*self.k.env).swap_cwd(cwd) };
+        let output = self.execute_shell(input, Some(settings), interactive);
+        unsafe { (*self.k.env).swap_cwd(cwd) };
+        #[cfg(feature = "test-kit")]
+        if output.1.is_some() {
+            println!("Orbita OS: terminal question pending");
+        } else if declined {
+            println!("Orbita OS: terminal question cancelled status={}", output.0.status);
+        }
+        output
     }
 }
 
@@ -466,17 +496,17 @@ impl SystemPort for KernelPort {
     }
 
     fn exec(&mut self, line: &str) -> ExecOutput {
-        self.execute_shell(line, None)
+        self.execute_shell(TerminalInput::Line(line), None, false).0
     }
 
     fn exec_session(&mut self, cwd: &mut String, line: &str, settings: &mut orbita_ui::shell::Settings) -> ExecOutput {
-        #[cfg(feature = "test-source-return")]
-        { self.terminal = Default::default(); }
-        // SAFETY: the foreground shell owns this environment until the call returns.
-        unsafe { (*self.k.env).swap_cwd(cwd) };
-        let output = self.execute_shell(line, Some(settings));
-        unsafe { (*self.k.env).swap_cwd(cwd) };
-        output
+        self.terminal_turn(cwd, settings, TerminalInput::Line(line), false).0
+    }
+
+    fn exec_terminal(&mut self, cwd: &mut String, settings: &mut orbita_ui::shell::Settings,
+        input: TerminalInput<'_>) -> TerminalOutput
+    {
+        self.terminal_turn(cwd, settings, input, true)
     }
 
     /// Runs `line` in this window, returns command output, and preserves the

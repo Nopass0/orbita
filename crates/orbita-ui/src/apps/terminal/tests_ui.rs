@@ -315,3 +315,45 @@ fn compat_redirect_belongs_to_the_open_tab_and_is_cancelled_before_close_animati
         assert!(d.sys.read_file("/home/user/cancelled").is_err());
     }
 }
+
+#[test]
+fn script_question_waits_for_a_physical_reply_in_the_originating_tab() {
+    for key in [Key::Enter, Key::Escape, Key::F(8)] {
+        let mut d = desktop();
+        d.sys.write_file("/ask", b"if yad --question --no-markup --default-cancel --text=Continue?; then\necho yes > /answer\nelse\necho no > /answer\nfi\n").unwrap();
+        command(&mut d, "sh /ask");
+        assert!(terminal(&d).awaiting_answer());
+        assert!(terminal(&d).lines.iter().any(|row| row.text.contains("Continue?") && row.tone == Tone::Normal));
+        press(&mut d, None, "y", false, false);
+        assert!(d.sys.read_file("/answer").is_err());
+        assert!(terminal(&d).awaiting_answer());
+        press(&mut d, None, "", false, false);
+        press(&mut d, Some(key), "", false, false);
+        if key == Key::F(8) {
+            assert!(terminal(&d).awaiting_answer());
+            d.frame(&FrameInput {
+                width: 980,
+                height: 704,
+                scale: 1.,
+                time: d.ui.now + 0.2,
+                keys: alloc::vec![KeyEvent { key, down: false, mods: Modifiers::default() }],
+                ..Default::default()
+            });
+        }
+        assert!(!terminal(&d).awaiting_answer());
+        let expected = if key == Key::F(8) { "yes" } else { "no" };
+        assert_eq!(d.sys.read_file("/answer").unwrap(), expected.as_bytes());
+    }
+}
+
+#[test]
+fn closing_a_tab_discards_a_pending_script_without_executing_either_branch() {
+    let mut d = desktop();
+    d.sys.write_file("/ask", b"if yad --question --no-markup --default-cancel --text=Continue?; then\necho yes > /answer\nelse\necho no > /answer\nfi\n").unwrap();
+    shortcut(&mut d, Key::Char('t'));
+    command(&mut d, "sh /ask");
+    assert!(terminal(&d).awaiting_answer());
+    shortcut(&mut d, Key::Char('w'));
+    assert!(!terminal(&d).awaiting_answer());
+    assert!(d.sys.read_file("/answer").is_err());
+}

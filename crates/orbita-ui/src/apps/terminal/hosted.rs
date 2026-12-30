@@ -165,11 +165,15 @@ impl Session {
 
     /// Рисует терминал.
     pub(super) fn draw_hosted(&mut self, cx: &mut AppCx, body: Rect, panel: &mut Panel<Action>) {
-        if let Some((request, response)) = self.remote.as_mut().and_then(|r| r.received()) {
+        #[cfg(feature = "system")]
+        let handled = self.question_keys(cx);
+        #[cfg(not(feature = "system"))]
+        let handled = false;
+        if !handled && let Some((request, response)) = self.remote.as_mut().and_then(|r| r.received()) {
             self.apply_reply(&request, &response, cx);
         }
         let t = cx.ui.theme;
-        let keyboard = self.installing.is_none()
+        let keyboard = !handled && !self.awaiting_answer() && self.installing.is_none()
             && self.program.is_none()
             && cx.focused
             && !cx.ui.keys_taken
@@ -188,7 +192,7 @@ impl Session {
         let workspace = panel.draw_panel(cx, body);
         let style = workspace.style;
         let area = workspace.rect;
-        if let Some(action) = panel.take() {
+        if let Some(action) = panel.take() && !handled && !self.awaiting_answer() {
             self.output_selection = None;
             match action {
                 Action::Find => self.toggle_find(),
@@ -302,7 +306,9 @@ impl Session {
         let char_w = cx.ui.p.measure(&style, "M");
         let cols = math::max(10.0, math::floor(area.w / char_w)) as usize;
         let mode = self.search.as_ref().map(|s| s.display(&self.history));
-        let prompt_text = if mode.is_some() {
+        let prompt_text = if self.awaiting_answer() {
+            String::from("? ")
+        } else if mode.is_some() {
             String::from("Поиск: ")
         } else if let Some(name) = self.principal.as_deref() {
             user_prompt(&self.cwd, name)

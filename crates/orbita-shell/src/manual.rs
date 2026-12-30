@@ -176,6 +176,8 @@ const GROUPS: &[(Labels, &[Item])] = &[
         ("ln -s TARGET LINK", "Создать ссылку в домашней папке", "Link inside home"),
         ("readlink [-eq] LINK", "Прочитать ссылку", "Read a link"),
         ("command -v NAME", "Найти команду", "Find a command"),
+        ("yad --question --no-markup --default-cancel --text=TEXT",
+            "Вопрос в терминале · Enter отменяет", "Terminal question · Enter cancels"),
         (": [ARGS]", "Раскрыть параметры", "Expand parameters"),
         ("test -L PATH", "Проверить ссылку", "Check for a link"),
         ("test -x PATH", "Проверить право запуска", "Check execute permission"),
