@@ -34,8 +34,9 @@ def inspect(image):
         raise ValueError("Linux source importer in firmware")
 
 
-def check_graph(tree, package, *, software_sha=None):
+def check_graph(tree, package, *, software_sha=None, software_sha1=None):
     """Check all versions, including an unexpected second parser dependency."""
+    policy = {"sha1": software_sha1, "sha2": software_sha}
     present = set()
     for line in tree.splitlines():
         # --prefix none --format '{p} [{f}]' and Cargo's duplicate marker.
@@ -45,17 +46,19 @@ def check_graph(tree, package, *, software_sha=None):
         name, enabled = row.groups()
         present.add(name)
         features = set(enabled.split(","))
-        if name == "sha2" and software_sha is not None:
-            if ("force-soft" in features) != software_sha:
-                raise ValueError(f"unexpected sha2 force-soft selection: {line}")
+        if name == "sha1" and software_sha1 is not None and features & {"asm", "sha1-asm"}:
+            raise ValueError(f"unexpected sha1 assembly dependency: {line}")
+        if policy.get(name) is not None and ("force-soft" in features) != policy[name]:
+            raise ValueError(f"unexpected {name} force-soft selection: {line}")
         if name == "iced-x86":
             raise ValueError("hosted x86 decoder in firmware dependencies")
         if name == "object" and ("elf" in features or "pe" not in features):
             raise ValueError("firmware must select the PE reader without ELF")
         if name == "orbita-linux-abi" and "tools" in features:
             raise ValueError("host Linux ABI tools in firmware dependencies")
-    if software_sha is not None and "sha2" not in present:
-        raise ValueError("missing sha2 dependency")
+    for name, required in policy.items():
+        if required is not None and name not in present:
+            raise ValueError(f"missing {name} dependency")
     if missing := {package, "orbita-compat", "object"} - present:
         raise ValueError(f"incomplete firmware graph: {sorted(missing)}")
 
@@ -72,7 +75,9 @@ def graph(profile):
         # edge can otherwise turn off runtime CPU dispatch for every crate.
         command.extend(["-Zjson-target-spec", "--features", "live-telegram,test-kit,v8-browser"])
     tree = subprocess.check_output(command, cwd=ROOT, text=True)
-    check_graph(tree, package, software_sha={"desktop": True, "desktop-sse2": False}.get(profile))
+    check_graph(tree, package,
+                software_sha={"desktop": True, "desktop-sse2": False}.get(profile),
+                software_sha1=profile != "desktop-sse2")
     print("FIRMWARE_GRAPH_PASS", package, target)
 
 

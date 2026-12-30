@@ -11,6 +11,7 @@ admission = ["cpufeatures/orbita-admission"]
 
 [dependencies]
 cpufeatures = "=0.2.17"
+sha1 = { version = "=0.10.6", default-features = false }
 sha2 = { version = "=0.10.9", default-features = false }
 
 [patch.crates-io]

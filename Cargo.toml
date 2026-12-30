@@ -46,7 +46,7 @@ exclude = ["vendor/argon2", "vendor/cpufeatures", "vendor/fabric_av1", "vendor/f
 [patch.crates-io]
 # The upstream crate has no feature to disable its AVX2 dispatch on UEFI.
 argon2 = { path = "vendor/argon2" }
-# Only the SHA-256 probe on the custom XMM-preserving UEFI target.
+# Only the exact RustCrypto SHA-256 / SHA-1 probe on XMM-preserving UEFI.
 cpufeatures = { path = "vendor/cpufeatures" }
 
 [workspace.package]

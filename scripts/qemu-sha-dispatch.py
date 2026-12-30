@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Boot the same Orbita SHA-256 UEFI test binary with five CPU configurations."""
+"""Boot the same Orbita SHA-256 and DEX checksum UEFI test binary with five CPU configurations."""
 
 import argparse
 import hashlib
@@ -44,7 +44,7 @@ def run(args, cpu, mode, digests):
         result = path.read_bytes()
         if result != mode.encode("ascii") + b"\n" + digests:
             raise RuntimeError(f"{cpu} unexpected CPU dispatch or digest, {len(result)} bytes")
-        print(f"{cpu:20} {mode:9} {len(LENGTHS)} verified", flush=True)
+        print(f"{cpu:20} {mode:9} {len(LENGTHS)} SHA-256 and SHA-1 pairs verified", flush=True)
 
 
 def main():
@@ -54,10 +54,14 @@ def main():
     parser.add_argument("variables", type=Path)
     parser.add_argument("--qemu", default="qemu-system-x86_64")
     args = parser.parse_args()
-    digests = b"".join(hashlib.sha256(b"\xa5" * n).digest() for n in LENGTHS)
+    digests = b"".join(
+        hashlib.sha256(data).digest() + hashlib.sha1(data, usedforsecurity=False).digest()
+        for data in (b"\xa5" * n for n in LENGTHS)
+    )
     for cpu, mode in CASES:
         run(args, cpu, mode, digests)
     print(f"SHA256_DISPATCH_PASS {len(CASES) * len(LENGTHS)} comparisons")
+    print(f"SHA1_DISPATCH_PASS {len(CASES) * len(LENGTHS)} comparisons")
 
 
 if __name__ == "__main__":

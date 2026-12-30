@@ -1,9 +1,10 @@
-//! UEFI-only probe for the exact RustCrypto SHA-256 feature request.
+//! Probe the exact RustCrypto SHA-256 feature request also used by SHA-1.
 //! QEMU's debug port receives only fixed test inputs' digests.
 #![no_std]
 #![no_main]
 
 use core::{arch::asm, hint::black_box, panic::PanicInfo};
+use sha1::Sha1;
 use sha2::{Digest, Sha256};
 
 cpufeatures::new!(shani, "sha", "sse2", "ssse3", "sse4.1");
@@ -60,11 +61,17 @@ pub extern "efiapi" fn efi_main(_: usize, _: usize) -> usize {
     let bytes = [0xa5u8; 4096];
     for n in [0, 1, 55, 56, 63, 64, 65, 4095, 4096, 4097, 262144, 4194304] {
         let mut h = Sha256::new();
+        let mut dex = Sha1::new();
         for _ in 0..n / bytes.len() {
-            h.update(black_box(&bytes));
+            let block = black_box(&bytes);
+            h.update(block);
+            dex.update(block);
         }
-        h.update(black_box(&bytes[..n % bytes.len()]));
+        let tail = black_box(&bytes[..n % bytes.len()]);
+        h.update(tail);
+        dex.update(tail);
         write(&h.finalize());
+        write(&dex.finalize());
     }
     exit(0)
 }

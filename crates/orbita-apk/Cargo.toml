@@ -24,9 +24,15 @@ p256 = { version = "0.13.2", default-features = false, features = ["ecdsa", "pkc
 rsa = { version = "0.9.10", default-features = false, features = ["sha2"] }
 rustls-pki-types = { version = "1.16.0", default-features = false, features = ["alloc"] }
 rustls-webpki = { version = "0.103.17", default-features = false, features = ["alloc"] }
-# The DEX header requires SHA-1 as a file integrity checksum.
-sha1 = { version = "0.10.6", default-features = false, features = ["force-soft"] }
 orbita-fs = { path = "../orbita-fs", optional = true }
+
+# DEX integrity only. RustCrypto's x86-64 SHA-1 probe requests exactly
+# the four CPU features already checked for SHA-256. Keep the portable
+# backend on stock soft-float UEFI, ARM and every other architecture.
+[target.'cfg(all(target_arch = "x86_64", target_feature = "sse2"))'.dependencies]
+sha1 = { version = "0.10.6", default-features = false }
+[target.'cfg(not(all(target_arch = "x86_64", target_feature = "sse2")))'.dependencies]
+sha1 = { version = "0.10.6", default-features = false, features = ["force-soft"] }
 
 # Bind app-local state to the exact code and resources that saved it.
 # Use the same RustCrypto implementation and CPU policy as orbita-ui.

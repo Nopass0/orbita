@@ -1,4 +1,4 @@
-# CPU selection for SHA-256 in Orbita
+# CPU selection for SHA-256 and DEX checksums in Orbita
 
 This is [RustCrypto cpufeatures 0.2.17](https://crates.io/crates/cpufeatures/0.2.17)
 under Apache-2.0 or MIT. The crates.io archive has SHA-256
@@ -9,7 +9,11 @@ Upstream disables CPUID dispatch on UEFI because the default target
 uses software floating point. Orbita's custom x86-64 target requires
 SSE2. Its interrupt and privilege transitions preserve XMM state.
 `src/x86.rs` permits just the four-feature probe that RustCrypto
-`sha2` 0.10.9 uses for its SHA-256 implementation. It checks CPUID
+`sha2` 0.10.9 uses for its SHA-256 implementation. RustCrypto `sha1`
+0.10.6 requests the identical tuple for its SHA-1 implementation.
+Orbita uses SHA-1 to verify DEX header checksums and the RFC 6455
+WebSocket handshake, independently of signature or TLS verification.
+The detector checks CPUID
 availability of leaf 7 and all four features on the calling processor
 by default. This avoids reusing the boot processor's answer on an AP.
 
@@ -35,8 +39,8 @@ Each image compares the detector against the original four-feature
 request. The second checks the initial and registered answers and
 queries the original token again before producing any digests.
 
-Both implementations, padding and digest comparisons come from the same
-RustCrypto dependency as before. The profile's pinned size, table digest,
+Both algorithms use the existing RustCrypto implementations for hardware,
+portable fallback and padding. The profile's pinned size, table digest,
 per-block checks and publication rule are unchanged.
 
 From the repository root, build a small test using the same target and
@@ -53,7 +57,7 @@ python3 scripts/qemu-sha-dispatch.py \
   "$ORBITA_VM_OVMF_CODE" "$ORBITA_VM_OVMF_VARS"
 ```
 
-The test compares 12 fixed lengths (empty through 4 MiB) against
+The test compares both digests for 12 lengths (empty through 4 MiB) against
 Python's `hashlib` on each boot. It also checks that unrelated AVX2 and
 single-feature SHA requests remain disabled. Run the test again when
-updating either dependency or the firmware's saved register state.
+updating these dependencies or the firmware's saved register state.

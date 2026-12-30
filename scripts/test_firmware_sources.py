@@ -28,10 +28,29 @@ class SourceBoundary(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "sha2"):
                         firmware.check_graph(bad, "orbita-kernel", software_sha=soft)
 
+    def test_dex_checksum_policy_is_independent_and_checks_duplicate_edges(self):
+        for profile in ("desktop", "desktop-sse2", "phone"):
+            package, _ = firmware.TARGETS[profile]
+            normal = "sha1 v0.10.6 []\n"
+            forced = "sha1 v0.10.6 [force-soft] (*)\n"
+            feature = "force-soft" if profile == "desktop" else ""
+            tree = TREE.replace("orbita-kernel", package) + f"sha2 v0.10.9 [{feature}]\n"
+            correct, wrong = (normal, forced) if profile == "desktop-sse2" else (forced, normal)
+            base = "" if profile == "desktop-sse2" else "force-soft,"
+            assembly = f"sha1 v0.10.6 [{base}asm]\n"
+            external = f"sha1 v0.10.6 [{base}sha1-asm]\n"
+            for suffix in ("", wrong, correct + wrong, assembly, external):
+                with self.subTest(profile=profile, edges=suffix), \
+                        patch.object(firmware.subprocess, "check_output", return_value=tree + suffix), \
+                        self.assertRaisesRegex(ValueError, "sha1"):
+                    firmware.graph(profile)
+
     def test_graph_disables_cargo_colour_even_when_forced_by_ci(self):
         for profile, (package, target) in firmware.TARGETS.items():
             feature = "force-soft" if profile == "desktop" else ""
             output = TREE.replace("orbita-kernel", package) + f"sha2 v0.10.9 [{feature}]\n"
+            dex = "" if profile == "desktop-sse2" else "force-soft"
+            output += f"sha1 v0.10.6 [{dex}]\n"
             with self.subTest(profile=profile), patch.dict("os.environ", CARGO_TERM_COLOR="always"), \
                     patch.object(firmware.subprocess, "check_output", return_value=output) as cargo:
                 firmware.graph(profile)
