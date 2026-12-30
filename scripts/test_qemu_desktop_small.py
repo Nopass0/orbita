@@ -190,6 +190,32 @@ class SmallRelease(unittest.TestCase):
                 DISK["MAIN"]: DISK["PROGRAM"], BUILD["VOLUME"]: DISK["SYSTEM"],
             })
 
+    def test_telegram_launch_requires_pinned_two_file_delivery_and_the_real_button(self):
+        args = SimpleNamespace(program=Path(API["NAME"]), system=None, run_telegram=True,
+                               cpu_accelerator="tcg")
+        with self.assertRaisesRegex(ValueError, "--verify-image"):
+            API["boot_trial"](args)
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            args.efi = root / "boot.efi"
+            args.efi.write_bytes(b"efi")
+            args.program = root / API["NAME"]
+            args.program.write_bytes(b"client")
+            args.verify_image = ("image", "0" * 64)
+            delivery = dict(fat32=dict(sectors=917504), image_sha256="a"*64)
+            stage, opened = Mock(return_value=delivery), Mock()
+            with (patch.dict(API["boot_trial"].__globals__, stage_delivery=stage),
+                  patch.dict(DISK, validate=Mock()), patch.dict(USB, exercise=opened)):
+                trial = API["boot_trial"](args)
+                args.pkg(root / "copy")
+                self.assertEqual(stage.call_args.args[2][DISK["MAIN"]], DISK["PROGRAM"])
+                opened.assert_not_called()
+                trial("gui")
+                opened.assert_called_once_with("gui", run_button=True, full_system=True,
+                                               delivery=delivery, emulated_cpu=True)
+                with self.assertRaisesRegex(ValueError, "fresh USB"):
+                    args.pkg(root / "second")
+
     def test_published_program_count_is_exact_before_open_and_after_exit(self):
         check = API["lifecycle"]
         boot = BOOT.replace("programs=1", "programs=2")

@@ -62,10 +62,10 @@ def cold(text, *, sectors=desktop_usb.SECTORS, programs=1):
 def result(before, after, changed, reads, *, run_button=False, full_system=False, usb_profile=False, usb_work=False, usb_reader=False,
            usb_touch=False, usb_local=False, direct=False, usb_groups=False, narrow=False,
            usb_csw=False, staged=False, usb_r128=False, wide=False, archive_probe=False, usb_input=False,
-           usb_action=False):
+           usb_action=False, programs=1):
     """Correlate the release admission and window, independent of test logging."""
-    cold(before)
-    boot_state(after)
+    cold(before, programs=programs)
+    boot_state(after, programs=programs)
     if ("usb-action:" in after) != usb_action or (usb_action and not usb_input):
         raise ValueError("unexpected desktop button work profile")
     if ("usb-input:" in after) != usb_input:
@@ -512,15 +512,19 @@ def compare(out, variant, control_efi, trial_efi, *, run_button=False, full_syst
 
 def exercise(qmp, out, root, verifier, *, sample=None, run_button=False, full_system=False, usb_pair=False,
              emulated_cpu=False, usb_profile=False, local_pair=False, group_pair=False, csw_pair=False, r128_pair=False,
-             check_cpus=None, shared_index=False):
+             check_cpus=None, shared_index=False, delivery=None):
+    if delivery is not None and (not run_button or not full_system or usb_pair or sample is not None
+                                 or delivery["fat32"]["sectors"] != desktop_usb.SECTORS):
+        raise ValueError("expected an unmeasured two-program USB delivery")
+    programs = 2 if delivery is not None else 1
     serial = root / "serial.log"
     timed = sample is not None or run_button
     key, _, capture, _ = actions(qmp, out, root, verifier, "desktop" if sample else "files")
-    before, target = select(qmp, serial, key, capture, run_button=run_button)
+    before, target = select(qmp, serial, key, capture, run_button=run_button, programs=programs)
     baseline = CLIENT["media_stats"](qmp, operations=usb_pair)
     released = None
     if run_button:
-        start, released = press_run(qmp, target, serial, before)
+        start, released = press_run(qmp, target, serial, before, programs=programs)
     elif timed:
         start = activate(qmp, target, serial, before)
     else:
@@ -529,7 +533,7 @@ def exercise(qmp, out, root, verifier, *, sample=None, run_button=False, full_sy
 
     def current():
         log = serial.read_text(errors="replace")
-        boot_state(log)
+        boot_state(log, programs=programs)
         if not log.startswith(before):
             raise RuntimeError("release session changed")
         return log
@@ -601,7 +605,7 @@ def exercise(qmp, out, root, verifier, *, sample=None, run_button=False, full_sy
     policy = sample[0].partition("-")[2] if sample is not None else None
     measured = usb_profile or policy in MEASURED
     receipts = current()
-    report = result(before, receipts, changed, reads, run_button=run_button, full_system=full_system,
+    report = result(before, receipts, changed, reads, run_button=run_button, full_system=full_system, programs=programs,
                     usb_profile=measured, usb_work=policy in (*WORKING, "usb-local", "usb-rx32", "usb-csw", "usb-r128"),
                     usb_reader=policy == "usb-reader", usb_touch=policy == "usb-touch",
                     usb_local=local_pair, direct=policy == "usb-local",
@@ -627,6 +631,11 @@ def exercise(qmp, out, root, verifier, *, sample=None, run_button=False, full_sy
                       button_release_to_login=frame_timing.bounds(up, missing, login))
         frame_timing.add(report, events)
         frame_bounds(report, run_button)
+    if delivery is not None:
+        size, digest = delivery["image_bytes"], delivery["image_sha256"]
+        if BUILD["identify"](root / "packages.img", size) != (size, digest):
+            raise ValueError("published medium changed during the Telegram check")
+        report.update(delivery)
     volume = desktop_usb.partition(root / "packages.img")
     CLIENT["check_media"](volume, indexed=not full_system)
     if full_system:

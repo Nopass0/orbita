@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Open the unchanged Debian weston-simple-shm through Files on a release USB boot.
+"""Open Debian weston-simple-shm or Telegram through Files on a release USB boot.
 
 No terminal, test-kit, secondary disk or network. Either use the original
 filename or supply the same bytes under the short name shm.
@@ -314,7 +314,8 @@ def boot_trial(args):
     sample = getattr(args, "fat_sample", None)
     reader_sample = getattr(args, "reader_sample", None)
     verify = getattr(args, "verify_image", None)
-    telegram = getattr(args, "verify_telegram", False)
+    launch = getattr(args, "run_telegram", False)
+    telegram = getattr(args, "verify_telegram", False) or launch
     if telegram and verify is None:
         raise ValueError("verification with Telegram requires --verify-image")
     delivery = {}
@@ -365,6 +366,12 @@ def boot_trial(args):
         pins.update(expected)
 
     args.pkg = media
+    if launch:
+        # Use the same pinned copy and count as the Weston proof. The normal
+        # Telegram test requires a visible transition from Welcome to Login.
+        return lambda *a: USB["exercise"](
+            *a, run_button=True, full_system=True, delivery=delivery,
+            emulated_cpu=args.cpu_accelerator == "tcg")
     return lambda *a: exercise(*a, path=path, pins=pins, sample=sample,
                                reader_sample=reader_sample, delivery=delivery,
                                usb_profile=getattr(args, "usb_profile", False))
@@ -378,6 +385,8 @@ if __name__ == "__main__":
                         help="verify launch stages for a client using only embedded libraries")
     parser.add_argument("--verify-image", nargs=2, metavar=("FILE", "SHA256"),
                         help="test a published compact image byte-for-byte instead of assembling one")
+    parser.add_argument("--run-telegram", action="store_true",
+                        help="launch Telegram and verify its login form on the pinned two-program image")
     parser.add_argument("--verify-telegram", action="store_true",
                         help="also require the pinned desktop.tar and Telegram on the published image")
     parser.add_argument("--fat-sample", choices=fat.SAMPLES,

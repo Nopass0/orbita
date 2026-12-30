@@ -22,6 +22,20 @@ desktop: native window opened wayland pid=2 mount_ms=4
 
 
 class ReleaseLaunchTests(unittest.TestCase):
+    def test_two_program_proof_preserves_the_cold_boot_and_count_through_login(self):
+        two = BOOT.replace("programs=1", "programs=2")
+        show = API["result"]
+        report = show(two, two+OPEN, .32, 512, run_button=True, full_system=True, programs=2)
+        self.assertEqual(report["pid"], 2)
+        for before, after in ((BOOT, BOOT+OPEN), (two, BOOT+OPEN), (two+OPEN, two+OPEN)):
+            with self.assertRaises(ValueError):
+                show(before, after, .32, 512, run_button=True, full_system=True, programs=2)
+        with self.assertRaises(ValueError):
+            show(two, two+OPEN, .32, 512, run_button=True, full_system=True)
+        for flags in (dict(), dict(run_button=True), dict(run_button=True, full_system=True, usb_pair=True)):
+            with self.assertRaises(ValueError):
+                API["exercise"](None, None, None, None, delivery={}, **flags)
+
     def test_input_waits_for_each_folder_to_be_drawn(self):
         frame = bytearray(b"\x1f" * (1920 * 1080 * 3))
         shot = (1920, 1080, frame)
