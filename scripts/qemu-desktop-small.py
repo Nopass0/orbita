@@ -116,10 +116,10 @@ def stationary_motion(capture):
     raise ValueError("no animation inside the stationary Weston client")
 
 
-def lifecycle(before, running, after, *, sectors=desktop_usb.SECTORS):
+def lifecycle(before, running, after, *, sectors=desktop_usb.SECTORS, programs=1):
     """Require one release job between the Files gesture and a single Escape."""
-    USB["cold"](before, sectors=sectors)
-    USB["boot_state"](running, sectors=sectors)
+    USB["cold"](before, sectors=sectors, programs=programs)
+    USB["boot_state"](running, sectors=sectors, programs=programs)
     if not running.startswith(before) or not after.startswith(running):
         raise ValueError("release session changed")
     rows = [row for row in after.splitlines() if row.startswith((USB["LOAD"], USB["WINDOW"], EXIT))]
@@ -135,7 +135,7 @@ def lifecycle(before, running, after, *, sectors=desktop_usb.SECTORS):
             or after.count("desktop-volume: programs=") != 1
             or any(tag in after for tag in ("desktop: load elf ", "[app] elf:", "unowned frame"))):
         raise ValueError("job failed or changed identity")
-    USB["boot_state"](after.replace(rows[2], "", 1), sectors=sectors)
+    USB["boot_state"](after.replace(rows[2], "", 1), sectors=sectors, programs=programs)
     return pid
 
 
@@ -153,6 +153,9 @@ def exercise(qmp, out, root, verifier, *, path, pins, usb_profile=False, sample=
     if delivery:
         sectors = delivery["fat32"]["sectors"]
     checked = {} if sample is None and not delivery else {"sectors": sectors}
+    programs = 1
+    if DISK["MAIN"] in pins:
+        programs = checked["programs"] = 2
     serial = root / "serial.log"
     key, _, capture, _ = actions(qmp, out, root, verifier, "small")
     selected = None
@@ -178,7 +181,7 @@ def exercise(qmp, out, root, verifier, *, path, pins, usb_profile=False, sample=
             complete = text[:text.rfind("\n") + 1]
             if marker in complete:
                 return
-            USB["boot_state"](complete, sectors=sectors)
+            USB["boot_state"](complete, sectors=sectors, programs=programs)
             time.sleep(interval)
         raise TimeoutError(f"missing {marker}")
 
@@ -206,7 +209,7 @@ def exercise(qmp, out, root, verifier, *, path, pins, usb_profile=False, sample=
     first_bytes, first_operations = verify_reads(baseline, DISK["media_stats"](qmp, operations=True))
     center, ratio = stationary_motion(capture)
     running = serial.read_text(errors="replace")
-    USB["boot_state"](running, sectors=sectors)
+    USB["boot_state"](running, sectors=sectors, programs=programs)
     pressed = time.monotonic_ns()
     # The convenience key helper sleeps after sending. Observe the first
     # complete exit line immediately, including exits before key release.
@@ -227,7 +230,7 @@ def exercise(qmp, out, root, verifier, *, path, pins, usb_profile=False, sample=
     if not start < released < opened < visible < pressed < exited <= gone:
         raise ValueError("window remained open or host observations reordered")
     final = serial.read_text(errors="replace")
-    pid = lifecycle(before, running, final, sectors=sectors)
+    pid = lifecycle(before, running, final, sectors=sectors, programs=programs)
     modules = sum(pin[0] for _, _, _, pin, _ in USB["FILES"]["COMPONENTS"])
     guest = profile.read(before, running, pid, 0, modules, expected=usb_profile, final=final)
     proof = reader.read(before, running, guest, final=final,
@@ -297,17 +300,23 @@ def stage_delivery(image, inputs, pins):
     if BUILD["identify"](image, length) != (length, digest):
         raise ValueError("wrong delivery digest")
     layout = fat.read_layout(image, sectors)
-    BUILD["require_archive_only"](desktop_usb.partition(image), embedded=True)
+    BUILD["require_archive_only"](desktop_usb.partition(image), embedded=BUILD["VOLUME"] not in pins)
     for name, pin in pins.items():
         if BUILD["readback"](image, name) != pin:
             raise ValueError("wrong file in delivery")
-    return dict(image_sha256=digest, image_bytes=length, fat32=layout)
+    receipt = dict(image_sha256=digest, image_bytes=length, fat32=layout)
+    if DISK["MAIN"] in pins:
+        receipt.update(telegram_sha256=pins[DISK["MAIN"]][1], system_sha256=pins[BUILD["VOLUME"]][1])
+    return receipt
 
 
 def boot_trial(args):
     sample = getattr(args, "fat_sample", None)
     reader_sample = getattr(args, "reader_sample", None)
     verify = getattr(args, "verify_image", None)
+    telegram = getattr(args, "verify_telegram", False)
+    if telegram and verify is None:
+        raise ValueError("verification with Telegram requires --verify-image")
     delivery = {}
     if verify is not None and (sample is not None or reader_sample is not None or args.system is not None
                                or getattr(args, "usb_profile", False) or args.program.name != NAME):
@@ -336,8 +345,10 @@ def boot_trial(args):
             if loader.find(args.program.read_bytes()) >= 0:
                 raise ValueError("client is already embedded in EFI")
             expected = {BUILD["LOADER"]: (len(loader), sha256(loader).hexdigest()), str(path): PROGRAM}
-        if args.system is not None:
+        if args.system is not None or telegram:
             expected[BUILD["VOLUME"]] = DISK["SYSTEM"]
+        if telegram:
+            expected[DISK["MAIN"]] = DISK["PROGRAM"]
         if verify is not None:
             delivery.update(stage_delivery(image, verify, expected))
             pins.update(expected)
@@ -367,6 +378,8 @@ if __name__ == "__main__":
                         help="verify launch stages for a client using only embedded libraries")
     parser.add_argument("--verify-image", nargs=2, metavar=("FILE", "SHA256"),
                         help="test a published compact image byte-for-byte instead of assembling one")
+    parser.add_argument("--verify-telegram", action="store_true",
+                        help="also require the pinned desktop.tar and Telegram on the published image")
     parser.add_argument("--fat-sample", choices=fat.SAMPLES,
                         help="check an ordinary or compact mirrored volume in a fresh release pair")
     parser.add_argument("--reader-sample", choices=reader.SAMPLES,

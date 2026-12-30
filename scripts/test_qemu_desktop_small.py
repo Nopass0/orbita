@@ -157,6 +157,40 @@ class SmallRelease(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "image verification"):
                 prepare(SimpleNamespace(**(args | overrides)))
 
+    def test_published_telegram_disk_requires_both_files_before_boot(self):
+        args = SimpleNamespace(program=Path(API["NAME"]), system=None, verify_telegram=True)
+        with self.assertRaisesRegex(ValueError, "--verify-image"):
+            API["boot_trial"](args)
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            args.efi = root / "boot.efi"
+            args.efi.write_bytes(b"efi")
+            args.program = root / API["NAME"]
+            args.program.write_bytes(b"client")
+            args.verify_image = ("image", "0" * 64)
+            stage = Mock(return_value={})
+            with (patch.dict(API["boot_trial"].__globals__, stage_delivery=stage),
+                  patch.dict(DISK, validate=Mock())):
+                API["boot_trial"](args)
+                args.pkg(root / "copy")
+                pins = stage.call_args.args[2]
+            self.assertEqual(pins, {
+                BUILD["LOADER"]: (3, sha256(b"efi").hexdigest()),
+                "/programs/" + API["NAME"]: API["PROGRAM"],
+                DISK["MAIN"]: DISK["PROGRAM"], BUILD["VOLUME"]: DISK["SYSTEM"],
+            })
+
+    def test_published_program_count_is_exact_before_open_and_after_exit(self):
+        check = API["lifecycle"]
+        boot = BOOT.replace("programs=1", "programs=2")
+        self.assertEqual(check(boot, boot+OPEN, boot+OPEN+EXIT, programs=2), 2)
+        for text in (BOOT, boot.replace("programs=2", "programs=3"),
+                     boot + "desktop-volume: programs=1 deferred=true\n"):
+            with self.assertRaises(ValueError):
+                check(text, text+OPEN, text+OPEN+EXIT, programs=2)
+        with self.assertRaises(ValueError):
+            check(boot, boot+OPEN, boot+OPEN+EXIT)
+
     def test_published_demo_checks_copied_bytes_and_files_before_boot(self):
         stage = API["stage_delivery"]
         pin = (3, sha256(b"efi").hexdigest())

@@ -174,7 +174,7 @@ def create(image, efi, files, *, sectors=None, first=()):
     return layout
 
 
-def require_protected(log, *, sectors=SECTORS):
+def require_protected(log, *, sectors=SECTORS, programs=1):
     cluster_sectors(sectors)
     capacity = START + sectors + 2048
     lines = log.splitlines()
@@ -183,6 +183,8 @@ def require_protected(log, *, sectors=SECTORS):
     if (sum(line.startswith("usb: protected BOT ") for line in lines) != 1
             or native not in lines or "desktop-disk: fixture=" in log
             or "usb: protected source unavailable" in log or "desktop-usb: refused" in log
-            or log.count("desktop-volume: programs=1 deferred=true") != 1
+            or type(programs) is not int or programs not in (1, 2)
+            or log.count("desktop-volume: programs=") != 1
+            or log.count(f"desktop-volume: programs={programs} deferred=true") != 1
             or log.find(native) > log.find("desktop-volume: programs=")):
         raise ValueError("missing or inconsistent protected USB source")
