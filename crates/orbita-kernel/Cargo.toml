@@ -134,6 +134,8 @@ desktop-r128-profile = [
 # Consolidate adjacent PORTSC checks inside a protected BOT stage only.
 # No change to staged, paired or control transfers.
 desktop-usb-port = ["desktop-usb-files"]
+# Separate trial for protected READ(10) stages on the paired program profile.
+desktop-usb-pair-port = ["desktop-r128", "desktop-usb-port"]
 # Separate the copy policy from the common instrumentation in both runs.
 desktop-usb-csw = ["desktop-usb-files", "orbita-hw/protected-csw"]
 desktop-csw-profile = ["desktop-group-profile", "orbita-hw/protected-csw"]

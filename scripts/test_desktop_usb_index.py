@@ -309,6 +309,21 @@ class Summary(unittest.TestCase):
         self.assertNotIn(feature, kernel[cases.RELEASE])
         self.assertNotIn(feature, kernel[cases.FAST])
 
+    def test_pair_port_changes_only_the_endpoint_policy_of_the_release_kernel(self):
+        trial, flag, feature = cases.PAIR_PORT, "--release-pair-port", "desktop-usb-pair-port"
+        self.check_full_pair(trial, flag, feature, control=cases.RELEASE_FULL, common=cases.RELEASE)
+        self.assertEqual(cases.fields(cases.PAIR_PORT_AP), (*cases.fields(trial)[:-1], "2"))
+        self.assertTrue(cases.ap_supported({flag}))
+        self.assertFalse(cases.ap_supported({flag, "--fast-port-pair"}))
+        self.assertEqual(API["switches"](SimpleNamespace(release_pair_port=True)), {flag})
+        for other in (cases.FAST_PORT, cases.RX128_NEAR, cases.ARCHIVE_BOTH, "usb-r128"):
+            self.assertFalse(cases.valid_sample(other, {flag}, run=True, full=True, profile=False))
+        manifest = Path(__file__).resolve().parents[1] / "crates/orbita-kernel/Cargo.toml"
+        kernel = tomllib.loads(manifest.read_text())["features"]
+        self.assertEqual(kernel[feature], ["desktop-r128", "desktop-usb-port"])
+        self.assertNotIn(feature, kernel[cases.RELEASE])
+        self.assertNotIn(feature, kernel[cases.FAST])
+
     def test_neighbors_only_extend_rx_on_the_trial_release_kernel(self):
         trial, flag, feature = cases.RX128_NEAR, "--release-rx128-near", "desktop-rx128-near"
         self.check_full_pair(trial, flag, feature, control=cases.RELEASE_FULL, common=cases.RELEASE)

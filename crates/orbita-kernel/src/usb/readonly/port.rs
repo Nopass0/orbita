@@ -2,14 +2,19 @@
 //! the post-copy read for every input. Never carry a sample across stages.
 use super::{Device, Host, Result};
 
-// Keep controls, multi-buffer transfers and their profiles on their
-// existing path. A plain READ(10) still has three independent leases.
+// Preserve the original comparison. Its switch alone never affects
+// the paired production profile, staged CSW or multi-buffer reads.
 pub(super) const ACTIVE_PATH: bool = !cfg!(any(
     feature = "desktop-usb-pair",
     feature = "desktop-r128",
     feature = "desktop-usb-csw",
     feature = "desktop-csw-profile",
 ));
+
+#[cfg(feature = "desktop-usb-pair-port")]
+mod reads;
+#[cfg(feature = "desktop-usb-pair-port")]
+pub(super) use reads::Reads;
 
 pub(super) enum Stage<'a> {
     Command(&'a [u8]),

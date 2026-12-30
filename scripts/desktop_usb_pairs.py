@@ -22,6 +22,7 @@ BOTH = f"{OWNER},{COW}"
 FAST = "desktop-usb-fast"
 RELEASE = "desktop-usb-release"
 RELEASE_FULL = "release-full"
+PAIR_PORT = "release-pair-port"
 RX128_NEAR = "release-rx128-near"
 INITIAL_PAINT = "release-initial-paint"
 ARCHIVE_BOTH = "release-archive-both"
@@ -44,10 +45,12 @@ FAST_R128_SEQ = "fast-r128-seq"
 FAST_SEQ_WORKER = "fast-seq-worker"
 SEQ_WORKER_AP = FAST_SEQ_WORKER + "-smp"
 ARCHIVE_BOTH_AP = ARCHIVE_BOTH + "-smp"
-SMP_PAIRS = {WITH_AP: COMBINED, SEQ_WORKER_AP: FAST_SEQ_WORKER, ARCHIVE_BOTH_AP: ARCHIVE_BOTH}
+PAIR_PORT_AP = PAIR_PORT + "-smp"
+SMP_PAIRS = {WITH_AP: COMBINED, SEQ_WORKER_AP: FAST_SEQ_WORKER,
+             ARCHIVE_BOTH_AP: ARCHIVE_BOTH, PAIR_PORT_AP: PAIR_PORT}
 FULL_TRIALS = (FAST_PORT, FAST_WORKER, FAST_SERIES, FAST_ARCHIVE_PAIR, FAST_ARCHIVE_QUAD,
                FAST_FORK_SCALAR, FAST_ARCHIVE_LINKS, FAST_R128_SEQ, FAST_SEQ_WORKER, RX128_NEAR,
-               INITIAL_PAINT, ARCHIVE_BOTH)
+               INITIAL_PAINT, ARCHIVE_BOTH, PAIR_PORT)
 
 # All names are internal constants. The caller can only select one row.
 # Compact media have their own disk, command and acceptance criteria.
@@ -78,6 +81,7 @@ PAIRS = {
     FAST_FORK_SCALAR: Pair("desktop-fork-scalar", FAST_FULL, FAST, "--fast-fork-scalar"),
     FAST_SEQ_WORKER: Pair("desktop-r128-seq,desktop-worker-series", FAST_FULL, FAST, "--fast-seq-worker"),
     ARCHIVE_BOTH: Pair("desktop-usb-archive-both", RELEASE_FULL, RELEASE, "--release-archive-both"),
+    PAIR_PORT: Pair("desktop-usb-pair-port", RELEASE_FULL, RELEASE, "--release-pair-port"),
     RX128_NEAR: Pair("desktop-rx128-near", RELEASE_FULL, RELEASE, "--release-rx128-near"),
     INITIAL_PAINT: Pair("desktop-initial-paint", RELEASE_FULL, RELEASE, "--release-initial-paint"),
     FAST_R128_SEQ: Pair("desktop-r128-seq", FAST_FULL, FAST, "--fast-r128-seq"),

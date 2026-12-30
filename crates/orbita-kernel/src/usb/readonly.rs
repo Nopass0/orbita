@@ -44,6 +44,8 @@ impl Drop for Lease {
 pub(crate) struct Endpoints {
     boot: BootDevice,
     controller: PciAddress,
+    #[cfg(feature = "desktop-usb-pair-port")]
+    reads: port::Reads,
 }
 
 impl Endpoints {
@@ -51,7 +53,11 @@ impl Endpoints {
         let controller = boot
             .controller(orbita_hw::read_config_u32)
             .ok_or("unverified USB PCI path")?;
-        let mut pair = Self { boot, controller };
+        let mut pair = Self {
+            boot, controller,
+            #[cfg(feature = "desktop-usb-pair-port")]
+            reads: port::Reads::default(),
+        };
         pair.transfer(|device, host, interface| device.single_lun(host, interface))?;
         Ok(pair)
     }
@@ -97,6 +103,22 @@ impl Endpoints {
         }
         Err("USB boot storage unavailable")
     }
+
+    #[cfg(feature = "desktop-usb-pair-port")]
+    fn read_stage(
+        &mut self, stage: port::Stage<'_>, work: Option<&mut dyn FnMut()>,
+    ) -> Result<usize> {
+        let expected = match &stage {
+            port::Stage::Command(data) => data.len(),
+            port::Stage::Input(data) => data.len(),
+        };
+        // Each stage reacquires the lease and checks the complete route.
+        let result = self.selected(|d, h, _| port::issue(d, h, stage, work));
+        if result != Ok(expected) {
+            self.reads = port::Reads::default();
+        }
+        result
+    }
 }
 
 // Only the six commands produced by ReadOnlyDisk are permitted on OUT.
@@ -115,7 +137,15 @@ fn read_command(cbw: &[u8]) -> bool {
 impl Bulk for Endpoints {
     fn send(&mut self, bytes: &[u8]) -> Result<usize> {
         if !read_command(bytes) {
+            #[cfg(feature = "desktop-usb-pair-port")]
+            {
+                self.reads = port::Reads::default();
+            }
             return Err("unverified USB command");
+        }
+        #[cfg(feature = "desktop-usb-pair-port")]
+        if self.reads.command(bytes) {
+            return self.read_stage(port::Stage::Command(bytes), None);
         }
         #[cfg(feature = "desktop-usb-port")]
         if port::ACTIVE_PATH {
@@ -125,6 +155,10 @@ impl Bulk for Endpoints {
     }
 
     fn recv(&mut self, bytes: &mut [u8]) -> Result<usize> {
+        #[cfg(feature = "desktop-usb-pair-port")]
+        if self.reads.input(bytes.len(), false) {
+            return self.read_stage(port::Stage::Input(bytes), None);
+        }
         #[cfg(feature = "desktop-usb-port")]
         if port::ACTIVE_PATH && (1..=65536).contains(&bytes.len()) {
             return self.selected(|d, h, _| port::issue(d, h, port::Stage::Input(bytes), None));
@@ -135,6 +169,10 @@ impl Bulk for Endpoints {
     fn recv_with_work(&mut self, bytes: &mut [u8], work: &mut dyn FnMut()) -> Result<usize> {
         // Only the READ(10) data phase carries a callback. Use the ordinary
         // device lease, route check, completion event and disconnect checks.
+        #[cfg(feature = "desktop-usb-pair-port")]
+        if self.reads.input(bytes.len(), true) {
+            return self.read_stage(port::Stage::Input(bytes), Some(work));
+        }
         #[cfg(feature = "desktop-usb-port")]
         if port::ACTIVE_PATH && (1..=65536).contains(&bytes.len()) {
             return self

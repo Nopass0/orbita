@@ -158,3 +158,6 @@ fn short_timeout_or_controller_loss_never_runs_the_next_stage() {
         }
     }
 }
+
+#[cfg(feature = "desktop-usb-pair-port")]
+mod paired;
