@@ -22,7 +22,7 @@ constexpr Byte kReferenceGlobals = 0x10;
 // Mark the first non-standard thrown value in a late author batch.
 // No stack trace, author text, file name or argument crosses this boundary.
 __attribute__((used,retain,aligned(16)))
-static const char throw_protocol[] = "OBV1:LATETHROW01";
+static const char throw_protocol[] = "OBV1:LATETHROW02";
 static_assert(sizeof(throw_protocol) - 1 == 16);
 constexpr Byte kLateThrow = 0x08;
 
@@ -36,8 +36,45 @@ class LateThrow {
     U32 first = 0;
     bool late = false;
 
+    // A fixed local label can narrow a quota failure. Don't request stack,
+    // cause, toString or any user getter. All unknown text stays category 17.
+    static Byte quota(v8::Isolate *vm, Context ctx, v8::Local<v8::Object> error) {
+        constexpr Byte generic = DOM + 5;
+        auto key = v8::String::NewFromUtf8Literal(vm, "message");
+        Value raw;
+        if (!error->HasRealNamedProperty(ctx, key).FromMaybe(false)
+            || error->HasRealNamedCallbackProperty(ctx, key).FromMaybe(true)
+            || !error->TryGetWithNoSideEffects(ctx, key).ToLocal(&raw)
+            || !raw->IsString()) return generic;
+        const auto label = raw.As<v8::String>();
+        static constexpr const char *known[] = {
+            "Definition limit",
+            "Web storage quota exceeded",
+            "Fragment limit",
+            "Style sheet limit",
+            "Message task limit",
+            "Message queue full",
+            "Clone limit",
+            "History limit",
+            "Canvas path limit",
+            "WebSocket limit",
+            "WebSocket queue limit",
+            "Too many media controls",
+            "Too many video callbacks",
+            "Media buffer is full",
+            "Random byte quota exceeded",
+        };
+        for (unsigned i = 0; i < sizeof(known) / sizeof(*known); ++i) {
+            if (size_t(label->Length()) != std::strlen(known[i])) continue;
+            Text fixed;
+            if (v8::String::NewFromUtf8(vm, known[i]).ToLocal(&fixed)
+                && label->StringEquals(fixed)) return 25 + i;
+        }
+        return generic;
+    }
+
     // The DOM bootstrap defines DOMException as an Error subclass. Inspect
-    // only its own inert name. An author can construct the same error, so
+    // inert own fields. An author can construct the same error, so
     // this is a hint about the thrown value, not proof of a failing API.
     static Byte dom(v8::Isolate *vm, Context ctx, v8::Local<v8::Object> error) {
         auto key = v8::String::NewFromUtf8Literal(vm, "name");
@@ -56,7 +93,8 @@ class LateThrow {
             if (size_t(name->Length()) != std::strlen(names[i])) continue;
             Text fixed;
             if (v8::String::NewFromUtf8(vm, names[i]).ToLocal(&fixed)
-                && name->StringEquals(fixed)) return DOM + 1 + i;
+                && name->StringEquals(fixed))
+                return i == 4 ? quota(vm, ctx, error) : DOM + 1 + i;
         }
         return DOM;
     }

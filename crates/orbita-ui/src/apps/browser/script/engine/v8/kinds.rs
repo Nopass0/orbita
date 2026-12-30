@@ -213,7 +213,7 @@ pub(super) fn save_thrown(batch: &mut Batch, code: Option<u32>, len: usize) -> R
     };
     let ordinal = value >> 16;
     if others == 0 || ordinal == 0 || ordinal > errors.submitted
-        || !(1..=24).contains(&(value & 0xffff))
+        || !(1..=39).contains(&(value & 0xffff))
         || clues.iter().any(|clue| clue >> 16 == ordinal)
         || batch.source_kinds.len() != errors.submitted as usize
     {
@@ -560,7 +560,7 @@ mod tests {
         let code = 0x30011;
         assert!(save_thrown(&mut batch, Some(code), 1).is_err());
         batch.cost.errors.api_clues = Some(([0, 0x10000], [0, 1]));
-        for invalid in [0, 17, 0x10011, 0x20011, 0x30000, 0x30019, 0x40011, u32::MAX] {
+        for invalid in [0, 17, 0x10011, 0x20011, 0x30000, 0x30028, 0x40011, u32::MAX] {
             assert!(save_thrown(&mut batch, Some(invalid), 1).is_err());
         }
         let len = V8_REPLY_LIMIT - HEADER - 4 - 5;

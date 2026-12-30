@@ -573,13 +573,16 @@ def late_dom_details(line, document, submitted, dom, exceptions):
                 dom_sources=dict(zip(DOM_SOURCE_FIELDS, sources, strict=True)))
 
 
-# LATETHROW01 exposes only a category from this list. It is a hint about
+# LATETHROW01/02 expose only a category from this list. It is a hint about
 # the value, without the actual name, message or a stack supplied by the site.
 THROWN_KINDS = (
     None, "empty", "null_or_undefined", "string", "primitive", "object", "proxy",
     "error", "eval_error", "uri_error", "aggregate_error", "derived_error", "dom_exception",
     "hierarchy_request", "not_found", "not_supported", "invalid_state", "quota_exceeded",
     "security", "syntax", "invalid_character", "data_clone", "invalid_access", "abort", "network",
+    "definition_limit", "storage_limit", "fragment_limit", "stylesheet_limit", "message_tasks",
+    "message_queue", "clone_limit", "history_limit", "canvas_path", "socket_count", "socket_queue",
+    "media_controls", "video_callbacks", "media_buffer", "random_bytes",
 )
 
 

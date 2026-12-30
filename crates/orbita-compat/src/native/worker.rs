@@ -116,7 +116,7 @@ impl ScriptProtocols {
                     b"OBV1:STEPSTACK01" => protocols.stepping = true,
                     b"OBV1:EXCEPTIONS1" => protocols.exception_kinds = true,
                     b"OBV1:LATEKINDS01" => protocols.late_kinds = true,
-                    b"OBV1:LATETHROW01" => protocols.late_throw = true,
+                    b"OBV1:LATETHROW01" | b"OBV1:LATETHROW02" => protocols.late_throw = true,
                     b"OBV1:TIMING__001" => protocols.timing = true,
                     b"OBV1:REFGLOBALS1" => protocols.globals = true,
                     b"OBV1:APICLUES001" => protocols.clues = true,
@@ -291,6 +291,11 @@ mod tests {
         let filter = b"OBV1:PROTOFILT01";
         let late = b"OBV1:LATEKINDS01";
         let thrown = b"OBV1:LATETHROW01";
+        let quota = b"OBV1:LATETHROW02";
+        assert!(scan(&[segment(marker, 1), segment(globals, 1), segment(clues, 1),
+                       segment(late, 1), segment(quota, 1)]).late_throw);
+        assert!(!scan(&[segment(marker, 1), segment(globals, 1), segment(clues, 1),
+                        segment(late, 1), segment(quota, 3)]).late_throw);
         assert!(!scan(&[segment(marker, 1), segment(globals, 1), segment(clues, 1),
                         segment(thrown, 1)]).late_throw);
         assert!(!scan(&[segment(marker, 1), segment(globals, 1), segment(clues, 1),

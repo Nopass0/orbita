@@ -196,11 +196,13 @@ class OriginTests(TestCase):
         legacy = parse(other + "\n")["first_exception_reply"]
         self.assertNotIn("first_other", legacy)
         for category, label in ((1, "empty"), (7, "error"), (11, "derived_error"),
-                                (16, "invalid_state"), (17, "quota_exceeded"), (24, "network")):
+                                (16, "invalid_state"), (17, "quota_exceeded"), (24, "network"),
+                                (25, "definition_limit"), (26, "storage_limit"),
+                                (32, "history_limit"), (39, "random_bytes")):
             chosen = parse(f"{other} {2 << 16 | category} 2\n")["first_exception_reply"]
             self.assertEqual(chosen, dict(legacy, first_other=dict(
                 script=2, category=label, source_kind="external_classic")))
-        for bad in ("1", "0 1", "1 1", "65536 1", "65561 1", "65537 0", "65537 3",
+        for bad in ("1", "0 1", "1 1", "65536 1", "65576 1", "65537 0", "65537 3",
                     "196609 1", "65537 1 0", "65537 01", "4294967297 1", "unknown 1"):
             self.assertEqual(parse(f"{other} {bad}\n"), plain)
         self.assertEqual(parse(row.rstrip() + " 65543 1\n"), plain)

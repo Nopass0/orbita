@@ -44,6 +44,28 @@ fn late_thrown_dom_error_is_classified_without_copying_page_data() {
     assert!(sys.requests.is_empty());
 }
 
+#[cfg(all(target_os = "linux", feature = "web-request-profile", not(feature = "quickjs")))]
+#[test]
+#[ignore = "requires a trusted local V8 pipe with LATETHROW02"]
+fn late_history_limit_uses_a_fixed_category_for_a_real_rejection() {
+    let _guard = JS_SLOT.lock().unwrap_or_else(|e| e.into_inner());
+    let mut tab = start(
+        r##"<script>
+            const s=document.createElement('script');
+            s.textContent='history.pushState(null,"","#"+"雪".repeat(700))';
+            document.head.appendChild(s);
+        </script>"##,
+    );
+    let mut sys = Broker::default();
+    drain(&mut tab, &mut sys);
+    assert_eq!(tab.session.fault, None);
+    assert_eq!(tab.session.initial_exception_kinds(), Some([0; 7]));
+    let row = tab.session.late_exception_counts().expect("late V8 profile");
+    assert_ne!(row[0], 0);
+    assert_eq!(&row[1..], &[0, 1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0x10020, 1]);
+    assert!(sys.requests.is_empty());
+}
+
 #[test]
 fn webpack_lazy_route_uses_real_public_path_chunk_cache_and_history() {
     let _guard = JS_SLOT.lock().unwrap_or_else(|e| e.into_inner());

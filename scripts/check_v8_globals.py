@@ -87,7 +87,7 @@ def check_clues(worker):
         require(output == LOOKUP + done(1, 2, data), "callback or disclosure of unlisted data")
 
 
-def check_late_thrown(worker):
+def check_late_thrown(worker, *, quota_details=False):
     """Additional numeric categories never depend on an author getter or log text."""
     def batch(seq, steps=(), *, extra=0x18, flush=True):
         data = bytearray(request(seq, FLAGS | CLUES | (FLUSH if flush else 0), steps))
@@ -120,6 +120,34 @@ def check_late_thrown(worker):
         ("throw Object.defineProperty(new DOMException(), 'name', {get(){++touched}})", 12),
         ("throw new Error('private name',{cause:new Proxy({},{get(){++touched}})})", 7),
     ]
+    if quota_details:
+        labels = (
+            "Definition limit",
+            "Web storage quota exceeded",
+            "Fragment limit",
+            "Style sheet limit",
+            "Message task limit",
+            "Message queue full",
+            "Clone limit",
+            "History limit",
+            "Canvas path limit",
+            "WebSocket limit",
+            "WebSocket queue limit",
+            "Too many media controls",
+            "Too many video callbacks",
+            "Media buffer is full",
+            "Random byte quota exceeded",
+        )
+        functions.extend((f"throw new DOMException('{label}','QuotaExceededError')", category)
+                         for category, label in enumerate(labels, 25))
+        functions.extend([
+            ("throw Object.defineProperty(new DOMException('', 'QuotaExceededError'),"
+             "'message',{get(){++touched;return 'Definition limit'}})", 17),
+            ("throw Object.defineProperty(new DOMException('', 'QuotaExceededError'),"
+             "'message',{value:{toString(){++touched;return 'Definition limit'}}})", 17),
+            ("throw new DOMException('Definition limit ','QuotaExceededError')", 17),
+            ("throw new DOMException('Definition limit','NotFoundError')", 14),
+        ])
     expect += done(2)
     for n, (code, category) in enumerate(functions, 3):
         stream += batch(n, [(0, code), (0, "throw 1")])
@@ -829,7 +857,9 @@ def check(worker):
         require(image.find(b"OBV1:APICLUES001") % 16 == 0, "missing aligned API clues capability")
         if image.find(b"OBV1:LATEKINDS01") % 16 == 0:
             check_late(worker)
-        if image.find(b"OBV1:LATETHROW01") % 16 == 0:
+        if image.find(b"OBV1:LATETHROW02") % 16 == 0:
+            check_late_thrown(worker, quota_details=True)
+        elif image.find(b"OBV1:LATETHROW01") % 16 == 0:
             check_late_thrown(worker)
         if image.find(b"OBV1:RECEIVER001") % 16 == 0:
             check_receiver(worker)
