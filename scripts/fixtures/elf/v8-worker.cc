@@ -147,6 +147,13 @@ class Page {
     v8::Global<v8::Function> parse;
 #endif
     v8::Global<v8::String> filename;
+    // One closed category only for a terminal diagnostic reply. Never
+    // stringify exceptions, inspect their properties or include source.
+    enum Rejection : Byte {
+        Setup = 1, DecodeText, DecodeMessage, Dispatch, RunScript, FinishScript,
+        Microtasks, MissingName, BindScript
+    };
+    Byte rejected = Setup;
 
     bool bind(const char *name, v8::FunctionCallback callback) {
         Text key;
@@ -191,6 +198,7 @@ class Page {
     bool run(Command step, U32 &errors, [[maybe_unused]] Bytes &packet) {
         v8::HandleScope scope(vm);
         v8::TryCatch caught(vm);
+        rejected = Setup;
         if (step.mode == 3) {
             if (!install()) return false;
 #ifdef ORBITA_V8_STATIC
@@ -200,6 +208,7 @@ class Page {
         }
         Text value;
         if (bridge.IsEmpty()) return false;
+        rejected = DecodeText;
 #if defined(ORBITA_V8_STATIC) && defined(ORBITA_NATIVE_V8)
         if (step.mode == 0) {
             if (!ScriptText::read(vm, step.data, step.length, packet, value)) return false;
@@ -212,6 +221,7 @@ class Page {
             return true;
         }
         if (step.mode == 4) {
+            rejected = DecodeMessage;
             Value json;
 #ifdef ORBITA_V8_STATIC
             Value data = value;
@@ -219,9 +229,27 @@ class Page {
 #else
             if (!v8::JSON::Parse(ctx, value).ToLocal(&json) || !json->IsArray()
 #endif
-                || dispatch.Get(vm)->Call(ctx, bridge.Get(vm), 1, &json).IsEmpty()) return false;
+            ) return false;
+            rejected = Dispatch;
+            if (dispatch.Get(vm)->Call(ctx, bridge.Get(vm), 1, &json).IsEmpty()) {
+#ifdef ORBITA_V8_STATIC
+                // Only a cycle ([3,...]) can refine this bucket. IsUint32
+                // and Value do not coerce an object or invoke page code.
+                if (late_kinds && step.length >= 3 && !std::memcmp(step.data, "[3,", 3)
+                    && caught.HasCaught() && !caught.HasTerminated()) {
+                    Value value = caught.Exception();
+                    if (!value.IsEmpty() && value->IsUint32()) {
+                        U32 code = value.As<v8::Uint32>()->Value();
+                        if (code >= 0x4f520010 && code <= 0x4f52001a) rejected = Byte(code & 255);
+                    }
+                }
+#endif
+                return false;
+            }
         } else {
+            rejected = MissingName;
             if (filename.IsEmpty()) return false;
+            rejected = RunScript;
 #ifdef ORBITA_V8_STATIC
             v8::ScriptOrigin origin(filename.Get(vm));
 #else
@@ -249,7 +277,10 @@ class Page {
 #ifdef ORBITA_V8_STATIC
                 compile_failed = failed;
                 if (!failed && step.source && !inspector.bind(step.source,
-                        script->GetUnboundScript()->GetId())) return false;
+                        script->GetUnboundScript()->GetId())) {
+                    rejected = BindScript;
+                    return false;
+                }
 #endif
                 if (!failed) {
 #ifdef ORBITA_V8_STATIC
@@ -275,8 +306,10 @@ class Page {
             // The DOM waits for top-level await before firing load/error.
             // Classic script results stay private to the author.
             Value args[] = {v8::Boolean::New(vm, failed), completion};
+            rejected = FinishScript;
             if (finish.Get(vm)->Call(ctx, bridge.Get(vm), 2, args).IsEmpty()) return false;
         }
+        rejected = Microtasks;
         vm->PerformMicrotaskCheckpoint();
         return !caught.HasCaught() && !link.failed;
     }
@@ -338,7 +371,13 @@ public:
             if (timed) link.timing->begin(phase(step));
 #endif
             if (!run(step, errors, input)) {
-                if (!link.failed) transmit(header(link.seq, kInvalid));
+                if (!link.failed) {
+                    Bytes failure = header(link.seq, kInvalid);
+#ifdef ORBITA_V8_STATIC
+                    if (late_kinds && link.seq > 1) failure.push_back(rejected);
+#endif
+                    transmit(failure);
+                }
                 return false;
             }
 #ifdef ORBITA_V8_STATIC

@@ -260,26 +260,45 @@ function input([type,key,value,checked,x,y,submitter,stroke,gesture=0,sample]) {
     prevented=!deliverEvent(el,event,true,type==="click" && gesture===0);
 }
 function cycle(stamp,view,rects,event,reply,media,hidden,storage,source,videoFrame,quality) {
-    now=stamp;
-    if (quality) {
-        const video=handles.get(quality[0]);
-        if (video instanceof HTMLVideoElement) video._quality=quality;
+    // An exception escaping the private dispatcher already aborts the batch.
+    // In the request profile return only the active operation to the worker.
+    // Never read a property of the exception or report a request or URL.
+    let phase=16;
+    try {
+        now=stamp;
+        if (quality) {
+            const video=handles.get(quality[0]);
+            if (video instanceof HTMLVideoElement) video._quality=quality;
+        }
+        phase=17;
+        if (readyPorts.size && !doc.hidden && !hidden) deliverPortMessage();
+        phase=18;
+        if (storage) hydrateStorage(storage,true);
+        phase=19;
+        if (typeof hidden==="boolean" && hidden!==doc.hidden) {
+            if(hidden) nativePointer=null;
+            doc.hidden=hidden;
+            doc.visibilityState=hidden?"hidden":"visible";
+            doc.dispatchEvent(new Event("visibilitychange",{bubbles:true}));
+        }
+        phase=20;
+        if (view) resize(view,rects);
+        phase=21;
+        if (videoFrame) receiveVideoFrame(videoFrame);
+        phase=22;
+        if (media) for(const state of media) receiveMedia(state);
+        phase=23;
+        if (source) sourceReply(source);
+        phase=24;
+        if (event) input(event);
+        phase=25;
+        if (reply) receive(reply);
+        phase=26;
+        if(!hidden) runTimers();
+    } catch (error) {
+        if (requestCounters===null) throw error;
+        throw 0x4f520000+phase;
     }
-    if (readyPorts.size && !doc.hidden && !hidden) deliverPortMessage();
-    if (storage) hydrateStorage(storage,true);
-    if (typeof hidden==="boolean" && hidden!==doc.hidden) {
-        if(hidden) nativePointer=null;
-        doc.hidden=hidden;
-        doc.visibilityState=hidden?"hidden":"visible";
-        doc.dispatchEvent(new Event("visibilitychange",{bubbles:true}));
-    }
-    if (view) resize(view,rects);
-    if (videoFrame) receiveVideoFrame(videoFrame);
-    if (media) for(const state of media) receiveMedia(state);
-    if (source) sourceReply(source);
-    if (event) input(event);
-    if (reply) receive(reply);
-    if(!hidden) runTimers();
 }
 function flatten() {
     renderedSheets=null;

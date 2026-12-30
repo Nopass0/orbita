@@ -209,7 +209,8 @@ V8_REPLY = re.compile(r"web-online: v8 first-reply ([0-9]{1,20})")
 V8_GROUP = re.compile(r"web-online: v8-group ([0-9]{1,20}) ([1-9][0-9]{0,19})")
 V8_END = re.compile(
     r"web-online: v8-end ([0-6]) ([1-9][0-9]{0,19})((?: [0-9]{1,10}){16})"
-    r"(?: stop ([1-7]) ([0-6]) ([0-3]) ([0-5]) ([0-5]) ([0-9]|[12][0-9]|3[01]))?")
+    r"(?: stop ([1-7]) ([0-6]) ([0-3]) ([0-5]) ([0-5]) ([0-9]|[12][0-9]|3[01]))?"
+    r"(?: reject ([1-9]|1[6-9]|2[0-6]))?")
 STOP_STAGES = (None, "entry_guard", "image_install", "resume_frame", "process_state",
                "reported_status", "fault_sentinel", "cpu_exception")
 FAULT_KINDS = (None, "invalid_opcode", "breakpoint_gate", "general_protection",
@@ -222,6 +223,12 @@ V8_CALLBACKS = {"4": "heap_oom", "5": "non_heap_oom", "6": "fatal_error"}
 WIRE_PHASES = ("waiting", "batch_delivered", "callback_pending", "callback_resumed", "done",
                "worker_invalid", "worker_capacity", "malformed", "request_rejected", "reply_rejected")
 WIRE_CALLS = ("url", "css", "entropy", "canvas", "resolve", "load", "pause")
+REJECTED_OPERATIONS = {
+    1: "setup", 2: "text", 3: "json", 4: "dispatch", 5: "script", 6: "finish",
+    7: "microtasks", 8: "filename", 9: "inspector", 16: "quality", 17: "message_port",
+    18: "storage", 19: "visibility", 20: "resize", 21: "video_frame", 22: "media",
+    23: "media_source", 24: "input", 25: "response", 26: "timers",
+}
 V8_STARTUP = [STARTED, "desktop: v8 direct image entered", COMMITTED + " (direct ORBIMG)"]
 JS_ERRORS = re.compile(r"web-online: js-errors ([0-9]{1,20})((?: [0-9]{1,10}){6})")
 JS_FIELDS = ("tag_limit", "byte_limit", "unavailable", "submitted", "dom_errors", "v8_exceptions")
@@ -506,13 +513,17 @@ def terminal_worker(log, document):
                   late_scripts_done=late, late_largest_done=late_max, late_exceptions=errors,
                   last_service=WIRE_CALLS[service - 16] if service else None,
                   callbacks=dict(zip(WIRE_CALLS, calls, strict=True)))
+    if end[10] is not None:
+        if end[4] is not None or phase != 5 or seq <= 1 or end[1] != "0":
+            return None
+        result["rejected_operation"] = REJECTED_OPERATIONS[int(end[10])]
     callback = V8_CALLBACKS.get(end[1])
     if callback and end[4] != "5":
         # A callback exits explicitly. No hardware fault, sentinel, partial
         # event, or older worker with exit 139 can establish that diagnosis.
         return None
     if end[4] is not None:
-        stage, kind, access, target, stack, events = map(int, end.groups()[3:])
+        stage, kind, access, target, stack, events = map(int, end.groups()[3:9])
         hardware = stage == 7
         paging = kind in (4, 5)
         if ((not callback and end[1] != "2") or bool(kind) != hardware or bool(stack) != hardware

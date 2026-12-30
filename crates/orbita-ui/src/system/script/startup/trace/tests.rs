@@ -67,6 +67,28 @@ fn split_startup_and_callback_replies_do_not_count_as_late_scripts() {
 }
 
 #[test]
+fn only_late_workers_can_report_a_known_terminal_operation() {
+    for code in [0, 1, 9, 10, 15, 16, 25, 26, 27, 255] {
+        let mut t = initial();
+        let mut msg = batch(2, 1 | 64 | 16 | 8, 0);
+        msg[11] |= 0x10;
+        t.request(&msg);
+        t.reply(&packet(2, 2, &[code]));
+        if matches!(code, 1..=9 | 16..=26) {
+            assert!(t.phase == Phase::Invalid);
+            assert!(format!("{t}").ends_with(&format!(" reject {code}")));
+        } else {
+            assert!(t.phase == Phase::Malformed);
+            assert!(!format!("{t}").contains("reject"));
+        }
+        let mut old = initial();
+        old.request(&batch(2, 1, 0));
+        old.reply(&packet(2, 2, &[code]));
+        assert!(old.phase == Phase::Malformed);
+    }
+}
+
+#[test]
 fn invalid_headers_are_never_counted_as_done_or_mapped_to_strings() {
     for reply in [
         Vec::new(),

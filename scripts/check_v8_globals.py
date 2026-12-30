@@ -164,6 +164,39 @@ def check_late_thrown(worker, *, quota_details=False):
     print("V8_LATE_THROW_PASS  fixed categories, no callbacks and clean batch boundaries")
 
 
+def check_late_rejections(worker):
+    """An escaped page callback cannot export its message or forge another operation."""
+    from check_v8_inspector import packet
+    from check_v8_timing import MOUNT
+
+    def tagged(seq, steps):
+        frame = bytearray(request(seq, FLAGS | CLUES | FLUSH, steps))
+        frame[15] |= 0x10
+        return bytes(frame)
+
+    # Enable optional per-request counters for the document, then break
+    # iteration during a timer turn. Do not stringify the thrown payload.
+    mount = MOUNT[:-1] + ',false,null,"UTF-8",true,true]'
+    prefix = tagged(1, [(3, ""), (4, mount), BOOT[2]]) + REPLY
+    first = run(worker, prefix)
+    require(first.startswith(LOOKUP) and len(first) > len(LOOKUP) + 13, "missing settled browser")
+    poison = """Map.prototype[Symbol.iterator] = function() {
+        throw { secret:'not-on-wire', toString(){ throw 1 } };
+    }"""
+    for steps, code in [
+            ([(4, "[")], 3),
+            ([(4, "[999]")], 4),
+            ([(0, poison), (4, "[3,234]")], 26),
+            ([(0, "Map.prototype[Symbol.iterator]=()=>{throw 0x4f520011}"), (4, "[3,235]")], 26)]:
+        output = run(worker, prefix + tagged(2, steps))
+        require(output == first + packet(2, bytes([code]), 2),
+                "wrong private rejection, nonterminal packet or exposed exception data")
+    old = request(1, FLUSH, BOOT) + REPLY + request(2, FLUSH, [(4, "[999]")])
+    require(run(worker, old) == LOOKUP + done(1, 0, DOM) + packet(2, b"", 2),
+            "changed the ordinary terminal reply")
+    print("V8_LATE_REJECTION_PASS  bounded terminal operation, legacy reply unchanged")
+
+
 def check_late(worker):
     """No late script can replace the prototypes captured before bootstrap."""
     def tagged(sequence, flags, steps=()):
@@ -857,6 +890,7 @@ def check(worker):
         require(image.find(b"OBV1:APICLUES001") % 16 == 0, "missing aligned API clues capability")
         if image.find(b"OBV1:LATEKINDS01") % 16 == 0:
             check_late(worker)
+            check_late_rejections(worker)
         if image.find(b"OBV1:LATETHROW02") % 16 == 0:
             check_late_thrown(worker, quota_details=True)
         elif image.find(b"OBV1:LATETHROW01") % 16 == 0:

@@ -1795,6 +1795,7 @@ sequenceDiagram
 
 | Поле | Как читать |
 | --- | --- |
+| `rejected_operation` | Только при `worker_invalid` после первого пакета и согласованной детализации. Имя операции из закрытого перечня, например `json`, `dispatch`, `response`, `timers`, `microtasks`. Если работник не указал операцию, поля нет. Текст исключения и аргументы вызова не передаются. |
 | `phase` | `batch_delivered` означает передачу пакета в память V8. `callback_pending` и `callback_resumed` различают запрос сервиса и доставку ответа. `done` подтверждает ответ V8. `worker_invalid` и `worker_capacity` соответствуют явным ответам INVALID и CAPACITY. `request_rejected`, `reply_rejected` и `malformed` разделяют ошибки обмена. |
 | `sequence`, `frame_scripts`, `frame_largest` | Номер последнего переданного пакета, число сценариев и размер самого крупного исходного текста в нём в байтах. |
 | `completed_flushes`, `late_scripts_done`, `late_largest_done`, `late_exceptions` | Число финальных DONE с момента запуска. Остальные поля учитывают только подтверждённые команды сценариев после первого финального DONE, в том числе завершившиеся с исключением. |

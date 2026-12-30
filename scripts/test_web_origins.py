@@ -604,6 +604,21 @@ class OriginTests(TestCase):
             report["play_check"] = play_check(report)
             self.assertFalse(play_observed(report, "request"))
 
+    def test_failure_operation_is_bounded_and_belongs_to_a_terminal_invalid_reply(self):
+        from web_origins import terminal_worker
+        start = BOOT + START + RESPONSE + WORKER + "web-online: v8-group 2 71\n" + PUBLICATION
+        end = "web-online: v8-end 0 71 5 3 2 0 0 1 159623 1 0 0 0 0 0 0 0 0"
+        for code, operation in [(1, "setup"), (4, "dispatch"), (16, "quality"),
+                                (17, "message_port"), (25, "response"), (26, "timers")]:
+            row = terminal_worker(start + end + f" reject {code}\n", 2)
+            self.assertEqual(row["rejected_operation"], operation)
+            self.assertEqual(row["phase"], "worker_invalid")
+        for bad in ("0", "01", "10", "15", "27", "100", "script", "17 reject 2", "1 private"):
+            self.assertIsNone(terminal_worker(start + end + " reject " + bad + "\n", 2))
+        for changed in (end.replace("71 5", "71 4"), end.replace("5 3 2", "5 1 1"),
+                        end.replace("end 0", "end 2"), end + " stop 5 0 0 0 0 0"):
+            self.assertIsNone(terminal_worker(start + changed + " reject 26\n", 2))
+
     def test_late_worker_failure_keeps_only_the_last_matching_wire_counters(self):
         from copy import deepcopy
         from unittest.mock import Mock, patch

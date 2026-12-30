@@ -30,6 +30,7 @@ pub struct WireTrace {
     late_largest: u32,
     late_errors: u32,
     last_service: u8,
+    rejection: Option<u8>,
     calls: [u16; 7],
 }
 
@@ -45,6 +46,7 @@ impl WireTrace {
             late_largest: 0,
             late_errors: 0,
             last_service: 0,
+            rejection: None,
             calls: [0; 7],
         }
     }
@@ -106,6 +108,14 @@ impl WireTrace {
                 Phase::Done
             }
             2 if packet.len() == 9 => Phase::Invalid,
+            // Bounded private dispatcher operation, available only after
+            // the first batch and only with the late profile negotiated.
+            2 if packet.len() == 10 && frame.sequence > 1
+                && frame.prototype_options & super::V8_LATE_KINDS != 0
+                && matches!(packet[9], 1..=9 | 16..=26) => {
+                self.rejection = Some(packet[9]);
+                Phase::Invalid
+            }
             3 if packet.len() == 9 => Phase::Capacity,
             service @ 16..=22 => {
                 let count = &mut self.calls[usize::from(service - 16)];
@@ -147,6 +157,9 @@ impl fmt::Display for WireTrace {
         )?;
         for count in self.calls {
             write!(f, " {count}")?;
+        }
+        if let (Phase::Invalid, Some(code)) = (self.phase, self.rejection) {
+            write!(f, " reject {code}")?;
         }
         Ok(())
     }
