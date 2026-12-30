@@ -175,6 +175,7 @@ impl SystemPort for Port<'_> {
             | HttpRequest::Asset(page, _)
             | HttpRequest::ClassicScript { document: page, anonymous: false, .. }
             | HttpRequest::Range(page, _, false)
+            | HttpRequest::Fetch { document: page, anonymous: false, .. }
             | HttpRequest::Post(page, _) => {
                 self.check(page)?;
                 request

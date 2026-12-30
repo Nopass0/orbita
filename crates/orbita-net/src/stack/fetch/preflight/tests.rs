@@ -1,3 +1,5 @@
+mod headers;
+
 use super::super::*;
 use super::Permit;
 use orbita_web::CorsOrigin;
@@ -22,7 +24,7 @@ fn body(mime: &str) -> Post {
 
 fn options(mime: &str) -> Decoder {
     let mut d = Decoder::with_origin(Some(origin()));
-    d.preflight = Some(Permit::new(&body(mime)));
+    d.preflight = Some(Permit::new(&body(mime).into()));
     d
 }
 
@@ -35,20 +37,20 @@ fn preflight_grant_requires_a_complete_final_response_for_method_and_content_typ
     );
     for byte in response.bytes() {
         assert!(!check.feed(&[byte], false).unwrap());
-        assert!(!check.approved_post());
+        assert!(!check.approved_fetch());
     }
     assert!(check.feed(b"!", false).unwrap());
-    assert!(check.approved_post());
+    assert!(check.approved_fetch());
     for mime in ["text/plain", "application/x-www-form-urlencoded"] {
         let mut check = options(mime);
         let response = format!("HTTP/1.1 204 No Content\r\n{ALLOW}{METHOD}\r\n");
         assert!(check.feed(response.as_bytes(), false).unwrap());
-        assert!(check.approved_post());
+        assert!(check.approved_fetch());
     }
     let mut regular = Decoder::with_origin(Some(origin()));
     let response = format!("HTTP/1.1 204 No Content\r\n{ALLOW}{METHOD}{HEADERS}\r\n");
     assert!(regular.feed(response.as_bytes(), false).unwrap());
-    assert!(!regular.approved_post());
+    assert!(!regular.approved_fetch());
 }
 
 #[test]
@@ -98,7 +100,7 @@ fn hints_redirects_ambiguous_and_malformed_permissions_never_grant_a_post() {
         );
         let mut d = options("application/json");
         assert!(d.feed(response.as_bytes(), true).is_err(), "{response}");
-        assert!(!d.approved_post());
+        assert!(!d.approved_fetch());
         assert!(d.body.is_empty());
     }
 }
@@ -144,8 +146,13 @@ fn foreign_submit_needs_a_live_external_https_document_and_disallows_redirects()
     }
     let address = Address::parse(TARGET).unwrap();
     for s in [
-        Scope::Preflight(origin(), body("text/plain")),
-        Scope::Submitted(origin()),
+        Scope::Preflight(origin(), body("text/plain").into()),
+        Scope::Script {
+            origin: Some(origin()),
+            headers: Default::default(),
+            range: None,
+            granted: true,
+        },
     ] {
         assert!(s.group().is_none());
         for url in [

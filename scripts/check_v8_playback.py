@@ -271,7 +271,7 @@ def check_anonymous_post(worker):
     mount[2] = source
     mount[3] += [100, 0, 0, 800, True, "US"]
     boot = [(3, ""), (4, json.dumps(mount)), (5, source), (0, script), (4, "[2]"),
-            (0, "if(rejected!==4) throw Error()")]
+            (0, "if(rejected!==3) throw Error()")]
     lookup = lambda value, base: packet(
         16, struct.pack("<I", len(value)) + value.encode() + base.encode())
     answer = lambda value: packet(144, b"\x01" + value.encode())
@@ -286,9 +286,62 @@ def check_anonymous_post(worker):
     text = "text/plain;charset=UTF-8"
     require(not frame[7] and frame[2] == [
         [1, target, text, "{}"], [2, target, text, "{}", True],
-        [3, target, text, "{}", True], [4, target, "application/json", "{}", True],
-        [5, target, text, "data", True],
+        [3, target, text, "{}", True],
+        [4, target, text, "{}", True, [["accept-language", "en-US"]]],
+        [5, target, "application/json", "{}", True],
+        [6, target, text, "data", True],
     ], "anonymous POST policy was not preserved")
+
+
+def check_fetch_fields(worker):
+    """Only host URL resolution. Observe the typed payload before any I/O."""
+    from check_v8_timing import URL, packet
+    lookup = packet(16, struct.pack("<I", len(URL)) + URL.encode() * 2)
+    script = r"""
+        const url="https://example.test/";
+        const blocked=["Authorization","Cookie","Origin","Host","X-Forwarded-For",
+            "Sec-Fetch-Mode","X-Device-ID","Client-Session-ID","X-Api-Key","X-Private"];
+        let denied=0;
+        for(const headers of [
+            ...blocked.map(k=>({[k]:"privateValue"})),
+            {"Client-ID":"privateValue\r\nCookie: x"}, {"Client-ID":"z".repeat(129)},
+            {"Accept":"application/json;q=1.001"}, {"Accept-Language":"en_US"},
+            {"Client-ID":"a","Client-Version":"b","X-Client-ID":"c","X-Client-Version":"d",
+                "X-API-Version":"e","X-Request-ID":"f","X-Requested-With":"g",
+                "Cache-Control":"no-cache",Pragma:"no-cache"},
+            [["Client-ID","one"],["client-id","two"]],
+        ]) fetch(url,{headers}).catch(()=>denied++);
+        fetch(url,{headers:{Range:"bytes=4-","X-Requested-With":"XMLHttpRequest"}});
+        fetch(url,{headers:{Accept:"application/json, */*;q=0.5",
+            "Accept-Language":"en-GB, en;q=0.9","Content-Language":"en"}});
+        const req=new Request(url,{method:"POST",body:"{}",headers:{"Client-ID":"app.1"}});
+        req.headers.set("Cookie","privateValue");
+        fetch(req).catch(()=>denied++);
+        if(req.bodyUsed)throw Error();
+        req.headers.delete("Cookie");
+        fetch(req);
+        if(!req.bodyUsed)throw Error();
+        const xhr=new XMLHttpRequest();
+        xhr.open("GET",url);
+        xhr.setRequestHeader("X-Api-Version","2");
+        xhr.send();
+    """
+    boot = BOOT.copy() + [(0, script), (4, "[2]"), (0, "if(denied!==17) throw Error()")]
+    out = run(worker, request(1, FLUSH, boot) + REPLY * 23)
+    expected = LOOKUP + lookup * 22
+    require(out.startswith(expected) and b"privateValue" not in out, "unexpected URL or credential")
+    raw = out[len(expected):]
+    size, magic, seq, kind, errors = struct.unpack_from("<I4sIBI", raw)
+    require(size == len(raw) - 4 and magic == b"OBV1" and seq == 1 and not kind and not errors,
+            "fetch field admission or body transfer failed")
+    frame = json.loads(raw[17:])
+    require(not frame[7] and frame[2] == [
+        [1, URL, "bytes=4-", None, True, [["x-requested-with", "XMLHttpRequest"]]],
+        [2, URL, None, None, True, [["accept", "application/json, */*;q=0.5"],
+                                   ["accept-language", "en-GB, en;q=0.9"], ["content-language", "en"]]],
+        [3, URL, "text/plain;charset=UTF-8", "{}", False, [["client-id", "app.1"]]],
+        [4, URL, None, None, True, [["x-api-version", "2"]]],
+    ], "unsupported field crossed the port or approved field missing")
 
 
 def check_cdata(worker):
@@ -373,6 +426,7 @@ if __name__ == "__main__":
     check_request_profile(binary)
     check_request_bodies(binary)
     check_anonymous_post(binary)
+    check_fetch_fields(binary)
     check_cdata(binary)
     check_processing_instruction(binary)
     print("V8_PLAYBACK_PASS  opt-in, codecs, attachment, play, pause and deferred delivery")

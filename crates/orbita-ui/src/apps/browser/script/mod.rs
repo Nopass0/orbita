@@ -153,6 +153,7 @@ pub(super) enum Fetch {
         id: u32,
         path: String,
         body: Option<orbita_web::Post>,
+        headers: Option<Box<orbita_web::FetchHeaders>>,
         range: Option<orbita_web::ByteRange>,
         cors: bool,
     },

@@ -346,7 +346,7 @@ impl NetworkStack {
         let target = parse(url)?;
         #[cfg(feature = "web-timing")]
         if let Some(observe) = self.fetch.observer
-            && !matches!(scope, Scope::Submitted(_))
+            && !matches!(scope, Scope::Script { granted: true, .. })
         {
             observe(ticket, if hops == 0 { "start" } else { "redirect" }, 0);
         }
@@ -390,7 +390,7 @@ impl NetworkStack {
                 expires: self.tcp_now.saturating_add(IDLE_MS),
                 endpoint: Endpoint::Tcp(idle.id),
                 port: target.url.port(),
-                request: Wire::encode(&target.url, None, "keep-alive", None, None, identity),
+                request: Wire::encode(&target.url, None, "keep-alive", None, None, identity, None),
                 url: target.url,
                 scope,
                 dns,
@@ -414,9 +414,6 @@ impl NetworkStack {
         } else {
             None
         };
-        if post.is_some() && !matches!(scope, Scope::SameOrigin | Scope::Submitted(_)) {
-            return Err(scope::DENIED);
-        }
         let connection = if group.is_some() { "keep-alive" } else { "close" };
         if let Scope::Measure { first, .. } = &mut scope {
             *first = None;
@@ -425,14 +422,33 @@ impl NetworkStack {
         if matches!(scope, Scope::Navigation) && post.is_none() && client.is_some() {
             decoder.browser_navigation(target.url.target());
         }
-        let request = if let Scope::Preflight(origin, body) = &scope {
-            let permit = preflight::Permit::new(body);
-            let headers = permit.content_type();
-            decoder.preflight = Some(permit);
-            Wire::options(&target.url, origin, identity.ok_or(scope::DENIED)?, headers)
-        } else {
-            Wire::encode(&target.url, post, connection, scope.cors(), scope.range(), identity)
+        let fields = match &mut scope {
+            Scope::Script { origin, headers, range, granted } => {
+                // Check again at the wire boundary, before any socket is opened.
+                let needs_grant = origin.is_some()
+                    && (post.is_some() || headers.preflight().next().is_some());
+                if needs_grant != *granted || post.is_some() && range.is_some()
+                    || client.is_none_or(|c| c.document == 0)
+                {
+                    return Err(scope::DENIED);
+                }
+                // No redirects or retries can reuse a script grant. Release
+                // the typed values as soon as the wire message is encoded.
+                Some(core::mem::take(headers))
+            }
+            Scope::SameOrigin => None,
+            _ if post.is_some() => return Err(scope::DENIED),
+            _ => None,
         };
+        let request = if let Scope::Preflight(origin, data) = &scope {
+            let permit = preflight::Permit::new(data);
+            let options = Wire::options(&target.url, origin, identity.ok_or(scope::DENIED)?, &permit)?;
+            decoder.preflight = Some(permit);
+            options
+        } else {
+            Wire::encode(&target.url, post, connection, scope.cors(), scope.range(), identity, fields.as_ref())
+        };
+        drop(fields);
         let port = target.url.port();
         #[cfg(all(target_os = "uefi", feature = "https-egress-probe"))]
         let (proxied, tunnel) = {

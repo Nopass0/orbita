@@ -292,14 +292,46 @@ class Request {
 Object.defineProperty(Request.prototype,Symbol.toStringTag,{value:"Request",configurable:true});
 // Preparing and cloning a Request does not grant transport rights. Validate
 // a new header snapshot for every dispatch, including edits and overrides.
-// Keep only the checked Range or POST type, never an arbitrary header bag.
+// Reject ordinary mistakes locally, before queuing an operation or consuming
+// the body. The native FetchHeaders parser enforces these rules independently.
+function requestField(name,value) {
+    if(!value || value.length>128 || /[^ -~]/.test(value)) return false;
+    const weight=/^(?:0(?:\.[0-9]{1,3})?|1(?:\.0{1,3})?)$/;
+    const token=/^[!#$%&'*+.^_|~A-Za-z0-9-]+$/;
+    const language=/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{1,8})*$/;
+    switch(name) {
+        case "accept":
+            return value.split(",").every(part=>{
+                const [media,...params]=part.split(";").map(s=>s.trim());
+                const [type,sub,...rest]=media.split("/");
+                return sub && !rest.length && token.test(type) && token.test(sub) &&
+                    (type!=="*" || sub==="*") && params.every(pair=>{
+                        const [k,v,...extra]=pair.split("=");
+                        return v && !extra.length && token.test(k) &&
+                            (k.toLowerCase()==="q"?weight:token).test(v);
+                    });
+            });
+        case "accept-language":
+            return value.split(",").every(s=>{
+                const [tag,q,...extra]=s.split(";").map(v=>v.trim());
+                return !extra.length && (tag==="*" || language.test(tag)) &&
+                    (q===undefined || (q.startsWith("q=") && weight.test(q.slice(2))));
+            });
+        case "content-language":return value.split(",").every(v=>language.test(v.trim()));
+        case "cache-control":return /^(no-cache|no-store|max-age=0)$/.test(value);
+        case "pragma":return value==="no-cache";
+        case "client-id":case "client-version":case "x-api-version":
+        case "x-client-id":case "x-client-version":case "x-request-id":case "x-requested-with":
+            return /^[a-zA-Z0-9._-]+$/.test(value);
+        default:return false;
+    }
+}
 function requestPayload(req) {
-    let range=null,kind=null;
+    let range=null,kind=null,fields=null,bytes=0;
     for(const [name,value] of req.headers) {
         if(name==="accept" && value==="*/*") continue;
-        // Accept an exact restatement of the browser-generated preference.
-        // The native client still chooses the only value sent on the wire,
-        // and never transmits a region on an anonymous request.
+        // Elide a restatement of the default. Native code limits an
+        // anonymous language override to the primary subtag too.
         if(name==="accept-language") {
             const primary=languages[languages.length-1];
             const normal=bodyInfo(req).foreign || languages.length===1?
@@ -314,13 +346,19 @@ function requestPayload(req) {
             range=value;
         } else if(name==="content-type" && req.method==="POST") {
             kind=value;
-        } else throw rejectedHeader(name,TypeError("Unsupported request header"));
+        } else {
+            if(!requestField(name,value) || (fields && fields.length>=8) ||
+                (bytes+=name.length+value.length+4)>768)
+                throw rejectedHeader(name,TypeError("Unsupported request header"));
+            (fields??=[]).push([name,value]);
+        }
     }
     if(req.method==="POST") {
         if (kind===null || kind.length>96 || !/^(text\/plain|application\/json|application\/x-www-form-urlencoded)(\s*;\s*charset\s*=\s*utf-8)?$/i.test(kind))
             throw rejectedRequest(6,TypeError("Unsupported request media type"));
-        return [kind,bodyInfo(req).text];
+        return [kind,bodyInfo(req).text,fields];
     }
+    if(fields) return [range,null,fields];
     return range!==null || req.mode==="cors"?[range,req.mode==="cors"]:null;
 }
 function fetch(resource, init={}) {
@@ -348,9 +386,11 @@ function fetch(resource, init={}) {
         pending.set(id,{resolve,reject,signal,stop});
         const args=[id,req.url];
         if(payload) args.push(payload[0],payload[1]);
-        // Only this explicit fifth field requests an anonymous preflight.
-        // The broker independently resolves the URL and checks both sites.
-        if(req.method==="POST" && req.mode==="cors" && bodyInfo(req).foreign) args.push(true);
+        // Never put a page-provided Origin or preflight decision on the wire.
+        // A six-field operation includes policy plus typed name/value pairs.
+        const cors=req.mode==="cors" && (req.method==="GET" || bodyInfo(req).foreign);
+        if(payload?.length===3 && payload[2]) args.push(cors,payload[2]);
+        else if(req.method==="POST" && cors) args.push(true);
         requests.push(args);
         if(requestCounters) countRequest(11);
     });

@@ -81,7 +81,7 @@ impl Decoder {
     }
 
     /// Completing the final frame and checking its headers are both required.
-    pub(super) fn approved_post(&self) -> bool {
+    pub(super) fn approved_fetch(&self) -> bool {
         self.framing == Framing::Complete
             && self.location.is_none()
             && self.preflight.as_ref().is_some_and(|p| p.granted())

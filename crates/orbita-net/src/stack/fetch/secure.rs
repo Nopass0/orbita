@@ -430,19 +430,31 @@ mod tests {
     }
 
     fn exchange_scoped(
-        mut client: Client,
-        mut peer: ServerConnection,
+        client: Client,
+        peer: ServerConnection,
         reply: &[u8],
         request: &[u8],
         server_name: &str,
         origin: Option<orbita_web::CorsOrigin>,
     ) -> Result<Vec<u8>, &'static str> {
         let mut decoder = Decoder::with_origin(origin);
+        exchange_decoded(client, peer, reply, request, server_name, &mut decoder)?;
+        Ok(decoder.body)
+    }
+
+    fn exchange_decoded(
+        mut client: Client,
+        mut peer: ServerConnection,
+        reply: &[u8],
+        request: &[u8],
+        server_name: &str,
+        decoder: &mut Decoder,
+    ) -> Result<(), &'static str> {
         let mut wire = Vec::new();
         let mut got = Vec::new();
         let mut replied = false;
         for _ in 0..16_384 {
-            match client.advance(request, &mut decoder)? {
+            match client.advance(request, decoder)? {
                 Step::Send => {
                     let bytes = client.pending();
                     assert!(!bytes.windows(request.len()).any(|data| data == request));
@@ -479,7 +491,7 @@ mod tests {
                 Step::Complete => {
                     assert!(replied);
                     assert_eq!(got, request);
-                    return Ok(decoder.body);
+                    return Ok(());
                 }
                 Step::Yield => {}
             }
@@ -788,6 +800,8 @@ mod tests {
             }
         }
     }
+
+    mod fetch_headers;
 
     #[test]
     fn post_maximal_utf8_body_and_long_target_fit_verified_tls_flight(){

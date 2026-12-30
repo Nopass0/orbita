@@ -98,6 +98,7 @@ struct Broker {
     released: Vec<u64>,
     cancelled: Vec<String>,
     posts: Vec<orbita_web::Post>,
+    headers: Vec<orbita_web::FetchHeaders>,
     ranges: BTreeMap<u64, (orbita_web::ByteRange, bool)>,
     deny_random: bool,
     camera_jpeg: Option<Vec<u8>>,
@@ -223,6 +224,23 @@ impl SystemPort for Broker {
         match request {
             Request::Navigate => self.http_start(url),
             Request::Resource(page) => self.http_resource(url, page),
+            Request::Fetch { document, anonymous, headers, body, range } => {
+                assert!(!headers.is_empty() && (range.is_none() || body.is_none()));
+                self.headers.push(headers);
+                if let Some(range) = range {
+                    return self.http_range(url, document, range, anonymous);
+                }
+                if anonymous {
+                    if let Some(body) = body {
+                        self.posts.push(body);
+                    }
+                    self.http_anonymous(url, document)
+                } else if let Some(body) = body {
+                    self.http_post(url, document, body)
+                } else {
+                    self.http_resource(url, document)
+                }
+            }
             Request::AnonymousPost(page, body) => {
                 // This fixture grants POST only for /summary. A range
                 // resource accepts GET and declines the preflight.
@@ -1551,6 +1569,67 @@ fn only_external_anonymous_post_reaches_the_preflight_port() {
 }
 
 #[test]
+fn cors_fetch_fields_follow_permissions_for_fetch_clone_and_xhr() {
+    let _slot = JS_SLOT.lock().unwrap();
+    let html = r#"<script>
+        async function check() {
+            const url="https://static.example.net/summary";
+            const headers={"Accept":"application/json","Client-Id":"app.1","Accept-Language":"fr-CA"};
+            let denied=0;
+            for(const options of [
+                {mode:"same-origin",headers}, {credentials:"include",headers},
+                ...["Origin","Cookie","Authorization","Host","Sec-Fetch-Site",
+                    "X-Device-Id","Client-Session-Id","X-Api-Key"].map(key=>({
+                        headers:{...headers,[key]:"blocked"}
+                    })),
+            ]) {
+                try {await fetch(url,options)} catch {denied++}
+            }
+            const reply=[];
+            try {
+                const first=await fetch(url,{headers});
+                reply.push(first.type,(await first.json()).ok);
+                const request=new Request(url,{method:"POST",body:"{}",
+                    headers:{...headers,"Content-Type":"application/json"}});
+                const copy=request.clone();
+                copy.headers.set("Client-Id","app.2");
+                const second=await fetch(copy);
+                reply.push((await second.json()).ok,copy.bodyUsed,!request.bodyUsed);
+                const xhr=new XMLHttpRequest();
+                xhr.open("POST",url);
+                xhr.setRequestHeader("X-Client-Version","2.0");
+                xhr.responseType="json";
+                await new Promise((ok,fail)=>{xhr.onload=ok;xhr.onerror=fail;xhr.send("third")});
+                reply.push(xhr.response.ok);
+            } catch {reply.push("refused")}
+            document.title=[denied,...reply].join("/");
+        }
+        check();
+    </script>"#;
+    for (external, expected) in [(true, "10/cors/1/1/true/true/1"), (false, "10/refused")] {
+        let mut tab = secure_page(html, external);
+        let mut sys = Broker::default();
+        drain(&mut tab, &mut sys);
+        assert_eq!(tab.session.fault, None);
+        assert_eq!(tab.session.errors, 0);
+        assert_eq!(tab.document.title, expected);
+        assert_eq!(sys.requests.len(), if external { 3 } else { 0 });
+        assert_eq!(sys.headers.len(), sys.requests.len());
+        assert_eq!(sys.posts.len(), if external { 2 } else { 0 });
+        if external {
+            assert_eq!(sys.headers[0].get("client-id"), Some("app.1"));
+            assert_eq!(sys.headers[0].get("accept"), Some("application/json"));
+            assert_eq!(sys.headers[0].get("accept-language"), Some("fr-CA"));
+            assert_eq!(sys.headers[1].get("client-id"), Some("app.2"));
+            assert_eq!(sys.headers[2].get("x-client-version"), Some("2.0"));
+            assert_eq!(sys.posts[0].bytes(), b"{}");
+            assert_eq!(sys.posts[0].content_type(), "application/json");
+            assert_eq!(sys.posts[1].bytes(), b"third");
+        }
+    }
+}
+
+#[test]
 fn cors_modules_styles_and_images_share_policy_and_verify_decoded_content() {
     let _slot = JS_SLOT.lock().unwrap();
     let html = alloc::format!(
@@ -1605,6 +1684,7 @@ fn cors_never_covers_credential_modes_video_fetch_forms_or_an_unchecked_redirect
         &mut sys,
         SECURE,
         script::Fetch::Request {
+            headers: None,
             range: None,
             cors: false,
             id: 1,
@@ -1798,6 +1878,7 @@ fn cancelling_fetch_cannot_revoke_a_stylesheet_or_another_tab() {
             &mut sys,
             BASE,
             script::Fetch::Request {
+                headers: None,
                 range: None,
                 cors: false,
                 id,

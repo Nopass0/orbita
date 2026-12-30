@@ -166,6 +166,7 @@ impl Resources {
             anonymous,
             integrity,
             body: None,
+            headers: None,
             range: None,
         });
         self.queue.make_contiguous().sort_by_key(|q| q.role);

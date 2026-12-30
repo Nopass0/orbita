@@ -1,7 +1,7 @@
 //! Transport policies are selected once, before DNS. A redirect cannot
 //! promote a subresource into navigation or a credential-bearing request.
 use super::{Address, FetchDns, Ipv4Address, NetworkStack};
-use orbita_web::{BrowserClient, BrowserRequest, ByteRange, CorsOrigin, Post};
+use orbita_web::{BrowserClient, BrowserRequest, ByteRange, CorsOrigin, FetchHeaders};
 
 #[derive(Debug)]
 pub(super) enum Scope {
@@ -11,9 +11,14 @@ pub(super) enum Scope {
     // Opt in explicitly. This key comes only from the native document's
     // resource queue and is never supplied by JS or a response header.
     Asset(u64),
-    // During OPTIONS the body lives only here, never on the wire.
-    Preflight(CorsOrigin, Post),
-    Submitted(CorsOrigin),
+    // During OPTIONS values and body live only here, never on the wire.
+    Preflight(CorsOrigin, super::preflight::Deferred),
+    Script {
+        origin: Option<CorsOrigin>,
+        headers: FetchHeaders,
+        range: Option<ByteRange>,
+        granted: bool,
+    },
     Anonymous(CorsOrigin),
     ClassicScript {
         group: u64,
@@ -37,7 +42,7 @@ impl Scope {
     pub(super) fn cors(&self) -> Option<&CorsOrigin> {
         match self {
             Self::Preflight(origin, _)
-            | Self::Submitted(origin)
+            | Self::Script { origin: Some(origin), .. }
             | Self::Anonymous(origin)
             | Self::Range(_, Some(origin))
             | Self::ClassicScript { origin: Some(origin), .. } => Some(origin),
@@ -48,11 +53,12 @@ impl Scope {
     pub(super) fn range(&self) -> Option<ByteRange> {
         match self {
             Self::Range(range, _) => Some(*range),
+            Self::Script { range, .. } => *range,
             _ => None,
         }
     }
     pub(super) fn allows_redirect(&self, from: &Address, to: &Address) -> bool {
-        !matches!(self, Self::Preflight(..) | Self::Submitted(_))
+        !matches!(self, Self::Preflight(..) | Self::Script { .. })
             && (matches!(self, Self::Navigation | Self::Measure { .. }) || from.same_origin(to))
     }
     pub(super) fn destination_ip(
@@ -229,7 +235,24 @@ impl NetworkStack {
                 if client.is_none_or(|c| c.document == 0) {
                     return Err(DENIED);
                 }
-                Scope::Preflight(anonymous(doc)?, data)
+                Scope::Preflight(anonymous(doc)?, data.into())
+            }
+            BrowserRequest::Fetch { document, anonymous, headers, body, range } => {
+                if client.is_none_or(|c| c.document == 0) || headers.is_empty()
+                    || body.is_some() && range.is_some()
+                {
+                    return Err(DENIED);
+                }
+                let origin = checked_origin(document, anonymous)?;
+                match origin {
+                    Some(owner) if body.is_some() || headers.preflight().next().is_some() => {
+                        Scope::Preflight(owner, super::preflight::Deferred { body, headers, range })
+                    }
+                    origin => {
+                        post = body;
+                        Scope::Script { origin, headers, range, granted: false }
+                    }
+                }
             }
             BrowserRequest::Post(doc, data) => {
                 same(doc)?;

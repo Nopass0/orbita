@@ -1,5 +1,5 @@
-//! Browser-supplied request metadata. A web page cannot supply a header
-//! field or a free-form language, region, device or product name.
+//! Browser-supplied request metadata. Fetch can add only typed fields.
+//! Origin, device and transport settings remain native.
 use crate::{ByteRange, Post};
 
 /// Ordinary HTTP payload limit before decoding content encodings.
@@ -70,6 +70,21 @@ pub enum BrowserRequest<'a> {
         anonymous: bool,
         /// Remaining document allowance, bounded again by the transport.
         max_bytes: usize,
+    },
+    /// A page Fetch carrying an additional set of validated fields.
+    /// Only a live browser client can start this request. The network
+    /// stack computes the necessary OPTIONS names and owns each grant.
+    Fetch {
+        /// Issuing document URL.
+        document: &'a str,
+        /// Use anonymous cross-origin HTTPS, otherwise require same origin.
+        anonymous: bool,
+        /// A bounded, non-empty set of validated fields.
+        headers: crate::FetchHeaders,
+        /// POST when present. Mutually exclusive with a range.
+        body: Option<Post>,
+        /// Optional single interval for GET.
+        range: Option<ByteRange>,
     },
     /// CORS-protected, credential-free cross-origin HTTPS request.
     Anonymous(&'a str),

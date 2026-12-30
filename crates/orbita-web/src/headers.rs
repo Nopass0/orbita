@@ -1,0 +1,302 @@
+//! Additional Fetch fields are a closed set. Never accept a page-supplied
+//! name for framing, credentials, device identity, origin or routing.
+use alloc::{string::String, vec::Vec};
+use zeroize::Zeroizing;
+
+// Fit a maximal POST, target and fixed headers in the existing TLS flight.
+const MAX_BYTES: usize = 768;
+const MAX_FIELDS: usize = 8;
+const MAX_VALUE: usize = 128;
+
+/// A bounded set of validated, non-authorizing HTTP fields for one Fetch.
+/// No implicit defaults, tracking ids or values from persistent storage.
+/// Values are excluded from Debug and cleared on drop.
+#[derive(Default)]
+pub struct FetchHeaders {
+    fields: Vec<(&'static str, Zeroizing<String>)>,
+    bytes: usize,
+}
+
+impl core::fmt::Debug for FetchHeaders {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_tuple("FetchHeaders")
+            .field(&self.fields.len())
+            .finish()
+    }
+}
+
+impl FetchHeaders {
+    /// Check a normalized Fetch name and value. Duplicates, non-ASCII,
+    /// leading/trailing whitespace, controls and unknown fields fail closed.
+    /// The caller must reject the entire request on any failure.
+    #[must_use]
+    pub fn insert(&mut self, name: &str, value: &str) -> bool {
+        if self.fields.len() >= MAX_FIELDS
+            || name.len() > 32
+            || value.is_empty()
+            || value.len() > MAX_VALUE
+            || value.trim() != value
+            || !value.bytes().all(|c| (0x20..=0x7e).contains(&c))
+        {
+            return false;
+        }
+        let Some(&key) = NAMES.iter().find(|&&key| key == name) else {
+            return false;
+        };
+        let size = key.len() + value.len() + 4;
+        if self.bytes + size > MAX_BYTES || !valid(key, value) {
+            return false;
+        }
+        let Err(pos) = self.fields.binary_search_by_key(&key, |&(n, _)| n) else {
+            return false;
+        };
+        self.fields
+            .insert(pos, (key, Zeroizing::new(String::from(value))));
+        self.bytes += size;
+        true
+    }
+
+    /// Whether the standard header-free transport is sufficient.
+    pub fn is_empty(&self) -> bool {
+        self.fields.is_empty()
+    }
+
+    /// Lowercase, statically known field names in byte order. Values belong
+    /// only in the final HTTP request, never in a preflight or log.
+    pub fn iter(&self) -> impl Iterator<Item = (&'static str, &str)> {
+        self.fields.iter().map(|(k, v)| (*k, v.as_str()))
+    }
+
+    /// Retrieve a validated value by its canonical name.
+    pub fn get(&self, key: &str) -> Option<&str> {
+        self.iter().find_map(|(k, v)| (k == key).then_some(v))
+    }
+
+    /// For an external site keep only the preferred primary language. Never
+    /// turn a q=0 refusal into a preference or send a regional subtag.
+    pub fn language(&self, anonymous: bool) -> Option<&str> {
+        let value = self.get("accept-language")?;
+        if !anonymous {
+            return Some(value);
+        }
+        let mut best = "*;q=0";
+        let mut priority = 0;
+        for item in value.split(',') {
+            let (tag, q) = language_range(item)?;
+            if q > priority {
+                priority = q;
+                best = tag.split('-').next()?;
+            }
+        }
+        Some(best)
+    }
+
+    /// Additional names that need server permission. The three safelisted
+    /// names have already passed the value and size checks at insertion.
+    pub fn preflight(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.fields.iter().filter_map(|&(key, _)| {
+            (!matches!(key, "accept" | "accept-language" | "content-language")).then_some(key)
+        })
+    }
+}
+
+// Only public client/application metadata, cache directives, language and
+// media preferences. In particular, a prefix such as X- is never sufficient.
+const NAMES: &[&str] = &[
+    "accept",
+    "accept-language",
+    "cache-control",
+    "client-id",
+    "client-version",
+    "content-language",
+    "pragma",
+    "x-api-version",
+    "x-client-id",
+    "x-client-version",
+    "x-request-id",
+    "x-requested-with",
+];
+
+fn valid(name: &str, v: &str) -> bool {
+    match name {
+        "accept" => v.split(',').all(|part| {
+            let mut fields = part.split(';').map(str::trim);
+            let Some((ty, subtype)) = fields.next().and_then(|s| s.split_once('/')) else {
+                return false;
+            };
+            token(ty)
+                && token(subtype)
+                && (ty != "*" || subtype == "*")
+                && fields.all(|param| {
+                    param.split_once('=').is_some_and(|(k, v)| {
+                        token(k)
+                            && if k.eq_ignore_ascii_case("q") {
+                                weight(v).is_some()
+                            } else {
+                                token(v)
+                            }
+                    })
+                })
+        }),
+        // Do not accept arbitrary strings merely because they use the
+        // language safelist's alphabet. Require a language range per item.
+        "accept-language" => v.split(',').all(|s| language_range(s).is_some()),
+        "content-language" => v.split(',').all(|s| language(s.trim())),
+        "cache-control" => matches!(v, "no-cache" | "no-store" | "max-age=0"),
+        "pragma" => v == "no-cache",
+        _ => v
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)),
+    }
+}
+
+fn language(tag: &str) -> bool {
+    let mut tags = tag.split('-');
+    tags.next()
+        .is_some_and(|s| (2..=3).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphabetic()))
+        && tags.all(|s| (1..=8).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
+
+fn token(v: &str) -> bool {
+    !v.is_empty()
+        && v.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_|~".contains(&b))
+}
+
+fn language_range(item: &str) -> Option<(&str, u16)> {
+    let (tag, q) = match item.trim().split_once(';') {
+        Some((tag, q)) => (tag.trim_end(), weight(q.trim_start().strip_prefix("q=")?)?),
+        None => (item.trim(), 1000),
+    };
+    (tag == "*" || language(tag)).then_some((tag, q))
+}
+
+// Thousandths, to avoid floating point in native HTTP parsing.
+fn weight(v: &str) -> Option<u16> {
+    if v == "0" {
+        return Some(0);
+    }
+    if v == "1" {
+        return Some(1000);
+    }
+    let (whole, fraction) = v.split_once('.')?;
+    if !(1..=3).contains(&fraction.len()) || !fraction.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let q = fraction.parse::<u16>().ok()? * [0, 100, 10, 1][fraction.len()];
+    match whole {
+        "0" => Some(q),
+        "1" if q == 0 => Some(1000),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn negotiation_is_bounded_sorted_and_redacted() {
+        let mut h = FetchHeaders::default();
+        for (k, v) in [
+            ("x-request-id", "test-marker"),
+            ("accept", "application/ld+json, */*;q=0.1"),
+            ("accept-language", "zh-Hant-TW, en;q=0.9, *;q=0.01"),
+            ("content-language", "es, en-US"),
+            ("client-id", "example.2025-1"),
+            ("cache-control", "no-store"),
+        ] {
+            assert!(h.insert(k, v));
+            assert_eq!(h.get(k), Some(v));
+            assert!(!h.insert(k, v));
+        }
+        assert_eq!(
+            h.preflight().collect::<Vec<_>>(),
+            ["cache-control", "client-id", "x-request-id"]
+        );
+        assert_eq!(alloc::format!("{h:?}"), "FetchHeaders(6)");
+        assert!(!h.is_empty());
+        assert!(h.insert("client-version", "1"));
+        assert!(h.insert("x-client-id", "2"));
+        assert!(!h.insert("x-client-version", "3"));
+    }
+
+    #[test]
+    fn external_language_preserves_priority_without_disclosing_subtags() {
+        for (input, reduced) in [
+            ("de-DE;q=0, fr-CA;q=0.3, it-CH;q=0.299", "fr"),
+            ("es;q=0.999, ja-JP;q=1.00, zh-Hant-TW", "ja"),
+            ("de;q=0, it;q=0.000", "*;q=0"),
+            ("*;q=0.1, it;q=0.01", "*"),
+        ] {
+            let mut h = FetchHeaders::default();
+            assert!(h.insert("accept-language", input));
+            assert_eq!(h.language(false), Some(input));
+            assert_eq!(h.language(true), Some(reduced));
+        }
+    }
+
+    #[test]
+    fn credentials_framing_private_names_and_malformed_values_never_cross() {
+        let mut h = FetchHeaders::default();
+        for key in [
+            "Content-Length",
+            "origin",
+            "authorization",
+            "cookie",
+            "host",
+            "content-type",
+            "transfer-encoding",
+            "connection",
+            "range",
+            "referer",
+            "x-forwarded-for",
+            "x-http-method-override",
+            "sec-fetch-mode",
+            "proxy-authorization",
+            "x-private",
+            "x-device-id",
+            "client-session-id",
+            "x-api-key",
+            "x-auth-token",
+            "client-id ",
+            "Client-Id",
+            "accept-language\r\norigin",
+        ] {
+            assert!(!h.insert(key, "sample"));
+        }
+        for (key, v) in [
+            ("client-id", "abc, def"),
+            ("client-id", "abc\r\ncookie: a"),
+            ("client-id", "secret\u{7f}"),
+            ("client-id", "abc="),
+            ("accept", "text/html;key=\"x\""),
+            ("accept", "a/*;q=1.001"),
+            ("accept", "application/json,"),
+            ("accept", "*/json"),
+            ("accept-language", "en_US"),
+            ("accept-language", "en;q=1.9"),
+            ("accept-language", "en;q=0.9999"),
+            ("accept-language", " RU"),
+            ("content-language", "*"),
+            ("content-language", "escape whitespace"),
+            ("pragma", "anything"),
+            ("cache-control", "private"),
+        ] {
+            assert!(!h.insert(key, v), "{key}");
+        }
+        assert!(h.is_empty());
+        assert!(!h.insert("x-client-version", &"a".repeat(129)));
+        for &name in &[
+            "client-id",
+            "client-version",
+            "x-client-id",
+            "x-client-version",
+            "x-api-version",
+        ] {
+            assert!(h.insert(name, &"z".repeat(128)));
+        }
+        assert!(!h.insert("x-request-id", &"z".repeat(128)));
+        assert_eq!(h.iter().count(), 5);
+    }
+}

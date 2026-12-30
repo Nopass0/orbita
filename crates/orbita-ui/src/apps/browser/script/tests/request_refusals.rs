@@ -51,10 +51,10 @@ fn run(ctx: &mut Realm, text: &str, mode: Mode) -> String {
 const PROBES: &str = r#"
     let reads=0;
     const test=headers=>fetch("/private-path",{headers}).catch(()=>{});
-    test({Accept:"application/json"});
+    test({Accept:"application/json;q=2"});
     test({Range:"bytes=2-1"});
     test({"Content-Type":"application/json"});
-    test({"Accept-Language":"en-GB"});
+    test({"Accept-Language":"en_GB"});
     test({get "X-Private"(){reads++;return "private-value";}});
     new Request("/private-path",{headers:{Accept:"*/*",Range:"bytes=0-"}});
     if(reads!==1 || "headerRefusals" in globalThis || "rejectedHeader" in globalThis ||

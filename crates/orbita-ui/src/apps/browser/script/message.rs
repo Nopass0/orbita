@@ -10,7 +10,7 @@ use super::{
     Change, Fault, Fetch,
     media::{Control, Playback},
 };
-use alloc::{string::String, vec::Vec};
+use alloc::{boxed::Box, string::String, vec::Vec};
 use serde_json::Value;
 
 fn key(v: &Value) -> Result<u32, Fault> {
@@ -61,6 +61,23 @@ fn list(v: &Value, max: usize) -> Result<&[Value], Fault> {
         .map(|v| v.as_slice())
         .filter(|a| a.len() <= max)
         .ok_or(Fault::Message)
+}
+
+// Never trust a worker-provided name, case, value, or claim that no
+// preflight is needed. A malformed field invalidates the complete reply.
+fn fetch_headers(v: &Value) -> Result<Box<orbita_web::FetchHeaders>, Fault> {
+    let mut headers = orbita_web::FetchHeaders::default();
+    for pair in list(v, 8)? {
+        let [key, value] = list(pair, 2)? else { return Err(Fault::Message) };
+        if !headers.insert(
+            key.as_str().ok_or(Fault::Message)?,
+            value.as_str().ok_or(Fault::Message)?,
+        ) {
+            return Err(Fault::Message);
+        }
+    }
+    if headers.is_empty() { return Err(Fault::Message); }
+    Ok(Box::new(headers))
 }
 
 pub(super) fn shallow(source: &str) -> bool {
@@ -470,7 +487,7 @@ impl Change {
         // Up to sixteen new operations and cancellations of older requests.
         let mut admitted = 0;
         for row in list(requests, 32)? {
-            let operation = list(row, 5)?;
+            let operation = list(row, 6)?;
             if let [id] = operation {
                 fetch.push(Fetch::Abort(key(id)?));
                 continue;
@@ -479,6 +496,9 @@ impl Change {
             if admitted > 16 {
                 return Err(Fault::Message);
             }
+            // The extended shape always has six fields and an explicit
+            // policy. GET carries a null body, POST carries a UTF-8 string.
+            let mut headers = None;
             let (id, url, body, range, cors) = match operation {
                 [kind, id, code, data] if kind.as_str() == Some("ws") => {
                     sockets.push(super::super::sockets::Command::parse(key(id)?, key(code)?, data)
@@ -490,7 +510,17 @@ impl Change {
                     continue;
                 }
                 [id, url] => (id, url, None, None, false),
-                [id, url, interval, policy] if policy.is_boolean() => {
+                [id, url, interval, policy, tail @ ..]
+                    if policy.is_boolean() || policy.is_null() =>
+                {
+                    let cors = match tail {
+                        [] => policy.as_bool().ok_or(Fault::Message)?,
+                        [cors, fields] if policy.is_null() => {
+                            headers = Some(fetch_headers(fields)?);
+                            cors.as_bool().ok_or(Fault::Message)?
+                        }
+                        _ => return Err(Fault::Message),
+                    };
                     let range = if interval.is_null() {
                         None
                     } else {
@@ -499,18 +529,16 @@ impl Change {
                                 .ok_or(Fault::Message)?,
                         )
                     };
-                    (
-                        id,
-                        url,
-                        None,
-                        range,
-                        policy.as_bool().ok_or(Fault::Message)?,
-                    )
+                    (id, url, None, range, cors)
                 }
                 [id, url, mime, data, flags @ ..] => {
                     let cors = match flags {
                         [] => false,
                         [enabled] if enabled.as_bool() == Some(true) => true,
+                        [enabled, fields] => {
+                            headers = Some(fetch_headers(fields)?);
+                            enabled.as_bool().ok_or(Fault::Message)?
+                        }
                         _ => return Err(Fault::Message),
                     };
                     let body = orbita_web::Post::new(
@@ -526,6 +554,7 @@ impl Change {
                 id: key(id)?,
                 path: text(url, LIMIT)?,
                 body,
+                headers,
                 range,
                 cors,
             });
@@ -835,6 +864,46 @@ mod tests {
             r#""bytes=1-",true,true"#,
             r#""text/plain",false,true"#,
             r#"[1],{},true"#,
+        ] {
+            assert!(decode(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn fetch_headers_are_bounded_and_rechecked_after_script_dispatch() {
+        let decode = |tail: &str| {
+            Change::decode(&alloc::format!(
+                r#"[null,[],[[1,"https://static.example.net/data",{tail}]],null,false,null,null,0]"#
+            ))
+        };
+        let get = decode(r#""bytes=1-",null,true,[["client-id","sample"]]"#).unwrap();
+        assert!(matches!(
+            get.fetch.as_slice(),
+            [super::Fetch::Request {
+                body: None, cors: true, range: Some(_), headers: Some(fields), ..
+            }] if fields.get("client-id") == Some("sample")
+        ));
+        let post = decode(r#""text/plain","body",false,[["accept-language","it"]]"#).unwrap();
+        assert!(matches!(
+            post.fetch.as_slice(),
+            [super::Fetch::Request {
+                body: Some(_), cors: false, range: None, headers: Some(fields), ..
+            }] if fields.get("accept-language") == Some("it")
+        ));
+        for bad in [
+            r#"null,null,true,[]"#,
+            r#"null,null,true,[["client-id",1]]"#,
+            r#"null,null,true,[["client-id","ok",true]]"#,
+            r#"null,null,true,[["client-id","one"],["client-id","two"]]"#,
+            r#"null,null,true,[["Client-Id","sample"]]"#,
+            r#"null,null,true,[["client-id","bad\r\nHost: x"]]"#,
+            r#"null,null,true,[["origin","https://example.net"]]"#,
+            r#"null,null,true,[["client-id","ok"],["cookie","x"]]"#,
+            r#"null,true,true,[["client-id","ok"]]"#,
+            r#"null,null,1,[["client-id","ok"]]"#,
+            r#""text/plain","hello",true,[["authorization","x"]]"#,
+            r#""text/plain","hello",true,[["content-length","5"]]"#,
+            r#""text/plain","hello",true,[["client-id","ok"]],true"#,
         ] {
             assert!(decode(bad).is_err(), "{bad}");
         }

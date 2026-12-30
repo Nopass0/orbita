@@ -117,14 +117,14 @@ pub(super) struct Identity {
 }
 
 impl Identity {
-    pub(super) fn append(self, bytes: &mut Vec<u8>, secure: bool) {
+    pub(super) fn append(self, bytes: &mut Vec<u8>, secure: bool, language: Option<&str>) {
         let c = self.client;
-        let lang = c.language().as_bytes();
+        let lang = language.unwrap_or_else(|| c.language()).as_bytes();
         bytes.extend_from_slice(b"User-Agent: ");
         bytes.extend_from_slice(c.user_agent().as_bytes());
         bytes.extend_from_slice(b"\r\nAccept-Language: ");
         bytes.extend_from_slice(lang);
-        if !c.region().is_empty() {
+        if language.is_none() && !c.region().is_empty() {
             bytes.push(b'-');
             bytes.extend_from_slice(c.region().as_bytes());
             bytes.push(b',');
@@ -177,7 +177,7 @@ mod tests {
         g.store(c, &url, d.hints);
         let print = |g: &Grants, c: BrowserClient, url: &Address, scope: &Scope| {
             let id = g.identity(url, scope, Some(c)).unwrap();
-            let bytes = Wire::encode(url, None, "close", scope.cors(), None, Some(id));
+            let bytes = Wire::encode(url, None, "close", scope.cors(), None, Some(id), None);
             String::from_utf8(bytes.to_vec()).unwrap()
         };
         let navigation = print(&g, c, &url, &Scope::Navigation);

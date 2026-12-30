@@ -10,6 +10,8 @@ pub use client::{
     BrowserClient, BrowserRequest, CLASSIC_SCRIPT_BYTES, HTTP_BODY_BYTES,
     LARGE_CLASSIC_SCRIPT_BYTES, WIDE_CLASSIC_SCRIPT_BYTES, javascript_mime,
 };
+mod headers;
+pub use headers::FetchHeaders;
 mod cors;
 pub use cors::CorsOrigin;
 mod range;

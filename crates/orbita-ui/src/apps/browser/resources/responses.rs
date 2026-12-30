@@ -207,7 +207,7 @@ impl Resources {
         page: &str,
         request: Fetch,
     ) {
-        let (id, path, body, range, cors) = match request {
+        let (id, path, body, headers, range, cors) = match request {
             Fetch::Abort(id) => {
                 // IDs are private to this JS realm. Only the native loading
                 // table can map one to the document's network ticket.
@@ -229,9 +229,10 @@ impl Resources {
                 id,
                 path,
                 body,
+                headers,
                 range,
                 cors,
-            } => (id, path, body, range, cors),
+            } => (id, path, body, headers, range, cors),
         };
         if self.replies.len() >= 32
             || self.bodies.contains_key(&id)
@@ -260,8 +261,8 @@ impl Resources {
                 Role::Fetch,
                 self.external && cors,
             )
-            // A five-field request is never a way to recover a direct
-            // POST. Only a four-field local request can use that path.
+            // A request marked as an anonymous POST cannot fall back
+            // to a local submission if the broker resolved another origin.
             && (body.is_none() || cors == anonymous)
             && {
                 #[cfg(feature = "web-request-profile")]
@@ -286,6 +287,7 @@ impl Resources {
                 anonymous,
                 range,
                 body,
+                headers,
                 ..Request::local(id, Role::Fetch, url)
             });
         } else {

@@ -91,6 +91,7 @@ impl Resources {
             role: Role::Background,
             url: dest.url,
             body: None,
+            headers: None,
             range: None,
             anonymous: dest.anonymous,
             integrity: None,

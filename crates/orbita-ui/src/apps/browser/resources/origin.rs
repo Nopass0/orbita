@@ -56,6 +56,18 @@ impl super::Request {
         if self.anonymous && !assets.external {
             return None;
         }
+        if let Some(headers) = self.headers.take() {
+            if self.role != Role::Fetch || self.body.is_some() && self.range.is_some() {
+                return None;
+            }
+            return Some(BrowserRequest::Fetch {
+                document: page,
+                anonymous: self.anonymous,
+                headers: *headers,
+                body: self.body.take(),
+                range: self.range,
+            });
+        }
         Some(match (self.body.take(), self.range) {
             (Some(post), None) if self.role == Role::Fetch => {
                 if self.anonymous {

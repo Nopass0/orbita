@@ -117,6 +117,7 @@ impl Resources {
             anonymous,
             integrity,
             body: None,
+            headers: None,
             range: None,
         });
     }
@@ -178,6 +179,7 @@ impl Resources {
             role: Role::Import,
             url,
             body: None,
+            headers: None,
             range: None,
         });
     }

@@ -630,7 +630,9 @@ pub trait SystemPort {
             }
             // A legacy port cannot issue an OPTIONS preflight. Never fall
             // back to the direct POST interface with a cross-origin body.
-            HttpRequest::AnonymousPost(_, _) => Err(String::from("CORS preflight unavailable")),
+            HttpRequest::Fetch { .. } | HttpRequest::AnonymousPost(_, _) => {
+                Err(String::from("CORS preflight unavailable"))
+            }
             HttpRequest::Post(page, body) => self.http_post(url, page, body),
             HttpRequest::Range(page, range, anonymous) => self.http_range(url, page, range, anonymous),
             HttpRequest::Anonymous(page) => self.http_anonymous(url, page),
