@@ -3,17 +3,28 @@
 //! no PID, pointers or memory contents. Neither peek nor EFAULT is a reap.
 use super::{Family, Report, Zombie};
 use core::fmt;
+#[cfg(feature = "source-tools")]
+mod next;
 
 #[derive(Default)]
 pub(super) struct Receipt {
     #[cfg(feature = "source-tools")]
     io: crate::runtime::tail::tool_io::ToolIo,
+    #[cfg(feature = "source-tools")]
+    next: next::Next,
     exit: u8,
     reaped: u32,
     api: u8,
     copied: bool,
     exec: bool,
     status: i32,
+}
+
+#[cfg(feature = "source-tools")]
+impl Receipt {
+    fn after_helper(&self) -> bool {
+        self.reaped != 0 && self.exec && self.status == 0
+    }
 }
 
 impl Family {
@@ -39,7 +50,11 @@ impl Family {
         error: Option<i32>,
         vm: &crate::memory::Memory,
     ) {
-        if self.pid() != 1 && self.active.execed {
+        if self.pid() == 1 {
+            if self.receipt.after_helper() {
+                self.receipt.next.observe(nr, error);
+            }
+        } else if self.active.execed {
             if error == Some(12) {
                 self.active.io.allocation_failure(nr, args, vm.resident_kib(), || {
                     crate::kernel::services().map(|s| (s.free_heap)())
@@ -74,6 +89,7 @@ impl Family {
         #[cfg(feature = "source-tools")]
         {
             r.io = child.io;
+            r.next = next::Next::default();
         }
     }
 
@@ -88,7 +104,7 @@ impl fmt::Display for Receipt {
             self.exit, self.reaped, self.api, u8::from(self.copied), u8::from(self.exec), self.status)?;
         #[cfg(feature = "source-tools")]
         if self.exec {
-            write!(f, "{}", self.io)?;
+            write!(f, "{}{}", self.io, self.next)?;
         }
         Ok(())
     }

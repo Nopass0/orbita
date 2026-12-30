@@ -306,12 +306,35 @@ WAYLAND_REASONS = (
 )
 
 
+def next_program(raw):
+    """Only primary lookups and the first exec target after a successful helper wait."""
+    calls, api, first, last, kind, size, mode, probes, failed, lookup, error = (
+        number(value, maximum) for value, maximum in zip(
+            raw.split("/"), (65535, 2, 255, 255, 8, 65535, 2, 65535, 65535, 5, 255), strict=True))
+    if (not (calls or probes) or bool(api) != bool(calls)
+            or not calls and (first or last or kind)
+            or calls == 1 and first != last or api == 2 and kind
+            or not kind and (size or mode) or kind == 4 and size > 512
+            or failed > probes or bool(failed) != bool(lookup) or bool(failed) != bool(error)
+            or any(133 < n < 255 for n in (first, last, error))):
+        raise ValueError("inconsistent post-wait operation")
+    return dict(attempts=calls, first_api=(None, "execve", "execveat")[api],
+                first_errno=first, last_errno=last,
+                first_target=(None, "tool_name", "current_image", "mounted_data", "private_blocks",
+                              "resident", "pending", "directory", "unlisted")[kind],
+                size_mib=size, executable_mode=(None, False, True)[mode],
+                lookups=probes, failed_lookups=failed,
+                last_failed_lookup=(None, "open", "stat", "access", "readlink", "chdir")[lookup],
+                lookup_errno=error)
+
+
 def consume_wait(line, job):
     """Preserve the raw exit status. A return to Files says nothing about installation."""
     if ("mount_ms" not in job or "wait" in job or "exit" in job or "failure" in job
-            or not line.startswith("usb-wait: ") or len(line) > 440):
+            or not line.startswith("usb-wait: ") or len(line) > 504):
         raise ValueError("unexpected post-window report")
     body, rejected, fields = line.partition(" reject=")
+    body, observed, following = body.partition(" next=")
     base, marker, io = body.partition(" io=")
     if len(base) > 220:
         raise ValueError("oversized wait report")
@@ -335,6 +358,10 @@ def consume_wait(line, job):
             row["child_signal"] = raw
         else:
             row["child_exit"] = raw >> 8
+    if observed:
+        if not row["exec"] or not row["reaped"] or raw:
+            raise ValueError("no successful child exec before primary operation")
+        row["next"] = next_program(following)
     if rejected:
         interface, method, reason = fields.split("/")
         index = number(interface, len(WAYLAND_INTERFACES) - 1)

@@ -978,6 +978,8 @@ impl Machine<'_> {
         #[cfg(all(feature = "source-tools", not(any(feature = "tools", target_os = "orbita"))))]
         if let Some(files) = self.fs.resources.clone().filter(|data| data.has_tool()) {
             let (literal, key) = self.source_exec_paths(&requested)?;
+            #[cfg(feature = "source-outcome")]
+            self.family.next_target(&self.fs, &key, files.is_tool(&key));
             if let Some(plan) = files.program(
                 &self.fs, self.resource_access.as_ref(), &requested, &literal, &key,
             )? {

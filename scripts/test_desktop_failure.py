@@ -215,6 +215,41 @@ class LaunchStop(unittest.TestCase):
             with self.assertRaises(ValueError):
                 observe("", before + bad + "\n")
 
+    def test_primary_exec_metadata_requires_a_consumed_clean_helper_exit(self):
+        wait = ("usb-wait: pid=2 error=0 children=0 protocol=0 exit_call=231 reaped=1 "
+                "api=1 copied=1 exec=1 status=0")
+        before = LOAD + WINDOW + wait
+        io = " io=5/0/5/0/1/0/0/0/0/0/0/0/0/0 blocks=8192/1167/1167/0/0/0/0/0/0/0/0"
+        sample = " next=1/1/13/13/4/184/2/5/1/2/2"
+        observe = TRIAL["observe"]
+        old = observe("", before + io + "\n" + EXIT)
+        job = observe("", before + io + sample + "\n" + EXIT)
+        self.assertEqual(job["wait"].pop("next"), dict(
+            attempts=1, first_api="execve", first_errno=13, last_errno=13,
+            first_target="private_blocks", size_mib=184, executable_mode=True,
+            lookups=5, failed_lookups=1, last_failed_lookup="stat", lookup_errno=2))
+        self.assertEqual(job, old)
+        row = observe("", before + " next=0/0/0/0/0/0/0/2/1/3/13\n")["wait"]["next"]
+        self.assertIsNone(row["first_target"])
+        self.assertEqual(row["last_failed_lookup"], "access")
+        row = observe("", before + " next=2/2/38/255/0/0/0/2/1/3/13\n")["wait"]["next"]
+        self.assertEqual(row["first_api"], "execveat")
+        for bad in ("", "0/0/0/0/0/0/0/0/0/0/0", "1/0/13/13/4/2/1/0/0/0/0",
+                    "0/1/0/0/0/0/0/0/0/0/0", "0/0/0/0/4/2/1/1/0/0/0",
+                    "1/1/13/2/4/2/1/0/0/0/0", "1/2/13/13/4/2/1/0/0/0/0",
+                    "1/1/0/0/0/2/1/0/0/0/0", "1/1/0/0/4/513/1/0/0/0/0",
+                    "1/1/134/134/4/2/2/0/0/0/0", "1/1/0/0/8/0/0/1/2/1/2",
+                    "1/1/0/0/8/0/0/1/1/1/0", "1/1/0/0/8/0/0/1/1/0/2",
+                    "1/1/0/0/8/0/0/1/1/2/134", "65536/1/0/0/8/0/0/0/0/0/0",
+                    "1/1/0/0/8/0/0/1/1/2/-1", "1/1/0/0/8/0/0/1/1/2/2 name=private"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                observe("", before + " next=" + bad + "\n")
+        for bad in (before + sample + sample, before + sample + io,
+                    before.replace("exec=1", "exec=0") + sample,
+                    before.replace("status=0", "status=256") + sample):
+            with self.assertRaises(ValueError):
+                observe("", bad + "\n")
+
     def test_nested_wait_preserves_a_failed_exec_and_an_independent_exit(self):
         observe = TRIAL["observe"]
         base = LOAD + ROW + DETAILS + "\n"

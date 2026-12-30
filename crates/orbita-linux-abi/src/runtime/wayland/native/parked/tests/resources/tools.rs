@@ -271,3 +271,45 @@ fn the_checked_companion_inherits_only_the_active_jobs_dns_and_tcp() {
         assert!(matches!(w.enter(&mut fs, |_| panic!("revoked child")), Err(WindowFailure::Revoked)));
     }
 }
+
+#[cfg(feature = "source-outcome")]
+#[test]
+fn helper_files_survive_wait_but_only_a_verified_target_can_replace_the_parent() {
+    let (mut fs, mut window, _) = ready(false, true);
+    window.enter(&mut fs, |app| {
+        let m = &mut app.machine;
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        let mut r = Registers { rax: 57, ..Default::default() };
+        let child = m.syscall(&mut r, [0; 6]).unwrap();
+        r.rax = child;
+        m.rotate(&mut r, false).unwrap();
+        put(m, p, "./worker");
+        assert_eq!(m.execve(&mut r, p, 0, 0), Ok(0));
+        let q = m.vm.allocate(4096, 4096, 3).unwrap();
+        let live = m.fs.test_blocks(17);
+        put(m, q, "/home/new");
+        let fd = m.files(2, [q, 66, 0o755, 0, 0, 0]).unwrap();
+        assert_eq!(m.files(77, [fd, (1 << 20) + 1, 0, 0, 0, 0]), Ok(0));
+        assert_eq!(m.files(91, [fd, 0o755, 0, 0, 0, 0]), Ok(0));
+        assert_eq!(m.files(3, [fd, 0, 0, 0, 0, 0]), Ok(0));
+        r.rax = 231;
+        assert_eq!(m.syscall(&mut r, [0; 6]), Ok(0));
+        m.rotate(&mut r, false).unwrap();
+        assert_eq!(m.family.pid(), 1);
+        assert_eq!(m.wait4([child, p + 256, 0, 0, 0, 0]), Ok(child));
+        assert_eq!(live.get(), 17);
+        assert!(!m.family.wait_outcome().to_string().contains(" next="));
+        put(m, p, "/home/new");
+        r.rax = 59;
+        assert_eq!(m.dispatch(&mut r, [p, 0, 0, 0, 0, 0]), Some(Err(13)));
+        assert_eq!(m.fs.block("/home/new").unwrap().bytes_read.get(), 0);
+        assert_eq!(m.fs.resolve("/proc/self/exe").unwrap(), "/opt/player/player");
+        let receipt = m.family.wait_outcome().to_string();
+        assert!(receipt.ends_with(" next=1/1/13/13/4/2/2/0/0/0/0"), "{receipt}");
+        assert!(!receipt.contains("/home"));
+        put(m, p, GUEST);
+        r.rax = 59;
+        assert_eq!(m.dispatch(&mut r, [p, 0, 0, 0, 0, 0]), Some(Ok(0)));
+        assert_eq!(m.fs.resolve("/proc/self/exe").unwrap(), GUEST);
+    }).unwrap();
+}

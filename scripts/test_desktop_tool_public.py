@@ -26,6 +26,19 @@ class ToolInternet(unittest.TestCase):
             self.assertFalse(row["bidirectional"])
             self.assertEqual(row["tcp"] is None, change == "")
 
+    def test_successful_wait_and_failed_next_exec_remain_independent(self):
+        wait = ("usb-wait: pid=2 error=0 children=0 protocol=0 exit_call=231 reaped=1 "
+                "api=1 copied=1 exec=1 status=0 next=1/1/13/13/4/2/2/0/0/0/0\n")
+        log = BOOT + OPEN + "private.example\n" + wait + COUNTS + CLOSE.replace("exit=0", "exit=126")
+        report = tool.receipt(BOOT, log)
+        self.assertEqual(report["job"]["exit"], 126)
+        self.assertEqual(report["job"]["wait"]["child_exit"], 0)
+        self.assertEqual(report["job"]["wait"]["next"]["first_target"], "private_blocks")
+        self.assertEqual(report["job"]["wait"]["next"]["first_errno"], 13)
+        self.assertNotIn("private.example", json.dumps(report))
+        with self.assertRaises(ValueError):
+            tool.receipt(BOOT, log.replace("next=1", "next=private"))
+
     def test_no_mixed_session_replayed_or_unbounded_counters(self):
         for rows in (COUNTS + OPEN + CLOSE, OPEN + CLOSE + COUNTS, OPEN + BOOT + COUNTS + CLOSE,
                      OPEN + COUNTS + COUNTS + CLOSE, OPEN + COUNTS, OPEN + COUNTS.replace("pid=2", "pid=3") + CLOSE,
