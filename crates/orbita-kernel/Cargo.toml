@@ -25,11 +25,12 @@ desktop-usb-files = [
     "orbita-compat/source-desktop-disk", "orbita-shell/source-desktop-disk",
     "orbita-ui/source-desktop-disk",
 ]
-# Default for the standalone desktop USB build. Keep desktop-usb-files as
-# the unmodified control for paired startup tests and targeted feature checks.
+# Stable three-option control. Keep the previous media comparisons reproducible.
 desktop-usb-fast = [
     "desktop-usb-files", "desktop-owner-gdtr", "desktop-private-fork", "desktop-media-gdtr",
 ]
+# Ordinary USB. Same verified files, no traces, preparation or speculative launch.
+desktop-usb-release = ["desktop-usb-fast", "desktop-r128-seq", "desktop-worker-series"]
 # Candidate on the same production medium. No measurement hooks, test
 # resources, package conversion, speculative launch or input receipts.
 desktop-usb-combined = [
@@ -38,7 +39,7 @@ desktop-usb-combined = [
 # Standalone profile for applications that need private data and re-exec.
 # This adds neither embedded programs nor first-frame diagnostics.
 desktop-usb-apps = [
-    "desktop-usb-fast", "desktop-usb-resource-table",
+    "desktop-usb-release", "desktop-usb-resource-table",
     "desktop-usb-resource-reuse", "desktop-usb-reuse",
 ]
 # Optional read-only, non-executable data next to each explicitly chosen program.

@@ -19,16 +19,20 @@ TWO = ("Orbita OS: smp started_cpus=1 package_apic_id_capacity=2 initial_apic_id
 
 
 class Pairs(unittest.TestCase):
-    def test_usb_alias_and_original_release_use_the_exact_three_measured_options(self):
+    def test_usb_release_matches_the_measured_pair_and_keeps_the_three_option_control(self):
         root = Path(__file__).resolve().parents[1]
         aliases = tomllib.loads((root / ".cargo/config.toml").read_text())["alias"]
         kernel = tomllib.loads((root / "crates/orbita-kernel/Cargo.toml").read_text())["features"]
         self.assertEqual(kernel[cases.FAST], ["desktop-usb-files", cases.OWNER, cases.COW, cases.MEDIA])
         self.assertFalse(set(kernel["desktop-usb-files"]) & set(kernel[cases.FAST]))
+        profile = "desktop-usb-release"
+        self.assertEqual(kernel[profile], [cases.FAST, "desktop-r128-seq", "desktop-worker-series"])
+        self.assertEqual(cases.fields(cases.FAST_SEQ_WORKER)[2:4], (cases.FAST, ",".join(kernel[profile][1:])))
+        self.assertIn(profile, kernel["desktop-usb-apps"])
         self.assertEqual(aliases["desktop-usb"].split()[:4],
                          ["kernel", "--locked", "--no-default-features", "--features"])
         self.assertEqual(aliases["desktop-usb"].split()[-1].split(","),
-                         ["v8-browser", "v8-inline-url", "desktop-screenshots", "package-pipeline", cases.FAST])
+                         ["v8-browser", "v8-inline-url", "desktop-screenshots", "package-pipeline", profile])
         self.assertIn(cases.COMBINED, cases.MEDIA_POLICIES)
         self.assertEqual(cases.fields(cases.WITH_AP)[3], cases.FAST)
         workflow = (root / ".github/workflows/desktop-release.yml").read_text()

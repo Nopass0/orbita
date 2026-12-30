@@ -242,13 +242,13 @@ def system_mode(parser, *, embedded=False):
         mode.add_argument("--embedded-system", action="store_true",
                           help="only programs under 1 MiB using the libraries in the EFI loader")
     mode.add_argument("--full-system", action="store_true",
-                      help="use only the archive with desktop-usb-fast or desktop-usb-files (without desktop-usb-index)")
+                      help="use only the archive with desktop-usb-release, desktop-usb-fast or desktop-usb-files (without desktop-usb-index)")
     mode.add_argument("--index", type=Path, help="include the pinned system page index")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--efi", required=True, type=Path, help="desktop-usb-fast or desktop-usb-files UEFI loader")
+    parser.add_argument("--efi", required=True, type=Path, help="desktop-usb-release, desktop-usb-fast or desktop-usb-files UEFI loader")
     parser.add_argument("--system", type=Path, help="pinned system tar for --full-system or --index")
     system_mode(parser, embedded=True)
     parser.add_argument("--extra", type=Path,
