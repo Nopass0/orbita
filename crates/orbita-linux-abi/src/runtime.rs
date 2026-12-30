@@ -484,6 +484,18 @@ impl<'a> Machine<'a> {
         if rights & 6 == 6 {
             return Err(13);
         }
+        #[cfg(all(feature = "source-widget-map", not(any(feature = "tools", target_os = "orbita"))))]
+        let widget = if flags & 32 == 0
+            && let Some(resources) = &self.fs.resources
+            && let Some(desc) = self.fds.get(&(fd as i32))
+            && desc.desktop_file().is_none() && !self.is_memfd(fd as i32)
+            && resources.is_widget(&desc.current_path())
+        {
+            self.check_mapping_access(fd as i32)?;
+            resources.widget_mapping(&self.fs, offset, len, rights)?
+        } else {
+            None
+        };
         #[cfg(all(feature = "demand-libraries", not(feature = "tools")))]
         let source = self.demand_mapping(fd as i32, offset, len, rights, flags, hint)?;
         #[cfg(not(all(feature = "demand-libraries", not(feature = "tools"))))]
@@ -510,6 +522,8 @@ impl<'a> Machine<'a> {
         #[cfg(all(feature = "source-resources", not(any(feature = "tools", target_os = "orbita"))))]
         let noexec = noexec || file.is_some() && self.fds.get(&(fd as i32))
             .is_some_and(|d| self.fs.data_file(d.current_path().as_ref()));
+        #[cfg(all(feature = "source-widget-map", not(any(feature = "tools", target_os = "orbita"))))]
+        let noexec = noexec || widget.is_some();
         if noexec && rights & 4 != 0 {
             return Err(1);
         }
@@ -520,6 +534,15 @@ impl<'a> Machine<'a> {
             Some(self.shared_inode(fd as i32, rights)?)
         } else {
             Some((0, true))
+        };
+        // Keep shared read-only file pages distinct from shared native
+        // image pages in this family, including aliases in parked roots.
+        // No guest pathname can name this internal, read-only backing.
+        #[cfg(all(feature = "source-widget-map", not(any(feature = "tools", target_os = "orbita"))))]
+        let shared = if widget.is_some() && shared.is_some() {
+            Some((self.locks.inode("\0widget-map"), false))
+        } else {
+            shared
         };
         // Only MAP_PRIVATE | MAP_ANONYMOUS can participate in lazy
         // discard, wipe-on-fork and private remapping as zero-filled pages.
@@ -579,6 +602,11 @@ impl<'a> Machine<'a> {
                 _ if bytes.is_empty() => Ok(()),
                 _ => self.vm.write(at, bytes),
             };
+            #[cfg(all(feature = "source-widget-map", not(any(feature = "tools", target_os = "orbita"))))]
+            let install = install.and_then(|()| match &widget {
+                Some(plan) => plan.overlay(|delta, part| self.vm.write(at + delta as u64, part)),
+                None => Ok(()),
+            });
             if let Err(error) = install {
                 self.vm.release(at, len)?;
                 return Err(error);

@@ -1,6 +1,7 @@
 //! The app may inspect its own immutable file using read or pread.
 //! Preserve only the two ranges replaced by the native directory builder.
-//! No source header is parsed, fetched again or consulted by mmap.
+//! No source header is parsed, fetched again or used to load code.
+use super::{Member, Module};
 use super::{Bound, BYTES, FIRST, GUEST, IO, LAST, Rc, Reader, Result, Store, Vec};
 
 pub(super) struct Edges(Vec<u8>);
@@ -27,22 +28,34 @@ impl Edges {
         let mut result = Vec::new();
         result.try_reserve_exact(end - start).map_err(|_| 12)?;
         result.extend_from_slice(&checked[start..end]);
-        if start < FIRST {
-            let stop = end.min(FIRST);
-            result[..stop - start].copy_from_slice(&self.0[start..stop]);
-        }
-        if end > LAST {
-            let at = start.max(LAST);
-            result[at - start..].copy_from_slice(&self.0[FIRST + (at - LAST)..FIRST + (end - LAST)]);
-        }
+        self.overlay(start, end, |at, bytes| {
+            result[at..at + bytes.len()].copy_from_slice(bytes);
+            Ok(())
+        })?;
         Ok(result)
+    }
+
+    fn overlay(
+        &self,
+        start: usize,
+        end: usize,
+        mut write: impl FnMut(usize, &[u8]) -> Result<()>,
+    ) -> Result<()> {
+        if start < end && start < FIRST {
+            write(0, &self.0[start..end.min(FIRST)])?;
+        }
+        if start < end && end > LAST {
+            let at = start.max(LAST);
+            write(at - start, &self.0[FIRST + (at - LAST)..FIRST + (end - LAST)])?;
+        }
+        Ok(())
     }
 }
 
 impl Bound {
     // The same member must still own the name. After promotion the store
     // must hold exactly that member's cached native bytes, even after fork.
-    pub(crate) fn widget_file(&self, store: &Store, start: usize, size: usize) -> Result<Vec<u8>> {
+    fn owner(&self, store: &Store) -> Result<(&Rc<Module>, &Rc<Member>)> {
         let tool = self.tool.as_ref().ok_or(IO)?;
         let module = tool.widget.as_ref().ok_or(IO)?;
         let member = tool.widget_file.as_ref().ok_or(IO)?;
@@ -52,6 +65,11 @@ impl Bound {
         {
             return Err(IO);
         }
+        Ok((module, member))
+    }
+
+    pub(crate) fn widget_file(&self, store: &Store, start: usize, size: usize) -> Result<Vec<u8>> {
+        let (module, member) = self.owner(store)?;
         if start >= BYTES || size == 0 {
             return Ok(Vec::new());
         }
@@ -61,6 +79,49 @@ impl Bound {
             _ => return Err(IO),
         };
         module.edges.get().ok_or(IO)?.read(&native, start, size)
+    }
+
+    // Check ownership before demand_mapping can consume a pending entry
+    // or MAP_FIXED can touch its destination. The ordinary promotion path
+    // still authenticates both digests and supplies all of the file body.
+    #[cfg(feature = "source-widget-map")]
+    pub(crate) fn widget_mapping(
+        &self, store: &Store, offset: u64, len: u64, rights: u64,
+    ) -> Result<Option<WidgetMap>> {
+        let (module, member) = self.owner(store)?;
+        match (store.pending.files.get(GUEST), store.files.get(GUEST)) {
+            (Some(pending), None) if Rc::ptr_eq(member, pending) => {}
+            (None, Some(data)) if member.owns_cached(data) => {}
+            _ => return Err(IO),
+        }
+        if rights != 1 {
+            return Ok(None);
+        }
+        let end = offset.checked_add(len).ok_or(22)?;
+        if offset >= BYTES as u64 || end > crate::memory::up(BYTES as u64).ok_or(22)? {
+            return Err(13);
+        }
+        Ok(Some(WidgetMap {
+            module: module.clone(),
+            start: offset as usize,
+            end: BYTES.min(end as usize),
+        }))
+    }
+}
+
+#[cfg(feature = "source-widget-map")]
+pub(crate) struct WidgetMap {
+    module: Rc<Module>,
+    start: usize,
+    end: usize,
+}
+
+#[cfg(feature = "source-widget-map")]
+impl WidgetMap {
+    // Only after the ordinary path installed the verified body. The
+    // original bytes never enter the native module or its file cache.
+    pub(crate) fn overlay(&self, write: impl FnMut(usize, &[u8]) -> Result<()>) -> Result<()> {
+        self.module.edges.get().ok_or(IO)?.overlay(self.start, self.end, write)
     }
 }
 

@@ -49,6 +49,8 @@ source-crashpad = ["source-tools", "source-desktop-extra", "orbita-compat/source
 source-widget = ["source-crashpad"]
 # Compare immutable vendor file reads with the canonical module under mmap.
 source-widget-file = ["source-widget"]
+# Expose the authenticated file view to read-only, permanently NX mappings.
+source-widget-map = ["source-widget-file"]
 source-desktop-disk = ["source-desktop-pages", "orbita-compat/source-desktop-disk"]
 # Retain the selected file plan only for direct exec by its active image.
 source-reexec = ["source-desktop-disk"]

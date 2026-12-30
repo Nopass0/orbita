@@ -34,11 +34,12 @@ def jitless(before, after, job, requested):
     return requested
 
 
-def widget(before, after, job, requested, *, file_reads=False):
+def widget(before, after, job, requested, *, file_reads=False, file_maps=False):
     """Verify a single payload receipt. Absence does not imply a module load."""
     tag = "usb-widget:"
     if (tag in before or not after.startswith(before) or type(requested) is not bool
-            or type(file_reads) is not bool or file_reads and not requested):
+            or type(file_reads) is not bool or file_reads and not requested
+            or type(file_maps) is not bool or file_maps and not file_reads):
         raise ValueError("invalid browser module session")
     rows = [line for line in after[len(before):].splitlines(keepends=True) if tag in line]
     if not rows:
@@ -50,6 +51,8 @@ def widget(before, after, job, requested, *, file_reads=False):
         expected = f"{tag} pid={job['pid']} verified={result}"
         if file_reads:
             expected += " file_reads=1"
+        if file_maps:
+            expected += " file_maps=1"
         if rows[0] in (expected+"\n", expected+"\r\n"):
             return bool(result)
     raise ValueError("bad browser module receipt")

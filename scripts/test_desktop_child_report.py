@@ -35,6 +35,22 @@ class ChildReport(unittest.TestCase):
             with self.assertRaises(ValueError):
                 report.widget("", line, JOB, requested, file_reads=mode)
 
+    def test_read_only_maps_need_a_distinct_matching_payload_receipt(self):
+        row = "usb-widget: pid=3 verified=1 file_reads=1 file_maps=1\r\n"
+        def check(line, reads=True, maps=True):
+            return report.widget("", line, JOB, True, file_reads=reads, file_maps=maps)
+        self.assertTrue(check(row))
+        self.assertFalse(check(row.replace("verified=1", "verified=0")))
+        self.assertIsNone(check(ROW))
+        for line, reads, maps in [
+                (row, True, False), (row, False, True), (row, True, 1), ("", False, True),
+                (row * 2, True, True), (row.replace(" file_reads=1", ""), True, True),
+                (row.replace(" file_maps=1", ""), True, True),
+                (row.replace("maps=1", "maps=0"), True, True),
+                (row.replace("maps=1", "maps=01"), True, True)]:
+            with self.assertRaises(ValueError):
+                check(line, reads, maps)
+
     def test_widget_maps_need_matching_stop_proof_and_separate_installed_from_denied(self):
         job = dict(JOB, window_stop={"error": 1}, exit=139)
         stop = "usb-window-stop: pid=3 error=1 ...\n"

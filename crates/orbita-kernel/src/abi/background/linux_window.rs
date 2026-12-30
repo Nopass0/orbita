@@ -1054,7 +1054,13 @@ impl Session {
         {
             orbita_platform::log_record_fmt(format_args!(
                 "usb-widget: pid={pid} verified={}{}", u8::from(verified),
-                if cfg!(feature = "desktop-usb-widget-file") { " file_reads=1" } else { "" },
+                if cfg!(feature = "desktop-usb-widget-map") {
+                    " file_reads=1 file_maps=1"
+                } else if cfg!(feature = "desktop-usb-widget-file") {
+                    " file_reads=1"
+                } else {
+                    ""
+                },
             ));
         }
         let step = match step {

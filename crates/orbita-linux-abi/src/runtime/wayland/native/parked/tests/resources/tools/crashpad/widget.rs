@@ -114,6 +114,8 @@ fn verified_private_widget_supports_the_native_linker_without_running_the_code()
     crate::image::import_library(&mut native).unwrap();
     #[cfg(feature = "source-widget-file")]
     let original = raw.clone();
+    #[cfg(feature = "source-widget-map")]
+    check_cold_data_mapping(&original, &native);
     let (volume, mut fs, data) = installed(raw);
     let mut m = Machine::new(&mut fs, false);
     m.resource_access = Some(Access::Volume(&volume));
@@ -149,18 +151,112 @@ fn verified_private_widget_supports_the_native_linker_without_running_the_code()
     #[cfg(feature = "source-widget-file")]
     {
         // A private source read remains stable after the first mapping
-        // consumed the pending entry. mmap still sees only the native image.
+        // consumed the pending entry. Only the map experiment restores
+        // file bytes on a read-only mapping.
         for (start, size) in [(0, 736), (455, 4), (BYTES - 801, 900), (BYTES, 1)] {
             let count = size.min(BYTES - start);
             assert_eq!(m.files(17, [fd, at, size as u64, start as u64, 0, 0]), Ok(count as u64));
             assert_eq!(m.vm.read(at, count).unwrap(), &original[start..start + count]);
         }
         let header = m.mmap([0, 4096, 1, 2, fd, 0]).unwrap();
+        #[cfg(not(feature = "source-widget-map"))]
         assert_eq!(m.vm.read(header, 4096).unwrap(), &native[..4096]);
+        #[cfg(feature = "source-widget-map")]
+        {
+            assert_eq!(m.vm.read(header, 4096).unwrap(), &original[..4096]);
+            assert_eq!(m.vm.protect(header, 4096, 5), Err(13));
+            assert_eq!(&m.fs.files[MODULE][..], &native[..]);
+        }
         assert_eq!(data.reads.load(Ordering::Relaxed), BYTES);
         let replaced = m.fs.files.insert(MODULE.into(), Rc::new(native.into())).unwrap();
         assert_eq!(m.files(17, [fd, at, 8, 0, 0, 0]), Err(5));
+        #[cfg(feature = "source-widget-map")]
+        for rights in [1, 5] {
+            assert_eq!(m.mmap([header, 4096, rights, 0x12, fd, 0]), Err(5));
+            assert_eq!(m.vm.read(header, 4096).unwrap(), &original[..4096]);
+        }
         m.fs.files.insert(MODULE.into(), replaced);
+    }
+}
+
+#[cfg(feature = "source-widget-map")]
+fn check_cold_data_mapping(original: &[u8], native: &[u8]) {
+    let (volume, mut fs, data) = installed(original.to_vec());
+    let mut m = Machine::new(&mut fs, false);
+    m.resource_access = Some(Access::Volume(&volume));
+    let at = m.vm.allocate(4096, 4096, 3).unwrap();
+    let fd = open(&mut m, at, MODULE, 0).unwrap();
+    let full = m.mmap([0, BYTES as u64, 1, 2, fd, 0]).unwrap();
+    assert!(!m.fs.pending.files.contains_key(MODULE));
+    assert_eq!(&m.fs.files[MODULE][..], native);
+    for (page, expected) in original.chunks(4096).enumerate() {
+        let start = full + page as u64 * 4096;
+        assert_eq!(m.vm.read(start, expected.len()).unwrap(), expected);
+        assert!(!m.vm.executable_at(start));
+    }
+    let padding = BYTES.next_multiple_of(4096) - BYTES;
+    assert_eq!(m.vm.read(full + BYTES as u64, padding).unwrap(), vec![0; padding]);
+    assert_eq!(m.vm.write(full, b"x"), Err(14));
+    assert_eq!(m.vm.protect(full, 4096, 5), Err(13));
+    m.vm.protect(full, 4096, 3).unwrap();
+    m.vm.write(full, b"x").unwrap();
+    assert_eq!(m.vm.protect(full, 4096, 5), Err(13));
+    assert_eq!(m.mmap([full, 4096, 1, 0x12, fd, 0]), Ok(full));
+    assert_eq!(m.vm.read(full, 4096).unwrap(), &original[..4096]);
+    assert_eq!(m.vm.protect(full, 4096, 5), Err(13));
+    let last = BYTES / 4096 * 4096;
+    let tail = m.mmap([0, 1, 1, 2, fd, last as u64]).unwrap();
+    assert_eq!(m.vm.read(tail, BYTES - last).unwrap(), &original[last..]);
+    assert_eq!(m.vm.protect(tail, 4096, 4), Err(13));
+
+    // Both orders of shared mappings must keep the two views distinct.
+    let shared = m.mmap([0, 4096, 1, 1, fd, 0]).unwrap();
+    let image = m.mmap([0, 4096, 5, 1, fd, 0]).unwrap();
+    let second = m.mmap([0, 4096, 1, 1, fd, 0]).unwrap();
+    assert_eq!(m.vm.read(image, 4096).unwrap(), &native[..4096]);
+    for addr in [shared, second] {
+        assert_eq!(m.vm.read(addr, 4096).unwrap(), &original[..4096]);
+        assert_eq!(m.vm.protect(addr, 4096, 3), Err(13));
+        assert_eq!(m.vm.protect(addr, 4096, 5), Err(13));
+    }
+    assert_eq!(m.files(17, [fd, at, 64, 0, 0, 0]), Ok(64));
+    assert_eq!(m.vm.read(at, 64).unwrap(), &original[..64]);
+    assert_eq!(&m.fs.files[MODULE][..], native);
+    assert_eq!(data.reads.load(Ordering::Relaxed), BYTES);
+}
+
+#[cfg(feature = "source-widget-map")]
+#[test]
+fn widget_data_maps_fail_before_fixed_replacement_or_stale_promotion() {
+    let (volume, mut fs, data) = installed(vec![0xcc; BYTES]);
+    let mut m = Machine::new(&mut fs, false);
+    m.resource_access = Some(Access::Volume(&volume));
+    let at = m.vm.allocate(4096, 4096, 3).unwrap();
+    let metadata = open(&mut m, at, MODULE, 0x20_0000).unwrap();
+    let fd = open(&mut m, at, MODULE, 0).unwrap();
+    m.vm.write(at, b"keep").unwrap();
+    let fixed = [at, 4096, 1, 0x12, fd, 0];
+    let beyond = BYTES.next_multiple_of(4096) as u64;
+    assert_eq!(m.mmap([at, 4096, 1, 0x12, metadata, 0]), Err(9));
+    assert_eq!(m.mmap([at, 4096, 1, 0x12, fd, beyond]), Err(13));
+    assert_eq!(m.mmap([at, beyond + 1, 1, 0x12, fd, 0]), Err(13));
+    assert_eq!(m.mmap([at, 4096, 1, 0x12, fd, u64::MAX - 4095]), Err(22));
+    let system = m.fs.pending.system.take();
+    assert_eq!(m.mmap(fixed), Err(5));
+    m.fs.pending.system = system;
+    let owner = m.fs.pending.owner.take();
+    assert_eq!(m.mmap(fixed), Err(5));
+    m.fs.pending.owner = owner;
+    m.fs.files.insert(MODULE.into(), Rc::new(vec![0u8; 8].into()));
+    assert_eq!(m.mmap(fixed), Err(5));
+    assert!(m.fs.pending.files.contains_key(MODULE));
+    m.fs.files.remove(MODULE);
+    assert_eq!(data.reads.load(Ordering::Relaxed), 0);
+    for _ in 0..2 {
+        assert_eq!(m.mmap(fixed), Err(5));
+        assert_eq!(m.vm.read(at, 4).unwrap(), b"keep");
+        assert_eq!(data.reads.load(Ordering::Relaxed), BYTES);
+        assert!(!m.fs.files.contains_key(MODULE));
     }
 }
 

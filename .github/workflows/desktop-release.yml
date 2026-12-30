@@ -26,7 +26,7 @@ on:
       offline_page:
         type: choice
         description: Type a local URL through browser UI (requires first_run). Optionally compare V8 without JIT.
-        options: ['false', 'true', 'jitless', 'jitless-widget', 'jitless-widget-file']
+        options: ['false', 'true', 'jitless', 'jitless-widget', 'jitless-widget-file', 'jitless-widget-map']
         default: 'false'
       reuse_pair:
         type: boolean
@@ -190,9 +190,13 @@ jobs:
                   extra+=(--with-widget)
                   features+=,desktop-usb-widget
                   widget_features=source-widget,source-reexec,source-child-proof
-                  if [[ "${{ inputs.offline_page }}" == jitless-widget-file ]]; then
+                  if [[ "${{ inputs.offline_page }}" == jitless-widget-* ]]; then
                     features+=,desktop-usb-widget-file
                     widget_features+=,source-widget-file
+                  fi
+                  if [[ "${{ inputs.offline_page }}" == jitless-widget-map ]]; then
+                    features+=,desktop-usb-widget-map
+                    widget_features+=,source-widget-map
                   fi
                 fi
                 python3 -B scripts/desktop_release.py yandex "$bin" --with-crashpad "${extra[@]}"
@@ -236,7 +240,8 @@ jobs:
           if [[ "${{ inputs.offline_page }}" != false ]]; then options+=(--offline-page); fi
           if [[ "${{ inputs.offline_page }}" == jitless* ]]; then options+=(--jitless); fi
           if [[ "${{ inputs.offline_page }}" == jitless-widget* ]]; then options+=(--widget); fi
-          if [[ "${{ inputs.offline_page }}" == jitless-widget-file ]]; then options+=(--widget-file); fi
+          if [[ "${{ inputs.offline_page }}" == jitless-widget-* ]]; then options+=(--widget-file); fi
+          if [[ "${{ inputs.offline_page }}" == jitless-widget-map ]]; then options+=(--widget-map); fi
           if [[ "${{ inputs.resource_pair }}" == true ]]; then options+=(--resource-pair); fi
           if [[ "${{ inputs.reuse_pair }}" == true || "${{ inputs.resource_pair }}" == true ]]; then
             options+=(--efi "$RUNNER_TEMP/control.efi" --paired-efi target/x86_64-orbita-uefi/release/orbita-kernel.efi)

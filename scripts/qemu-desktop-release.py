@@ -109,7 +109,7 @@ def status(job, samples):
 
 
 def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=None, offline_page=False,
-          resource_pair=False, jitless=False, retain_resources=False, widget_file=False):
+          resource_pair=False, jitless=False, retain_resources=False, widget_file=False, widget_map=False):
     serial = root / "serial.log"
     key, _, capture, _ = actions(qmp, out, root, verifier, "release")
     initial = {}
@@ -229,12 +229,14 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
                   vendor_sha256=release.PROGRAMS[app][0],
                   private_executable=any(".tools/" in key for key in pins),
                   entry_only=not any(".files/" in key or ".tools/" in key for key in pins))
-    verified = desktop_child_report.widget(before, after, job, widget, file_reads=widget_file)
+    verified = desktop_child_report.widget(before, after, job, widget, file_reads=widget_file,
+                                            file_maps=widget_map)
     mappings = desktop_child_report.widget_maps(before, after, job, widget, verified)
     if widget:
         report["private_widget"] = {"staged": True, "payload_verified": verified,
                                     "mappings": mappings,
-                                    "file_reads": widget_file if verified is not None else None}
+                                    "file_reads": widget_file if verified is not None else None,
+                                    "file_maps": widget_map if verified is not None else None}
     if setup is not None:
         report["setup"] = setup.report
         report["interaction_confirmed"] = result in ("installer_cancelled", "installer_cancel_observed")
@@ -329,7 +331,7 @@ def boot(args, program, *, arm=None):
     run(args, lambda *a: trial(*a, app=args.app, program=program, pins=pins, first_run=args.first_run,
                                arm=arm, offline_page=args.offline_page, resource_pair=args.resource_pair,
                                jitless=args.jitless, retain_resources=args.retain_resources,
-                               widget_file=args.widget_file),
+                               widget_file=args.widget_file, widget_map=args.widget_map),
         network=False, cpus=1, memory_mib=3072, usb_boot=True)
 
 
@@ -346,6 +348,8 @@ if __name__ == "__main__":
                         help="compare repeated data mappings while both kernels share executable pages")
     parser.add_argument("--paired-efi", type=Path,
                         help="compare --efi control to this shared-page EFI in six fresh offline boots")
+    parser.add_argument("--widget-map", action="store_true",
+                        help="require original bytes on read-only non-executable file mappings")
     parser.add_argument("--widget-file", action="store_true",
                         help="require original file reads while the native module remains mapped")
     parser.add_argument("--widget", action="store_true",
@@ -362,6 +366,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if any(bool(path) != (args.app == "yandex") for path in (args.system, args.index, args.extra)):
         parser.error("only Yandex needs the two complete indexed volumes")
+    if args.widget_map and not args.widget_file:
+        parser.error("--widget-map requires --widget-file")
     if args.widget_file and not args.widget:
         parser.error("--widget-file requires --widget")
     if args.widget and (not args.crashpad_root or not args.jitless):

@@ -324,7 +324,7 @@ impl Machine<'_> {
 
     /// Validate the access mode before flushing or replacing a fixed mapping.
     /// Seeking and file metadata can also refer to write-only descriptors.
-    pub(super) fn mapping_data(&self, fd: i32) -> Result<Bytes> {
+    pub(super) fn check_mapping_access(&self, fd: i32) -> Result<()> {
         let desc = self.fd(fd)?;
         let flags = desc.status();
         if flags & 0x20_0000 != 0 {
@@ -336,6 +336,11 @@ impl Machine<'_> {
         if !matches!(flags & 3, 0 | 2) {
             return Err(13);
         }
+        Ok(())
+    }
+
+    pub(super) fn mapping_data(&self, fd: i32) -> Result<Bytes> {
+        self.check_mapping_access(fd)?;
         self.file_data(fd)
     }
 
