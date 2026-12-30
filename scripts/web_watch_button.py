@@ -58,7 +58,7 @@ def waiting(sample, document):
     playback = sample.get("playback", {})
     return (worker.get("direct") is True and worker.get("memory_ok") is True
             and worker.get("document") == document == page.get("document") == script.get("document")
-            and page.get("state") in ("busy", "ready", "idle")
+            and page.get("state") in ("network", "busy", "ready", "idle")
             and script.get("status") == "published"
             and media.get("video_elements") == 1 and media.get("selected_sources") == 0
             and media.get("mse_attached") == 0 and playback.get("play_requested") == 0
@@ -76,22 +76,32 @@ def attempt(qmp, scratch: Path, report, sample, started, seconds):
         return {"status": "ineligible"}
     document = report["sample"]["script_sample"]["document"]
     target = scratch / "watch-button.ppm"
-    streak = 0
-    for tick in range(9, min(23, seconds - 5)):
-        time.sleep(max(0, started + tick - time.monotonic()))
-        if time.monotonic() >= started + seconds - 5:
+    # A poster can replace the button while a published document still
+    # fetches assets. Count observations, never the contents of the page.
+    streak = checked = matches = 0
+    deadline = started + min(23, seconds - 5)
+    while time.monotonic() < deadline:
+        # Pace from completion so that a slow guest never causes a burst.
+        time.sleep(.25 if time.monotonic() - started < 6 else 1)
+        if time.monotonic() >= deadline:
             break
         if not waiting(sample(), document):
             streak = 0
             continue
         qmp.call("screendump", filename=str(target))
-        streak = streak + 1 if visible(gui["read_ppm"](target)) else 0
+        checked += 1
+        if not visible(gui["read_ppm"](target)):
+            streak = 0
+            continue
+        matches += 1
+        streak += 1
         if streak >= 2:
             if not waiting(sample(), document):
-                return {"status": "state_changed"}
+                return dict(status="state_changed", checked=checked, matched=matches)
             elapsed = time.monotonic() - started
             if elapsed >= seconds - 5:
                 break
             touch(qmp, *CENTER, quick=True)
-            return {"status": "pressed", "sent_ms": round(elapsed * 1000, 2)}
-    return {"status": "not_matched"}
+            return dict(status="pressed", sent_ms=round(elapsed * 1000, 2),
+                        checked=checked, matched=matches)
+    return dict(status="not_matched", checked=checked, matched=matches)

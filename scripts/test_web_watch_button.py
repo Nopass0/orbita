@@ -58,10 +58,18 @@ class WatchButton(TestCase):
                       sample=video())
         report.update(fields)
         qmp, touch = Mock(), Mock()
+        now = 0.
+        observed = iter(statuses)
+
+        def advance(seconds):
+            nonlocal now
+            now += seconds
+
         with patch("web_origins.scripts_published", return_value=True), \
-                patch("web_watch_button.time.sleep"), patch("web_watch_button.time.monotonic", return_value=11), \
+                patch("web_watch_button.time.sleep", advance), patch("web_watch_button.time.monotonic", lambda: now), \
                 patch.dict(gui_fixture.gui, read_ppm=Mock(side_effect=images)), patch("gui_fixture.touch", touch):
-            result = button.attempt(qmp, Path("/tmp"), report, Mock(side_effect=statuses), 0, 20)
+            result = button.attempt(qmp, Path("/tmp"), report, lambda: next(observed, {}), 0, 20)
+        self.result = result
         return result["status"], touch
 
     def test_two_frames_and_final_state_check_precede_only_press(self):
@@ -75,6 +83,34 @@ class WatchButton(TestCase):
         touch.assert_not_called()
         status, touch = self.press([image, (0, 0, b""), image]*2, [video()]*3+[{}]*3)
         self.assertEqual(status, "not_matched")
+        touch.assert_not_called()
+
+    def test_visible_before_all_resources_arrive_still_requires_two_fresh_frames(self):
+        image, _ = frame()
+        loading = video()
+        loading["page_sample"]["state"] = "network"
+        status, touch = self.press([image, image], [loading]*3)
+        self.assertEqual(status, "pressed")
+        self.assertEqual(touch.call_count, 1)
+        self.assertEqual(self.result, dict(status="pressed", sent_ms=500, checked=2, matched=2))
+        status, touch = self.press([image, image], [loading, {}, loading])
+        self.assertEqual(status, "not_matched")
+        self.assertEqual(self.result["matched"], 2)
+        touch.assert_not_called()
+        started = video()
+        started["decoder"]["playing"] = 1
+        status, touch = self.press([image, image], [loading, loading, started])
+        self.assertEqual(status, "state_changed")
+        touch.assert_not_called()
+
+    def test_unpublished_or_failed_watch_document_never_triggers_a_click(self):
+        draft = video()
+        draft["page_sample"]["state"] = "document"
+        late = video()
+        late["script_sample"]["status"] = "failed"
+        status, touch = self.press([], [draft, late]*100)
+        self.assertEqual(status, "not_matched")
+        self.assertEqual(self.result["checked"], 0)
         touch.assert_not_called()
 
     def test_other_navigation_excluded_before_pixel_read(self):
