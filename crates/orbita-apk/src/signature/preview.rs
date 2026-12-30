@@ -11,6 +11,8 @@ mod file;
 mod stream;
 #[cfg(feature = "stream-launch")]
 pub(crate) use stream::Observation;
+#[cfg(feature = "stream-launch")]
+pub use stream::PreviewScan;
 
 enum Input {
     Resident(Arc<Vec<u8>>),
@@ -39,6 +41,8 @@ pub struct Preview {
     failure: Option<crate::Error>,
     #[cfg(feature = "stream-launch")]
     observation: Option<Box<Observation>>,
+    #[cfg(feature = "stream-launch")]
+    progress: Option<Arc<core::sync::atomic::AtomicU8>>,
 }
 
 impl Preview {
@@ -67,6 +71,8 @@ impl Preview {
             failure: None,
             #[cfg(feature = "stream-launch")]
             observation: None,
+            #[cfg(feature = "stream-launch")]
+            progress: None,
             work: Some(Box::new(Work {
                 #[cfg(feature = "stream-launch")]
                 layout,
@@ -104,6 +110,10 @@ impl Preview {
     /// Completion percentage for a progress indicator. Stays below 100 until
     /// both independent results are available.
     pub fn percent(&self) -> u8 {
+        #[cfg(feature = "stream-launch")]
+        if let Some(progress) = &self.progress {
+            return progress.load(core::sync::atomic::Ordering::Relaxed);
+        }
         if self.failure.is_some() {
             return 0;
         }
@@ -116,6 +126,14 @@ impl Preview {
     /// content. Returns true once complete or failed (see [Self::error]).
     /// Closing a card releases the source and all pending work.
     pub fn advance(&mut self) -> bool {
+        self.advance_pages::<4>(|| false)
+    }
+
+    fn advance_pages<const PAGES: usize>(&mut self, _cancelled: impl Fn() -> bool) -> bool {
+        #[cfg(feature = "stream-launch")]
+        if self.progress.is_some() {
+            return false;
+        }
         #[cfg(feature = "stream-launch")]
         if self
             .observation
@@ -136,7 +154,8 @@ impl Preview {
             Input::Resident(bytes) => bytes,
             #[cfg(feature = "storage")]
             Input::Ranges(pages) => {
-                match pages.advance(
+                match pages.advance::<PAGES>(
+                    _cancelled,
                     &mut pending.file,
                     &mut pending.offset,
                     &mut pending.content,
@@ -162,7 +181,8 @@ impl Preview {
                 }
             }
         };
-        let end = (pending.offset + 256 * 1024).min(self.length);
+        let budget = PAGES * super::ranges::TRANSFER;
+        let end = (pending.offset + budget).min(self.length);
         #[cfg(feature = "stream-launch")]
         if let Some(o) = &mut self.observation {
             for page in bytes[pending.offset..end].chunks(super::ranges::TRANSFER) {
@@ -172,7 +192,11 @@ impl Preview {
         pending.file.update(&bytes[pending.offset..end]);
         pending.offset = end;
         if let Some(content) = &mut pending.content
-            && let Some(result) = content.step(bytes)
+            && let Some(result) = content
+                .step_with(budget, |at, len| {
+                    bytes.get(at..at + len).ok_or(Signature::Invalid)
+                })
+                .unwrap_or(Some(Signature::Invalid))
         {
             self.verdict = Some(result);
             pending.content = None;

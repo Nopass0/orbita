@@ -116,7 +116,7 @@ impl Packages {
         // Focus can move away and back without an intervening installer
         // frame. Do not keep a confirmed but unfinished DEX operation.
         #[cfg(feature = "stream-launch")]
-        if self.android.stream.linking() {
+        if self.android.stream.linking() || self.android.stream.scanning() {
             self.android.set(Page::Failed(Error::Changed));
         }
         self.android.revoke_console_input();

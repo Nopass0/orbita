@@ -61,6 +61,39 @@ def trace(text, arm, totals, count):
     return times
 
 
+def scan_report(text, *, arm, cpus, size, strict=False):
+    """Validate all scan markers, including their position before the first action."""
+    rows, action = [], False
+    for line in text.splitlines():
+        action |= MARK in line
+        if "APK v2 " in line:
+            require(not action and not arm and line.count("APK v2 ") == 1,
+                    "unexpected scan after confirmation or on another platform")
+            rows.append(line[line.index("APK v2 "):].rstrip())
+    if not rows:
+        require(not strict, "missing guest scan measurements")
+        return None
+    begin = re.fullmatch(r"APK v2 start ms=Some\(([0-9]{1,20})\) workers=([0-7])", rows[0])
+    end = re.fullmatch(r"APK v2 finish ms=Some\(([0-9]{1,20})\) size=([0-9]{1,10}) accepted=true", rows[-1])
+    require(begin and end and int(end[2]) == size, "incomplete scan or wrong source")
+    start, online = map(int, begin.groups())
+    finish = int(end[1])
+    require(start <= finish < 2**64 and 0 <= online < cpus <= 4, "invalid scan clocks or CPU count")
+    workers, turns = set(), 0
+    for row in rows[1:-1]:
+        record = re.fullmatch(r"APK v2 scan worker=([1-7]) page=65536 turns=([1-9][0-9]{0,4})", row)
+        require(record and int(record[1]) == online - 1, "scan on presentation CPU or invalid turn count")
+        workers.add(int(record[1]))
+        turns += int(record[2])
+    # Resident data can need extra turns to finish signed section boundaries.
+    require(turns <= (size + 65535) // 65536 + 4, "repeated scan of the same APK")
+    if strict:
+        require(online == cpus - 1 and bool(workers) == (cpus >= 3),
+                "missing online CPU or unexpected verification path")
+    return {"elapsed_ms": finish - start, "online_workers": online,
+            "scan_workers": sorted(workers), "worker_turns": turns, "page_bytes": 65536}
+
+
 def wait_action(phone, arm, totals, count):
     # Linking six signed DEX members may outlast a normal frame deadline.
     limit = time.monotonic() + (1200 if count == 1 else 150)
@@ -94,7 +127,7 @@ def same_open_button(first, again):
     return ink is not None and ink == label(again)
 
 
-def exercise(phone, read, android, apk, cert, package, totals, *, arm):
+def exercise(phone, read, android, apk, cert, package, totals, *, arm, cpus=2, check_scan=False):
     name = "/home/user/Android/" + package
     ref, copy = name + ".ref", name + ".apk"
     expected = receipt(apk, cert, package)
@@ -102,7 +135,9 @@ def exercise(phone, read, android, apk, cert, package, totals, *, arm):
     sheet, card = android["SHEET"], android["CARD"]
     _, index, checked = review.inspect_card(phone, android, split=True)
     require(read(ref) is None and read(copy) is None, "unexpected publication before confirmation")
-    trace(phone.log.read_text(errors="replace"), arm, totals, 0)
+    text = phone.log.read_text(errors="replace")
+    trace(text, arm, totals, 0)
+    scan = scan_report(text, arm=arm, cpus=cpus, size=apk[1], strict=check_scan)
     phone.tap(336, 944)
     wait_action(phone, arm, totals, 1)
     installed = phone.frame("linked", lambda f: delta(checked, f, sheet, 35) > 0.022
@@ -139,9 +174,12 @@ def exercise(phone, read, android, apk, cert, package, totals, *, arm):
     while read(ref) is not None:
         require(time.monotonic() < until, "registration remained on disk")
         time.sleep(0.35)
-    times = trace(phone.log.read_text(errors="replace"), arm, totals, 4)
+    text = phone.log.read_text(errors="replace")
+    times = trace(text, arm, totals, 4)
+    require(scan == scan_report(text, arm=arm, cpus=cpus, size=apk[1], strict=check_scan),
+            "scan changed during execution")
     return {"architecture": "aarch64" if arm else "x86_64", "file_sha256": apk[2],
             "certificate_sha256": cert, "apk_bytes": apk[1], "reference_bytes": len(expected),
-            "guest_install_ms": times[0], "guest_open_ms": times[1:3], "guest_unlink_ms": times[3],
+            "guest_scan": scan, "guest_install_ms": times[0], "guest_open_ms": times[1:3], "guest_unlink_ms": times[3],
             "code_bytes": totals[0], "calls": totals[1], "steps": totals[2], "dex_files": 6,
             "method": 779, "unit": 139, "exception": CAUSE, "activity": False}

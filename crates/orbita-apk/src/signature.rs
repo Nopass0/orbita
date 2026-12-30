@@ -92,6 +92,8 @@ mod preview;
 mod ranges;
 mod rolling;
 pub use preview::Preview;
+#[cfg(feature = "stream-launch")]
+pub use preview::PreviewScan;
 #[cfg(any(test, feature = "stream-launch"))]
 pub(crate) use ranges::PageSeal;
 #[cfg(any(

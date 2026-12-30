@@ -59,6 +59,8 @@ use orbita_std::println;
 mod monitors;
 mod raster;
 mod thumbnails;
+#[cfg(feature = "phone")]
+mod apk_scan;
 mod accounts;
 pub(crate) mod vpn;
 mod playback;
@@ -682,6 +684,9 @@ impl SystemPort for KernelPort {
     }
 
     fn android_preview(&mut self, path: &str) -> Result<orbita_apk::Preview, orbita_apk::Error> {
+        #[cfg(all(feature = "phone", feature = "test-android-bootstrap"))]
+        println!("APK v2 start ms={:?} workers={}", self.android_uptime_ms(),
+            orbita_arch_x86_64::smp_ap::online_workers());
         // SAFETY: the GUI thread exclusively borrows its volume for this call.
         // Only the checked immutable snapshot leaves this call.
         orbita_apk::storage::preview(unsafe { &*self.k.fs }, path)
@@ -701,7 +706,17 @@ impl SystemPort for KernelPort {
             return Ok(None);
         }
         // SAFETY: the card receives revocation checks, never the volume.
-        orbita_apk::storage::stream_review(unsafe { &mut *self.k.fs }, path, preview)
+        let result = orbita_apk::storage::stream_review(unsafe { &mut *self.k.fs }, path, preview);
+        #[cfg(feature = "test-android-bootstrap")]
+        println!("APK v2 finish ms={:?} size={} accepted={}", self.android_uptime_ms(),
+            preview.size(), matches!(&result, Ok(Some(_))));
+        result
+    }
+    #[cfg(feature = "phone")]
+    fn android_stream_scan(&mut self, card: &mut orbita_apk::Preview)
+        -> Result<orbita_ui::system::ThumbnailRequest<orbita_apk::PreviewScan>, orbita_apk::Error>
+    {
+        apk_scan::submit(card)
     }
     #[cfg(feature = "phone")]
     fn android_stream_verify(

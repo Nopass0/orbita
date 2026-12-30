@@ -390,7 +390,13 @@ impl Android {
         }
         if let Page::Metadata { preview, .. } = &mut self.page {
             #[cfg(feature = "stream-launch")]
-            let complete = stream::advance(preview, cx.sys);
+            let complete = match self.stream.advance(preview, cx.sys) {
+                Ok(complete) => complete,
+                Err(error) => {
+                    self.set(Page::Failed(error));
+                    return;
+                }
+            };
             #[cfg(not(feature = "stream-launch"))]
             let complete = preview.advance();
             if !complete {

@@ -47,6 +47,7 @@ struct Cache {
 #[derive(Default)]
 pub(super) struct Card {
     inspected: bool,
+    scanning: Option<Box<dyn ThumbnailTicket<orbita_apk::PreviewScan>>>,
     pending: Option<Pending>,
     rearm: bool,
     review: Option<Box<StreamReview>>,
@@ -77,6 +78,7 @@ impl Card {
         }
         // A worker owns neither the confirmation nor the right to
         // publish a result after this page disappears.
+        self.scanning = None;
         self.pending = None;
         self.rearm = false;
         self.inspected = false;
@@ -105,6 +107,10 @@ impl Card {
         // Starting a different inspection evicts the prior DEX index.
         let cached = self.cache.take()?;
         cached.review.current(&job.path).then_some(*cached)
+    }
+
+    pub(super) fn scanning(&self) -> bool {
+        self.scanning.is_some()
     }
 
     pub(super) fn linking(&self) -> bool {
@@ -390,24 +396,48 @@ impl Status<'_> {
     }
 }
 
-// A 256 KiB step per frame would add 480 display intervals on a 120 MiB
-// source even with fast storage. Allow further steps only while the real
-// clock is within this frame's budget. No timer, timer reversal or slow
-// storage means one step. A stopped timer still cannot exceed 4 MiB.
-pub(super) fn advance(preview: &mut orbita_apk::Preview, sys: &dyn SystemPort) -> bool {
-    let start = sys.android_uptime_ms();
-    for _ in 0..16 {
-        if preview.advance() {
-            return true;
+impl Card {
+    pub(super) fn advance(
+        &mut self,
+        preview: &mut orbita_apk::Preview,
+        sys: &mut dyn SystemPort,
+    ) -> Result<bool, Error> {
+        if let Some(ticket) = &mut self.scanning {
+            let Poll::Ready(result) = ticket.poll() else {
+                return Ok(false);
+            };
+            self.scanning = None;
+            result.ok_or(Error::Storage)?.restore(preview)?;
         }
-        if !start
-            .zip(sys.android_uptime_ms())
-            .is_some_and(|(first, now)| now.checked_sub(first).is_some_and(|elapsed| elapsed < 4))
-        {
-            break;
+        if !self.inspected {
+            match sys.android_stream_scan(preview)? {
+                ThumbnailRequest::Busy => return Ok(false),
+                ThumbnailRequest::Pending(ticket) => {
+                    self.scanning = Some(ticket);
+                    return Ok(false);
+                }
+                ThumbnailRequest::Ready(Some(job)) => job.restore(preview)?,
+                ThumbnailRequest::Ready(None) => {}
+            }
         }
+        // No spare worker or a small preview. Yield after
+        // the first 64 KiB on a slow source, including clock failure.
+        let start = sys.android_uptime_ms();
+        for _ in 0..64 {
+            if preview.advance_page() {
+                return Ok(true);
+            }
+            if !start
+                .zip(sys.android_uptime_ms())
+                .is_some_and(|(first, now)| {
+                    now.checked_sub(first).is_some_and(|elapsed| elapsed < 4)
+                })
+            {
+                break;
+            }
+        }
+        Ok(false)
     }
-    false
 }
 
 #[cfg(test)]
@@ -416,8 +446,8 @@ fn switching_focus_and_returning_before_the_next_poll_cancels_a_pending_confirma
     use core::sync::atomic::{AtomicBool, Ordering};
 
     struct Waiting(Arc<AtomicBool>);
-    impl ThumbnailTicket<Verified> for Waiting {
-        fn poll(&mut self) -> Poll<Option<Verified>> {
+    impl<T> ThumbnailTicket<T> for Waiting {
+        fn poll(&mut self) -> Poll<Option<T>> {
             panic!("a revoked ticket cannot be polled")
         }
     }
@@ -439,4 +469,18 @@ fn switching_focus_and_returning_before_the_next_poll_cancels_a_pending_confirma
     assert!(!window.android.stream.linking());
     assert!(dropped.load(Ordering::Relaxed));
     assert!(matches!(window.android.page, Page::Failed(Error::Changed)));
+
+    for lose_focus in [true, false] {
+        let mut window = Packages::default();
+        dropped.store(false, Ordering::Relaxed);
+        window.android.stream.scanning = Some(Box::new(Waiting(dropped.clone())));
+        if lose_focus {
+            window.revoke_drop();
+            assert!(matches!(window.android.page, Page::Failed(Error::Changed)));
+        } else {
+            window.android.set(Page::Hidden);
+        }
+        assert!(!window.android.stream.scanning());
+        assert!(dropped.load(Ordering::Relaxed));
+    }
 }

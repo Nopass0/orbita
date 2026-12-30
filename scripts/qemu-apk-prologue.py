@@ -333,7 +333,8 @@ def check(args, apk):
         check_disk(verifier, disk)
         if args.stream_launch:
             report = apk_foss_stream.exercise(phone, read, android, APK, CERT, PACKAGE,
-                                              totals(args.arm, True), arm=args.arm)
+                                              totals(args.arm, True), arm=args.arm,
+                                              cpus=args.cpus or 2, check_scan=args.check_scan)
             check_disk(verifier, disk)
             (phone.out / "stream.json").write_text(json.dumps(report, indent=2) + "\n")
             print("APK_STREAM_PASS", report, flush=True)
@@ -378,9 +379,13 @@ def main():
     mode.add_argument("--review", action="store_true", help="review both hashes and inspect the APK without executing it")
     mode.add_argument("--stream-launch", action="store_true",
                       help="confirm installation by reference, open twice and unlink from the ordinary Phone card")
+    parser.add_argument("--check-scan", action="store_true",
+                        help="require measured x86 v2 review and the expected CPU path for --stream-launch")
     parser.add_argument("--frozen-home", action="store_true",
                         help="use a fixed read-only ARM64 home and check sector counters")
     args = release["parse"](parser)
+    if args.check_scan and (args.arm or not args.stream_launch):
+        parser.error("--check-scan requires x86 --stream-launch")
     if args.register and not (args.arm and args.frozen_home):
         parser.error("--register requires --arm --frozen-home")
     if args.stream_launch and args.frozen_home:

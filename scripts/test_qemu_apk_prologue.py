@@ -357,6 +357,44 @@ class Prologue(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 probe["release"]["parse"](parser)
 
+    def test_stream_scan_requires_real_progress_only_on_a_non_presenting_worker(self):
+        scan = probe["apk_foss_stream"].scan_report
+        size = probe["APK"][1]
+        begin = "APK v2 start ms=Some(20) workers=2"
+        run = "APK v2 scan worker=1 page=65536 turns=1923"
+        finish = f"APK v2 finish ms=Some(152) size={size} accepted=true"
+        text = "\n".join((begin, run, finish, "APK stream Install"))
+        expected = {"elapsed_ms": 132, "online_workers": 2, "scan_workers": [1],
+                    "worker_turns": 1923, "page_bytes": 65536}
+        self.assertEqual(scan(text, arm=False, cpus=3, size=size, strict=True), expected)
+        two = begin.replace("workers=2", "workers=1") + "\n" + finish
+        self.assertEqual(scan(two, arm=False, cpus=2, size=size, strict=True)["scan_workers"], [])
+        self.assertIsNone(scan("", arm=False, cpus=2, size=size))
+        for wrong in ("", two, begin + "\n" + finish):
+            with self.assertRaises(RuntimeError):
+                scan(wrong, arm=False, cpus=3, size=size, strict=True)
+        with self.assertRaises(RuntimeError):
+            scan(text, arm=True, cpus=3, size=size)
+        with self.assertRaises(RuntimeError):
+            scan(text, arm=False, cpus=2, size=size)
+        for old, new in ((begin, ""), (finish, ""), (run, run + "\n" + run),
+                         ("worker=1", "worker=0"), ("worker=1", "worker=2"),
+                         ("page=65536", "page=0"), ("turns=1923", "turns=0"),
+                         ("Some(152)", "Some(19)"), ("Some(20)", "None"),
+                         ("accepted=true", "accepted=false"), (str(size), "13"),
+                         ("APK stream Install", "APK stream Install\n" + begin)):
+            with self.assertRaises(RuntimeError):
+                scan(text.replace(old, new), arm=False, cpus=3, size=size)
+
+    def test_check_scan_only_accepts_the_x86_stream_scenario(self):
+        for flags in ([], ["--review"], ["--stream-launch", "--arm"]):
+            argv = ["prologue", "--out", "unused", "--check-scan", "--download", *flags]
+            with patch.object(sys, "argv", argv), patch.object(sys, "stderr", new_callable=StringIO), \
+                    patch.object(probe["subprocess"], "run") as run:
+                with self.assertRaises(SystemExit):
+                    probe["main"]()
+                run.assert_not_called()
+
     def test_stream_conflicts_rejected_before_seeding_or_downloading(self):
         for flags in (["--arm", "--frozen-home"], ["--register"], ["--review"], ["--attach"]):
             argv = ["prologue", "--out", "unused", "--stream-launch", "--download", *flags]

@@ -489,6 +489,94 @@ fn phone_stream_install_opens_original_without_a_second_v2_scan() {
 #[cfg(feature = "stream-launch")]
 #[test]
 #[ignore = "requires original ORBITA_TELEGRAM_FOSS_APK"]
+fn phone_stream_scan_checks_every_page_once_and_restores_the_card() {
+    let (mut fs, source) = volume();
+    let rev = fs.revision();
+    let mut card = preview(&fs, PATH).unwrap();
+    let before = source.bytes.load(Ordering::Relaxed);
+    let calls = source.calls.load(Ordering::Relaxed);
+    let mut job = card.take_scan().unwrap();
+    assert!(!job.advance());
+    assert_eq!(source.bytes.load(Ordering::Relaxed) - before, 65536);
+    // No idle worker. Reattach, take an inline step and resume elsewhere.
+    job.restore(&mut card).unwrap();
+    assert!(!card.advance_page());
+    let mut job = card.take_scan().unwrap();
+    let thread = std::thread::spawn(move || {
+        while !job.advance() {}
+        job
+    });
+    assert!(!card.advance());
+    assert!(stream_review(&mut fs, PATH, &mut card).unwrap().is_none());
+    let job = thread.join().unwrap();
+    assert_eq!(card.percent(), 99);
+    assert!(card.file_sha256().is_none());
+    assert!(card.signature().is_none());
+    job.restore(&mut card).unwrap();
+    assert_eq!(card.percent(), 100);
+    assert_eq!(card.info.dex_files, 6);
+    let delta = source.calls.load(Ordering::Relaxed) - calls;
+    assert_eq!(delta, source.len.div_ceil(65536));
+    assert_eq!(source.bytes.load(Ordering::Relaxed) - before, source.len);
+    let hex: String = card
+        .file_sha256()
+        .unwrap()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert_eq!(
+        hex,
+        "897c16a8dcadfbd20b2bc72a92096ecb61db1b26cadaa3c209315072bcbecbbd"
+    );
+    let review = stream_review(&mut fs, PATH, &mut card).unwrap().unwrap();
+    assert!(review.current(PATH) && review.needs_dex() && !review.registered());
+    assert_eq!(fs.revision(), rev);
+    std::println!(
+        "v2: {before} B lookup, {delta} pages, {} sequential bytes",
+        source.len
+    );
+}
+
+#[cfg(feature = "stream-launch")]
+#[test]
+#[ignore = "requires original ORBITA_TELEGRAM_FOSS_APK"]
+fn phone_stream_scan_cancels_during_a_slow_read_without_fetching_the_next_page() {
+    use std::{
+        sync::mpsc::sync_channel,
+        time::{Duration, Instant},
+    };
+    let (mut fs, source) = volume();
+    let mut card = preview(&fs, PATH).unwrap();
+    let calls = source.calls.load(Ordering::Relaxed);
+    let bytes = source.bytes.load(Ordering::Relaxed);
+    let mut job = card.take_scan().unwrap();
+    let (began, wait) = sync_channel(1);
+    let (resume, paused) = sync_channel(1);
+    *source.pause.lock().unwrap() = Some((began, paused));
+    let thread = std::thread::spawn(move || {
+        assert!(job.advance());
+        drop(job);
+        Instant::now()
+    });
+    wait.recv_timeout(Duration::from_secs(45)).unwrap();
+    let start = Instant::now();
+    drop(card);
+    let cancelled = Instant::now();
+    resume.send(()).unwrap();
+    let stopped = thread.join().unwrap();
+    assert_eq!(source.calls.load(Ordering::Relaxed) - calls, 1);
+    assert_eq!(source.bytes.load(Ordering::Relaxed) - bytes, 65536);
+    assert!(stream_catalog(&mut fs).unwrap().is_empty());
+    std::println!(
+        "v2: cancelled in {:?}, released by {:?} after read resumed, one 65536 B request",
+        cancelled - start,
+        stopped - cancelled
+    );
+}
+
+#[cfg(feature = "stream-launch")]
+#[test]
+#[ignore = "requires original ORBITA_TELEGRAM_FOSS_APK"]
 fn phone_stream_login_change_during_the_first_worker_read_revokes_publication() {
     use std::{sync::mpsc::sync_channel, time::Duration};
     let (mut fs, source) = volume();

@@ -820,6 +820,14 @@ pub trait SystemPort {
     ) -> Result<Option<orbita_apk::storage::StreamReview>, orbita_apk::Error> {
         Ok(None)
     }
+    /// Try a spare CPU for a large APK. Busy retries on the next frame.
+    /// Ready(None) keeps the source on the cooperative check path.
+    #[cfg(feature = "stream-launch")]
+    fn android_stream_scan(&mut self, _card: &mut orbita_apk::Preview)
+        -> Result<ThumbnailRequest<orbita_apk::PreviewScan>, orbita_apk::Error>
+    {
+        Ok(ThumbnailRequest::Ready(None))
+    }
     /// Verify only DEX from one confirmed source. Dropping a pending
     /// ticket must never edit storage or enter a native process.
     #[cfg(feature = "stream-launch")]

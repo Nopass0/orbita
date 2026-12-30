@@ -6,7 +6,8 @@ use crate::{
     Error, SignedReads, VerifiedSignature,
     signature::{CheckedPages, ranges::TRANSFER},
 };
-use alloc::string::String;
+use alloc::{string::String, sync::Weak};
+use core::sync::atomic::{AtomicU8, Ordering};
 use orbita_fs::{AccessRequest, FileAccessWatch, FsError, MemoryVolume};
 
 pub(crate) struct Observation {
@@ -21,7 +22,83 @@ pub(crate) struct Observation {
     pub(super) stats: SignedReads,
 }
 
+/// One owner-checked sequential verification in flight. The card keeps
+/// the manifest. This task owns its reader, hashes and progress token.
+/// It contains no reference to a volume or an execution context.
+pub struct PreviewScan {
+    input: Box<Preview>,
+    progress: Weak<AtomicU8>,
+}
+
+impl PreviewScan {
+    /// Verify one page, then yield. A dropped card cancels subsequent
+    /// reads. The displayed percentage stays below 100 until rejoined.
+    pub fn advance(&mut self) -> bool {
+        if self.progress.strong_count() == 0 {
+            return true;
+        }
+        let progress = &self.progress;
+        let done = self
+            .input
+            .advance_pages::<1>(|| progress.strong_count() == 0);
+        let Some(progress) = self.progress.upgrade() else {
+            return true;
+        };
+        progress.store(self.input.percent().min(99), Ordering::Relaxed);
+        done
+    }
+
+    /// Restore the same card after completion or a rejected submission.
+    /// A different card can never receive the verified source.
+    pub fn restore(mut self, card: &mut Preview) -> Result<()> {
+        let progress = card.progress.as_ref().ok_or(Error::Changed)?;
+        if !self.progress.ptr_eq(&Arc::downgrade(progress)) {
+            return Err(Error::Changed);
+        }
+        self.input.info = core::mem::take(&mut card.info);
+        *card = *self.input;
+        if card
+            .observation
+            .as_ref()
+            .is_some_and(|o| o.watch.check().is_err())
+        {
+            card.advance_page();
+            return Err(Error::Changed);
+        }
+        Ok(())
+    }
+}
+
 impl Preview {
+    /// Verify at most 64 KiB. Useful for devices without an idle worker.
+    pub fn advance_page(&mut self) -> bool {
+        self.advance_pages::<1>(|| false)
+    }
+
+    /// Transfer the sole reader for a live review. While it is away the
+    /// original card can show progress but cannot issue a verification.
+    pub fn take_scan(&mut self) -> Option<PreviewScan> {
+        if self.work.is_none() || self.observation.is_none() || self.progress.is_some() {
+            return None;
+        }
+        let progress = Arc::new(AtomicU8::new(self.percent()));
+        let input = Box::new(Preview {
+            info: Info::default(),
+            length: self.length,
+            verdict: self.verdict.take(),
+            digest: None,
+            failure: None,
+            work: self.work.take(),
+            observation: self.observation.take(),
+            progress: None,
+        });
+        self.progress = Some(progress.clone());
+        Some(PreviewScan {
+            input,
+            progress: Arc::downgrade(&progress),
+        })
+    }
+
     pub(crate) fn for_owner(fs: &MemoryVolume, path: &str, size: usize) -> Result<Self> {
         let watch = fs.watch_desktop_read(path).map_err(|_| Error::Storage)?;
         let mut preview = match fs.file_source(path) {

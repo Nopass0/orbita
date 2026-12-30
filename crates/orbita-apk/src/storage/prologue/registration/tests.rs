@@ -282,6 +282,43 @@ mod installed;
 
 #[cfg(feature = "stream-launch")]
 #[test]
+fn resident_scan_belongs_only_to_the_selected_card_and_live_version() {
+    let mut fs = volume(64);
+    let bytes = fs.file_version(SOURCE).unwrap();
+    let new = || Preview::for_owner(&fs, SOURCE, bytes.len()).unwrap();
+    let mut card = new();
+    let label = card.info.label.clone();
+    let mut scan = card.take_scan().unwrap();
+    assert!(card.take_scan().is_none());
+    assert!(!card.advance());
+    assert_eq!(card.info.label, label);
+    assert!(card.take_pages(&fs, SOURCE).unwrap().is_none());
+    while !scan.advance() {}
+    assert_eq!(card.percent(), 99);
+    assert!(card.file_sha256().is_none());
+    assert!(card.signature().is_none());
+    scan.restore(&mut card).unwrap();
+    assert_eq!(card.percent(), 100);
+    assert_eq!(card.info.label, label);
+    assert!(matches!(card.signature(), Some(Signature::V2(_))));
+    assert!(card.take_pages(&fs, SOURCE).unwrap().is_some());
+    assert!(card.take_scan().is_none());
+
+    let mut other = new();
+    let other_scan = other.take_scan().unwrap();
+    let mut pending = new();
+    let mut job = pending.take_scan().unwrap();
+    assert_eq!(other_scan.restore(&mut pending), Err(Error::Changed));
+    while !job.advance() {}
+    fs.replace_file_path(SOURCE, APP).unwrap();
+    assert_eq!(job.restore(&mut pending), Err(Error::Changed));
+    assert_eq!(pending.error(), Some(Error::Changed));
+    assert!(pending.file_sha256().is_none());
+    assert!(pending.signature().is_none());
+}
+
+#[cfg(feature = "stream-launch")]
+#[test]
 fn resident_card_pages_reuse_the_existing_allocation_and_revoke_it_on_replacement() {
     let mut fs = volume(64);
     let rev = fs.revision();

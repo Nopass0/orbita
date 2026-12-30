@@ -77,19 +77,25 @@ impl Pages {
         Ok(())
     }
 
-    pub(super) fn advance(
+    pub(super) fn advance<const PAGES: usize>(
         &mut self,
+        cancelled: impl Fn() -> bool,
         file: &mut Sha256,
         offset: &mut usize,
         content: &mut Option<Check>,
         #[cfg(feature = "stream-launch")] mut observation: Option<&mut super::Observation>,
     ) -> Result<bool> {
-        for _ in 0..4 {
+        for _ in 0..PAGES {
             // Always reread, even when the initial lookup ended on this page.
             self.live()?;
             let n = TRANSFER.min(self.size - *offset);
             if self.source.read_at(*offset, &mut self.cache[..n]) != Ok(n) {
                 return Err(Error::Storage);
+            }
+            // The card may have disappeared while the medium was
+            // blocked. Release this reader before hashing even one byte.
+            if cancelled() {
+                return Err(Error::Changed);
             }
             self.live()?;
             let bytes = &self.cache[..n];
@@ -153,6 +159,8 @@ impl Preview {
             failure: None,
             #[cfg(feature = "stream-launch")]
             observation: None,
+            #[cfg(feature = "stream-launch")]
+            progress: None,
             work: Some(Box::new(Work {
                 #[cfg(feature = "stream-launch")]
                 layout,
