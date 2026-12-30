@@ -50,6 +50,13 @@ def frame(stage="blank", *, word="ORBITA", alice=True, title=True, edge=False,
         paint(851, 310, 118, 2, b"\x38"*3)
     if stage in ("focused", "still_titled"):
         paint(640, 303, 120, 20, bytes((125, 170, 240)))
+    if stage in ("long", "solid", "wrong-blue", "thin", "split"):
+        paint(646, 304, 581, 17, bytes((51, 144, 255) if stage != "wrong-blue" else (65, 100, 202)))
+        if stage != "solid":
+            for x in range(650, 1223, 8):
+                paint(x, 310, 5, 2 if stage == "thin" else 7, b"\xee\xf8\xff")
+        if stage == "split":
+            paint(640, 313, 590, 1, b"\xff"*3)
     if stage in ("typed", "short"):
         paint(637, 307, 496 if stage == "typed" else 204, 3)
     if stage == "rendered":
@@ -66,6 +73,15 @@ def frame(stage="blank", *, word="ORBITA", alice=True, title=True, edge=False,
 
 
 class OfflinePage(unittest.TestCase):
+    def test_long_selection_needs_margins_and_text_across_the_field(self):
+        selected = frame("long")
+        self.assertEqual(page._address_after_click(selected), "selected")
+        self.assertTrue(page.focused(selected))
+        self.assertFalse(page._typed(selected))
+        for bad in ("solid", "wrong-blue", "thin", "split"):
+            self.assertFalse(page.focused(frame(bad)), bad)
+        self.assertFalse(page.focused(frame("long", title=False)))
+
     def test_delivery_counts_are_monotone_and_only_follow_the_first_key(self):
         first = "usb-key: pid=3 queued=1 shown=1 receivers=1 delivered=1 frames=7 parked=0 protocol=0\r\n"
         row = "usb-strokes: pid=3 events={} delivered={}\r\n"

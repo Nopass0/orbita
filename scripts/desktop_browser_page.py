@@ -184,6 +184,31 @@ def _editing(frame):
             and _center_digest(frame) not in (CENTER_SHA256, BADGE_CENTER_SHA256))
 
 
+def _long_selection(frame):
+    """Recognize the browser's selected URL extending past the center title."""
+    # The full URL can fill the old 390px probe, including its right edge.
+    # Require selection paint at both ends, light text cutouts in between
+    # and the solid upper and lower margins. A solid bar is not an address.
+    fill = bytes((51, 144, 255))
+    rgb = frame[2]
+    counts = []
+    for y in range(300, 326):
+        row = list(_pixels(rgb, 638, y, 600, 1))
+        if fill not in row[:36] or fill not in row[445:]:
+            counts.append(0)
+        else:
+            counts.append(row.count(fill))
+    for top, painted in enumerate(counts):
+        if painted < 445:
+            continue
+        for end in range(top + 11, min(top + 21, len(counts))):
+            middle = counts[top + 1:end]
+            if (counts[end] >= 445 and min(middle) >= 32
+                    and sum(n < 310 for n in middle) >= 4):
+                return True
+    return False
+
+
 def focused(frame):
     """Require selection after the separate badge and title have disappeared."""
     if not _editing(frame):
@@ -197,7 +222,7 @@ def focused(frame):
         rows = rows+1 if 84 <= sum(line) <= 345 and sum(line[72:127]) >= 38 else 0
         if rows >= 7:
             return True
-    return False
+    return _long_selection(frame)
 
 
 def _address_after_click(frame):
