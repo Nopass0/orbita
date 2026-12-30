@@ -287,6 +287,46 @@ fn a_late_keyboard_enters_the_presented_surface_without_input_and_never_a_reused
 
 #[cfg(feature = "source-key-proof")]
 #[test]
+fn first_key_read_needs_the_same_surface_a_complete_read_and_no_second_stroke() {
+    for prior in [false, true] {
+        let mut fs = Store::new();
+        let (mut m, stream, owner, _) = setup(&mut fs);
+        let _ = receive(&mut m, &stream, 13);
+        let other = Rc::new(*owner);
+        let input = CanvasInput::Key {
+            key: CanvasKey::Letter('l'),
+            ctrl: true,
+            shift: false,
+        };
+        let display = m.display.as_mut().unwrap();
+        if prior {
+            display.focus_keys(&owner).unwrap();
+        }
+        assert_eq!(display.frame.keys.first_read(&owner), None);
+        assert!(display.keyboard(&owner, input).unwrap());
+        assert_eq!(display.frame.keys.first_read(&owner), None);
+        m.service_display();
+        let mut data = [0; 512];
+        let n = stream.recv(&mut data, true).unwrap();
+        assert!(n > 1);
+        let keys = &m.display.as_ref().unwrap().frame.keys;
+        assert_eq!(keys.first_read(&owner), None);
+        assert_eq!(stream.recv(&mut data[..n-1], false), Ok(n-1));
+        assert_eq!(keys.first_read(&owner), None);
+        assert_eq!(stream.recv(&mut data[..1], false), Ok(1));
+        assert_eq!(keys.first_read(&other), None);
+        assert_eq!(keys.first_read(&owner), Some(prior));
+        let display = m.display.as_mut().unwrap();
+        assert!(display.keyboard(&owner, input).unwrap());
+        assert_eq!(display.frame.keys.first_read(&owner), None);
+        assert_eq!(display.frame.keys.report(&owner), (3, prior, false));
+        assert!(!output(&mut m, &stream).is_empty());
+        assert_eq!(m.display.as_ref().unwrap().frame.keys.first_read(&owner), None);
+    }
+}
+
+#[cfg(feature = "source-key-proof")]
+#[test]
 fn key_receipts_require_a_full_non_peeking_read_and_a_later_same_surface_commit() {
     let mut fs = Store::new();
     let (mut m, stream, owner, _) = setup(&mut fs);

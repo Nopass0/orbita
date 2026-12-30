@@ -2,12 +2,17 @@
 //! No key, text, window object, timestamp or clipboard state is retained.
 use core::fmt;
 
+// Observe at most this many normal scheduler turns, including delivery.
+// No extra wake-up, wait, synthetic key, or timestamp.
+const FIRST_TURNS: u8 = 128;
+
 #[derive(Default)]
 pub(super) struct Probe {
     claimed: bool,
     owner: Option<u32>,
     events: u16,
     delivered: u16,
+    first_turns: u8,
 }
 
 pub(super) struct Pending {
@@ -36,9 +41,32 @@ impl Probe {
         }
         self.events += 1;
         self.delivered += u16::from(keys == 1);
+        self.first_turns = if self.events == 1 && keys == 1 { FIRST_TURNS } else { 0 };
         let events = self.events;
         (events >= 2 && (events.is_power_of_two() || (124..=126).contains(&events)))
             .then_some(Progress(pid, events, self.delivered))
+    }
+
+    /// Emit at most one receipt for the first delivered stroke. Losing
+    /// the bridge owner or seeing another key disarms this observation.
+    pub(super) fn first_read(
+        &mut self,
+        presented: Option<u32>,
+        source: Option<(u32, usize)>,
+        inspect: impl FnOnce() -> Option<bool>,
+    ) -> Option<impl fmt::Display> {
+        if self.first_turns == 0 {
+            return None;
+        }
+        let pid = self.owner?;
+        if presented != Some(pid) || source.map(|s| s.0) != Some(pid) {
+            self.first_turns = 0;
+            return None;
+        }
+        self.first_turns -= 1;
+        let focused = inspect()?;
+        self.first_turns = 0;
+        Some(FirstRead(pid, focused))
     }
 
     pub(super) fn prepare(
@@ -59,6 +87,14 @@ impl Probe {
         self.owner = Some(pid);
         let (shown, receivers) = target();
         Some(Pending { pid, queued, frames, shown, receivers })
+    }
+}
+
+struct FirstRead(u32, bool);
+
+impl fmt::Display for FirstRead {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "usb-first-read: pid={} focused={}", self.0, u8::from(self.1))
     }
 }
 
@@ -99,6 +135,52 @@ impl fmt::Display for Receipt {
 mod tests {
     use super::*;
     use alloc::format;
+
+    fn delivered(keys: usize) -> Probe {
+        let mut probe = Probe::default();
+        probe.prepare(Some(7), Some((7, 1)), 2, true, || (true, true)).unwrap();
+        assert!(probe.progress(Some(7), Some((7, 1)), true, keys).is_none());
+        probe
+    }
+
+    #[test]
+    fn first_read_is_optional_and_bounded_even_if_no_second_key_follows() {
+        for focused in [true, false] {
+            let mut probe = delivered(1);
+            for _ in 1..FIRST_TURNS {
+                assert!(probe.first_read(Some(7), Some((7, 0)), || None).is_none());
+            }
+            let row = format!("{}", probe.first_read(Some(7), Some((7, 0)), || Some(focused)).unwrap());
+            assert_eq!(row, format!("usb-first-read: pid=7 focused={}", u8::from(focused)));
+            assert!(probe.first_read(Some(7), Some((7, 0)), || panic!()).is_none());
+        }
+        let mut late = delivered(1);
+        for _ in 0..FIRST_TURNS {
+            assert!(late.first_read(Some(7), Some((7, 0)), || None).is_none());
+        }
+        assert!(late.first_read(Some(7), Some((7, 0)), || panic!()).is_none());
+    }
+
+    #[test]
+    fn an_unconfirmed_delivery_a_second_key_or_owner_loss_ends_first_read_tracking() {
+        for mut probe in [Probe::default(), delivered(0), delivered(2)] {
+            assert!(probe.first_read(Some(7), Some((7, 1)), || panic!()).is_none());
+        }
+        let mut next = delivered(1);
+        assert!(next.progress(Some(7), Some((7, 1)), true, 1).is_some());
+        assert!(next.first_read(Some(7), Some((7, 0)), || panic!()).is_none());
+        for (owner, source) in [
+            (None, Some((7, 0))),
+            (Some(7), None),
+            (Some(8), Some((7, 0))),
+            (Some(7), Some((8, 0))),
+            (Some(8), Some((8, 0))),
+        ] {
+            let mut probe = delivered(1);
+            assert!(probe.first_read(owner, source, || panic!()).is_none());
+            assert!(probe.first_read(Some(7), Some((7, 0)), || panic!()).is_none());
+        }
+    }
 
     #[test]
     fn only_a_finite_number_of_counts_for_the_first_observed_owner() {

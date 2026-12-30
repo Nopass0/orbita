@@ -13,17 +13,20 @@ URL = ("data:text/html,%3cbody%20bgcolor=teal%3e%3cpre%20style=background:gold;"
 KEYS = {":": ("shift", "semicolon"), "/": ("slash",), ",": ("comma",),
         "%": ("shift", "5"), "=": ("equal",), ";": ("semicolon",), "-": ("minus",)}
 ACTIONS = ("address", "focus", "navigate")
-# Exact browser.yandex.ru text crop shared by the original 829 and 835 captures.
-# A different initial address, window position or scale disables pointer input.
-ADDRESS = (702, 313)
+# The title in the middle and domain badge at the left can both say
+# browser.yandex.ru. Pin both crops on the original 908, 936 and 968
+# frames. Clicking the badge instead can initiate a fresh page load.
+ADDRESS = (907, 313)
 ADDRESS_SHA256 = "7d1932668c0dca1b9c497832f86ae6075a424f83b3d1fedb6c211958691aa1ac"
+CENTER_SHA256 = "4e3b1c0aa145274af2517e0ef8a86dba3c27dda10b9025d89f139bf8399da059"
 W, H = 1920, 1080
 TEAL, GOLD = bytes((0, 128, 128)), bytes((255, 215, 0))
 
 
-# The inactive selection in the verified browser renders grey on grey.
-# Match only the observed selected *text*, not all grey pixels in a toolbar.
-SELECTED_SHA256 = "2d65cb6aa44168afb120bd3ede567e61bb625d8f19bf2410e9bc8cea5d282f56"
+# The rounded grey badge and separate title in 968 were unchanged
+# through all 124 characters. They can never authorize typing or Enter.
+BADGE_SHA256 = "2d65cb6aa44168afb120bd3ede567e61bb625d8f19bf2410e9bc8cea5d282f56"
+BADGE_CENTER_SHA256 = "4d0fdad0a79a14bdd2dcb3930b30a5f21b751af2e82fbe6318072600471567aa"
 KEY_TAG = "usb-key:"
 KEY_NAMES = ("pid", "queued", "shown", "receivers", "delivered", "frames", "parked", "protocol")
 KEY_ROW = re.compile(re.escape(KEY_TAG) + "".join(
@@ -54,6 +57,8 @@ def keyboard(before, after, job):
 
 
 COUNTS = (2, 4, 8, 16, 32, 64, 124, 125, 126, 128)
+READ_TAG = "usb-first-read:"
+READ_ROW = re.compile(re.escape(READ_TAG) + r" pid=([1-9][0-9]{0,9}) focused=([01])")
 PROGRESS_TAG = "usb-strokes:"
 PROGRESS_ROW = re.compile(
     r"usb-strokes: pid=([1-9][0-9]{0,9}) events=([1-9][0-9]{0,2}) delivered=(0|[1-9][0-9]{0,2})"
@@ -61,10 +66,11 @@ PROGRESS_ROW = re.compile(
 STAGES = (None, "queued", "sent", "drained")
 
 
-def progress(before, after, job):
-    """Verify counts for this owner. They cannot prove text or navigation."""
+def delivery(before, after, job):
+    """Check one optional first read and ordered counts for the same owner."""
     first = keyboard(before, after, job)
-    if PROGRESS_TAG in before:
+    first_read = None
+    if PROGRESS_TAG in before or READ_TAG in before:
         raise ValueError("unexpected earlier keyboard counts")
     rows = []
     seen = sent = 0
@@ -73,6 +79,13 @@ def progress(before, after, job):
         if line.startswith(KEY_TAG):
             started = True
             seen, sent = 1, first["delivered"]
+        if READ_TAG in line:
+            match = READ_ROW.fullmatch(line.removesuffix("\n").removesuffix("\r"))
+            if (not started or not sent or first_read is not None or rows
+                    or not match or not line.endswith("\n") or int(match[1]) != job["pid"]):
+                raise ValueError("invalid first keyboard read")
+            first_read = dict(state="drained", focused=bool(int(match[2])))
+            continue
         if PROGRESS_TAG not in line:
             continue
         match = PROGRESS_ROW.fullmatch(line.removesuffix("\n").removesuffix("\r"))
@@ -93,9 +106,19 @@ def progress(before, after, job):
                 raise ValueError("inconsistent previous keyboard delivery")
             row["previous"] = (dict(state=STAGES[previous], focused=bool(focused),
                                     committed=bool(committed)) if previous else None)
+        if first_read and not rows:
+            prior = row.get("previous")
+            if ("previous" not in row or prior and
+                    (prior["state"] != "drained" or prior["focused"] != first_read["focused"])):
+                raise ValueError("inconsistent first keyboard read")
         rows.append(row)
         seen, sent = total, delivered
-    return rows
+    return dict(keyboard=first, keyboard_first_read=first_read, keyboard_progress=rows)
+
+
+def progress(before, after, job):
+    """Verify counts for this owner. They cannot prove text or navigation."""
+    return delivery(before, after, job)["keyboard_progress"]
 
 
 def _rgb(frame):
@@ -145,24 +168,32 @@ def _address_digest(frame):
     return hashlib.sha256(b"".join(_pixels(_rgb(frame), 642, 303, 122, 19))).hexdigest()
 
 
+def _center_digest(frame):
+    return hashlib.sha256(b"".join(_pixels(_rgb(frame), 845, 303, 133, 19))).hexdigest()
+
+
 def original(frame):
-    """Only the exact startup address may receive a pointer press."""
-    return browser(frame) and _address_digest(frame) == ADDRESS_SHA256
+    """Require the known address AND the exact target of the single click."""
+    return (browser(frame) and _address_digest(frame) == ADDRESS_SHA256
+            and _center_digest(frame) == CENTER_SHA256)
+
+
+def _editing(frame):
+    return (_chrome(_rgb(frame))
+            and _address_digest(frame) not in (ADDRESS_SHA256, BADGE_SHA256)
+            and _center_digest(frame) not in (CENTER_SHA256, BADGE_CENTER_SHA256))
 
 
 def focused(frame):
-    """Require a bounded selection covering the address, including its middle."""
-    rgb = _rgb(frame)
-    if not _chrome(rgb):
+    """Require selection after the separate badge and title have disappeared."""
+    if not _editing(frame):
         return False
-    if _address_digest(frame) == SELECTED_SHA256:
-        return True
     # Exclude the app icon and the Alice badge. A cursor alone cannot
     # produce multiple long rows of highlighted address text.
     rows = 0
     for y in range(294, 333):
         line = [max(p)-min(p) >= 16 or max(p) <= 205
-                for p in _pixels(rgb, 603, y, 390, 1)]
+                for p in _pixels(frame[2], 603, y, 390, 1)]
         rows = rows+1 if 84 <= sum(line) <= 345 and sum(line[72:127]) >= 38 else 0
         if rows >= 7:
             return True
@@ -170,11 +201,21 @@ def focused(frame):
 
 
 def _address_after_click(frame):
-    # Some clients select the URL on the first click. A second click would
-    # collapse that selection. Only allow Ctrl+A on a stable known state.
+    # Never click again. If the display still has the known badge and
+    # title, use the browser's location shortcut rather than Select All.
     if original(frame):
         return "original"
+    if (_chrome(_rgb(frame)) and _address_digest(frame) == BADGE_SHA256
+            and _center_digest(frame) == BADGE_CENTER_SHA256):
+        return "badge"
     return "selected" if focused(frame) else None
+
+
+def _typed(frame):
+    """An edited address spans the field, beyond the old badge and title."""
+    return (_editing(frame) and not focused(frame)
+            and _ink(frame[2], 618, 298, 539, 31) >= 460
+            and all(_ink(frame[2], x, 298, 110, 31) >= 60 for x in (656, 844, 1032)))
 
 
 def _click_address(qmp):
@@ -347,6 +388,8 @@ class Page:
                                page=frame_timing.bounds(self.start, self.missing, first),
                                confirmed_ns=sample.finish-self.start)
             return None
+        if ACTIONS[step] == "focus":
+            self.shortcut = "a" if actual == "selected" else "l"
         self.pending = ACTIONS[step]
         return self.pending
 
@@ -360,9 +403,11 @@ class Page:
         if start < self.after:
             raise ValueError("invalid page input time")
         if name == "address":
+            self.report["address_target"] = "center"
             _click_address(qmp)
         elif name == "focus":
-            _key(qmp, "ctrl", "a")
+            self.report["focus_shortcut"] = "Ctrl+" + self.shortcut.upper()
+            _key(qmp, "ctrl", self.shortcut)
         else:
             marks = {len(URL)*n//4 for n in (1, 2, 3)}
             self.report["progress_ns"] = []
@@ -375,16 +420,18 @@ class Page:
                         raise ValueError("stale typing progress capture")
                     last = sample.finish
                     self.report["progress_ns"].append(last-self.start)
-            typed, sample = capture("typed")
-            if sample.start < last or sample.finish <= sample.start:
-                raise ValueError("stale typed address capture")
-            if (not _chrome(_rgb(typed))
-                    or _address_digest(typed) in (ADDRESS_SHA256, SELECTED_SHA256)
-                    or _ink(typed[2], 618, 298, 539, 31) < 460):
-                # Preserve the film and the numeric owner reports even if
-                # the client did not process the input. Never send Enter.
-                self.report.update(input_blocked=True, blocked_ns=sample.finish-self.start)
-                return
+            for label in ("typed", None):
+                if label is None:
+                    time.sleep(.16)
+                typed, sample = capture(label)
+                if sample.start < last or sample.finish <= sample.start:
+                    raise ValueError("stale typed address capture")
+                last = sample.finish
+                if not _typed(typed):
+                    # Preserve the recording and numeric reports. Never send
+                    # Enter on a remaining selection or an unconfirmed field.
+                    self.report.update(input_blocked=True, blocked_ns=last-self.start)
+                    return
             self.report["typed_ns"] = sample.finish-self.start
             anchor = time.monotonic_ns()
             if anchor < sample.finish:

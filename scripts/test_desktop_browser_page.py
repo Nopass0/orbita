@@ -43,10 +43,15 @@ def frame(stage="blank", *, word="ORBITA", alice=True, title=True, edge=False,
         paint(1220, 304, 13, 13, bytes((251, 95, 147)))
     paint(1244, 305, 60, 5)
     paint(1353, 306, 7, 8)
-    if stage == "focused":
+    if stage in ("blank", "badge", "still_titled"):
+        paint(851, 310, 118, 2)
+    if stage == "badge":
+        paint(640, 303, 120, 20, b"\xd3"*3)
+        paint(851, 310, 118, 2, b"\x38"*3)
+    if stage in ("focused", "still_titled"):
         paint(640, 303, 120, 20, bytes((125, 170, 240)))
-    if stage == "typed":
-        paint(637, 307, 496, 3)
+    if stage in ("typed", "short"):
+        paint(637, 307, 496 if stage == "typed" else 204, 3)
     if stage == "rendered":
         paint(482, 335, 900, 486, color)
         paint(490, 343, width, 112, panel)
@@ -79,6 +84,39 @@ class OfflinePage(unittest.TestCase):
         with self.assertRaises(ValueError):
             page.progress(two, two + first, JOB)
 
+    def test_single_drained_packet_needs_no_later_keystroke_or_commit(self):
+        first = "usb-key: pid=3 queued=1 shown=1 receivers=1 delivered=1 frames=7 parked=0 protocol=0\r\n"
+        read = "usb-first-read: pid=3 focused=0\r\n"
+        self.assertIsNone(page.delivery("", first, JOB)["keyboard_first_read"])
+        self.assertIsNone(page.delivery("", "", JOB)["keyboard_first_read"])
+        for focused in (0, 1):
+            line = read.replace("focused=0", f"focused={focused}")
+            report = page.delivery("boot\n", "boot\n" + first + line, JOB)
+            self.assertEqual(report["keyboard_first_read"], dict(state="drained", focused=bool(focused)))
+            self.assertEqual(report["keyboard_progress"], [])
+            self.assertEqual(report["keyboard"], page.keyboard("", first, JOB))
+        next_key = "usb-strokes: pid=3 events=2 delivered=2 previous=3 focused=0 committed=1\n"
+        report = page.delivery("", first + read + next_key, JOB)
+        self.assertTrue(report["keyboard_progress"][0]["previous"]["committed"])
+        unknown = next_key.replace("previous=3", "previous=0").replace("committed=1", "committed=0")
+        self.assertIsNone(page.progress("", first + read + unknown, JOB)[0]["previous"])
+
+    def test_first_read_must_follow_exactly_one_successful_handoff_and_precede_progress(self):
+        first = "usb-key: pid=3 queued=1 shown=1 receivers=1 delivered=1 frames=7 parked=0 protocol=0\n"
+        read = "usb-first-read: pid=3 focused=1\n"
+        next_key = "usb-strokes: pid=3 events=2 delivered=2 previous=3 focused=1 committed=0\n"
+        for log in (read, read + first, first + read + read, first + read.rstrip(),
+                    first + "x" + read, first + read.replace("=1", "=2"),
+                    first + read.replace("=3", "=03"), first + read.replace("=3", "=4"),
+                    first + read.replace("=1", "=1 text=1"), first.replace("delivered=1", "delivered=0") + read,
+                    first + next_key + read, first + read + next_key.replace("previous=3", "previous=2"),
+                    first + read + next_key.replace("focused=1", "focused=0"),
+                    first + read + next_key.split(" previous=")[0] + "\n"):
+            with self.subTest(log=log), self.assertRaises(ValueError):
+                page.delivery("", log, JOB)
+        with self.assertRaises(ValueError):
+            page.delivery(read, read + first, JOB)
+
     def test_preceding_packet_requires_an_observed_pair_and_a_drained_same_surface_commit(self):
         first = "usb-key: pid=3 queued=1 shown=1 receivers=1 delivered=1 frames=7 parked=0 protocol=0\n"
         row = "usb-strokes: pid=3 events=2 delivered=2"
@@ -102,18 +140,79 @@ class OfflinePage(unittest.TestCase):
                 page.progress("", first + bad, JOB)
 
     def allow_fixture(self):
-        signature = patch.object(page, "ADDRESS_SHA256", page._address_digest(frame()))
-        signature.start()
-        self.addCleanup(signature.stop)
+        for name, digest, sample in (
+            ("ADDRESS_SHA256", page._address_digest, frame()),
+            ("CENTER_SHA256", page._center_digest, frame()),
+            ("BADGE_SHA256", page._address_digest, frame("badge")),
+            ("BADGE_CENTER_SHA256", page._center_digest, frame("badge")),
+        ):
+            signature = patch.object(page, name, digest(sample))
+            signature.start()
+            self.addCleanup(signature.stop)
 
-    def test_grey_selection_requires_the_pinned_crop_and_the_correct_window(self):
-        sample = frame()
-        self.assertFalse(page.focused(sample))
-        with patch.object(page, "SELECTED_SHA256", page._address_digest(sample)):
-            self.assertTrue(page.focused(sample))
-            self.assertFalse(page.original(sample))
-            self.assertFalse(page.focused(frame(title=False)))
-            self.assertFalse(page.focused(frame("typed")))
+    def test_both_known_texts_are_required_before_the_center_click(self):
+        self.allow_fixture()
+        self.assertTrue(page.original(frame()))
+        self.assertFalse(page.original(frame("no_center")))
+        self.assertTrue(page.browser(frame("no_center")))
+        self.assertFalse(page.original(frame("badge")))
+        self.assertFalse(page.original(frame("still_titled")))
+        self.assertEqual(page._center_digest(frame("still_titled")), page.CENTER_SHA256)
+        self.assertNotEqual(page._address_digest(frame("still_titled")), page.ADDRESS_SHA256)
+
+    def test_badge_and_static_title_are_never_evidence_of_editing(self):
+        self.allow_fixture()
+        self.assertEqual(page._address_after_click(frame("badge")), "badge")
+        self.assertEqual(page._address_after_click(frame("focused")), "selected")
+        for stage in ("blank", "badge", "still_titled", "short"):
+            sample = frame(stage)
+            self.assertFalse(page.focused(sample))
+            self.assertFalse(page._typed(sample))
+        self.assertIsNone(page._address_after_click(frame("badge", title=False)))
+        self.assertFalse(page._typed(frame("focused")))
+        self.assertTrue(page._typed(frame("typed")))
+
+    def test_a_steady_badge_allows_only_one_location_shortcut_and_no_typing(self):
+        self.allow_fixture()
+        probe, qmp = page.Page(0), Mock()
+        initial, badge = frame(), frame("badge")
+        with patch.object(page.time, "monotonic_ns", side_effect=(5, 16)), patch.object(page.time, "sleep"):
+            self.assertIsNone(probe.observe(JOB, initial, Sample(1, 2)))
+            self.assertEqual(probe.observe(JOB, initial, Sample(3, 4)), "address")
+            probe.press(qmp, "address", Mock(return_value=(badge, Sample(6, 7))))
+            for t, shot in ((8, badge), (10, initial), (12, badge)):
+                self.assertIsNone(probe.observe(JOB, shot, Sample(t, t+1)))
+            self.assertEqual(probe.observe(JOB, badge, Sample(14, 15)), "focus")
+            probe.press(qmp, "focus", Mock(return_value=(badge, Sample(17, 18))))
+        self.assertEqual(probe.report["focus_shortcut"], "Ctrl+L")
+        self.assertEqual(qmp.call.call_count, 5)
+        self.assertEqual([k["data"] for k in qmp.call.call_args.kwargs["keys"]], ["ctrl", "l"])
+        for t in (19, 21, 23):
+            self.assertIsNone(probe.observe(JOB, badge, Sample(t, t+1)))
+        with self.assertRaises(ValueError):
+            probe.press(qmp, "navigate", Mock())
+        self.assertNotIn("enter_ns", probe.report)
+
+    def test_a_second_fresh_edited_frame_is_required_before_enter(self):
+        self.allow_fixture()
+        typed, badge = frame("typed"), frame("badge")
+        for last, stale in ((badge, False), (typed, True)):
+            probe, qmp = page.Page(0), Mock()
+            probe.pending = "navigate"
+            probe.owner = JOB["pid"]
+            probe.report["presses"] = [{"action": "address"}, {"action": "focus"}]
+            captures = Mock(side_effect=[(typed, Sample(t, t+1)) for t in (14, 18, 21, 28)]
+                            + [(last, Sample(28 if stale else 31, 32))])
+            with patch.object(page.time, "monotonic_ns", return_value=12), patch.object(page.time, "sleep"):
+                if stale:
+                    with self.assertRaises(ValueError):
+                        probe.press(qmp, "navigate", captures)
+                else:
+                    probe.press(qmp, "navigate", captures)
+                    self.assertTrue(probe.report["input_blocked"])
+            self.assertNotIn("enter_ns", probe.report)
+            self.assertEqual(qmp.call.call_count, len(page.URL))
+            self.assertEqual(captures.call_count, 5)
 
     def test_keyboard_handoff_is_optional_unique_bounded_and_owned(self):
         job = dict(pid=3, mount_ms=1)
@@ -165,7 +264,7 @@ class OfflinePage(unittest.TestCase):
             probe.press(qmp, "address", Mock())
         qmp.call.assert_not_called()
 
-    def test_one_click_one_select_all_and_no_url_without_visible_selection(self):
+    def test_one_click_one_location_shortcut_and_no_url_without_visible_selection(self):
         self.allow_fixture()
         probe, qmp = page.Page(0), Mock()
         initial = frame()
@@ -187,6 +286,7 @@ class OfflinePage(unittest.TestCase):
             with self.assertRaises(ValueError):
                 probe.press(qmp, name, Mock())
         self.assertEqual(len(qmp.call.call_args_list), 5)
+        self.assertEqual(probe.report["focus_shortcut"], "Ctrl+L")
         self.assertEqual(probe.result(JOB), "offline_page_unconfirmed")
 
     def test_interrupted_click_releases_the_button_and_cannot_repeat(self):
@@ -253,6 +353,7 @@ class OfflinePage(unittest.TestCase):
                                     (frame("typed"), Sample(184, 185)),
                                     (frame("typed"), Sample(187, 188)),
                                     (frame("typed"), Sample(190, 195)),
+                                    (frame("typed"), Sample(196, 198)),
                                     (frame(), Sample(210, 215))])
         with patch.object(page.time, "monotonic_ns", side_effect=(121, 146, 180, 200)), \
                 patch.object(page.time, "sleep"):
@@ -267,14 +368,17 @@ class OfflinePage(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     probe.press(qmp, action, capture)
         self.assertEqual([c.args[0] for c in capture.call_args_list],
-                         ["address", "focus", None, None, None, "typed", "navigate"])
+                         ["address", "focus", None, None, None, "typed", None, "navigate"])
+        self.assertEqual(probe.report["typed_ns"], 98)
+        self.assertEqual(probe.report["address_target"], "center")
+        self.assertEqual(probe.report["focus_shortcut"], "Ctrl+A")
         self.assertEqual(probe.report["progress_ns"], [82, 85, 88])
         chords = []
         pointer = qmp.call.call_args_list[:4]
         self.assertTrue(all(c.args == ("input-send-event",) for c in pointer))
         self.assertEqual(pointer[0].kwargs["events"],
                          [dict(type="abs", data=dict(axis=axis, value=round(v*32767/limit)))
-                          for axis, v, limit in (("x", 702, 1920), ("y", 313, 1080))])
+                          for axis, v, limit in (("x", 907, 1920), ("y", 313, 1080))])
         for c, down in zip(pointer[1:3], [True, False], strict=True):
             self.assertEqual(c.kwargs["events"], [dict(type="btn", data=dict(button="left", down=down))])
         for call in qmp.call.call_args_list[4:]:

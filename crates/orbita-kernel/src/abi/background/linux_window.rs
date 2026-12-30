@@ -1140,6 +1140,12 @@ impl Session {
                 u8::from(focused), u8::from(committed),
             ));
         }
+        #[cfg(feature = "desktop-usb-key-proof")]
+        if let Some(receipt) = self.key_proof.first_read(
+            self.presented_owner, queued, || app.first_key_read(),
+        ) {
+            orbita_platform::log_record_fmt(format_args!("{receipt}"));
+        }
         #[cfg(feature = "desktop-usb-child-proof")]
         if self.frames != 0 && self.presented_owner.is_some() {
             self.child_proof.record(

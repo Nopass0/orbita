@@ -192,6 +192,15 @@ impl ParkedDesktop {
             .map_err(WindowFailure::Client)
     }
 
+    /// If the first keyboard packet has been fully read by the current
+    /// surface's client before any second stroke, report its prior Wayland
+    /// focus. This establishes socket delivery only, not text acceptance.
+    #[cfg(feature = "source-key-proof")]
+    pub fn first_key_read(&self) -> Option<bool> {
+        let app = self.app.as_ref()?;
+        app.machine.display.as_ref()?.frame.keys.first_read(app.shown.as_ref()?)
+    }
+
     /// State of the preceding key packet at the next input on the same
     /// presented surface. Zero means unavailable. Stages 1 through 3 mean
     /// queued, written and drained. Flags indicate pre-existing focus and

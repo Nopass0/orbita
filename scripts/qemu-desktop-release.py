@@ -199,7 +199,9 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
                 if page is not None:
                     action = page.observe(job, frame, sample)
                     if action:
-                        if len(frames) > limit - 7:
+                        # Three progress frames, two typed-field captures,
+                        # the post-Enter view and two page confirmations.
+                        if len(frames) > limit - 8:
                             break
                         page.press(qmp, action, record)
                     if page.report["rendered"] or page.report.get("input_blocked"):
@@ -248,8 +250,7 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
         report["navigation_confirmed"] = False
     if page is not None:
         result = page.result(job)
-        report["keyboard"] = desktop_browser_page.keyboard(before, after, job)
-        report["keyboard_progress"] = desktop_browser_page.progress(before, after, job)
+        report.update(desktop_browser_page.delivery(before, after, job))
         report["child_history"] = desktop_child_report.read(before, after, job)
         report["jitless_requested"] = desktop_child_report.jitless(before, after, job, jitless)
         report.update(page=page.report, result=result, navigation_confirmed=result == "offline_page_rendered")
