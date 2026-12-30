@@ -179,6 +179,13 @@ pub(crate) fn page_receipt(path: &str) -> Option<&'static Installed> {
     CATALOG.get()?.receipt.as_ref()
 }
 
+#[cfg(feature = "desktop-tcp-retain")]
+pub(crate) fn collect_client_pages(now_ms: u64) {
+    if let Some(version) = page_receipt(CLIENT_PATH) {
+        version.collect_retained(now_ms);
+    }
+}
+
 struct Catalog {
     #[cfg(feature = "desktop-tcp-pages")]
     receipt: Option<Installed>,
@@ -531,7 +538,11 @@ fn register(fs: &mut MemoryVolume, mount: &Mount) -> Result<usize, FsError> {
             #[cfg(feature = "desktop-tcp-pages")]
             let checked = if path == CLIENT_PATH && item.size as usize == CLIENT_BYTES {
                 let pages = Verified::new(source, CLIENT_PAGES, CLIENT_BYTES)?;
-                receipt = Some(pages.install(fs, &path)?);
+                #[cfg(feature = "desktop-tcp-retain")]
+                let version = pages.install_retained(fs, &path, || crate::ALLOCATOR.stats().free_bytes)?;
+                #[cfg(not(feature = "desktop-tcp-retain"))]
+                let version = pages.install(fs, &path)?;
+                receipt = Some(version);
                 finish_install(fs, &path, 0o555)?
             } else {
                 install(fs, &path, item.size as usize, 0o555, source)?

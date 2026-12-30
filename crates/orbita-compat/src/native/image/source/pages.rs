@@ -11,6 +11,8 @@ use sha2::{Digest, Sha256};
 const PAGE: usize = 4096;
 const GROUP: usize = 64 << 10;
 
+mod retained;
+
 /// Immutable ranges checked against the original page digests on every read.
 /// This object does not authenticate the table itself. The consumer must pin
 /// its digest independently of the file and the device providing the bytes.
@@ -181,6 +183,7 @@ impl FileSource for Verified {
 /// This neither grants network access nor keeps the medium alive.
 pub struct Installed {
     version: Weak<dyn FileSource>,
+    retained: Option<Weak<retained::File>>,
     bytes: usize,
     root: [u8; 32],
 }
@@ -190,6 +193,27 @@ impl Verified {
     /// checked source returned by OrbitaFS, which is the version readers use.
     /// No executable bytes are fetched or placed in memory at installation.
     pub fn install(self, fs: &mut MemoryVolume, path: &str) -> Result<Installed, FsError> {
+        self.install_with(fs, path, None)
+    }
+
+    /// As in [Self::install], but allow this version to keep a bounded
+    /// private copy of ranges which have already passed verification.
+    /// The owner must periodically call [Installed::collect_retained].
+    pub fn install_retained(
+        self,
+        fs: &mut MemoryVolume,
+        path: &str,
+        free_bytes: fn() -> usize,
+    ) -> Result<Installed, FsError> {
+        self.install_with(fs, path, Some(free_bytes))
+    }
+
+    fn install_with(
+        self,
+        fs: &mut MemoryVolume,
+        path: &str,
+        free: Option<fn() -> usize>,
+    ) -> Result<Installed, FsError> {
         match fs.stat_path_nofollow(path) {
             Err(FsError::NotFound) => {}
             Err(e) => return Err(e),
@@ -200,13 +224,22 @@ impl Verified {
         }
         let root = Sha256::digest(self.pages).into();
         let bytes = self.size;
-        fs.install_source(path, bytes, Arc::new(self))?;
+        let retained = if let Some(free) = free {
+            let file = Arc::new(retained::File::new(self, free));
+            let reference = Arc::downgrade(&file);
+            fs.install_source(path, bytes, file)?;
+            Some(reference)
+        } else {
+            fs.install_source(path, bytes, Arc::new(self))?;
+            None
+        };
         let checked = fs.file_source(path).and_then(|source| {
             if source.range_failed() || source.range_len() != Some(bytes) {
                 return Err(FsError::InvalidHandle);
             }
             Ok(Installed {
                 version: Arc::downgrade(&source),
+                retained,
                 bytes,
                 root,
             })
@@ -219,6 +252,14 @@ impl Verified {
 }
 
 impl Installed {
+    /// Discard inactive or revoked ranges, or release them under memory
+    /// pressure. The receipt never keeps the file or its owner alive.
+    pub fn collect_retained(&self, now_ms: u64) {
+        if let Some(file) = self.retained.as_ref().and_then(Weak::upgrade) {
+            file.collect(now_ms);
+        }
+    }
+
     /// Match the active file handle and an independently reviewed release
     /// size and digest of the concatenated 4 KiB page hashes.
     pub fn matches(&self, source: &Arc<dyn FileSource>, size: usize, root: &[u8; 32]) -> bool {

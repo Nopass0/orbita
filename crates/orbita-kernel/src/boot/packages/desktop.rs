@@ -15,6 +15,8 @@ mod usb;
 pub(crate) use usb::{attach, disk_source, report};
 #[cfg(feature = "desktop-tcp-pages")]
 pub(crate) use usb::page_receipt;
+#[cfg(feature = "desktop-tcp-retain")]
+pub(crate) use usb::collect_client_pages;
 #[cfg(all(feature = "desktop-usb-hold", not(any(feature = "source-desktop-index", feature = "desktop-usb-index"))))]
 pub(crate) use usb::collect_archive;
 #[cfg(feature = "desktop-usb-resources")]
