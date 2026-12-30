@@ -497,12 +497,13 @@ fn main() {
         | "seed-inherited-base" | "seed-android-launchbase" | "seed-android-tickets"
         | "seed-android-launchcount" | "seed-android-sessionowner" | "seed-android-typenames"
         | "seed-android-pocket" | "seed-android-selfapk"
-        | "seed-android-notebook" | "seed-android-readingmode" | "seed-android-mainqueue"
+        | "seed-android-notebook" | "seed-android-readingmode" | "seed-android-mainqueue" | "seed-android-sharedqueue"
         | "seed-android-factory" | "seed-android-classlinks" | "seed-android-classpath" | "seed-android-members" | "seed-android-defaults" | "seed-android-panels" | "seed-android-voyage" | "seed-android-margin" | "seed-android-timepiece" | "seed-android-epoch" | "seed-android-origin"
         | "seed-android-logbook" | "seed-android-notesize" | "seed-android-tune" | "seed-android-palette"
         | "seed-android-frame" | "seed-android-shade" | "seed-android-fragment" | "seed-android-args"
         | "seed-android-choice" | "seed-android-caption" | "seed-android-fields"
-        | "seed-android-toolbar" | "seed-android-bootslots" | "seed-android-apkpaths" | "seed-android-apkread" | "seed-android-opentext" | "seed-android-folio" | "seed-android-leaf" | "seed-android-byline"
+        | "seed-android-toolbar" | "seed-android-bootslots" | "seed-android-apkpaths" | "seed-android-apkread" | "seed-android-apklist"
+        | "seed-android-opentext" | "seed-android-folio" | "seed-android-leaf" | "seed-android-byline"
         | "seed-android-document" | "seed-android-measure" | "seed-android-intervals" | "seed-android-blocks" | "seed-android-png-info" => {
             let mut image = Image(OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap());
             image.0.set_len(u64::from(SECTORS) * SECTOR as u64).unwrap();
@@ -572,6 +573,8 @@ fn main() {
                 } else {
                     ("/home/user/Загрузки/OpenText.apk", include_bytes!("../../orbita-apk/tests/opentext/OpenText.apk"))
                 }
+            } else if action == "seed-android-apklist" {
+                ("/home/user/Загрузки/AppList.apk", include_bytes!("../../orbita-apk/tests/apkpaths/list/AppList.apk"))
             } else if action == "seed-android-apkread" {
                 ("/home/user/Загрузки/AppRead.apk", include_bytes!("../../orbita-apk/tests/apkpaths/read/AppRead.apk"))
             } else if action == "seed-android-apkpaths" {
@@ -608,6 +611,8 @@ fn main() {
                 ("/home/user/Загрузки/Members.apk", include_bytes!("../../orbita-apk/tests/members/Members.apk"))
             } else if action == "seed-android-readingmode" {
                 ("/home/user/Загрузки/ReadingMode.apk", include_bytes!("../../orbita-apk/tests/readingmode/ReadingMode.apk"))
+            } else if action == "seed-android-sharedqueue" {
+                ("/home/user/Загрузки/SharedQueue.apk", include_bytes!("../../orbita-apk/tests/sharedqueue/SharedQueue.apk"))
             } else if action == "seed-android-mainqueue" {
                 ("/home/user/Загрузки/MainQueue.apk", include_bytes!("../../orbita-apk/tests/mainqueue/MainQueue.apk"))
             } else if action == "seed-android-notebook" {

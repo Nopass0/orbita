@@ -646,6 +646,7 @@ struct State {
     groups: collections::Groups,
     instances: Vec<instances::Instance>,
     listener_owner: Option<Arc<()>>,
+    shared_tasks: Vec<Arc<listeners::Bound>>,
     main_queue: looper::Queue,
     web: web::WebState,
     camera: camera::CameraState,
@@ -698,6 +699,7 @@ struct Budget {
     buffers: Vec<Option<Vec<u8>>>,
     strings: u8,
     handlers: Vec<listeners::Pending>,
+    starting_task: Option<listeners::Starting>,
     layouts: Vec<Option<f32>>,
     adapters: Vec<Option<list::Adapter>>,
     watching: bool,
@@ -745,6 +747,7 @@ impl Budget {
             buffers: Vec::new(),
             strings: 0,
             handlers: Vec::new(),
+            starting_task: None,
             layouts: Vec::new(),
             adapters: Vec::new(),
             watching: false,
@@ -1754,6 +1757,14 @@ impl State {
                     frame.put(dst, self.allocate_fragment(frame.method)?);
                 }
                 Op::NewListener(dst, init) => frame.put(dst, budget.listener_slot(init, None)?),
+                Op::StaticTask { .. } => {
+                    if let Some(next) = self.static_task(p, frame, budget)? {
+                        if stack.len() >= FRAMES {
+                            return Err(Error::Budget);
+                        }
+                        stack.push(next);
+                    }
+                }
                 Op::NewHandler(dst) => frame.put(dst, self.main_queue.allocate()?),
                 Op::ReadListener {
                     dst,
@@ -2569,6 +2580,13 @@ impl State {
                             return Err(Bad);
                         }
                         self.numbers.finish_settings(p, &mut stack)?;
+                        continue;
+                    }
+                    if budget.starting_task.is_some() {
+                        if value.is_some() {
+                            return Err(Bad);
+                        }
+                        self.finish_task(p, &mut stack, budget)?;
                         continue;
                     }
                     if self.initializing_provider(p, frame.method) {

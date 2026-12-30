@@ -4,6 +4,9 @@
 use super::*;
 use crate::dex::ListenerKind;
 
+mod shared;
+pub(super) use shared::Starting;
+
 pub(super) const MAX_HANDLERS: usize = 32;
 
 #[derive(Clone)]

@@ -543,7 +543,14 @@ pub(super) fn read(
                     || instances != 0
                     || !(1..=2).contains(&direct)
                     || virtuals > 2))
-            || (listener && (statics > 0 || instances > 4 || direct != 1 || virtuals != 1))
+            || (listener
+                && !symbols.listeners[&owner].layout(
+                    statics,
+                    instances,
+                    direct,
+                    virtuals,
+                    d.word(def + 28)?,
+                ))
             || (client && (instances > 1 || statics > 0))
         {
             return Err(Error::Version);
@@ -584,6 +591,11 @@ pub(super) fn read(
                     return Err(Error::Framework);
                 }
                 let kind = match (is_static, member.ty) {
+                    (true, ty) if listener => symbols
+                        .listeners
+                        .get_mut(&owner)
+                        .ok_or(Bad)?
+                        .static_field(flags, access, name, ty, key)?,
                     (true, looper::HANDLER) if application => {
                         application::owner::handler(flags, access)?
                     }
@@ -751,17 +763,11 @@ pub(super) fn read(
                     || access & 0x520 != 0
                     || code == 0
                     || (listener
-                        && (access & 8 != 0
-                            || string(method.name)?
-                                != if direct_method {
-                                    "<init>"
-                                } else {
-                                    match symbols.listeners[&owner].kind {
-                                        ListenerKind::Preference => "onPreferenceClick",
-                                        ListenerKind::Runnable => "run",
-                                        _ => "onClick",
-                                    }
-                                }))
+                        && !symbols.listeners[&owner].method(
+                            string(method.name)?,
+                            direct_method,
+                            access,
+                        ))
                     || (base && access & 0x10 != 0)
                     || (needs_public && !matches!(access & 7, 1 | 4))
                     || (base

@@ -633,7 +633,8 @@ impl<'a> Tables<'a> {
         };
         let mut handlers = listeners;
         for (&id, listener) in &mut handlers {
-            listener.fields = field_owners.iter().filter(|&&i| i == id).count();
+            let total = field_owners.iter().filter(|&&i| i == id).count();
+            listener.capture_count(total)?;
             if !listener.kind.screen() {
                 let settings = listener.kind == ListenerKind::Preference;
                 if listener.fields != 1
@@ -759,8 +760,8 @@ impl<'a> Tables<'a> {
                 let call = listener.declare(name, proto, body.access, method_base + i)?;
                 targets.push(Target {
                     call,
-                    is_static: false,
-                    argc: proto.count + 1,
+                    is_static: body.access & 8 != 0,
+                    argc: proto.count + u8::from(body.access & 8 == 0),
                     returns: listener.kind == ListenerKind::Preference && call == Call::Initializer,
                 });
                 continue;
@@ -906,10 +907,7 @@ impl<'a> Tables<'a> {
                 returns: !proto.descriptor.ends_with(")V"),
             });
         }
-        if handlers
-            .values()
-            .any(|h| h.init.is_none() || h.click.is_none())
-        {
+        if handlers.values().any(|h| !h.complete()) {
             return Err(Error::Framework);
         }
         if client.is_some() && chrome.init.is_none() {
@@ -1138,6 +1136,11 @@ impl<'a> Tables<'a> {
                 && !io::private_streams(&ops[usize::from(g.first)..usize::from(g.limit)])
             {
                 return Err(Error::Version);
+            }
+            if let Some(listener) = handlers.get(&methods[i].class)
+                && listener.class_init() == Some(method_base + i)
+            {
+                listener.validate_initializer(&ops, guard.is_some())?;
             }
             provider::validate(provider.as_ref(), i, registers, code, &ops, guard.is_some())?;
             // Each supported provider startup method has a separate,

@@ -285,6 +285,7 @@ pub(super) enum Field {
     // Cross-owner reads require both a public class and a public field.
     ApplicationNumber(ApplicationNumber, bool),
     ApplicationHandler(bool),
+    SharedTask,
     Settings(SettingsField, bool),
     Device(crate::device::Property),
     Label(&'static str),
@@ -583,6 +584,12 @@ pub(super) enum Op {
     NewColorSpan(u8),
     NewClient(u8),
     NewListener(u8, usize),
+    StaticTask {
+        store: bool,
+        register: u8,
+        // A constructor ID already relocated into the package method table.
+        init: usize,
+    },
     NewHandler(u8),
     NewFragment(u8),
     NewInstance(u8, u8),
@@ -809,6 +816,7 @@ impl ListenerKind {
 pub(super) struct Listener {
     pub kind: ListenerKind,
     pub click: usize,
+    pub class_init: Option<usize>,
     // For each final field, the constructor parameter from which it came.
     pub captures: Vec<(u16, u8)>,
 }

@@ -29,6 +29,7 @@ EXAMPLES = {
     "origin": ("Origin", "OriginActivity"),
     "timepiece": ("Timepiece", "TimepieceActivity"),
     "mainqueue": ("MainQueue", "MainQueueActivity"),
+    "sharedqueue": ("SharedQueue", "SharedQueueActivity"),
     "measure": ("Measure", "MeasureActivity"),
     "detached": ("Detached", "DetachedActivity"),
     "intervals": ("Intervals", "IntervalsActivity"),
@@ -174,6 +175,8 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
         if non_final_ids:
             link.append("--non-final-ids")
         classes = [source / f"{name}.java"]
+        if example == "sharedqueue":
+            classes.append(source / "SharedQueueApplication.java")
         if example in {"capture", "leaf", "byline", "voyage"}:
             classes.append(source / "Open.java")
         if example in {"fragment", "args", "caption", "fields", "toolbar", "folio", "leaf", "byline"}:
@@ -287,6 +290,11 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
             # The first preview initializes the settings holder in DEX 2.
             helper = classes_dir / "DisplayOptions.class"
             groups = [[c for c in sorted(classes_dir.glob("*.class")) if c != helper], [helper]]
+        elif example == "sharedqueue":
+            # Read the Application's Handler from a callback in the first DEX.
+            app_class = classes_dir / "SharedQueueApplication.class"
+            groups = [[c for c in sorted(classes_dir.glob("*.class")) if c != app_class],
+                      [app_class]]
         elif example == "notebook":
             # The base Application and the child Activity live in the
             # second member. Static fields are read in both directions.
@@ -372,6 +380,8 @@ if __name__ == "__main__":
                          help="validate a private authority before attaching the provider")
     samples.add_argument("--main-queue", action="store_const", dest="example", const="mainqueue",
                          help="verify main-thread Handler ordering, cancellation and delayed delivery")
+    samples.add_argument("--shared-queue", action="store_const", dest="example", const="sharedqueue",
+                         help="post one static Runnable and cancel by identity across callbacks")
     samples.add_argument("--timepiece", action="store_const", dest="example", const="timepiece",
                          help="sample Android and Java clocks in one button callback")
     samples.add_argument("--png-info", action="store_const", dest="example", const="pnginfo",

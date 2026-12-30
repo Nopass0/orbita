@@ -281,6 +281,68 @@ mod tests {
     }
 
     #[test]
+    fn main_queue_static_task_is_shared_across_callbacks_and_isolated_on_reopen() {
+        const SHARED: &[u8] = include_bytes!("../../tests/sharedqueue/SharedQueue.apk");
+        let launch = || {
+            let pkg = crate::Package::inspect(SHARED.to_vec()).unwrap();
+            pkg.installable().unwrap();
+            assert_eq!(pkg.info().dex_files, 2);
+            assert!(pkg.info().permissions.is_empty());
+            let app = pkg.launch().unwrap();
+            assert_eq!(app.views()[0].text, "Test main queue");
+            assert!(app.state.shared_tasks.is_empty());
+            assert_eq!(app.state.numbers.last_handler(), 1);
+            app
+        };
+        let mut app = launch();
+        // This first event fails after the initial sget. Do not publish
+        // the new object or its post if a later service fails.
+        assert_eq!(app.click(0), Err(Error::Framework));
+        assert!(app.state.shared_tasks.is_empty());
+        assert_eq!(app.main_deadline_ms(), None);
+        let mut saved = None;
+        for _ in 0..2 {
+            tap(&mut app);
+            let [task] = app.state.shared_tasks.as_slice() else {
+                panic!()
+            };
+            if let Some(previous) = &saved {
+                assert!(Arc::ptr_eq(previous, task));
+            }
+            saved = Some(Arc::clone(task));
+            // The direct call removed the first tagged task. The posted
+            // one now has to remove the second in a new event budget.
+            let [flush, first, poison, finish] = app.state.main_queue.messages.as_slice() else {
+                panic!()
+            };
+            assert!(Arc::ptr_eq(&flush.task, task));
+            assert_eq!(
+                [flush.due, first.due, poison.due, finish.due],
+                [0, 0, NOW, NOW + 1000]
+            );
+            assert!(matches!(&poison.token,Some(Token::Runnable(tag)) if Arc::ptr_eq(tag,task)));
+            assert_eq!(app.dispatch_main(NOW), Ok(true));
+            assert_eq!(app.state.main_queue.messages.len(), 2);
+            assert_eq!(app.views()[0].text, "Queued");
+            assert_eq!(app.dispatch_main(NOW), Ok(true));
+            assert_eq!(app.views()[0].text, "First callback");
+            assert_eq!(app.dispatch_main(NOW + 999), Ok(false));
+            assert_eq!(app.dispatch_main(NOW + 1000), Ok(true));
+            assert_eq!(app.views()[0].text, "Queue passed");
+            assert_eq!(app.main_deadline_ms(), None);
+        }
+        let mut reopened = launch();
+        tap(&mut reopened);
+        let old = saved.unwrap();
+        assert!(!Arc::ptr_eq(&old, &reopened.state.shared_tasks[0]));
+        let mut b = Budget::new(&reopened.state).unwrap();
+        assert!(
+            old.task_frame(&reopened.program, &reopened.state, &mut b)
+                .is_err()
+        );
+    }
+
+    #[test]
     fn main_queue_dispatches_after_post_in_deadline_order_on_real_dex() {
         let mut app = activity();
         assert_eq!(app.main_deadline_ms(), None);

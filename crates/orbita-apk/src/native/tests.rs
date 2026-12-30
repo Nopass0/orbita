@@ -1425,6 +1425,10 @@ fn signed_startup_lists_preserve_directory_services_on_both_targets() {
     assert!(program.persistent && !program.reads_catalog);
     let app = program.application.as_ref().unwrap();
     let services = inherited_services(program);
+    let count = bounded_event_counter(program, &services, 180);
+    assert_eq!(count(app.init, &[]), (2, 2));
+    assert_eq!(count(app.attach.unwrap(), &[]), (29, 30));
+    assert_eq!(count(app.create.unwrap(), &[]), (74, 75));
     for (slot, counts) in [
         (app.attach.unwrap(), [1, 0, 0, 1, 0]),
         (app.create.unwrap(), [0, 2, 2, 3, 3]),
@@ -2653,4 +2657,33 @@ fn main_queue_handler_and_runnable_compile_on_both_targets() {
         .unwrap();
     assert_eq!(p.methods[task.click].as_ref().unwrap().params, 1);
     assert!(sites[task.click].iter().any(|&s| s));
+}
+
+#[test]
+fn main_queue_shared_task_paths_match_both_native_targets() {
+    let apk = include_bytes!("../../tests/sharedqueue/SharedQueue.apk");
+    let pkg = crate::Package::inspect(apk.to_vec()).unwrap();
+    pkg.installable().unwrap();
+    let p = pkg.program.as_ref().unwrap();
+    let table = inherited_services(p);
+    let count = bounded_event_counter(p, &table, 96);
+    let app = p.application.as_ref().unwrap();
+    let task = p.listeners.get(&11).unwrap();
+    assert_eq!(task.class_init, Some(10));
+    assert_eq!(task.click, 12);
+    let open = [app.init, app.create.unwrap(), 15, 18].map(|id| count(id, &[]));
+    let path = count(17, &[false, true, true, false, false, false, true]);
+    let init = count(10, &[]);
+    let run = count(12, &[]);
+    let first = count(14, &[true, false]);
+    let last = count(14, &[true, true]);
+    // Application construction and onCreate share a single event.
+    assert_eq!((open[0].0 + open[1].0, open[0].1 + open[1].1), (11, 11));
+    assert_eq!(open[2..], [(2, 2), (13, 14)]);
+    // Count the synchronous Runnable.run frame on each click. Only
+    // the first click has to enter the verified class initializer.
+    let repeat = (path.0 + run.0, path.1 + run.1);
+    assert_eq!(repeat, (39, 51));
+    assert_eq!((repeat.0 + init.0, repeat.1 + init.1), (43, 55));
+    assert_eq!([run, first, last], [(6, 6), (12, 17), (12, 16)]);
 }

@@ -132,6 +132,48 @@ class AndroidApkPaths(TestCase):
             self.assertEqual(options["steps"], case["READ_STEPS"])
             self.assertTrue(options["snapshot"].keywords["startup_read"])
 
+    def test_listing_prefers_the_downloaded_signed_fixture_on_both_targets(self):
+        apk = case["LIST_APK"]
+        self.assertEqual(hashlib.sha256(apk.read_bytes()).hexdigest(), case["LIST_SHA256"])
+        with ZipFile(apk) as package:
+            dex = package.read("classes.dex")
+            for name in (b"fileList", b"listFiles", b"directory0", b"entries", b"backups"):
+                self.assertIn(name, dex)
+        for arm in (True, False):
+            argv = ["apkpaths", "--startup-list", "--out", "target/list"] + (["--arm"] if arm else [])
+            check = Mock()
+            with patch.dict(trace.release, check=check), patch.object(sys, "argv", argv):
+                case["main"]()
+            args = check.call_args
+            self.assertEqual(args.args[2], apk)
+            self.assertEqual(args.kwargs["seed"], "seed-android-apklist")
+            self.assertEqual(args.kwargs["source"], "/home/user/Загрузки/AppList.apk")
+            with patch.object(trace, "exercise") as exercise:
+                args.kwargs["runner"](None, None, None, apk.read_bytes())
+            options = exercise.call_args.kwargs
+            self.assertEqual(options["arm"], arm)
+            self.assertEqual(options["marker"], "APKLIST_CHECK")
+            self.assertEqual(options["digest"], case["LIST_SHA256"])
+            self.assertTrue(options["snapshot"].keywords["startup_list"])
+            self.assertEqual([events[0] for *_, events in options["steps"]],
+                             [(105, 107), (76, 118), (105, 107), (50, 65), (105, 107)])
+
+    def test_private_listing_changes_on_open_and_is_bound_to_the_right_package(self):
+        empty = "c1cdf94271efdfbe57d4d2c01ec3bdc914bce8da0a2534d5e3e8f47caea0bfb9"
+        for name, saved, count, digest in (
+                ("opened", False, 0, empty),
+                ("saved", True, 0, "686a36083f2145b1947bb7b2f0386fba28f3a1be707b741e05f7cba5572dc058"),
+                ("reopened", True, 1, "dd2bfbcb4d49125f41148d4f2546881e46eb12a66dd92669d0253337b462be54"),
+                ("cleared", False, 1, "3d3a197f6eb6316d6f4b6a064bace6d1756289ab7e2a2a4055ebd577a2d56e06"),
+                ("rechecked", False, 0, empty)):
+            raw = case["record"](saved, entries=count)
+            report = case["snapshot"](lambda _: raw, name, startup_list=True)
+            self.assertEqual((report["bytes"], report["sha256"]), (427 if saved else 408, digest))
+            self.assertEqual(report["entries_at_open"], count)
+            for bad in (case["record"](saved), raw.replace(b"cache", b"rogue"), raw + b"x"):
+                with self.assertRaises(RuntimeError):
+                    case["snapshot"](lambda _: bad, name, startup_list=True)
+
     def test_terminal_catch_has_different_trace_from_a_successful_read(self):
         sequence = tuple(pair for *_, events in case["READ_STEPS"] for pair in events)
         self.assertEqual(sequence, ((68, 71), (2, 2), (54, 70), (76, 118),

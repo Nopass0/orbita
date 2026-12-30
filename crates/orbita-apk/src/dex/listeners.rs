@@ -5,12 +5,14 @@ use super::*;
 use Error::Framework as Bad;
 mod button;
 mod preference;
+mod shared;
 
 pub(super) struct Definition {
     pub owner: usize,
     pub relocated: bool,
     pub kind: ListenerKind,
     pub init: Option<usize>,
+    shared: Option<shared::Static>,
     pub click: Option<usize>,
     pub fields: usize,
 }
@@ -44,12 +46,16 @@ impl Definition {
             relocated,
             kind,
             init: None,
+            shared: None,
             click: None,
             fields: 0,
         }
     }
 
     pub fn declare(&mut self, name: &str, proto: &Proto, access: usize, id: usize) -> Result<Call> {
+        if name == "<clinit>" {
+            return self.declare_static(proto, access, id);
+        }
         if access & 8 != 0 {
             return Err(Bad);
         }
@@ -133,6 +139,7 @@ impl Definition {
         Ok(Listener {
             kind: self.kind,
             click: self.click.ok_or(Bad)?,
+            class_init: self.class_init(),
             captures,
         })
     }
@@ -149,6 +156,7 @@ mod tests {
             relocated: false,
             kind: ListenerKind::Activity,
             init: Some(3),
+            shared: None,
             click: Some(4),
             fields: 2,
         };

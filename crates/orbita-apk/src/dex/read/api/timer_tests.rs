@@ -4,6 +4,8 @@
 use super::*;
 use crate::dex::{CatalogOp, Clock, LooperOp, Member, StringOp, catalog, strings::BUILDER};
 
+#[path = "shared_task_tests.rs"]
+mod shared;
 #[path = "task_tests.rs"]
 mod tasks;
 
@@ -360,6 +362,7 @@ pub(super) fn check(index: &DexIndex<'_>, unit: &Tables<'_>) {
     ));
     std::println!("verified Handler 9446 pc 142..155, context 771, field 772, no partial entry");
 
+    shared::check(index, unit, &mut targets, &widths, &mut fields, &mut owners);
     let part = util.method("normalizeTimePart", PART).unwrap();
     let format = util.method("formatTimerDurationFast", FORMAT).unwrap();
     assert!(part.direct && format.direct && part.access == 9 && format.access == 9);

@@ -521,7 +521,7 @@ impl Compiler<'_> {
                         return Err(Error::Framework);
                     }
                     if let Some(handler) = self.listeners.get(&index) {
-                        if handler.owner != self.owner {
+                        if !handler.constructible(index, self.owner, self.method) {
                             return Err(Error::Framework);
                         }
                         Op::NewListener(a()?, handler.init.ok_or(Bad)?)
@@ -649,6 +649,17 @@ impl Compiler<'_> {
                     let index = take()?;
                     let field = self.fields.get(usize::from(index)).ok_or(Bad)?;
                     match (code, field) {
+                        (0x62 | 0x69, Field::SharedTask) => {
+                            let owner = *self.field_owners.get(usize::from(index)).ok_or(Bad)?;
+                            self.listeners.get(&owner).ok_or(Bad)?.access(
+                                owner,
+                                self.owner,
+                                self.method,
+                                index,
+                                a()?,
+                                code == 0x69,
+                            )?
+                        }
                         (0x62 | 0x69, Field::ApplicationHandler(public)) => {
                             let store = code == 0x69;
                             let owner = *self.field_owners.get(usize::from(index)).ok_or(Bad)?;
@@ -850,6 +861,7 @@ impl Compiler<'_> {
                                     | Field::ApplicationSlot(_)
                                     | Field::ApplicationNumber(..)
                                     | Field::ApplicationHandler(_)
+                                    | Field::SharedTask
                                     | Field::Settings(..)
                                     | Field::Utf8
                                     | Field::Device(_)
@@ -943,7 +955,7 @@ impl Compiler<'_> {
                             }
                         }
                         if let Some(handler) = self.listeners.get(&m.class)
-                            && (self.owner != handler.owner
+                            && (!handler.constructible(m.class, self.owner, self.method)
                                 || !matches!(code, 0x70 | 0x76)
                                 || !matches!(target.call, Call::ListenerInit(_)))
                         {
