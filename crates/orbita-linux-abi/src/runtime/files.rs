@@ -19,6 +19,7 @@ mod desktop;
 mod demand;
 mod fdinfo;
 mod fdlinks;
+mod growth;
 mod hardlinks;
 mod lookup;
 mod memfd;
@@ -847,7 +848,7 @@ impl Machine<'_> {
                 let input = input.prepare(&self.vm, bytes, start)?;
                 let bytes = store::edit(bytes)?;
                 if bytes.len() < end {
-                    bytes.try_reserve(end - bytes.len()).map_err(|_| {
+                    growth::reserve(bytes, end).map_err(|_| {
                         #[cfg(all(feature = "source-outcome", feature = "source-tools", not(feature = "tools")))]
                         self.family.record_tool_growth(bytes.capacity(), end);
                         12
@@ -1439,7 +1440,7 @@ impl Machine<'_> {
                 }
                 let bytes = store::edit(self.fs.files.get_mut(&key).ok_or(2)?)?;
                 if size > bytes.len() {
-                    bytes.try_reserve(size - bytes.len()).map_err(|_| {
+                    growth::reserve(bytes, size).map_err(|_| {
                         #[cfg(all(feature = "source-outcome", feature = "source-tools", not(feature = "tools")))]
                         self.family.record_tool_growth(bytes.capacity(), size);
                         12
