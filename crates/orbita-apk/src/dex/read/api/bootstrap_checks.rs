@@ -106,50 +106,20 @@ pub(super) fn wrapper(
 }
 
 pub(super) fn initializer(fields: &[Slot], owner: usize, ops: &[Op]) -> Result<()> {
-    // Straight-line constants and type-correct writes to this class only.
-    // Do not initialize the runtime cells here. The CPU will compute and
-    // return the source registers at the individual store sites.
-    #[derive(Clone, Copy)]
-    enum Word {
-        Empty,
-        Boolean,
-        Int,
-        Low,
-        High,
-    }
-    let mut regs = [Word::Empty; MAX_REGISTERS];
-    let [body @ .., Op::Return(None)] = ops else {
-        return Err(Error::Framework);
-    };
-    for &op in body {
-        match op {
-            Op::Const(r, n) => {
-                regs[usize::from(r)] = if matches!(n, 0 | 1) {
-                    Word::Boolean
-                } else {
-                    Word::Int
-                }
-            }
-            Op::Long(Long::Const(r, _)) => {
-                regs[usize::from(r)] = Word::Low;
-                regs[usize::from(r) + 1] = Word::High;
-            }
-            Op::Startup(StartupOp::Store { src, field, opcode }) => {
-                let slot = fields
-                    .iter()
-                    .find(|s| s.field == field && s.owner == owner)
-                    .ok_or(Bad)?;
-                let src = usize::from(src);
-                match (opcode, slot.value, regs[src]) {
-                    (0x67, StaticValue::Int(_), Word::Int | Word::Boolean)
-                    | (0x6a, StaticValue::Boolean(_), Word::Boolean) => {}
-                    (0x68, StaticValue::Long(_), Word::Low)
-                        if matches!(regs.get(src + 1), Some(Word::High)) => {}
-                    _ => return Err(Bad),
-                }
-            }
-            _ => return Err(Error::Framework),
-        }
-    }
-    Ok(())
+    application::numbers::validate_stores(ops, |op| {
+        let Op::Startup(StartupOp::Store { src, field, opcode }) = op else {
+            return Err(Error::Framework);
+        };
+        let slot = fields
+            .iter()
+            .find(|s| s.field == field && s.owner == owner)
+            .ok_or(Bad)?;
+        let kind = match (opcode, slot.value) {
+            (0x67, StaticValue::Int(_)) => ApplicationNumber::Int,
+            (0x6a, StaticValue::Boolean(_)) => ApplicationNumber::Boolean,
+            (0x68, StaticValue::Long(_)) => ApplicationNumber::Long,
+            _ => return Err(Bad),
+        };
+        Ok((src, kind))
+    })
 }

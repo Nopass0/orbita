@@ -228,6 +228,23 @@ pub(super) enum SlotType {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ApplicationNumber {
+    Boolean,
+    Int,
+    Long,
+}
+
+impl ApplicationNumber {
+    pub fn read(self) -> u8 {
+        match self {
+            Self::Boolean => 0x63,
+            Self::Int => 0x60,
+            Self::Long => 0x61,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Field {
     Fragment(FragmentField),
     // A final Activity reference or a private per-instance slot.
@@ -246,6 +263,8 @@ pub(super) enum Field {
     StaticBoolean(bool),
     AppContext,
     ApplicationSlot(SlotType),
+    // Cross-owner reads require both a public class and a public field.
+    ApplicationNumber(ApplicationNumber, bool),
     Device(crate::device::Property),
     Label(&'static str),
     Literal(u16),
@@ -574,6 +593,11 @@ pub(super) enum Op {
     Class(u8, ClassId),
     GetObject(u8, u8, u8),
     StaticArray(u8, u8),
+    ApplicationNumber {
+        store: bool,
+        register: u8,
+        field: u16,
+    },
     StaticContext {
         store: bool,
         register: u8,

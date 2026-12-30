@@ -69,6 +69,11 @@ impl State {
     // override must enter its checked invoke-super first. The static frame
     // returns directly to the constructor without leaving the shared budget.
     fn constructor_frame(&self, p: &Program, kind: Component) -> Result<Option<Frame>> {
+        if kind == Component::Application
+            && let Some(id) = self.numbers.first(p)?
+        {
+            return Ok(Some(Frame::new(p, id, &[])?));
+        }
         if kind == Component::Provider {
             let provider = p.provider.as_ref().ok_or(Bad)?;
             if let Some(id) = provider.clinit {

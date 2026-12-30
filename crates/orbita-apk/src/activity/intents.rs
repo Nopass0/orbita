@@ -29,6 +29,8 @@ mod logbook_tests;
 #[cfg(test)]
 mod members_tests;
 #[cfg(test)]
+mod notebook_tests;
+#[cfg(test)]
 mod notesize_tests;
 #[cfg(test)]
 mod opentext_tests;
@@ -260,7 +262,7 @@ impl Activity {
                     intent,
                     core::mem::take(&mut state.preferences),
                     state.private_clip.take(),
-                    Some(state.contexts),
+                    Some((state.contexts, state.numbers.clone())),
                 )?;
                 let (views, title) = next.visible(&self.program)?;
                 state.toast = None;
@@ -338,7 +340,7 @@ impl State {
         intent: Intent,
         preferences: Preferences,
         private_clip: Option<String>,
-        running: Option<contexts::Slots>,
+        running: Option<(contexts::Slots, numbers::Values)>,
     ) -> Result<Self> {
         let screen = *p.screens.get(&intent.target).ok_or(Bad)?;
         Ok(Self {
@@ -372,7 +374,11 @@ impl State {
             intent,
             pending: None,
             fields: vec![Value::Int(0); p.fields.len()],
-            contexts: running.unwrap_or_default(),
+            contexts: running
+                .as_ref()
+                .map(|(slots, _)| *slots)
+                .unwrap_or_default(),
+            numbers: numbers::Values::new(p, running.as_ref().map(|(_, values)| values))?,
             preferences,
             stores: Vec::new(),
             preference_listeners: Default::default(),
@@ -402,14 +408,14 @@ impl State {
         intent: Intent,
         preferences: Preferences,
         private_clip: Option<String>,
-        running: Option<contexts::Slots>,
+        running: Option<(contexts::Slots, numbers::Values)>,
     ) -> Result<Self> {
+        let fresh_process = running.is_none();
         let mut state = Self::initial_state(p, intent, preferences, private_clip, running)?;
         let screen = state.screen;
         // Nested intents share the running Application. Only a fresh
         // package entry may run bootstrap code, including a cold relaunch.
-        if running.is_none()
-            && (p.factory.is_some() || p.application.is_some() || p.provider.is_some())
+        if fresh_process && (p.factory.is_some() || p.application.is_some() || p.provider.is_some())
         {
             let mut budget = Budget::new(&state)?;
             if let Some(factory) = &p.factory {
@@ -442,6 +448,7 @@ impl State {
                 let frame = Frame::new(p, id, &[Value::Application])?;
                 state.run(p, frame, &mut budget)?;
             }
+            state.numbers.publish(p)?;
         }
         state.instantiate(
             p,
@@ -454,7 +461,7 @@ impl State {
             return Err(Bad);
         }
         state.attached = true;
-        let fresh = running.is_none() && state.toast.is_none() && state.pending.is_none();
+        let fresh = fresh_process && state.toast.is_none() && state.pending.is_none();
         state.event(p, screen.create, &[Value::This, Value::Int(0)])?;
         state.select_initial(p)?;
         // onCreate redirects would recursively consume budgets without input.

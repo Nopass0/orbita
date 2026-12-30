@@ -283,7 +283,9 @@ impl Bases {
         for op in ops {
             match op {
                 Op::Label(_, text) => *text += self.strings,
-                Op::Field { field, .. } => *field = inherited.slot(*field, self.fields),
+                Op::Field { field, .. } | Op::ApplicationNumber { field, .. } => {
+                    *field = inherited.slot(*field, self.fields)
+                }
                 Op::ReadListener { field, .. }
                 | Op::StaticContext { field, .. }
                 | Op::ProviderField { field, .. } => *field += self.fields,

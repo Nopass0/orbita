@@ -497,6 +497,7 @@ fn main() {
         | "seed-inherited-base" | "seed-android-launchbase" | "seed-android-tickets"
         | "seed-android-launchcount" | "seed-android-sessionowner" | "seed-android-typenames"
         | "seed-android-pocket" | "seed-android-selfapk"
+        | "seed-android-notebook"
         | "seed-android-factory" | "seed-android-classlinks" | "seed-android-classpath" | "seed-android-members" | "seed-android-defaults" | "seed-android-panels" | "seed-android-voyage" | "seed-android-margin" | "seed-android-timepiece" | "seed-android-epoch" | "seed-android-origin"
         | "seed-android-logbook" | "seed-android-notesize" | "seed-android-tune" | "seed-android-palette"
         | "seed-android-frame" | "seed-android-shade" | "seed-android-fragment" | "seed-android-args"
@@ -603,6 +604,8 @@ fn main() {
                 ("/home/user/Загрузки/Defaults.apk", include_bytes!("../../orbita-apk/tests/defaults/Defaults.apk"))
             } else if action == "seed-android-members" {
                 ("/home/user/Загрузки/Members.apk", include_bytes!("../../orbita-apk/tests/members/Members.apk"))
+            } else if action == "seed-android-notebook" {
+                ("/home/user/Загрузки/Notebook.apk", include_bytes!("../../orbita-apk/tests/notebook/Notebook.apk"))
             } else if action == "seed-android-classlinks" {
                 ("/home/user/Загрузки/ClassLinks.apk", include_bytes!("../../orbita-apk/tests/classlinks/ClassLinks.apk"))
             } else if action == "seed-android-classpath" {

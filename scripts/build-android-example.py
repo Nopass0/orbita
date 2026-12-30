@@ -60,6 +60,7 @@ EXAMPLES = {
     "typenames": ("TypeNames", "NameActivity"),
     "classpath": ("ClassPath", "LookupActivity"),
     "classlinks": ("ClassLinks", "LinkActivity"),
+    "notebook": ("Notebook", "HomeActivity"),
     "calculator": ("Integer", "CalcActivity"),
     "words": ("Words", "WordsActivity"),
     "basket": ("Basket", "BasketActivity"),
@@ -193,6 +194,9 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
             classes.append(source / "LogbookApplication.java")
         if example == "defaults":
             classes.append(source / "DefaultsApplication.java")
+        if example == "notebook":
+            classes.extend(source / f"{name}.java" for name in
+                           ("Defaults", "NotebookApplication", "SettingsActivity"))
         if example in {"classpath", "classlinks"}:
             classes.append(source / "Helper.java")
         if example == "typenames":
@@ -267,7 +271,12 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
         if example == "choice":
             dex_classes.append(root / "pages/Page.class")
         # Keep the single-DEX sources and resources. Only D8's inputs change.
-        if example == "stepsbase":
+        if example == "notebook":
+            # The base Application and the child Activity live in the
+            # second member. Static fields are read in both directions.
+            second = [classes_dir / name for name in ("Defaults.class", "SettingsActivity.class")]
+            groups = [[c for c in sorted(classes_dir.glob("*.class")) if c not in second], second]
+        elif example == "stepsbase":
             # Split exactly where the Java namespace changes. The launch
             # Activity inherits its UI and the layout inherits its title.
             groups = [sorted(classes_dir.glob("*.class")),
@@ -425,6 +434,8 @@ if __name__ == "__main__":
                          help="share private default preferences between Application and Activity")
     samples.add_argument("--members", action="store_const", dest="example", const="members",
                          help="build a signed Activity with a synchronized HashSet")
+    samples.add_argument("--notebook", action="store_const", dest="example", const="notebook",
+                         help="share Application class initializers between two Activities and DEX files")
     samples.add_argument("--class-links", action="store_const", dest="example", const="classlinks",
                          help="compare class literals with cross-DEX loader and method references")
     samples.add_argument("--class-path", action="store_const", dest="example", const="classpath",

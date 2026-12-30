@@ -58,6 +58,27 @@ impl<'a> Catalog<'a> {
             let owner = unit.class(id)?;
             self.classes.insert(owner, (unit.class(parent)?, public));
         }
+        for (i, &kind) in syms.fields.iter().enumerate() {
+            let Some(kind @ Field::ApplicationNumber(_, public)) = kind else {
+                continue;
+            };
+            let key = unit.field_key(i)?;
+            if !callback_name(key.1)
+                || self
+                    .members
+                    .insert(
+                        key,
+                        Member {
+                            slot: u16::try_from(base + i).map_err(|_| Bad)?,
+                            kind,
+                            visibility: if public { 1 } else { 2 },
+                        },
+                    )
+                    .is_some()
+            {
+                return Err(Bad);
+            }
+        }
         for (&i, &visibility) in &syms.base_fields {
             let key @ (_, name, _) = unit.field_key(i)?;
             if name.is_empty()
@@ -77,6 +98,12 @@ impl<'a> Catalog<'a> {
             }
         }
         Ok(())
+    }
+
+    pub(super) fn has_application_numbers(&self) -> bool {
+        self.members
+            .values()
+            .any(|m| matches!(m.kind, Field::ApplicationNumber(..)))
     }
 
     // Both field resolution and lifecycle dispatch use only the APK-local
@@ -119,6 +146,30 @@ impl<'a> Catalog<'a> {
             return Ok(field);
         }
         let key = unit.field_key(i)?;
+        // An Application field must name its declaring class directly.
+        // Do not search a hierarchy or let an unbound alias obtain a slot.
+        if let Some(&member) = self.members.get(&key)
+            && let Field::ApplicationNumber(kind, public) = member.kind
+        {
+            let slot = usize::from(member.slot);
+            if field.is_some() {
+                if slot != base + i || field != Some(member.kind) {
+                    return Err(Bad);
+                }
+            } else if !public || (base..base + unit.d.word(80)?).contains(&slot) {
+                return Err(Error::Framework);
+            }
+            bindings.0.insert(
+                u16::try_from(i).map_err(|_| Bad)?,
+                Binding {
+                    qualifier: key.0,
+                    declaring: key.0,
+                    member,
+                    read: kind.read(),
+                },
+            );
+            return Ok(Some(member.kind));
+        }
         // A leaf declaration shadows its base. An unresolved reference to
         // a resource holder is handled separately by the resource linker.
         if !self.classes.contains_key(key.0)

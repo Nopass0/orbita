@@ -21,6 +21,7 @@ pub(crate) fn preference_link(url: &str) -> bool {
 mod archives;
 mod contexts;
 mod fragments;
+mod numbers;
 pub use archives::{APK_MIME, ExternalIntent};
 mod bitmap;
 mod bytes;
@@ -655,6 +656,7 @@ struct State {
     preference_listeners: [bool; preferences::MAX_STORES],
     fields: Vec<Value>,
     contexts: contexts::Slots,
+    numbers: numbers::Values,
     objects: Vec<Object>,
     inputs: Vec<Arc<str>>,
     private_clip: Option<String>,
@@ -1744,6 +1746,13 @@ impl State {
                 Op::NewLayout(dst) => frame.put(dst, budget.allocate_layout()?),
                 Op::NewAdapter(dst) => frame.put(dst, budget.allocate_adapter()?),
                 Op::StaticArray(dst, key) => frame.put(dst, Value::Strings(key)),
+                Op::ApplicationNumber {
+                    store,
+                    register,
+                    field,
+                } => {
+                    self.numbers.access(p, frame, field, register, store)?;
+                }
                 Op::StaticContext {
                     store,
                     register,
@@ -2488,6 +2497,16 @@ impl State {
                         Op::WideReturn(r) => Some(Value::Long(frame.long(r)?)),
                         _ => return Err(Bad),
                     };
+                    if p.application
+                        .as_ref()
+                        .is_some_and(|a| a.initializers.contains(&frame.method))
+                    {
+                        if value.is_some() || self.attached || self.initialized || self.created {
+                            return Err(Bad);
+                        }
+                        self.numbers.finish(p, frame)?;
+                        continue;
+                    }
                     if self.initializing_provider(p, frame.method) {
                         if value.is_some() {
                             return Err(Bad);

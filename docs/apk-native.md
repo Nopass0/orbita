@@ -333,6 +333,56 @@ cargo test --locked -p orbita-apk --features storage dex::read::registry
 cargo test --locked -p orbita-apk --features storage launch_count_reads
 ```
 
+### Статические поля Application до первого экрана
+
+При открытии [Notebook.apk](../crates/orbita-apk/tests/notebook)
+класс из манифеста объявлен в первом DEX, а его родитель во втором.
+Начальные значения задают два метода `<clinit>()V` самого пакета.
+[Проверка типов](../crates/orbita-apk/src/dex/read/application/numbers.rs)
+используется и для статического инициализатора в
+[прологе Telegram FOSS](telegram-foss.md). В обычном запуске генераторы
+x86-64 и AArch64 оставляют загрузку констант процессору.
+[Поля процесса](../crates/orbita-apk/src/activity/numbers.rs)
+получают значения только на проверенных операциях записи.
+
+```mermaid
+flowchart TD
+    A["Открыть установленный Notebook"] --> B["DEX 2 · Defaults · 42 и −1"]
+    B --> C["DEX 1 · NotebookApplication · true"]
+    C --> D["Конструкторы и запуск Application"]
+    D --> E["Главная Activity читает enabled и revision"]
+    E --> F["Настройки читают enabled и pageLimit"]
+    F -->|Готово| E
+    B -->|Ошибка| X["Отбросить состояние незавершённого запуска"]
+    C -->|Ошибка| X
+    D -->|Ошибка| X
+```
+
+Перед конструктором выполняются инициализаторы от родителя к потомку
+с тем же бюджетом. Каждый занимает до 128 кодовых единиц. Разрешены
+константы, `sput`, `sput-boolean`, `sput-wide` в собственные поля и
+`return-void`. Нужны статические поля без закодированных значений.
+Обработчики исключений, переходы и произвольные вызовы внутри этих
+инициализаторов отклоняются при проверке. Нельзя пропустить или
+повторить запись, принять 2 за истину или потерять половину `long`.
+
+Ссылка на поле сверяется с владельцем, именем и типом во всём APK.
+Для чтения из другого класса и класс, и поле должны быть публичными.
+Локальное поле 0 в первом DEX означает `revision`, во втором —
+`pageLimit`. После связывания это разные ячейки 7 и 6. Главная
+Activity показывает «Private notebook» при включённом флаге и ревизии
+−1. Настройки показывают «42». Дочерний экран получает те же данные
+только после успешного запуска Application. Второе открытие из карточки
+создаёт новые ячейки и заново вызывает оба инициализатора.
+
+```sh
+python3 scripts/build-android-example.py --tools "$SDK" --notebook --out target/Notebook-local.apk
+cargo test --locked -p orbita-apk --features storage notebook
+python3 -B -m unittest discover -s scripts -p test_qemu_apk_notebook.py
+python3 scripts/qemu-apk-notebook.py --efi "$EFI" --verifier "$VERIFY" --out "$OUT/notebook-x86"
+python3 scripts/qemu-apk-notebook.py --arm --image "$IMAGE" --verifier "$VERIFY" --out "$OUT/notebook-arm"
+```
+
 ## Поиск класса по бинарному имени
 
 Вызов `Context.getClassLoader()` выдаёт непрозрачную ссылку на загрузчик

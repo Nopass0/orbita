@@ -970,6 +970,12 @@ impl<'a> Tables<'a> {
             {
                 return Err(Error::Version);
             }
+            if targets[i].call == Call::Initializer
+                && app.contains(class(methods[i].class)?)
+                && (outs != 0 || tries != 0 || count > 128)
+            {
+                return Err(Error::Framework);
+            }
             if params != usize::from(targets[i].argc) || params > registers || count == 0 {
                 return Err(Bad);
             }

@@ -510,7 +510,7 @@ pub(super) fn read(
             || (application
                 && (statics > application::owner::MAX_SLOTS
                     || instances != 0
-                    || direct != 1
+                    || !(1..=2).contains(&direct)
                     || virtuals > 2))
             || (listener && (statics > 0 || instances > 4 || direct != 1 || virtuals != 1))
             || (client && (instances > 1 || statics > 0))
@@ -553,6 +553,9 @@ pub(super) fn read(
                     return Err(Error::Framework);
                 }
                 let kind = match (is_static, member.ty) {
+                    (true, ty @ ("I" | "Z" | "J")) if application => {
+                        application::numbers::field(ty, flags, access)?
+                    }
                     (true, ty) if application => application::owner::slot(name, ty, access)?,
 
                     (false, "J")

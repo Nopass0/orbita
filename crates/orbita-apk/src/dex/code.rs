@@ -620,10 +620,27 @@ impl Compiler<'_> {
                     let pair = take()?;
                     Op::PutObject(a()?, self.reg(pair & 255)?, self.reg(pair >> 8)?)
                 }
-                0x60 | 0x62 | 0x63 | 0x69 => {
+                0x60..=0x63 | 0x67..=0x6a => {
                     let index = take()?;
                     let field = self.fields.get(usize::from(index)).ok_or(Bad)?;
                     match (code, field) {
+                        (op, Field::ApplicationNumber(kind, public)) => {
+                            let store = op == kind.read() + 7;
+                            let own =
+                                self.field_owners.get(usize::from(index)) == Some(&self.owner);
+                            if (!store && op != kind.read()) || (!own && (store || !public)) {
+                                return Err(Error::Framework);
+                            }
+                            let register = a()?;
+                            if *kind == ApplicationNumber::Long {
+                                self.reg(high + 1)?;
+                            }
+                            Op::ApplicationNumber {
+                                store,
+                                register,
+                                field: index,
+                            }
+                        }
                         // Only the defining class can read or write its
                         // slot. Other DEX files call a checked static method.
                         (0x62 | 0x69, Field::AppContext | Field::ApplicationSlot(_))
@@ -776,6 +793,7 @@ impl Compiler<'_> {
                                     | Field::StaticBoolean(_)
                                     | Field::AppContext
                                     | Field::ApplicationSlot(_)
+                                    | Field::ApplicationNumber(..)
                                     | Field::Utf8
                                     | Field::Device(_)
                                     | Field::Label(_)

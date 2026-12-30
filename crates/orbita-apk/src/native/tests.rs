@@ -2389,3 +2389,62 @@ fn signed_class_links_cross_dex_array_overloads_on_both_targets() {
     );
     assert_eq!(count(clicks["checkInts"], &[true, true]), (12, 18));
 }
+
+#[test]
+fn notebook_initializer_stack_and_activities_use_the_same_sites_on_both_targets() {
+    let bytes = include_bytes!("../../tests/notebook/Notebook.apk");
+    let package = crate::Package::inspect(bytes.to_vec()).unwrap();
+    package.installable().unwrap();
+    let p = package.program.as_ref().unwrap();
+    let sites = inherited_services(p);
+    let count = event_counter(p, &sites);
+    let application = p.application.as_ref().unwrap();
+    let [parent, child] = application.initializers[..] else {
+        panic!()
+    };
+    let home = &p.screens[&p.entry];
+    let settings = p.screens.iter().find(|(id, _)| **id != p.entry).unwrap().1;
+    // The parent is declared later, in classes2.dex, and runs first.
+    // Native constants must stay off the service path on both targets.
+    assert_eq!([parent, child, application.init], [21, 11, 12]);
+    assert_eq!(sites[parent], [false, true, false, true, true]);
+    assert_eq!(sites[child], [false, true, true]);
+    let phases = [parent, child, application.init].map(|id| count(id, &[]));
+    assert_eq!(phases, [(3, 5), (2, 3), (4, 4)]);
+    assert_eq!(application.steps, phases.iter().map(|x| x.1).sum::<usize>());
+    assert_eq!(count(home.init, &[]), (2, 2));
+    assert_eq!(count(home.create, &[false, false]), (10, 17));
+    assert_eq!(count(p.xml_clicks[&home.init]["settings"], &[]), (5, 5));
+    assert_eq!(count(settings.init, &[]), (2, 2));
+    assert_eq!(count(settings.create, &[false]), (11, 15));
+    assert_eq!(count(p.xml_clicks[&settings.init]["close"], &[]), (2, 2));
+    // The reference to Defaults.revision in classes.dex has local ID 0.
+    // Settings also uses local ID 0, but for the distinct pageLimit field.
+    let fields = |id: usize| {
+        p.methods[id]
+            .as_ref()
+            .unwrap()
+            .ops
+            .iter()
+            .filter_map(|op| {
+                if let Op::ApplicationNumber { field, .. } = op {
+                    Some(*field)
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(fields(parent), [6, 7]);
+    assert_eq!(fields(child), [1]);
+    assert_eq!(fields(home.create), [1, 7]);
+    assert_eq!(fields(settings.create), [1, 6]);
+    assert_eq!(
+        p.image
+            .as_ref()
+            .unwrap()
+            .starts
+            .load(core::sync::atomic::Ordering::Relaxed),
+        0
+    );
+}

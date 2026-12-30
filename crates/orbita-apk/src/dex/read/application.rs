@@ -3,7 +3,9 @@
 //! single super call to an APK method, even across different DEX files.
 use super::*;
 
+pub(super) mod numbers;
 pub(super) mod owner;
+use alloc::sync::Arc;
 mod paths;
 mod preferences;
 pub(super) use preferences::guarded_preferences;
@@ -11,6 +13,9 @@ pub(super) use preferences::guarded_preferences;
 pub(crate) struct Application {
     pub name: String,
     pub init: usize,
+    // Validated in superclass order, never callable through invoke-*.
+    pub initializers: Vec<usize>,
+    pub number_owner: Option<Arc<()>>,
     pub attach: Option<usize>,
     pub create: Option<usize>,
     // Maximum event cost, including every invocation of a shared
@@ -40,6 +45,7 @@ impl Application {
 #[derive(Default)]
 struct Methods {
     prefix: owner::Prefix,
+    initializer: Option<usize>,
     init: Option<usize>,
     attach: Option<usize>,
     create: Option<usize>,
@@ -125,6 +131,9 @@ impl<'a> Chain<'a> {
         // manifest class must have a public parameterless constructor.
         let access = flags & 7;
         if direct {
+            if name == "<clinit>" {
+                return flags == 0x10008;
+            }
             return name == "<init>"
                 && flags & !(0x10000 | 0x1000 | 7) == 0
                 && if owner == self.0[0].name {
@@ -155,6 +164,21 @@ impl<'a> Chain<'a> {
         flags: usize,
     ) -> Result<Target> {
         let level = self.0.iter_mut().find(|l| l.name == owner).ok_or(Bad)?;
+        if name == "<clinit>" {
+            if flags != 0x10008
+                || proto.descriptor != "()V"
+                || proto.count != 0
+                || level.methods.initializer.replace(id).is_some()
+            {
+                return Err(Error::Framework);
+            }
+            return Ok(Target {
+                call: Call::Initializer,
+                argc: 0,
+                returns: false,
+                is_static: true,
+            });
+        }
         let target = Target::framework(APPLICATION, false, name, proto)?;
         let slot = match target.call {
             Call::AppInit => &mut level.methods.init,
@@ -190,6 +214,10 @@ impl<'a> Chain<'a> {
             // DEX, may call the bootstrap. This includes framework methods.
             return Methods::ordinary(ops);
         };
+        if level.methods.initializer == Some(global) {
+            // The complete static body was checked by prepare_owner.
+            return Ok(());
+        }
         let kind = level.methods.role(global).ok_or(Bad)?;
         let code = code
             .get(level.methods.prelude(kind).words * 2..)
@@ -230,6 +258,7 @@ impl<'a> Chain<'a> {
         };
         let mut terminal = Methods::default();
         let mut slot_prefixes = Vec::new();
+        let mut initializers = Vec::new();
         let mut entry = Methods::default();
         let mut public_attach = false;
         let mut steps = 0usize;
@@ -241,6 +270,14 @@ impl<'a> Chain<'a> {
             let m = &level.methods;
             if m.init.is_none() {
                 return Err(Bad);
+            }
+            if let Some(id) = m.initializer {
+                let body = methods.get(id).and_then(Option::as_ref).ok_or(Bad)?;
+                if body.params != 0 || body.guard.is_some() || initializers.contains(&id) {
+                    return Err(Bad);
+                }
+                steps = steps.checked_add(body.ops.len()).ok_or(Error::Limit)?;
+                initializers.push(id);
             }
             if m.create.is_some() {
                 if final_create || (level.framework_create && entry.create.is_some()) {
@@ -341,6 +378,9 @@ impl<'a> Chain<'a> {
         Ok(Some(Application {
             name: name.replace('/', "."),
             init: entry.init.ok_or(Bad)?,
+            number_owner: (!initializers.is_empty() || links.inherited.has_application_numbers())
+                .then(|| Arc::new(())),
+            initializers,
             attach: entry.attach,
             create: entry.create,
             steps,

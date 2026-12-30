@@ -47,6 +47,18 @@ impl Chain<'_> {
         let owner = unit.methods.get(index).ok_or(Bad)?.class;
         let name = unit.class(owner)?;
         let level = self.0.iter_mut().find(|l| l.name == name).ok_or(Bad)?;
+        if level.methods.initializer == Some(global) {
+            return super::numbers::validate(&input);
+        }
+        // An owner may read its private scalar fields. Only the exact
+        // static initializer checked above may change them.
+        if input
+            .ops
+            .iter()
+            .any(|op| matches!(op, Op::ApplicationNumber { store: true, .. }))
+        {
+            return Err(Unsupported);
+        }
         let guarded = input
             .guard
             .is_some_and(|guard| guard.kind == Fault::ContextSetup);
