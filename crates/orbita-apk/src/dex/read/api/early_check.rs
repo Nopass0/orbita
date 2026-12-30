@@ -4,6 +4,9 @@
 use super::*;
 use ObjectKind::{Builder, Failure, Path, Set, Tokens};
 
+#[path = "installation_check.rs"]
+mod install;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Ty {
     Unset,
@@ -64,10 +67,18 @@ fn merge(inputs: &mut [Option<State>], at: usize, state: State) -> Result<()> {
 // Keep the original instruction boundaries. A mismatched object/scalar
 // opcode, branch into a result or handler, or an uncharged cycle is invalid.
 fn starts(ops: &[Op], words: &[u8]) -> Result<Vec<usize>> {
-    boundaries(ops, words, false)
+    boundaries(ops, words, Shape::Basic)
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shape {
+    Basic,
+    Reference,
+    Installer,
 }
 
-fn boundaries(ops: &[Op], words: &[u8], reference: bool) -> Result<Vec<usize>> {
+fn boundaries(ops: &[Op], words: &[u8], shape: Shape) -> Result<Vec<usize>> {
+    let reference = shape == Shape::Reference;
+    let installer = shape == Shape::Installer;
     let mut result = Vec::new();
     let mut at = 0;
     for (ip, &op) in ops.iter().enumerate() {
@@ -82,6 +93,30 @@ fn boundaries(ops: &[Op], words: &[u8], reference: bool) -> Result<Vec<usize>> {
             return Err(Bad);
         }
         at += match (op, *words.get(2 * at).ok_or(Bad)?) {
+            (Op::Monitor { enter: true, .. }, 0x1d) | (Op::Monitor { enter: false, .. }, 0x1e)
+                if installer =>
+            {
+                1
+            }
+            (Op::Startup(StartupOp::ReadStatic { opcode: 0x62, .. }), 0x62)
+            | (Op::Const(..), 0x13)
+                if installer =>
+            {
+                2
+            }
+            (
+                Op::Invoke {
+                    argc: 2,
+                    target: Call::Group(GroupOp::SetInterface(_)),
+                    ..
+                },
+                0x72,
+            )
+            | (Op::Invoke { argc: 4, .. }, 0x6e)
+                if installer =>
+            {
+                3
+            }
             (Op::Return(Some(_)), 0x11) if reference => 1,
             (Op::Const(..), 0x13) | (Op::LoaderTest { .. }, 0x20) if reference => 2,
             (Op::Return(Some(_)), 0x0f) if !reference => 1,
@@ -93,7 +128,8 @@ fn boundaries(ops: &[Op], words: &[u8], reference: bool) -> Result<Vec<usize>> {
             | (Op::Return(None), 0x0e)
             | (Op::Goto(_), 0x28)
             | (Op::Startup(StartupOp::Catch(_)), 0x0d) => 1,
-            (Op::Startup(StartupOp::ReadStatic { .. }), 0x60 | 0x63)
+            (Op::Startup(StartupOp::ReadStatic { opcode: 0x60, .. }), 0x60)
+            | (Op::Startup(StartupOp::ReadStatic { opcode: 0x63, .. }), 0x63)
             | (Op::Startup(StartupOp::ReadMember { .. }), 0x54)
             | (Op::Label(..), 0x1a)
             | (Op::Startup(StartupOp::Allocate { .. }), 0x22)
@@ -161,6 +197,7 @@ fn region(
         first,
         limit,
         handler,
+        end: at,
     })
 }
 
@@ -172,13 +209,9 @@ fn handler(
     positions: &[usize],
     services: &BTreeMap<usize, Service>,
 ) -> Result<Catch> {
-    let Catch {
-        first,
-        limit,
-        handler,
-    } = region(unit, code, units, ops, positions, NUMBER)?;
+    let guard = region(unit, code, units, ops, positions, NUMBER)?;
     // Only Integer.parseInt(String) can throw into this handler.
-    for pair in ops[first..limit].chunks(2) {
+    for pair in ops[guard.first..guard.limit].chunks(2) {
         let [
             Op::Invoke {
                 target: Call::Local(id),
@@ -193,11 +226,7 @@ fn handler(
             return Err(Error::Framework);
         }
     }
-    Ok(Catch {
-        first,
-        limit,
-        handler,
-    })
+    Ok(guard)
 }
 
 fn context_region(
@@ -221,7 +250,7 @@ fn context_region(
         return Err(Bad);
     };
     if services.get(lookup) != Some(&Service::Lookup)
-        || services.get(&usize::from(*method)) != Some(&Service::UnlinkedFiles)
+        || services.get(&usize::from(*method)) != Some(&Service::Install)
     {
         return Err(Error::Framework);
     }
@@ -265,9 +294,12 @@ impl Early {
         registers: usize,
         words: &[u8],
         ops: &[Op],
-    ) -> Result<()> {
+    ) -> Result<usize> {
+        if let Some(plan) = self.installer.filter(|plan| plan.id == id) {
+            return install::verify(self, plan, unit, code, registers, words, ops);
+        }
         if self.lookup == Some(id) {
-            let positions = boundaries(ops, words, true)?;
+            let positions = boundaries(ops, words, Shape::Reference)?;
             let guard = region(unit, code, words.len() / 2, ops, &positions, FAILURE)?;
             // The helper may return only its own Context's ApplicationInfo.
             // Check both the typed catch and the alternative null return.
@@ -321,12 +353,14 @@ impl Early {
             let mut symbols = Symbols::checked(&unit.d, &mut work)?;
             literal(&mut symbols, &mut self.literals, *title)?;
             literal(&mut symbols, &mut self.literals, *warning)?;
+            let end = guard.end;
             self.lookup_catch = Some(guard);
-            return self.trace(id, ops);
+            self.trace(id, ops)?;
+            return Ok(end);
         }
         let loader = self.services.get(&id) == Some(&Service::Loader);
         let positions = if loader {
-            boundaries(ops, words, true)?
+            boundaries(ops, words, Shape::Reference)?
         } else {
             starts(ops, words)?
         };
@@ -497,7 +531,13 @@ impl Early {
                 }
                 Op::Startup(StartupOp::Range { first, method }) if hook && protected => {
                     let n = usize::from(first);
-                    if self.services.get(&usize::from(method)) != Some(&Service::UnlinkedFiles)
+                    if let Some(plan) = self.installer.as_mut()
+                        && (plan.id != usize::from(method)
+                            || plan.caller.replace(ip).is_some_and(|old| old != ip))
+                    {
+                        return Err(Bad);
+                    }
+                    if self.services.get(&usize::from(method)) != Some(&Service::Install)
                         || !matches!(
                             state.get(n..n + 6),
                             Some([Context, Object(Path), Object(Path), Text, Text, Bool | Zero])
@@ -658,7 +698,17 @@ impl Early {
             }
             merge(&mut inputs, ip + 1, state)?;
         }
-        self.trace(id, ops)
+        self.trace(id, ops)?;
+        let end = if init {
+            code + 16 + words.len()
+        } else if hook {
+            self.handler.as_ref().ok_or(Bad)?.end
+        } else if loader {
+            loader_guard.ok_or(Bad)?.end
+        } else {
+            self.catch.as_ref().ok_or(Bad)?.end
+        };
+        Ok(end)
     }
 
     fn call(

@@ -2,6 +2,8 @@ extern crate std;
 use super::*;
 use std::io::{Read, Seek, SeekFrom};
 
+#[path = "installation_tests.rs"]
+mod installation;
 #[path = "loader_tests.rs"]
 mod loader;
 #[path = "reachability_tests.rs"]
@@ -111,6 +113,7 @@ fn verified_foss_closed_prologue_compiles_without_execution() {
     let mut bound = Bootstrap::link_profile(&report, &index, Some(origin(size))).unwrap();
     reachability::check(&bound, &unit);
     foss_owner_prefix(&index, &unit);
+    installation::check(&mut bound, &unit);
     let attach = bound.attach.as_ref().unwrap();
     assert_eq!(attach.method, Some(9416));
     let pending = attach.pending.as_ref().unwrap();
@@ -120,7 +123,7 @@ fn verified_foss_closed_prologue_compiles_without_execution() {
     );
     assert_eq!(pending.owner, "Landroidx/multidex/MultiDex;");
     assert_eq!(pending.name, "install");
-    assert_eq!(bound.bindings.len(), 15);
+    assert_eq!(bound.bindings.len(), 17);
     let early = bound.early.as_ref().unwrap();
     assert_eq!((early.initializer, early.predicate), (766, 782));
     assert_eq!(early.fields.len(), 11);
@@ -167,7 +170,7 @@ fn verified_foss_closed_prologue_compiles_without_execution() {
 
     assert_eq!(early.hook, pending.id);
     assert_eq!(early.sdk, Some((45, 0)));
-    assert!(!bound.bindings.iter().any(|b| matches!(b.id, 772 | 777)));
+    assert!(early.has(772) && early.has(777));
     assert_eq!(early.lookup, Some(776));
     let owner = bound.bindings.iter().position(|b| b.id == 776).unwrap();
     let row = &bound.bindings[owner];
@@ -222,7 +225,7 @@ fn verified_foss_closed_prologue_compiles_without_execution() {
     std::println!("verified ApplicationInfo lookup 776 sizes={sizes:?}");
     assert_eq!(sizes, (179, 252));
     reachability::class_loader(&index, &unit);
-    assert_eq!(early.loader, None);
+    assert_eq!(early.loader, Some(777));
     loader::check(&index, &chain, pending);
 
     let row = bound

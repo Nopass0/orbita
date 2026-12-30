@@ -1,6 +1,6 @@
 //! Measure the complete private ClassLoader query in the authenticated
-//! primary DEX. Its caller is unlinked, so this isolated result never
-//! becomes an entry in the prologue or a package execution capability.
+//! primary DEX. Check that resolving a declaration alone cannot enqueue
+//! the body. The linked caller is verified separately without execution.
 use super::*;
 
 pub(super) fn check(index: &DexIndex<'_>, chain: &[&StartupClass], pending: &attach::Pending) {
@@ -169,6 +169,7 @@ pub(super) fn check(index: &DexIndex<'_>, chain: &[&StartupClass], pending: &att
         },
         sites,
     );
+    assert_eq!(sizes, (542, 716));
     std::println!(
         "verified private ClassLoader query 777, 42 words 24 ops, x86_64/aarch64={sizes:?}, no entry"
     );

@@ -19,6 +19,9 @@ mod tests;
 
 const MAX_SLOTS: usize = 64;
 const MAX_UNITS: usize = 256;
+// A synchronized private helper and its direct loader query have a
+// separate bounded code budget. This grants no additional event fuel.
+const MAX_INSTALL_UNITS: usize = 256;
 const SYMBOL_BYTES: usize = 1024 * 1024;
 
 // Use actual DEX method ids for all calls. Only emitted bodies get dense
@@ -30,6 +33,8 @@ pub(crate) struct Binding {
     pub name: String,
     pub offset: usize,
     pub units: usize,
+    // Includes alignment, protected ranges and every encoded handler.
+    end: usize,
 }
 
 pub(crate) struct AppClass {
@@ -246,6 +251,7 @@ impl Bootstrap {
         };
         let types = unit.type_names();
         let mut remaining = MAX_UNITS;
+        let mut install_remaining = MAX_INSTALL_UNITS;
         while let Some((id, body)) = bodies.pop_first() {
             let m = &unit.methods[id];
             let code = body.code;
@@ -255,30 +261,42 @@ impl Bootstrap {
             let outs = d.u16(code + 4)?;
             let units = d.word(code + 12)?;
             let hook = plan.early.as_ref().is_some_and(|e| e.hook == id);
+            let selected = plan
+                .early
+                .as_ref()
+                .and_then(|e| e.installer)
+                .filter(|p| p.caller.is_some());
+            let installer = selected.filter(|p| p.id == id);
+            let query = plan.early.as_ref().is_some_and(|e| e.loader == Some(id));
             // One extra Context hook has its own bounded code item. The
             // factory budget and the total native event fuel stay fixed.
             if hook {
                 if units > 160 {
                     return Err(Error::Limit);
                 }
+            } else if installer.is_some() || (selected.is_some() && query) {
+                install_remaining = install_remaining.checked_sub(units).ok_or(Error::Limit)?;
             } else {
                 remaining = remaining.checked_sub(units).ok_or(Error::Limit)?;
             }
-            let end = code + 16 + units * 2;
+            let mut end = code + 16 + units * 2;
             if units == 0
                 || !(params..=MAX_REGISTERS).contains(&registers)
                 || params != usize::from(targets[id].argc)
                 || d.u16(code + 6)?
-                    != usize::from(
-                        hook || plan.early.as_ref().is_some_and(|e| {
-                            e.predicate == id || e.lookup == Some(id) || e.loader == Some(id)
-                        }),
+                    != installer.map_or_else(
+                        || {
+                            usize::from(
+                                hook || query
+                                    || plan
+                                        .early
+                                        .as_ref()
+                                        .is_some_and(|e| e.predicate == id || e.lookup == Some(id)),
+                            )
+                        },
+                        |p| p.tries,
                     )
                 || outs > if hook { 6 } else { 4 }
-                || plan
-                    .bindings
-                    .iter()
-                    .any(|b| code < b.offset + 16 + b.units * 2 && b.offset < end)
             {
                 return Err(Bad);
             }
@@ -289,8 +307,16 @@ impl Bootstrap {
             } else if let Some(attach) = plan.attach.as_ref().filter(|a| a.method == Some(id)) {
                 attach.validate(registers, words, &ops)?;
             } else if let Some(early) = plan.early.as_mut().filter(|e| e.has(id)) {
-                early.verify(&unit, id, code, registers, words, &ops)?;
-                if hook && let Some(loader) = early.loader {
+                end = early.verify(&unit, id, code, registers, words, &ops)?;
+                if hook
+                    && let Some(p) = early.installer.filter(|p| p.caller.is_some())
+                    && bodies.insert(p.id, p.body()).is_some()
+                {
+                    return Err(Bad);
+                }
+                if (hook || installer.is_some())
+                    && let Some(loader) = early.loader
+                {
                     let body = early.loader_body(index, &unit, loader)?;
                     if bodies.insert(loader, body).is_some() {
                         return Err(Bad);
@@ -320,6 +346,9 @@ impl Bootstrap {
             } else {
                 return Err(Error::Framework);
             }
+            if plan.bindings.iter().any(|b| code < b.end && b.offset < end) {
+                return Err(Bad);
+            }
             plan.bindings.push(Binding {
                 owner_type: m.class,
                 id,
@@ -327,6 +356,7 @@ impl Bootstrap {
                 name: unit.strings[m.name].clone(),
                 offset: code,
                 units,
+                end,
             });
             plan.methods.push(Some(Method {
                 registers: registers as u8,

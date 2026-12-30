@@ -117,7 +117,7 @@ impl Compiler<'_> {
             let long = |value: Long| value.checked(self.registers).map(Op::Long);
             let op = match code {
                 0x00 if high == 0 => Op::Nop,
-                0x1d | 0x1e if scope.is_some() => Op::Monitor {
+                0x1d | 0x1e if scope.is_some() || _startup => Op::Monitor {
                     enter: code == 0x1d,
                     register: a()?,
                 },
@@ -327,7 +327,9 @@ impl Compiler<'_> {
                         any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
                     )
                 ))]
-                0x72 | 0x78 if _startup => {
+                // A two-register Set call uses the standard resolver below.
+                // A factory interface getter still has exactly one receiver.
+                0x72 | 0x78 if _startup && !(code == 0x72 && high == 0x20) => {
                     if self.outs < 1 || high != if code == 0x72 { 0x10 } else { 1 } {
                         return Err(Bad);
                     }
@@ -430,7 +432,7 @@ impl Compiler<'_> {
                         any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
                     )
                 ))]
-                0x60 | 0x63 if _startup => Op::Startup(StartupOp::ReadStatic {
+                0x60 | 0x62 | 0x63 if _startup => Op::Startup(StartupOp::ReadStatic {
                     dst: a()?,
                     field: take()?,
                     opcode: code,
@@ -881,6 +883,15 @@ impl Compiler<'_> {
                         }
                         target
                     };
+                    if _startup
+                        && code == 0x72
+                        && !matches!(
+                            info.call,
+                            Call::Group(GroupOp::SetInterface(SetOp::Add | SetOp::Contains))
+                        )
+                    {
+                        return Err(Bad);
+                    }
                     // WebChromeClient file callbacks and onActivityResult may
                     // still type-check a chooser but cannot initiate a share.
                     if self.file_callback && info.call == Call::Navigate(Navigation::CreateChooser)

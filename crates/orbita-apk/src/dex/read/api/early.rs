@@ -1,10 +1,13 @@
 //! Initialize the declaring class before a static Context call. The class,
 //! helper, field names and property keys all come from authenticated DEX.
-//! Private Context helpers are callable only from checked code. The installer remains unlinked.
+//! Private Context helpers are callable only from checked code.
 use super::*;
 
 #[path = "early_check.rs"]
 mod check;
+#[path = "installation.rs"]
+mod installation;
+use installation::{Boundary, Installer};
 
 const HASH: &str = "Ljava/util/HashSet;";
 const SET: &str = "Ljava/util/Set;";
@@ -67,8 +70,11 @@ pub(crate) enum Service {
     LogError,
     Owner,
     Warning,
-    // Its caller is checked, but the installer remains a link boundary.
-    UnlinkedFiles,
+    LogWarning,
+    // The range caller must bind a complete checked method before entry.
+    Install,
+    // The declarations have checked signatures but no executable bodies.
+    Unlinked(Boundary),
 }
 impl Service {
     fn exact(class: &str, name: &str, sig: &str) -> Option<Self> {
@@ -93,6 +99,7 @@ impl Service {
             (LOG, "e", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/Throwable;)I") => ErrorLog,
             (LOG, "i", "(Ljava/lang/String;Ljava/lang/String;)I") => Info,
             (LOG, "e", "(Ljava/lang/String;Ljava/lang/String;)I") => LogError,
+            (LOG, "w", "(Ljava/lang/String;Ljava/lang/String;)I") => LogWarning,
             _ => return None,
         })
     }
@@ -105,9 +112,11 @@ impl Service {
             | Self::Lookup
             | Self::Loader
             | Self::LogError
+            | Self::LogWarning
             | Self::ErrorLog
             | Self::Warning => 0x71,
-            Self::UnlinkedFiles => 0x77,
+            Self::Install => 0x77,
+            Self::Unlinked(target) => target.opcode(),
             _ => 0x6e,
         }
     }
@@ -131,6 +140,7 @@ pub(crate) struct Catch {
     pub first: usize,
     pub limit: usize,
     pub handler: usize,
+    end: usize,
 }
 
 // Method, continuation, destination service, charged steps. Different
@@ -144,6 +154,7 @@ pub(crate) struct Early {
     pub hook: usize,
     pub lookup: Option<usize>,
     pub loader: Option<usize>,
+    pub installer: Option<Installer>,
     pub lookup_catch: Option<Catch>,
     pub members: BTreeMap<u16, Member>,
     pub sdk: Option<(u16, i32)>,
@@ -164,6 +175,9 @@ impl Early {
             || id == self.hook
             || self.lookup == Some(id)
             || self.loader == Some(id)
+            || self
+                .installer
+                .is_some_and(|plan| plan.id == id && plan.caller.is_some())
     }
     #[cfg(test)]
     pub(crate) fn permits(&self, id: usize, entry: usize, trap: usize, cost: usize) -> bool {
@@ -225,6 +239,10 @@ impl Early {
             || self.catch.is_none()
             || self.handler.is_none()
             || self.writes.is_empty()
+            || self.installer.is_some_and(|plan| {
+                plan.caller.is_some()
+                    && (plan.loader_site.is_none() || !self.writes.contains(&plan.field))
+            })
         {
             Err(Error::Framework)
         } else {
@@ -290,12 +308,39 @@ pub(super) fn select(
         if class_name != owner
             && !matches!(
                 class_name,
-                HASH | TOKENS | BUILDER | SYSTEM | INT | LOG | EXCEPTION | FAILURE | FILE | CONTEXT
+                HASH | SET
+                    | TOKENS
+                    | BUILDER
+                    | SYSTEM
+                    | INT
+                    | LOG
+                    | EXCEPTION
+                    | FAILURE
+                    | FILE
+                    | CONTEXT
             )
         {
             continue;
         }
         let (name, proto) = symbols.signature(symbols.methods.at(id)?)?;
+        if class_name == SET {
+            if let Some(target) = crate::dex::collections::resolve(SET, &name, &proto)
+                && matches!(
+                    target.call,
+                    Call::Group(GroupOp::SetInterface(SetOp::Contains | SetOp::Add))
+                )
+            {
+                if targets[id].call != Call::Initializer
+                    || target.argc != 2
+                    || target.is_static
+                    || !target.returns
+                {
+                    return Err(Bad);
+                }
+                targets[id] = target;
+            }
+            continue;
+        }
         if id == pending.id {
             let method = class.method(&name, &proto.descriptor).ok_or(Bad)?;
             if class_name != owner
@@ -342,7 +387,7 @@ pub(super) fn select(
             let kind = if lookup {
                 Service::Lookup
             } else {
-                Service::UnlinkedFiles
+                Service::Install
             };
             if !callback_name(&name)
                 || !method.direct
@@ -368,8 +413,8 @@ pub(super) fn select(
                 {
                     return Err(Bad);
                 }
-                unit.strings[m.name] = name;
             }
+            unit.strings[m.name] = name;
             services.insert(id, kind);
             targets[id] = Target {
                 call: Call::Local(id),
@@ -449,7 +494,9 @@ pub(super) fn select(
     let mut literals = BTreeMap::new();
     let def = index.find(owner).ok_or(Bad)?.offset(d)?;
     let fields = fields(unit, def, left, &mut symbols, &mut literals)?;
+    let installer = installation::select(index, unit, &class, targets, &mut services)?;
     Ok(Some(Early {
+        installer,
         initializer: initializer.ok_or(Bad)?,
         predicate: predicate.ok_or(Error::Framework)?,
         hook: pending.id,
@@ -630,6 +677,11 @@ mod tests {
         );
         assert_eq!(Service::Init(ObjectKind::Builder).opcode(), 0x70);
         assert_eq!(Service::Decimal.opcode(), 0x71);
+        assert_eq!(
+            Service::exact(LOG, "w", "(Ljava/lang/String;Ljava/lang/String;)I"),
+            Some(Service::LogWarning)
+        );
+        assert_eq!(Service::LogWarning.opcode(), 0x71);
         assert_eq!(Service::More.opcode(), 0x6e);
         for (owner, name, sig) in [
             (TOKENS, "hasMoreTokens", "()I"),
@@ -639,7 +691,8 @@ mod tests {
                 "(Ljava/lang/String;)Ljava/lang/String;",
             ),
             (SET, "<init>", "()V"),
-            (LOG, "w", "(Ljava/lang/String;Ljava/lang/String;)I"),
+            (LOG, "w", "(Ljava/lang/String;Ljava/lang/String;)V"),
+            (LOG, "w", "(Ljava/lang/String;Ljava/lang/Object;)I"),
         ] {
             assert!(Service::exact(owner, name, sig).is_none());
         }

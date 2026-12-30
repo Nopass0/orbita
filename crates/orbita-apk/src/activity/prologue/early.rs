@@ -1,7 +1,10 @@
 //! Event-private data for a checked static initializer. Object references
 //! are opaque native slots. Only a bound installation supplies path names.
 use super::*;
-use crate::dex::Member;
+use crate::dex::{GroupOp, Member, SetOp};
+
+#[path = "installation.rs"]
+mod installation;
 use crate::dex::bootstrap::{Cell, Early, ObjectKind, Service};
 use alloc::collections::BTreeSet;
 
@@ -70,6 +73,7 @@ pub(super) enum Flow {
 
 pub(super) struct Runtime {
     objects: Vec<Object>,
+    monitor: Option<(usize, u8)>,
     paths: [Option<Value>; 2],
     strings: Vec<String>,
     fields: Vec<Cell>,
@@ -83,6 +87,7 @@ impl Runtime {
     pub(super) fn new(early: &Early) -> Self {
         Self {
             objects: Vec::new(),
+            monitor: None,
             paths: [None; 2],
             strings: Vec::new(),
             fields: early.fields.iter().map(|f| f.value).collect(),
@@ -163,7 +168,8 @@ impl Runtime {
                 | Service::PackageLoader
                 | Service::Owner
                 | Service::Warning
-                | Service::UnlinkedFiles
+                | Service::Install
+                | Service::Unlinked(_)
                 | Service::Detail
                 | Service::ErrorLog,
                 _,
@@ -254,7 +260,7 @@ impl Runtime {
                 let value = builder.clone();
                 self.save(value)?
             }
-            (Service::Info | Service::LogError, [tag, message]) => {
+            (Service::Info | Service::LogError | Service::LogWarning, [tag, message]) => {
                 if self.log.len() >= 8 {
                     return Err(Error::Budget);
                 }
@@ -265,7 +271,11 @@ impl Runtime {
                 }
                 // A priority byte and two NUL-terminated strings.
                 let bytes = tag.len() + msg.len() + 3;
-                let priority = if service == Service::Info { 'i' } else { 'e' };
+                let priority = match service {
+                    Service::Info => 'i',
+                    Service::LogWarning => 'w',
+                    _ => 'e',
+                };
                 self.log.push((priority, tag, msg));
                 Value::Int(bytes as i32)
             }
@@ -410,10 +420,11 @@ impl Event<'_> {
             frame.result = None;
         }
         let loader = early.loader == Some(id);
-        if id == early.hook || early.lookup == Some(id) || loader {
+        let installer = early.installer.filter(|p| p.id == id && p.caller.is_some());
+        if id == early.hook || early.lookup == Some(id) || loader || installer.is_some() {
             self.checked_context()?;
         }
-        if loader {
+        if loader || installer.is_some() {
             installed(self.plan)?;
         }
         let runtime = self.early.as_mut().ok_or(Bad)?;
@@ -422,14 +433,36 @@ impl Event<'_> {
                 frame.put(dst, Value::String(key))
             }
             Op::Startup(StartupOp::Allocate { dst, kind }) => {
+                if installer.is_some_and(|p| p.extractor == Some(kind)) {
+                    return Err(Error::Framework);
+                }
                 let ty = *early.objects.get(&kind).ok_or(Bad)?;
                 frame.put(dst, runtime.allocate(ty)?);
             }
             Op::LoaderTest { dst, object, class } if loader => {
                 frame.put(dst, java::loader_test(class, frame.get(object)?)?);
             }
+            Op::Startup(StartupOp::ReadStatic {
+                dst,
+                field,
+                opcode: 0x62,
+            }) if installer.is_some_and(|p| p.field == field) => {
+                frame.put(dst, runtime.static_set(early, field)?);
+            }
+            Op::Monitor { enter, register } if installer.is_some() => {
+                let expected = runtime.static_set(early, installer.ok_or(Bad)?.field)?;
+                runtime.transition(id, enter, expected, frame.get(register)?)?;
+            }
+            Op::Invoke {
+                target: Call::Group(GroupOp::SetInterface(action)),
+                argc: 2,
+                args,
+            } if installer.is_some() => {
+                frame.result =
+                    Some(runtime.file_set(id, action, frame.get(args[0])?, frame.get(args[1])?)?);
+            }
             Op::Startup(StartupOp::ReadStatic { dst, field, opcode })
-                if id == early.hook || loader =>
+                if id == early.hook || loader || installer.is_some() =>
             {
                 frame.put(dst, runtime.read(early, field, opcode)?);
             }
@@ -443,19 +476,35 @@ impl Event<'_> {
                 frame.put(dst, value);
             }
             Op::Startup(StartupOp::Range { first, method }) if id == early.hook => {
-                if early.services.get(&usize::from(method)) != Some(&Service::UnlinkedFiles)
+                if early.services.get(&usize::from(method)) != Some(&Service::Install)
                     || frame.get(first)? != Value::Application
                 {
                     return Err(Bad);
                 }
                 installed(self.plan)?;
-                runtime.checked_files(
-                    frame.get(first.checked_add(1).ok_or(Bad)?)?,
-                    frame.get(first.checked_add(2).ok_or(Bad)?)?,
-                )?;
-                // Local extraction, locks and loader patching are not linked.
-                // Never convert a refusal to a catchable Java success path.
-                return Err(Error::Framework);
+                let mut input = [Value::Int(0); 6];
+                for (i, slot) in input.iter_mut().enumerate() {
+                    *slot = frame.get(first.checked_add(i as u8).ok_or(Bad)?)?;
+                }
+                runtime.checked_files(input[1], input[2])?;
+                runtime.string(early, input[3])?;
+                runtime.string(early, input[4])?;
+                let plan = early.installer.ok_or(Error::Framework)?;
+                if plan.id != usize::from(method)
+                    || plan.caller != frame.ip.checked_sub(1)
+                    || !matches!(input[5], Value::Int(0 | 1))
+                    || runtime.monitor.is_some()
+                {
+                    return Err(Bad);
+                }
+                let result = self.void(plan.id, &input, depth + 1);
+                // User instructions cannot resume after a native service
+                // failure. Unwind the event-local monitor on every refusal.
+                let held = self.early.as_mut().ok_or(Bad)?.monitor.take();
+                result?;
+                if held.is_some() {
+                    return Err(Bad);
+                }
             }
             Op::Startup(StartupOp::Throw(src, unit)) if id == early.hook => {
                 runtime.throw(frame.get(src)?, unit)?;
@@ -485,19 +534,21 @@ impl Event<'_> {
                 argc,
                 args,
             } => {
-                let mut values = [Value::Int(0); 3];
+                let mut values = [Value::Int(0); 4];
                 let input = values.get_mut(..usize::from(argc)).ok_or(Bad)?;
                 for (v, r) in input.iter_mut().zip(args) {
                     *v = frame.get(r)?;
                 }
                 if early.loader == Some(to) {
-                    if id != early.hook
-                        || input != [Value::Application]
-                        || !early
+                    let site = frame.ip.checked_sub(1).ok_or(Bad)?;
+                    let direct = id == early.hook
+                        && early
                             .handler
                             .as_ref()
-                            .is_some_and(|c| (c.first..c.limit).contains(&(frame.ip - 1)))
-                    {
+                            .is_some_and(|c| (c.first..c.limit).contains(&site));
+                    let locked = installer.is_some_and(|plan| plan.loader_site == Some(site))
+                        && runtime.monitor.is_some_and(|(owner, _)| owner == id);
+                    if !(direct || locked) || input != [Value::Application] {
                         return Err(Bad);
                     }
                     frame.result = self.invoke(to, input, depth + 1)?;
@@ -559,6 +610,11 @@ impl Event<'_> {
                         }
                     }
                 }
+            }
+            Op::Return(None)
+                if installer.is_some() && runtime.monitor.is_none() && !frame.caught_exception =>
+            {
+                return Ok(Flow::Return(None));
             }
             Op::Return(None) if id == early.initializer || id == early.hook => {
                 return Ok(Flow::Return(None));
@@ -784,6 +840,29 @@ mod tests {
         let b = initialized(&e, &mut r, ObjectKind::Path, &[data]);
         assert!(r.checked_files(a, b).is_ok());
         assert!(r.checked_files(b, a).is_err());
+
+        let set = initialized(&e, &mut r, ObjectKind::Set, &[]);
+        let alias = initialized(&e, &mut r, ObjectKind::Path, &[source]);
+        assert_ne!(alias, a);
+        r.transition(7, true, set, set).unwrap();
+        for (op, key, expected) in [
+            (SetOp::Contains, a, 0),
+            (SetOp::Add, a, 1),
+            (SetOp::Contains, alias, 1),
+            (SetOp::Add, alias, 0),
+            (SetOp::Contains, b, 0),
+            (SetOp::Add, b, 1),
+        ] {
+            assert_eq!(r.file_set(7, op, set, key), Ok(Value::Int(expected)));
+        }
+        for bad in [set, source, Value::Int(0), Value::Instance(u8::MAX)] {
+            assert!(r.file_set(7, SetOp::Add, set, bad).is_err());
+        }
+        assert!(r.file_set(7, SetOp::Remove, set, a).is_err());
+        assert!(r.file_set(6, SetOp::Contains, set, a).is_err());
+        r.transition(7, false, set, set).unwrap();
+        assert!(r.file_set(7, SetOp::Contains, set, a).is_err());
+
         let other = r.allocate(ObjectKind::Path).unwrap();
         assert!(
             r.invoke(
@@ -804,11 +883,31 @@ mod tests {
     }
 
     #[test]
+    fn a_static_set_requires_its_own_live_monitor() {
+        let e = Early::default();
+        let mut r = Runtime::new(&e);
+        let set = initialized(&e, &mut r, ObjectKind::Set, &[]);
+        let other = initialized(&e, &mut r, ObjectKind::Set, &[]);
+        let raw = r.allocate(ObjectKind::Set).unwrap();
+        assert!(r.static_set(&e, 0).is_err());
+        assert!(r.transition(1, true, raw, raw).is_err());
+        assert!(r.transition(1, true, set, other).is_err());
+        assert!(r.transition(1, false, set, set).is_err());
+        r.transition(1, true, set, set).unwrap();
+        assert!(r.transition(1, true, set, set).is_err());
+        assert!(r.transition(1, false, other, other).is_err());
+        assert!(r.transition(2, false, set, set).is_err());
+        assert!(Runtime::new(&e).transition(1, false, set, set).is_err());
+        r.transition(1, false, set, set).unwrap();
+        assert!(r.monitor.is_none());
+    }
+
+    #[test]
     fn unlinked_services_cannot_win_by_synthesizing_a_catch() {
         let e = Early::default();
         let mut r = Runtime::new(&e);
         for s in [
-            Service::UnlinkedFiles,
+            Service::Install,
             Service::Lookup,
             Service::Loader,
             Service::PackageLoader,
@@ -847,7 +946,11 @@ mod tests {
             returned(r.invoke(&e, Service::LogError, &args)),
             Value::Int(18)
         );
-        for _ in 0..7 {
+        assert_eq!(
+            returned(r.invoke(&e, Service::LogWarning, &args)),
+            Value::Int(18)
+        );
+        for _ in 0..6 {
             assert_eq!(returned(r.invoke(&e, Service::Info, &args)), Value::Int(18));
         }
         assert!(r.invoke(&e, Service::Info, &args).is_err());
@@ -856,6 +959,7 @@ mod tests {
         assert_eq!(out.lines().count(), 8);
         assert!(out.contains("Log.i Probe value=null"));
         assert!(out.contains("Log.e Probe value=null"));
+        assert!(out.contains("Log.w Probe value=null"));
         let mut next = Runtime::new(&e);
         assert!(next.string(&e, text).is_err());
         assert!(next.object(b).is_err());

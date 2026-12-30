@@ -253,7 +253,7 @@ pub(super) fn check(plan: &Bootstrap, unit: &Tables<'_>) {
     let Op::Startup(StartupOp::Range { method, .. }) = ops[27] else {
         panic!()
     };
-    assert_eq!(e.services[&usize::from(method)], Service::UnlinkedFiles);
+    assert_eq!(e.services[&usize::from(method)], Service::Install);
     let catch = e.handler.as_ref().unwrap();
     assert_eq!((catch.first, catch.limit, catch.handler), (11, 28, 32));
     assert!(
@@ -291,7 +291,7 @@ pub(super) fn check(plan: &Bootstrap, unit: &Tables<'_>) {
 }
 
 // A signature on the primary DEX is not authority to patch a loader.
-// Verify the actual call and instanceof targets even on the unlinked path.
+// Verify the actual call and instanceof targets even on the untaken path.
 pub(super) fn class_loader(index: &DexIndex<'_>, unit: &Tables<'_>) {
     let owner = "Landroidx/multidex/MultiDex;";
     let class = index.class(owner).unwrap().unwrap();
