@@ -282,6 +282,20 @@ mod installed;
 
 #[cfg(feature = "stream-launch")]
 #[test]
+fn scan_reports_a_login_change_even_if_the_worker_already_cleared_the_watch() {
+    let mut fs = volume(64);
+    let mut card = Preview::for_owner(&fs, SOURCE, APP.len()).unwrap();
+    let mut scan = card.take_scan().unwrap();
+    fs.select_desktop_home(1000, [0; 16], false).unwrap();
+    assert!(scan.advance());
+    assert_eq!(scan.restore(&mut card), Err(Error::Changed));
+    assert_eq!(card.error(), Some(Error::Changed));
+    assert!(card.signature().is_none() && card.file_sha256().is_none());
+    assert!(card.take_pages(&fs, SOURCE).unwrap().is_none());
+}
+
+#[cfg(feature = "stream-launch")]
+#[test]
 fn resident_scan_belongs_only_to_the_selected_card_and_live_version() {
     let mut fs = volume(64);
     let bytes = fs.file_version(SOURCE).unwrap();

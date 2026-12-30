@@ -49,7 +49,8 @@ impl PreviewScan {
     }
 
     /// Restore the same card after completion or a rejected submission.
-    /// A different card can never receive the verified source.
+    /// A different card can never receive the verified source. Report a
+    /// worker failure directly, even if it already cleared the watch.
     pub fn restore(mut self, card: &mut Preview) -> Result<()> {
         let progress = card.progress.as_ref().ok_or(Error::Changed)?;
         if !self.progress.ptr_eq(&Arc::downgrade(progress)) {
@@ -64,6 +65,9 @@ impl PreviewScan {
         {
             card.advance_page();
             return Err(Error::Changed);
+        }
+        if let Some(error) = card.error() {
+            return Err(error);
         }
         Ok(())
     }

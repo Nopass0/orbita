@@ -492,7 +492,10 @@ fn phone_stream_install_opens_original_without_a_second_v2_scan() {
 fn phone_stream_scan_checks_every_page_once_and_restores_the_card() {
     let (mut fs, source) = volume();
     let rev = fs.revision();
+    let pin = fs.file_source(PATH).unwrap();
+    let baseline = Arc::strong_count(&pin);
     let mut card = preview(&fs, PATH).unwrap();
+    assert_eq!(Arc::strong_count(&pin), baseline + 1);
     let before = source.bytes.load(Ordering::Relaxed);
     let calls = source.calls.load(Ordering::Relaxed);
     let mut job = card.take_scan().unwrap();
@@ -509,6 +512,7 @@ fn phone_stream_scan_checks_every_page_once_and_restores_the_card() {
     assert!(!card.advance());
     assert!(stream_review(&mut fs, PATH, &mut card).unwrap().is_none());
     let job = thread.join().unwrap();
+    assert_eq!(Arc::strong_count(&pin), baseline);
     assert_eq!(card.percent(), 99);
     assert!(card.file_sha256().is_none());
     assert!(card.signature().is_none());
@@ -530,6 +534,7 @@ fn phone_stream_scan_checks_every_page_once_and_restores_the_card() {
     );
     let review = stream_review(&mut fs, PATH, &mut card).unwrap().unwrap();
     assert!(review.current(PATH) && review.needs_dex() && !review.registered());
+    assert_eq!(Arc::strong_count(&pin), baseline);
     assert_eq!(fs.revision(), rev);
     std::println!(
         "v2: {before} B lookup, {delta} pages, {} sequential bytes",
@@ -546,6 +551,8 @@ fn phone_stream_scan_cancels_during_a_slow_read_without_fetching_the_next_page()
         time::{Duration, Instant},
     };
     let (mut fs, source) = volume();
+    let pin = fs.file_source(PATH).unwrap();
+    let baseline = Arc::strong_count(&pin);
     let mut card = preview(&fs, PATH).unwrap();
     let calls = source.calls.load(Ordering::Relaxed);
     let bytes = source.bytes.load(Ordering::Relaxed);
@@ -562,8 +569,11 @@ fn phone_stream_scan_cancels_during_a_slow_read_without_fetching_the_next_page()
     let start = Instant::now();
     drop(card);
     let cancelled = Instant::now();
+    // Only the outstanding read can retain the additional strong reference.
+    assert_eq!(Arc::strong_count(&pin), baseline + 1);
     resume.send(()).unwrap();
     let stopped = thread.join().unwrap();
+    assert_eq!(Arc::strong_count(&pin), baseline);
     assert_eq!(source.calls.load(Ordering::Relaxed) - calls, 1);
     assert_eq!(source.bytes.load(Ordering::Relaxed) - bytes, 65536);
     assert!(stream_catalog(&mut fs).unwrap().is_empty());

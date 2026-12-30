@@ -1430,11 +1430,15 @@ sequenceDiagram
 сразу отменяет ещё не начатое чтение. Уже выполняемый запрос устройства
 может завершиться позже. Если во время запроса карточку закрыли,
 после возврата из чтения страница отбрасывается до хеширования.
+При смене пользователя `PreviewScan::restore` возвращает `Error::Changed`,
+даже если рабочее ядро уже обнаружило отзыв и освободило источник.
+При успехе и при отмене тесты сверяют число ссылок на файл до и после чтения.
 Итоговые отпечатки появляются только после возврата на исходную карточку.
 Этот этап не связывает DEX, не делает запись на диске и не запускает код.
 
 ```sh
 cargo test --locked -p orbita-ui --test apk_scan -- --nocapture
+cargo test --locked -p orbita-apk --lib --features stream-launch scan_reports_a_login_change
 ORBITA_TELEGRAM_FOSS_APK="$APK" cargo test --locked -p orbita-apk --lib \
   --features stream-launch phone_stream_scan -- --ignored --nocapture --test-threads=1
 for n in 2 3
