@@ -6,7 +6,8 @@ challenge is not known to either application at build time. Neither program
 receives it as an argument or via stdin. Capture the terminal after each
 native invocation, and open the independent home disk to verify every file.
 With --reboot a second instance boots with clean firmware and the same
-home disk. Only the Linux command runs in the first boot.
+home disk. With --win-info the independent Linux reader runs after reboot.
+Otherwise only the Linux writer runs in the first boot.
 """
 import json
 import re
@@ -18,14 +19,23 @@ from orbita_disk import create
 
 
 def inspect(disk, raw_pe=False):
+    source, size, _ = inspect_packages(disk, raw_pe, False)
+    return source, size
+
+
+def inspect_packages(disk, raw_pe, win_info):
     if disk.stat().st_size != 4 * 1024 * 1024:
         raise ValueError("use the dedicated desktop-files package disk")
     windows = "winhome.exe" if raw_pe else "winhome.orbimg"
     listing = subprocess.check_output(["mdir", "-b", "-i", disk, "::/pkg/"],
                                       text=True, timeout=10).splitlines()
-    if sorted(listing) != ["::/pkg/linhome.orbimg", f"::/pkg/{windows}"]:
+    programs = [("linhome.orbimg", 1), (windows, 3)]
+    if win_info:
+        programs.append(("lincheck.orbimg", 1))
+    if sorted(listing) != sorted(f"::/pkg/{name}" for name, _ in programs):
         raise ValueError(f"unexpected package contents {listing!r}")
-    for name, kind in [("linhome.orbimg", 1), (windows, 3)]:
+    lengths = {}
+    for name, kind in programs:
         data = subprocess.check_output(["mcopy", "-i", disk, f"::/pkg/{name}", "-"], timeout=10)
         if name.endswith(".exe"):
             offset = int.from_bytes(data[60:64], "little")
@@ -35,32 +45,37 @@ def inspect(disk, raw_pe=False):
                 raise ValueError("expected an x86-64 PE32+ console executable")
         elif data[:12] != b"ORBIMG\x02\x01" + kind.to_bytes(4, "little"):
             raise ValueError(f"unexpected console image: {name}")
-    return f"/pkg/{windows}", len(data) if raw_pe else None
+        lengths[name] = len(data)
+    return f"/pkg/{windows}", lengths.get("winhome.exe"), lengths.get("lincheck.orbimg")
 
 
 def stack_results(log, exits, results, mode):
     pattern = (r"v2-stack: pid=(\d+) initial_bytes=(\d+) committed_bytes=(\d+) "
                r"faults=(\d+) install_us=(\d+) setup_us=(\d+)")
     reports = list(re.finditer(pattern, log))
-    if mode not in ("eager", "demand") or len(reports) != 2 or log.count("v2-stack:") != 2:
-        raise AssertionError("expected two measured x64 stacks")
+    expected = [("Linux", 13, 16), ("Windows", 6, 11)]
+    if "LinuxReader" in results:
+        expected.append(("LinuxReader", 3, 9))
+    if (mode not in ("eager", "demand") or len(reports) != len(expected)
+            or log.count("v2-stack:") != len(expected)):
+        raise AssertionError("expected one measured x64 stack per process")
     lower = 0
     # The initial suffix, two user touches, then disjoint kernel reads,
     # writable checks and copyouts. No user fault may hide a missing copyout.
-    for report, end, groups, minimum in zip(reports, exits, (13, 6), (16, 11)):
-        row = results[end[1]]
+    for report, end, (name, groups, minimum) in zip(reports, exits, expected):
+        row = results[name]
         pid, initial, committed, faults, install, setup = map(int, report.groups())
         actual = (initial, committed, faults)
-        expected = (32768, groups * 32768, 2) if mode == "demand" else (2 << 20, 2 << 20, 0)
+        sizes = (32768, groups * 32768, 2) if mode == "demand" else (2 << 20, 2 << 20, 0)
         if (not lower <= report.start() < end.start() or pid != row["pid"]
-                or row["calls"] < minimum or actual != expected or install > setup):
+                or row["calls"] < minimum or actual != sizes or install > setup):
             raise AssertionError(f"{end[1]} {mode} stack mismatch: {report[0]}, {row!r}")
         row.update(initial_bytes=initial, committed_bytes=committed, faults=faults,
                    install_us=install, setup_us=setup)
         lower = end.end()
 
 
-def check(log, pe_bytes=None, stack_profile=None, *, second=None):
+def check(log, pe_bytes=None, stack_profile=None, *, second=None, reader_bytes=None):
     errors = ["PANIC:", "Exception Type", "paging: rejected unowned frame",
               "native: Windows rejected service=", "native: unsupported syscall"]
     boots = [log] if second is None else [log, second]
@@ -69,51 +84,58 @@ def check(log, pe_bytes=None, stack_profile=None, *, second=None):
             raise AssertionError("expected one clean Orbita boot per log")
     pattern = (r"native: (Linux|Windows) ring3 pid=(\d+) calls=(\d+) exit=(-?\d+) "
                r"load_ms=(\d+) run_ms=(\d+) peak_threads=(\d+) unknown=(\d+)")
-    if second is not None:
-        # PIDs may start at the same number after a restart. Never accept
-        # an empty reboot plus both commands in the first guest, or a PE
-        # fetched in the earlier process.
-        for boot, kind in zip(boots, ("Linux", "Windows")):
-            matches = list(re.finditer(pattern, boot))
-            if (len(matches) != 1 or matches[0][1] != kind
-                    or matches[0].start() < boot.index("UEFI entry reached")):
-                raise AssertionError(f"expected only {kind} in this boot")
-            if pe_bytes is not None and (boot.count("packages: read on demand") != 1
-                                         or boot.count(" console bytes=") != 1):
-                raise AssertionError("expected one program read and mapping per boot")
-            if stack_profile and boot.count("v2-stack:") != 1:
-                raise AssertionError("expected one stack report per boot")
-        log = "\n".join(boots)
-    rows = re.findall(pattern, log)
-    if ([r[0] for r in rows] != ["Linux", "Windows"]
-            or (second is None and rows[0][1] == rows[1][1])):
-        raise AssertionError(f"expected two separate foreground processes: {rows!r}")
+    programs = [("Linux", "Linux", 10), ("Windows", "Windows", 11)]
+    if reader_bytes is not None:
+        if pe_bytes is None:
+            raise AssertionError("the return trip requires an original PE")
+        programs.append(("LinuxReader", "Linux", 9))
+    # Only the last command runs after reboot. A PID can be reused across
+    # boots, but not for two different commands in the same session.
+    groups = [programs] if second is None else [programs[:-1], programs[-1:]]
     results = {}
-    for (platform, pid, calls, status, load, elapsed, threads, unknown), minimum in zip(rows, (10, 11)):
-        if status != "0" or unknown != "0" or int(calls) < minimum or threads != "1":
-            raise AssertionError(f"{platform} failed or skipped file operations: {rows!r}")
-        results[platform] = dict(pid=int(pid), calls=int(calls), exit=int(status),
+    for boot, group in zip(boots, groups):
+        matches = list(re.finditer(pattern, boot))
+        if ([m[1] for m in matches] != [p[1] for p in group]
+                or len({m[2] for m in matches}) != len(group)
+                or matches[0].start() < boot.index("UEFI entry reached")):
+            raise AssertionError(f"expected separate foreground commands {group!r}")
+        if pe_bytes is not None and (boot.count("packages: read on demand") != len(group)
+                                     or boot.count(" console bytes=") != len(group)):
+            raise AssertionError("expected one program read and mapping per process")
+        if stack_profile and boot.count("v2-stack:") != len(group):
+            raise AssertionError("expected one stack report per process")
+        for row, (name, _, minimum) in zip(matches, group):
+            _, pid, calls, status, load, elapsed, threads, unknown = row.groups()
+            if status != "0" or unknown != "0" or int(calls) < minimum or threads != "1":
+                raise AssertionError(f"{name} failed or skipped file operations: {row[0]}")
+            results[name] = dict(pid=int(pid), calls=int(calls), exit=int(status),
                                  load_ms=int(load), run_ms=int(elapsed))
+    log = "\n".join(boots)
     if stack_profile:
         stack_results(log, re.finditer(pattern, log), results, stack_profile)
     if pe_bytes is not None:
-        # The second file must first be read after the Linux task exits,
-        # and the plan must still point to those PE bytes on ring-3 entry.
+        # Each command must first be read after its predecessor exits.
         demand = list(re.finditer(r"packages: read on demand bytes=(\d+) cluster=(\d+)", log))
         images = list(re.finditer(r"native: (ORBIMG|PE32\+) console bytes=(\d+) regions=(\d+)", log))
         exits = list(re.finditer(pattern, log))
-        if (len(demand) != 2 or len(images) != 2
-                or demand[0][2] == demand[1][2]
-                or images[0][1] != "ORBIMG" or images[0][2] != demand[0][1]
-                or images[1][1] != "PE32+" or images[1][2] != demand[1][1]
-                or int(demand[1][1]) != pe_bytes or int(images[1][3]) < 1
-                or not (demand[0].start() < images[0].start() < exits[0].start()
-                        < demand[1].start() < images[1].start() < exits[1].start())):
-            raise AssertionError("Win64 did not start directly from its own on-demand PE")
+        if (len(demand) != len(programs) or len(images) != len(programs)
+                or len({int(d[2]) for d in demand}) != len(programs)):
+            raise AssertionError("expected one distinct on-demand image per command")
+        lower = 0
+        for read, image, end, (name, platform, _) in zip(demand, images, exits, programs):
+            kind = "PE32+" if platform == "Windows" else "ORBIMG"
+            if (image[1] != kind or image[2] != read[1] or int(image[3]) < 1
+                    or not lower <= read.start() < image.start() < end.start()):
+                raise AssertionError(f"{name} did not use its own on-demand image")
+            lower = end.end()
+        if int(demand[1][1]) != pe_bytes:
+            raise AssertionError("expected the original on-demand PE size")
+        if reader_bytes is not None and int(demand[2][1]) != reader_bytes:
+            raise AssertionError("expected the independent Linux reader")
         results["Windows"].update(pe_bytes=pe_bytes, direct=True, regions=int(images[1][3]))
     if second is not None:
         results["boots"] = 2
-        results["Windows"]["after_reboot"] = True
+        results[programs[-1][0]]["after_reboot"] = True
     return results
 
 
@@ -147,10 +169,29 @@ def resize_results(windows, report, length, timestamps):
     windows.update(extended_to=8193, restored_to=length, checked_zero_tail=2)
 
 
+def info_results(results, win_report, linux_report, resize):
+    # The two applications independently encode the allocated byte count
+    # and metadata change time. Compare all bits, including after a reboot.
+    suffix = b" resized 8193 and restored" if resize else b""
+    match = re.fullmatch(rb"([0-9a-f]{16}) ([0-9a-f]{16})\n"
+                         rb"windows verified FILETIME basic and standard" + suffix + rb"\r\n",
+                         win_report)
+    if (not match or linux_report != win_report[:34] + b"linux verified Win64 dates and size\n"
+            or results["Windows"]["calls"] < (36 if resize else 27)
+            or results["LinuxReader"]["calls"] < 9):
+        raise AssertionError(f"file information checks failed: {win_report!r}, {linux_report!r}")
+    allocation, changed = (int(value, 16) for value in match.groups())
+    if allocation < 512 or allocation % 512 or not changed:
+        raise AssertionError("missing allocation or change time")
+    for name in ("Windows", "LinuxReader"):
+        results[name].update(allocation_bytes=allocation, change_filetime=changed)
+
+
 def exercise(qmp, out, root, verifier, *, windows, pe_bytes, search=False, stack_profile=None,
-             allocate=False, timestamps=False, win_resize=False, phase=None):
+             allocate=False, timestamps=False, win_resize=False, phase=None, reader_bytes=None):
     serial = root / "serial.log"
     reading = phase == "read"
+    win_info = reader_bytes is not None
     label = "desktop-files-reboot" if reading else "desktop-files"
     key, _, capture, persisted = actions(qmp, out, root, verifier, label)
 
@@ -181,6 +222,9 @@ def exercise(qmp, out, root, verifier, *, windows, pe_bytes, search=False, stack
         persisted("deskseed", data)
         data = b"linux:" + data
         persisted("linresult", data)
+        if win_info:
+            persisted("winresult", b"windows:" + data)
+            persisted("winreport", (out / "winreport.txt").read_bytes())
     else:
         seed = secrets.token_hex(8)
         command(f"echo {seed} > deskseed")
@@ -199,7 +243,7 @@ def exercise(qmp, out, root, verifier, *, windows, pe_bytes, search=False, stack
         ("linhome", "lin", b"linux:", linux_report),
         (windows, "win", b"windows:", windows_report),
     ]:
-        if reading and tag == "lin":
+        if reading and (tag == "lin" or win_info):
             continue
         if search and tag == "win":
             # Only the two names returned by the live directory search
@@ -219,14 +263,20 @@ def exercise(qmp, out, root, verifier, *, windows, pe_bytes, search=False, stack
         capture(tag)
         fail_early(serial.read_text(errors="replace"), "Linux" if tag == "lin" else "Windows")
         data = prefix + data
-        verify(f"{tag}report", report)
         verify(f"{tag}result", data)
         verify(f"{tag}copy", data)
-        if phase == "write":
+        verify(f"{tag}report", None if win_info and tag == "win" else report)
+        if phase == "write" and (not win_info or tag == "win"):
             return
+    if win_info:
+        command("lincheck > checkreport; cat checkreport")
+        capture("check")
+        fail_early(serial.read_text(errors="replace"), "Linux")
+        verify("checkreport", None)
     first = out / "serial.log" if reading else serial
     second = serial.read_text(errors="replace") if reading else None
-    results = check(first.read_text(errors="replace"), pe_bytes, stack_profile, second=second)
+    results = check(first.read_text(errors="replace"), pe_bytes, stack_profile,
+                    second=second, reader_bytes=reader_bytes)
     if allocate:
         if results["Linux"]["calls"] < 17:
             raise AssertionError("Linux skipped file allocation or stat checks")
@@ -236,6 +286,9 @@ def exercise(qmp, out, root, verifier, *, windows, pe_bytes, search=False, stack
     if win_resize:
         resize_results(results["Windows"], (out / "winreport.txt").read_bytes(),
                        len((out / "winresult.txt").read_bytes()), timestamps)
+    if win_info:
+        info_results(results, (out / "winreport.txt").read_bytes(),
+                     (out / "checkreport.txt").read_bytes(), win_resize)
     if search:
         if results["Windows"]["calls"] < 23:
             raise AssertionError("Win64 skipped directory search or file I/O")
@@ -257,10 +310,12 @@ if __name__ == "__main__":
                         help="require --allocate disk, reservation checks and a trimmed result")
     parser.add_argument("--stack-profile", choices=("eager", "demand"),
                         help="check a --stack-probe disk with test-v2-stack-profile or test-v2-stack")
+    parser.add_argument("--win-info", action="store_true",
+                        help="compare Win64 file information with a final Linux fstat")
     parser.add_argument("--win-resize", action="store_true",
                         help="require the Win64 resize, zero-fill and truncate probe")
     parser.add_argument("--reboot", action="store_true",
-                        help="boot again on the same home disk between Linux and Win64")
+                        help="boot again on the same home disk before the last program")
     options = parser.parse_args()
     if options.search and options.timestamps:
         parser.error("--timestamps and --search need different Win64 readers")
@@ -268,13 +323,15 @@ if __name__ == "__main__":
         parser.error("--search requires --raw-pe")
     if options.win_resize and (options.search or not options.raw_pe):
         parser.error("--win-resize requires --raw-pe without --search")
-    source, pe_bytes = inspect(options.pkg, options.raw_pe)
+    if options.win_info and not (options.raw_pe and options.timestamps):
+        parser.error("--win-info requires --raw-pe and --timestamps")
+    source, pe_bytes, reader_bytes = inspect_packages(options.pkg, options.raw_pe, options.win_info)
 
     def scenario(phase):
         return lambda *ctx: exercise(*ctx, windows=source, pe_bytes=pe_bytes, phase=phase,
                                      search=options.search, stack_profile=options.stack_profile,
                                      allocate=options.allocate, timestamps=options.timestamps,
-                                     win_resize=options.win_resize)
+                                     win_resize=options.win_resize, reader_bytes=reader_bytes)
 
     run(options, scenario("write" if options.reboot else None),
         reboot=scenario("read") if options.reboot else None,

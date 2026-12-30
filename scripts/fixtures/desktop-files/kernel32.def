@@ -22,3 +22,4 @@ GetFileTime
 SetFileTime
 SetFilePointerEx
 SetEndOfFile
+GetFileInformationByHandleEx

@@ -538,9 +538,7 @@ impl Console {
             Api::GetFileInformationByHandleEx
             | Api::GetFileTime
             | Api::SetFileTime
-            | Api::SetEndOfFile => {
-                self.failure(if self.document.live(a) { 5 } else { 6 })
-            }
+            | Api::SetEndOfFile => self.failure(if self.document.live(a) { 5 } else { 6 }),
             Api::GetFinalPathNameByHandleA | Api::GetFinalPathNameByHandleW => {
                 self.final_path(mem, args, api == Api::GetFinalPathNameByHandleW)
             }

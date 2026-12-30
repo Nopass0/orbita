@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build two x86-64 programs and a standalone 4 MiB FAT16 command disk.
+"""Build x86-64 programs and a standalone 4 MiB FAT16 command disk.
 
 Requires Clang, GNU ld, LLD, mtools and orbita-build. Never runs either
 program on the host. --raw-pe places winhome.exe directly on the disk and
@@ -25,6 +25,8 @@ def main():
                         help="check signed nanoseconds on Linux and 100 ns FILETIME on the same Win64 inode")
     parser.add_argument("--win-times", action="store_true",
                         help="also set and re-read Win64 times, requires --timestamps --raw-pe")
+    parser.add_argument("--win-info", action="store_true",
+                        help="compare Win64 handle information with Linux fstat, requires --win-times")
     parser.add_argument("--win-resize", action="store_true",
                         help="extend, inspect and truncate the Win64 output, requires --raw-pe")
     parser.add_argument("--allocate", action="store_true",
@@ -39,6 +41,8 @@ def main():
     parser.add_argument("--clang", default="clang")
     parser.add_argument("--link", default="lld-link")
     args = parser.parse_args()
+    if args.win_info and not args.win_times:
+        parser.error("--win-info requires --win-times")
     if args.win_times and not (args.timestamps and args.raw_pe):
         parser.error("--win-times requires --timestamps and --raw-pe")
     if args.win_resize and (not args.raw_pe or args.search):
@@ -64,11 +68,17 @@ def main():
             flags.append("-DTIMESTAMP_PROBE")
         if args.stack_probe:
             flags.append("-DSTACK_PROBE")
-        linux = ["-DALLOCATION_PROBE"] if args.allocate else []
-        run(args.clang, "--target=x86_64-linux-gnu", *flags, *linux, "-fno-pic", "-mstackrealign",
-            HERE / "linhome.c", "-o", "linhome.o")
-        run("ld", "-m", "elf_x86_64", "-static", "-z", "noexecstack", "-e", "_start",
-            "linhome.o", "-o", "linhome")
+        linux = ["linhome"]
+        if args.win_info:
+            linux.append("lincheck")
+        for program in linux:
+            extra = ["-DALLOCATION_PROBE"] if args.allocate and program == "linhome" else []
+            run(args.clang, "--target=x86_64-linux-gnu", *flags, *extra, "-fno-pic", "-mstackrealign",
+                HERE / f"{program}.c", "-o", f"{program}.o")
+            run("ld", "-m", "elf_x86_64", "-static", "-z", "noexecstack", "-e", "_start",
+                f"{program}.o", "-o", program)
+        if args.win_info:
+            flags.append("-DWIN_INFO_PROBE")
         if args.win_resize:
             flags.append("-DWIN_RESIZE_PROBE")
         if args.win_times:
@@ -86,7 +96,8 @@ def main():
         run("mformat", "-C", "-i", disk, "-T", "8192", "-c", "1", "::")
         run("mmd", "-i", disk, "::/pkg")
         checksums = {}
-        for program, platform in [("linhome", 1), ("winhome.exe", 3)]:
+        programs = [(name, 1) for name in linux] + [("winhome.exe", 3)]
+        for program, platform in programs:
             if args.raw_pe and platform == 3:
                 image = program
                 data = (root / image).read_bytes()

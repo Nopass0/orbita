@@ -1,12 +1,6 @@
 /* Static x86-64 Linux ABI, linked without libc. The build host only imports
  * this program. Orbita executes the resulting ORBIMG in a fresh user root. */
-static long invoke(long nr, long a, long b, long c) {
-    long result;
-    __asm__ volatile ("syscall" : "=a"(result)
-                      : "a"(nr), "D"(a), "S"(b), "d"(c)
-                      : "rcx", "r11", "memory");
-    return result;
-}
+#include "linux_call.h"
 
 #ifdef STACK_PROBE
 #include "stack_probe.h"

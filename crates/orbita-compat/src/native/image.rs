@@ -465,7 +465,12 @@ mod tests {
 
     #[test]
     fn extended_file_information_appends_one_four_argument_import() {
-        check_windows_import("GetFileInformationByHandleEx", WinCall::InformationEx, 91, 16);
+        check_windows_import(
+            "GetFileInformationByHandleEx",
+            WinCall::InformationEx,
+            91,
+            16,
+        );
     }
 
     fn check_windows_import(symbol: &str, call: WinCall, id: u8, cleanup: u16) {

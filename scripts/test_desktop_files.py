@@ -117,3 +117,81 @@ class DesktopFilesTest(unittest.TestCase):
             for code in [65, -1]:
                 with self.assertRaisesRegex(AssertionError, f"{platform} process exited with status {code}"):
                     early(row.replace("exit=0", f"exit={code}"), platform)
+
+    def test_info_requires_third_distinct_linux_process_and_correct_reboot_boundary(self):
+        check = probe["check"]
+        first = "\n".join(self.lines).replace("calls=11", "calls=27")
+        third = [
+            "packages: read on demand bytes=1263 cluster=7",
+            "native: ORBIMG console bytes=1263 regions=4",
+            "native: Linux ring3 pid=3 calls=9 exit=0 load_ms=1 run_ms=2 peak_threads=1 unknown=0",
+        ]
+        one_boot = first + "\n" + "\n".join(third)
+        result = check(one_boot, 2048, reader_bytes=1263)
+        self.assertEqual(result["LinuxReader"]["pid"], 3)
+        self.assertNotIn("boots", result)
+        second = "\n".join(self.lines[:1] + third).replace("pid=3", "pid=1")
+        result = check(first, 2048, second=second, reader_bytes=1263)
+        self.assertEqual(result["boots"], 2)
+        self.assertTrue(result["LinuxReader"]["after_reboot"])
+        self.assertNotIn("after_reboot", result["Windows"])
+        for bad in [first, one_boot.replace("pid=3", "pid=1"),
+                    one_boot.replace("cluster=7", "cluster=5"),
+                    one_boot.replace("bytes=1263", "bytes=671"),
+                    one_boot.replace("ORBIMG console bytes=1263", "PE32+ console bytes=1263"),
+                    one_boot.replace("calls=9", "calls=8"), one_boot + "\n" + third[0]]:
+            with self.subTest(bad=bad), self.assertRaises(AssertionError):
+                check(bad, 2048, reader_bytes=1263)
+        for a, b in [
+            (one_boot, self.lines[0]), (first, second.replace("exit=0", "exit=104")),
+            (first, second.replace("unknown=0", "unknown=1")),
+            (first + "\n" + third[0], second.replace(third[0], "")),
+            ("\n".join(self.lines[:4]), "\n".join(self.lines[:1] + self.lines[4:] + third)),
+        ]:
+            with self.subTest(a=a, b=b), self.assertRaises(AssertionError):
+                check(a, 2048, second=b, reader_bytes=1263)
+
+    def test_info_checks_native_allocation_and_change_ticks_in_both_reports(self):
+        verify = probe["info_results"]
+        fields = b"0000000000001000 01db03c212345678\n"
+        windows = fields + b"windows verified FILETIME basic and standard"
+        reader = fields + b"linux verified Win64 dates and size\n"
+        for resize, count in [(False, 27), (True, 36)]:
+            suffix = b" resized 8193 and restored" if resize else b""
+            line = windows + suffix + b"\r\n"
+            results = {"Windows": {"calls": count}, "LinuxReader": {"calls": 9}}
+            verify(results, line, reader, resize)
+            for name in results:
+                self.assertEqual(results[name]["allocation_bytes"], 4096)
+                self.assertEqual(results[name]["change_filetime"], 0x01db03c212345678)
+            for win, linux, win_calls, read_calls in [
+                (line, reader, count-1, 9), (line, reader, count, 8),
+                (line.replace(b"basic and standard", b""), reader, count, 9),
+                (line, reader.replace(b"1000 ", b"2000 "), count, 9),
+                (line, reader.replace(b"5678", b"5679"), count, 9),
+                (line, reader[:-1], count, 9),
+                (line.replace(b"1000 ", b"0000 "), reader.replace(b"1000 ", b"0000 "), count, 9),
+                (line.replace(b"01db03c212345678", b"0000000000000000"),
+                 reader.replace(b"01db03c212345678", b"0000000000000000"), count, 9),
+            ]:
+                result = {"Windows": {"calls": win_calls}, "LinuxReader": {"calls": read_calls}}
+                with self.subTest(win=win, linux=linux), self.assertRaises(AssertionError):
+                    verify(result, win, linux, resize)
+                self.assertNotIn("change_filetime", result["Windows"])
+
+    def test_info_stack_report_for_the_independent_reader_cannot_be_skipped(self):
+        rows = list(self.lines)
+        rows.extend([
+            "packages: read on demand bytes=1263 cluster=7",
+            "native: ORBIMG console bytes=1263 regions=4",
+            "native: Linux ring3 pid=3 calls=9 exit=0 load_ms=1 run_ms=2 peak_threads=1 unknown=0",
+        ])
+        for i, groups in reversed(list(enumerate((13, 6, 3)))):
+            rows.insert(3 + 3 * i, f"v2-stack: pid={i+1} initial_bytes=32768 "
+                        f"committed_bytes={groups*32768} faults=2 install_us=5 setup_us=8")
+        log = "\n".join(rows).replace("calls=10", "calls=19")
+        result = probe["check"](log, 2048, "demand", reader_bytes=1263)
+        self.assertEqual(result["LinuxReader"]["committed_bytes"], 98304)
+        with self.assertRaises(AssertionError):
+            probe["check"](log.replace("v2-stack: pid=3", "missing"), 2048,
+                           "demand", reader_bytes=1263)

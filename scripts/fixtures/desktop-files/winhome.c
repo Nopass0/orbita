@@ -23,12 +23,28 @@ static U64 ticks(const DWORD *data) {
 }
 #endif
 
+#ifdef WIN_INFO_PROBE
+#include "info_report.h"
+API int GetFileInformationByHandleEx(HANDLE, DWORD, void *, DWORD);
+typedef struct {
+    U64 birth, access, write, change;
+    DWORD attributes;
+} BasicInfo;
+typedef struct {
+    U64 allocation, size;
+    DWORD links;
+    unsigned char deleted, directory;
+} StandardInfo;
+_Static_assert(sizeof(BasicInfo) == 40 && sizeof(StandardInfo) == 24, "Win64 ABI");
+#endif
+
 #ifdef WIN_TIME_PROBE
 API int GetFileTime(HANDLE, U64 *, U64 *, U64 *);
 API int SetFileTime(HANDLE, const U64 *, const U64 *, const U64 *);
 API DWORD GetLastError(void);
 
-static DWORD check_saved_times(const char *bytes, DWORD n) {
+static DWORD check_saved_times(const char *bytes, DWORD n, char *report) {
+    (void)report;
     /* Use two bytes of the fresh challenge. Both sides of the epoch are
      * checked through separate, metadata-only handles to the same file. */
     if (n != 22) return 70;
@@ -37,12 +53,31 @@ static DWORD check_saved_times(const char *bytes, DWORD n) {
     HANDLE h = CreateFileW(L"winresult", 0x100, 7, 0, 3, 0x80, 0);
     if (h == (HANDLE)-1) return 71;
     if (!SetFileTime(h, 0, &access, &write)) return 72;
+#ifdef WIN_INFO_PROBE
+    BasicInfo basic;
+    StandardInfo standard;
+    if (GetFileInformationByHandleEx(h, 0, &basic, sizeof(basic)) ||
+        GetLastError() != 5) return 90;
+#endif
     if (!CloseHandle(h)) return 73;
+#ifdef WIN_INFO_PROBE
+    if (GetFileInformationByHandleEx(h, 1, &standard, sizeof(standard)) ||
+        GetLastError() != 6) return 91;
+#endif
     h = CreateFileW(L"winresult", 0x80, 7, 0, 3, 0x80, 0);
     if (h == (HANDLE)-1) return 74;
     U64 read_access, read_write;
     if (!GetFileTime(h, 0, &read_access, &read_write)) return 75;
     if (read_access != access || read_write != write) return 76;
+#ifdef WIN_INFO_PROBE
+    if (!GetFileInformationByHandleEx(h, 0, &basic, sizeof(basic))) return 92;
+    if (basic.birth || basic.access != access || basic.write != write ||
+        !basic.change || basic.attributes != 0x80) return 93;
+    if (!GetFileInformationByHandleEx(h, 1, &standard, sizeof(standard))) return 94;
+    if (standard.size != n + 8 || standard.allocation < standard.size ||
+        standard.links != 1 || standard.deleted || standard.directory) return 95;
+    info_report(report, standard.allocation, basic.change);
+#endif
     return CloseHandle(h) ? 0 : 77;
 }
 #endif
@@ -73,11 +108,15 @@ static int write_bytes(HANDLE file, const char *data, DWORD length) {
 
 static DWORD save(void) {
     static const char prefix[] = "windows:";
+#ifdef WIN_INFO_PROBE
+    static char message[] = INFO_FIELDS "windows verified FILETIME basic and standard"
+#else
     static const char message[] =
 #ifdef TIMESTAMP_PROBE
         "windows verified FILETIME"
 #else
         "windows saved"
+#endif
 #endif
 #ifdef WIN_RESIZE_PROBE
         " resized 8193 and restored"
@@ -129,7 +168,11 @@ static DWORD save(void) {
 #endif
     if (!CloseHandle(file)) return 28;
 #ifdef WIN_TIME_PROBE
-    DWORD status = check_saved_times(bytes, n);
+#ifdef WIN_INFO_PROBE
+    DWORD status = check_saved_times(bytes, n, message);
+#else
+    DWORD status = check_saved_times(bytes, n, 0);
+#endif
     if (status) return status;
 #endif
     return write_bytes(GetStdHandle(-11), message, sizeof(message)-1) ? 0 : 29;
