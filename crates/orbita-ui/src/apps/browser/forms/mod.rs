@@ -4,6 +4,8 @@
 mod context;
 mod draw;
 mod keyboard;
+mod pointer;
+pub(super) use pointer::available as pointer_available;
 pub(super) use keyboard::Action as KeyboardAction;
 mod submit;
 #[cfg(test)]
@@ -50,9 +52,7 @@ pub(super) struct Forms {
     pub next_focus: Option<(u32, bool)>,
     pub status: Option<Status>,
     changed: Option<u32>,
-    double: Option<u32>,
-    middle: Option<u32>,
-    middle_down: bool,
+    pointer: pointer::State,
     context: context::State,
 }
 
@@ -118,7 +118,7 @@ impl Forms {
         self.hover = None;
         self.pointer_target = None;
         self.active = None;
-        self.double = None;
+        self.pointer.reconcile(tree);
         self.controls
             .retain(|&key, _| tree.index(key).is_some_and(|i| control(&tree.nodes[i])));
     }

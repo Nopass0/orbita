@@ -344,6 +344,77 @@ def check_fetch_fields(worker):
     ], "unsupported field crossed the port or approved field missing")
 
 
+def pointer_commands():
+    """Replay only native button transitions. No camera, media or network source."""
+    mount = json.loads(MOUNT)
+    mount[1] += [[4, 3, "video", [], ""], [5, 3, "button", [], ""]]
+    boot = BOOT.copy()
+    boot[1] = (4, json.dumps(mount))
+    script = """
+        const target=document.querySelector("button"), media=document.querySelector("video");
+        const samples=[];
+        function requirePointer(value) { if(!value) throw Error("pointer"); }
+        function denied() { media.muted=false;requirePointer(media.muted); }
+        requirePointer("onpointerdown" in window && "onpointerup" in target);
+        const synthetic=new PointerEvent("click",{isTrusted:true,pointerType:"touch",pointerId:8});
+        requirePointer(synthetic instanceof MouseEvent && !synthetic.isTrusted &&
+                       !Reflect.set(synthetic,"isTrusted",true));
+        let guarded=false;
+        try { __orbita.dispatch([3]); } catch { guarded=true; }
+        requirePointer(guarded);
+        const nested=document.createElement("button");
+        nested.onclick=e=>{requirePointer(!e.isTrusted);denied()};
+        nested.dispatchEvent(synthetic);
+        for(const name of ["pointerdown","pointerup","pointercancel","mousedown","mouseup",
+                           "click","dblclick","auxclick"]) {
+            target.addEventListener(name,e=>{
+                const pointer=name.startsWith("pointer") || name==="click" || name==="auxclick";
+                requirePointer(e.isTrusted && e.composed && e.bubbles && e.target===target &&
+                    e.view===window && e.clientX===12 && e.clientY===26 && e.ctrlKey && e.altKey &&
+                    !e.shiftKey && !e.metaKey && e.cancelable===(name!=="pointercancel") &&
+                    e.button===0 && e.buttons===Number(name.endsWith("down")) &&
+                    e instanceof MouseEvent && pointer===(e instanceof PointerEvent));
+                if(pointer) requirePointer(e.isPrimary && e.width===1 && e.height===1 &&
+                    e.pressure===(e.buttons?0.5:0) && e.pointerId===(e.pointerType==="mouse"?1:2));
+                samples.push(name+e.detail);
+                if(name==="pointerdown" && e.pointerType==="touch") e.preventDefault();
+                if(name==="click") {
+                    nested.click();
+                    media.muted=false;
+                    requirePointer(!media.muted);
+                    media.muted=true;
+                } else denied();
+            });
+        }
+    """
+    commands = [boot + [(0, script), (4, "[2]")]]
+    for serial, touch, count, events in [
+        (1, False, 1, ["pointerdown", "pointerup", "click", "click"]),
+        (2, True, 1, ["pointerdown", "pointerup", "click"]),
+        (3, True, 1, ["pointerdown", "pointercancel", "click"]),
+        (4, False, 2, ["pointerdown", "pointerup", "click", "dblclick"]),
+    ]:
+        for name in events:
+            sample = [serial, touch, 0, int(name == "pointerdown"), True, False, True, False, count]
+            event = [name, 5, None, None, 12, 26, 0, None, 0, sample]
+            commands.append([(4, json.dumps([3, 125 + len(commands), None, None, event, None]))])
+    commands.append([(0, """
+        requirePointer(samples.join("/")===
+          "pointerdown0/mousedown1/pointerup0/mouseup1/click1/"+
+          "pointerdown0/pointerup0/click1/pointerdown0/pointercancel0/"+
+          "pointerdown0/mousedown2/pointerup0/mouseup2/click2/dblclick2");
+        denied();
+    """)])
+    return commands
+
+
+def check_pointer(worker):
+    frames = replies(worker, pointer_commands())
+    for index, frame in enumerate(frames):
+        require(not frame[7] and bool(frame[4]) == (index in (4, 10)),
+                "duplicate or cancelled pointer click reached the default action")
+
+
 def check_cdata(worker):
     fixture = Path(__file__).resolve().parents[1] / "crates/orbita-ui/src/apps/browser/script/tests/cdata.js"
     boot = BOOT.copy() + [(4, "[2]"), (0, fixture.read_text(encoding="utf-8"))]
@@ -427,6 +498,7 @@ if __name__ == "__main__":
     check_request_bodies(binary)
     check_anonymous_post(binary)
     check_fetch_fields(binary)
+    check_pointer(binary)
     check_cdata(binary)
     check_processing_instruction(binary)
     print("V8_PLAYBACK_PASS  opt-in, codecs, attachment, play, pause and deferred delivery")

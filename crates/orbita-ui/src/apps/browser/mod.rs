@@ -626,6 +626,7 @@ impl Tab {
                     allowed.scripts = false;
                 }
                 if !allowed.scripts {
+                    self.forms.discard_pointer();
                     self.session = Default::default();
                 }
                 let url = &self.history[self.current];
@@ -651,6 +652,7 @@ impl Tab {
         self.resources.client = self.network_profile();
         let url = &self.history[self.current];
         if self.session.hidden {
+            self.forms.discard_pointer();
             self.resources.hide_live();
         }
         let held = self.resources.waiting_for_styles();
@@ -1012,6 +1014,7 @@ impl Tab {
     pub fn cancel(&mut self, sys: &mut dyn SystemPort) {
         self.resources.cancel(sys);
         self.resources.publish_styles(&mut self.document);
+        self.forms.discard_pointer();
         self.session = Default::default();
         if let Some(transfer) = self.pending.take() {
             sys.http_cancel(transfer.ticket);

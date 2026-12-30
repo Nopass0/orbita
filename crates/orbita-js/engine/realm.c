@@ -98,7 +98,7 @@ static JSRuntime *runtime;
 static JSContext *context;
 // This callback belongs to the browser bootstrap in this Wasm heap.
 // Plain script-only realms never install or consult it.
-static JSValue finish_script;
+static JSValue finish_script, browser_dispatch;
 // Only the reactor creates this bytecode. It stays inside a single realm
 // and cannot be used by the page as an input or output channel.
 static JSValue compiled_script;
@@ -475,10 +475,13 @@ static int run(uint32_t length, int mode) {
         if (!JS_IsException(value)) {
             JSValue root = JS_GetGlobalObject(context);
             JSValue bridge = JS_GetPropertyStr(context, root, "__orbita");
+            // Capture the same private document dispatcher as the V8 worker.
+            browser_dispatch = JS_GetPropertyStr(context, bridge, "dispatch");
             finish_script = JS_GetPropertyStr(context, bridge, "finishScript");
             JS_FreeValue(context, bridge);
             JS_FreeValue(context, root);
-            if (!JS_IsFunction(context, finish_script)) {
+            if (!JS_IsFunction(context, finish_script) || !JS_IsFunction(context, browser_dispatch)) {
+                JS_FreeValue(context, browser_dispatch);
                 JS_FreeValue(context, finish_script);
                 JS_FreeValue(context, value);
                 return -1;
@@ -488,13 +491,18 @@ static int run(uint32_t length, int mode) {
     } else if (mode == 4) {
         JSValue payload = parse_event(context, message, length);
         if (JS_IsException(payload)) return copy_value(JS_GetException(context), 1);
-        JSValue global = JS_GetGlobalObject(context);
-        JSValue bridge = JS_GetPropertyStr(context, global, "__orbita");
-        JSValue dispatch = JS_GetPropertyStr(context, bridge, "dispatch");
-        value = JS_Call(context, dispatch, bridge, 1, &payload);
-        JS_FreeValue(context, dispatch);
-        JS_FreeValue(context, bridge);
-        JS_FreeValue(context, global);
+        if (have_browser) {
+            value = JS_Call(context, browser_dispatch, JS_UNDEFINED, 1, &payload);
+        } else {
+            // Standalone realms can supply their own message handler.
+            JSValue global = JS_GetGlobalObject(context);
+            JSValue bridge = JS_GetPropertyStr(context, global, "__orbita");
+            JSValue dispatch = JS_GetPropertyStr(context, bridge, "dispatch");
+            value = JS_Call(context, dispatch, bridge, 1, &payload);
+            JS_FreeValue(context, dispatch);
+            JS_FreeValue(context, bridge);
+            JS_FreeValue(context, global);
+        }
         JS_FreeValue(context, payload);
     } else {
         value = JS_Eval(context, message, length, script_url, JS_EVAL_TYPE_GLOBAL);

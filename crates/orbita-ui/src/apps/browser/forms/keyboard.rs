@@ -43,7 +43,7 @@ impl Keyboard {
     }
 }
 
-fn blocked(n: &Node) -> bool {
+pub(super) fn blocked(n: &Node) -> bool {
     n.has("hidden")
         || n.has("inert")
         || n.has("disabled")

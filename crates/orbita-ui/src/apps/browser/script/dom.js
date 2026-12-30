@@ -138,6 +138,8 @@ function safe(fn,site=6,eventKey=null) {
 // The factory creates uninitialized events. Track the state privately so a
 // script cannot enable dispatch by assigning to a public property.
 const uninitializedEvents = new WeakSet();
+const trustedEvents = new WeakSet();
+function trustedFlag() { return trustedEvents.has(this); }
 class Event {
     constructor(type, init = {}) {
         init ??= {};
@@ -150,7 +152,7 @@ class Event {
         this.timeStamp = now;
         this.target = this.currentTarget = null;
         this.eventPhase = 0;
-        this.isTrusted = false;
+        Object.defineProperty(this,"isTrusted",{get:trustedFlag,enumerable:true});
         this.cancelBubble = this.immediate = false;
     }
     preventDefault() { if (this.cancelable) this.defaultPrevented = true; }
@@ -167,7 +169,7 @@ class Event {
         this.defaultPrevented = this.cancelBubble = this.immediate = false;
         this.target = this.currentTarget = null;
         this.eventPhase = 0;
-        this.isTrusted = false;
+        trustedEvents.delete(this);
         uninitializedEvents.delete(this);
     }
     get returnValue() { return !this.defaultPrevented; }
@@ -241,6 +243,24 @@ class MouseEvent extends UIEvent {
         this.buttons = init.buttons || 0;
     }
 }
+class PointerEvent extends MouseEvent {
+    constructor(type, init = {}) {
+        if (!arguments.length) throw TypeError("Expected an event type");
+        super(type, init);
+        init ??= {};
+        this.pointerId = Number(init.pointerId) | 0;
+        this.pointerType = string(init.pointerType ?? "");
+        this.isPrimary = !!init.isPrimary;
+        this.width = Number(init.width ?? 1);
+        this.height = Number(init.height ?? 1);
+        this.pressure = Number(init.pressure ?? (this.buttons ? 0.5 : 0));
+        this.tangentialPressure = Number(init.tangentialPressure) || 0;
+        this.tiltX = Number(init.tiltX) | 0;
+        this.tiltY = Number(init.tiltY) | 0;
+        this.twist = Number(init.twist) | 0;
+    }
+    get [Symbol.toStringTag]() { return "PointerEvent"; }
+}
 // The inherited Window methods also support calls through a bare global
 // identifier. Keep window listeners private and shared by all call paths.
 function eventReceiver(receiver) {
@@ -296,10 +316,19 @@ class EventTarget {
         const entry=owner._listeners?.get(type)?.find(e=>e.fn===listener && e.capture===capture);
         if(entry) removeListener(owner,type,entry);
     }
-    dispatchEvent(ev) {
-        const receiver=eventReceiver(this);
+    dispatchEvent(ev) { return deliverEvent(this,ev); }
+}
+// Only the private input channel can supply trusted or activating dispatch.
+// A nested script dispatch must not inherit the enclosing click's authority.
+function deliverEvent(target,ev,trusted=false,activate=false) {
+    const previous=mediaGesture;
+    mediaGesture=trusted && activate;
+    try {
+        const receiver=eventReceiver(target);
         if (eventRoutes.has(ev) || uninitializedEvents.has(ev))
             throw new DOMException("Event in progress or not initialized", "InvalidStateError");
+        if (trusted) trustedEvents.add(ev);
+        else trustedEvents.delete(ev);
         if(hasShadow && receiver instanceof Node) return dispatchComposed(receiver,ev);
         ev.target = receiver;
         const path = [receiver];
@@ -322,7 +351,7 @@ class EventTarget {
             ev.eventPhase = 0;
             ev.cancelBubble = ev.immediate = false;
         }
-    }
+    } finally { mediaGesture=previous; }
 }
 function notify(node, ev, capture, phase) {
     ev.currentTarget = node; ev.eventPhase = phase;

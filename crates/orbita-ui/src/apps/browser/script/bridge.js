@@ -3,6 +3,7 @@ function initialize(rows,url,view,rects,stamp,compact=false,storage,charset="UTF
     enablePlaybackCounters(playback===true,profile===true,refusals===true,headers===true);
     hydrateStorage(storage);
     parserFinished=contentReady=loadFinished=false;
+    nativePointer=null;
     incremental=false;
     staged=compact===true;
     edits.clear();
@@ -153,21 +154,69 @@ function ready() {
     win.dispatchEvent(new Event("load"));
     documentTimeline.stamp("loadEventEnd");
 }
-function input([type,key,value,checked,x,y,submitter,stroke,gesture=0]) {
+// One primary contact. Hardware identifiers never cross the bridge.
+// Keep only the down/up transaction, with no per-frame movement traffic.
+let nativePointer=null;
+function pointerInput(el,type,x,y,gesture,sample) {
+    const [serial,touch,button,buttons,ctrlKey,shiftKey,altKey,metaKey,count]=sample;
+    const cancel=type==="pointercancel";
+    const options={view:win,bubbles:true,composed:true,cancelable:!cancel,clientX:x,clientY:y,
+        button,buttons,ctrlKey,shiftKey,altKey,metaKey,pointerId:touch?2:1,
+        pointerType:touch?"touch":"mouse",isPrimary:true};
+    const contact=()=>deliverEvent(el,new PointerEvent(type,options),true);
+    const mouse=name=>deliverEvent(el,new MouseEvent(name,{...options,detail:count}),true);
+    if(type==="pointerdown") {
+        const current=nativePointer={serial,button,el,phase:0,mouse:false};
+        current.mouse=contact();
+        if(current.mouse && el.isConnected) mouse("mousedown");
+        return;
+    }
+    const held=nativePointer;
+    if(!held || held.serial!==serial || held.button!==button) {
+        prevented=true;
+        return;
+    }
+    if(cancel) {
+        nativePointer=null;
+        contact();
+    } else if(type==="pointerup" && held.phase===0) {
+        contact();
+        if(held.mouse && el.isConnected) mouse("mouseup");
+        if(el!==held.el || !el.isConnected) nativePointer=null;
+        else held.phase=1;
+    } else if(held.el===el && held.phase===1 && type===(button?"auxclick":"click")) {
+        if(count===2 && !button) held.phase=2;
+        else nativePointer=null;
+        // The confirmed click alone owns native activation and the default.
+        options.detail=count;
+        prevented=!deliverEvent(el,new PointerEvent(type,options),true,!button && !gesture);
+    } else if(held.el===el && held.phase===2 && type==="dblclick") {
+        nativePointer=null;
+        prevented=!mouse("dblclick");
+    } else {
+        nativePointer=null;
+        prevented=true;
+    }
+}
+function input([type,key,value,checked,x,y,submitter,stroke,gesture=0,sample]) {
     if(type==="navigation") {
         receiveRoute(value);
         return;
     }
     const el=handles.get(key);
-    if (!el || nodeDocument(el)!==doc) { prevented=true; return; }
+    if (!el || nodeDocument(el)!==doc || sample && !el.isConnected) {
+        if(sample) nativePointer=null;
+        prevented=true;
+        return;
+    }
+    if(sample) return pointerInput(el,type,x,y,gesture,sample);
     if (stroke && (type==="keydown" || type==="keyup")) {
         const [keyName,code,keyCode,shiftKey,repeat,cancelable]=stroke;
         const event=new KeyboardEvent(type,{key:keyName,code,keyCode,shiftKey,repeat,cancelable,
             bubbles:true,composed:true});
-        event.isTrusted=true;
         // Activation is granted on a subsequent native click only after
         // the page has accepted this physical key. Scripts cannot create it.
-        prevented=!el.dispatchEvent(event);
+        prevented=!deliverEvent(el,event,true);
         return;
     }
     if (type==="mediaerror") {
@@ -207,10 +256,7 @@ function input([type,key,value,checked,x,y,submitter,stroke,gesture=0]) {
     options.button=gesture>=4?1:0;
     const event=pointer?new MouseEvent(type,options):new Event(type,options);
     if (submitter) event.submitter=handles.get(submitter);
-    event.isTrusted=true;
-    mediaGesture=type==="click" && gesture===0;
-    try { prevented=!el.dispatchEvent(event); }
-    finally { mediaGesture=false; }
+    prevented=!deliverEvent(el,event,true,type==="click" && gesture===0);
 }
 function cycle(stamp,view,rects,event,reply,media,hidden,storage,source,videoFrame,quality) {
     now=stamp;
@@ -221,6 +267,7 @@ function cycle(stamp,view,rects,event,reply,media,hidden,storage,source,videoFra
     if (readyPorts.size && !doc.hidden && !hidden) deliverPortMessage();
     if (storage) hydrateStorage(storage,true);
     if (typeof hidden==="boolean" && hidden!==doc.hidden) {
+        if(hidden) nativePointer=null;
         doc.hidden=hidden;
         doc.visibilityState=hidden?"hidden":"visible";
         doc.dispatchEvent(new Event("visibilitychange",{bubbles:true}));
@@ -403,7 +450,21 @@ function dispatch([action,...args]) {
         default: throw TypeError("Unknown document message");
     }
 }
+// The worker takes its private dispatcher once, before any page code.
+// The standalone counter fixture can still request the ordinary load event.
+let hostDispatch=dispatch;
+function pageReady([action]) {
+    if(action!==2) throw TypeError("Native document input required");
+    return ready();
+}
 Object.defineProperty(win,"__orbita",{
-    value:Object.freeze({dispatch,flush,finishScript})
+    value:Object.freeze({
+        get dispatch() {
+            const fn=hostDispatch;
+            hostDispatch=pageReady;
+            return fn;
+        },
+        flush,finishScript
+    })
 });
 })();

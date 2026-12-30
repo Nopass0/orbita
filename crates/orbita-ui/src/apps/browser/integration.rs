@@ -15,6 +15,7 @@ mod live_dom;
 #[cfg(all(target_os = "linux", not(feature = "quickjs")))]
 mod media_recording;
 mod overlay;
+mod pointer;
 #[cfg(feature = "web-timing")]
 mod script_profile;
 mod single_media;

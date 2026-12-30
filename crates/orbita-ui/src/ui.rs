@@ -861,19 +861,29 @@ impl Ui {
         self.previous_click = None;
     }
 
+    /// Compare with the preceding platform sample, including middle clicks.
+    /// A control becoming visible while held cannot infer a fresh press.
+    pub(crate) fn button_pressed(&self, mask: u8) -> bool {
+        self.input.buttons.has(mask) && !self.prev_buttons.has(mask)
+    }
+
+    pub(crate) fn button_released(&self, mask: u8) -> bool {
+        !self.input.buttons.has(mask) && self.prev_buttons.has(mask)
+    }
+
     /// Левая кнопка нажата в этом кадре.
     pub fn left_pressed(&self) -> bool {
-        self.input.buttons.has(MouseButtons::LEFT) && !self.prev_buttons.has(MouseButtons::LEFT)
+        self.button_pressed(MouseButtons::LEFT)
     }
 
     /// Левая кнопка отпущена в этом кадре.
     pub fn left_released(&self) -> bool {
-        !self.input.buttons.has(MouseButtons::LEFT) && self.prev_buttons.has(MouseButtons::LEFT)
+        self.button_released(MouseButtons::LEFT)
     }
 
     /// Правая кнопка нажата в этом кадре.
     pub fn right_pressed(&self) -> bool {
-        self.input.buttons.has(MouseButtons::RIGHT) && !self.prev_buttons.has(MouseButtons::RIGHT)
+        self.button_pressed(MouseButtons::RIGHT)
     }
 
     /// Логический размер экрана.

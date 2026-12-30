@@ -231,6 +231,8 @@ pub(super) struct Event {
     pub checked: Option<bool>,
     pub position: [i32; 2],
     pub stroke: Option<(String, String, u16, bool, bool, bool)>,
+    /// Native transaction, touch, button, buttons, Ctrl, Shift, Alt, Meta, click count.
+    pub pointer: Option<(u32, bool, u8, u8, bool, bool, bool, bool, u8)>,
     pub action: DefaultAction,
 }
 
@@ -864,6 +866,9 @@ impl Session {
             .pop_front()
             .or(link)
             .or_else(|| r.images.pop_front())
+            // A preceding input handler may have replaced or disabled the
+            // target while the release and click were waiting in this queue.
+            .filter(|e| e.pointer.is_none() || super::forms::pointer_available(&p.doc.tree, e.target))
             .map(|e| {
                 self.action = e.action;
                 let btn = match e.action {
@@ -883,6 +888,7 @@ impl Session {
                         DefaultAction::Link(_, mode) => mode as u8,
                         _ => 0,
                     },
+                    e.pointer,
                 )
             });
         let reply = r.replies.pop_front().map(|m| {
@@ -936,6 +942,12 @@ impl Session {
     ) -> Poll<Option<(Change, DefaultAction)>> {
         if !self.enabled {
             return Poll::Ready(None);
+        }
+        if self.hidden {
+            self.events.retain(|event| event.pointer.is_none());
+            if matches!(self.action, DefaultAction::Click(_) | DefaultAction::Link(..)) {
+                self.action = DefaultAction::None;
+            }
         }
         self.check_debugger(p.url);
         if self.paused.is_some() {

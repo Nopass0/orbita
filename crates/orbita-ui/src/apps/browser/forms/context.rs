@@ -232,7 +232,7 @@ impl Tab {
             .collect();
         self.forms.context.open = Some(Box::new((at, target)));
         self.forms.active = None;
-        self.forms.double = None;
+        self.forms.cancel_pointer(ui);
         ui.active = None;
         ui.hide_keyboard = true;
         let width = ui.screen().w.min(306.);

@@ -1753,9 +1753,11 @@ class HTMLDocument extends Document {
 // Detection and delivery use the same handler property. An explicit
 // assignment (including null) masks an inline attribute until its next
 // mutation. Never compile or reuse an inline handler in an inert document.
-const formEvents={oninput:new WeakMap(),onchange:new WeakMap()};
+const formEvents={oninput:new WeakMap(),onchange:new WeakMap(),
+    onpointerdown:new WeakMap(),onpointerup:new WeakMap(),onpointercancel:new WeakMap(),
+    onmousedown:new WeakMap(),onmouseup:new WeakMap(),onauxclick:new WeakMap()};
 function resetFormHandler(node,key) {
-    if(key==="oninput" || key==="onchange") formEvents[key].delete(node);
+    if(Object.hasOwn(formEvents,key)) formEvents[key].delete(node);
 }
 function installFormHandlers(target,accept) {
     function receiver(node) {
@@ -1800,6 +1802,6 @@ Object.assign(win, {
     HTMLFormElement, SVGAElement, SVGAnimatedString,
     HTMLAnchorElement, HTMLAreaElement, HTMLCollection, HTMLOptionsCollection, Option:HTMLOptionElement,
     Text, CDATASection, ProcessingInstruction, Comment, Document, HTMLDocument, XMLDocument, DocumentType, DOMImplementation, DocumentFragment,
-    Event, NodeList, UIEvent, FocusEvent, KeyboardEvent, MouseEvent, CustomEvent, EventTarget, CSSStyleDeclaration, DOMTokenList,
+    Event, NodeList, UIEvent, FocusEvent, KeyboardEvent, MouseEvent, PointerEvent, CustomEvent, EventTarget, CSSStyleDeclaration, DOMTokenList,
     getComputedStyle: el => new Proxy(new ComputedStyle(el),styleProxy)
 });
