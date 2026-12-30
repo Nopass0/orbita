@@ -236,6 +236,22 @@ fn picture_and_source_reflect_live_image_and_media_candidates() {
 }
 
 #[test]
+fn custom_element_registration_tracks_initial_and_changed_shadow_trees() {
+    let body = concat!(
+        "<test-item id='a'><test-item id='b'></test-item></test-item><test-item id='c'></test-item>",
+        "<test-child id='old'></test-child><div id='outer'><test-child id='light'></test-child></div>",
+        "<test-outer></test-outer><test-inner id='inner'></test-inner>",
+    );
+    let packed = alloc::format!("{body}{}", "<br>".repeat(128));
+    let code = include_str!("../script/tests/custom_registry.js");
+    for group in ["names", "changes", "nested"] {
+        let program = alloc::format!("{code}('{group}')");
+        check_body(body, &program);
+        check_body(&packed, &program);
+    }
+}
+
+#[test]
 fn unknown_html_param_and_custom_elements_have_distinct_prototypes() {
     let body = "<orbunknown></orbunknown><param name='v' value='42'><orb-later></orb-later>";
     let program = include_str!("../script/tests/unknown_interfaces.js");

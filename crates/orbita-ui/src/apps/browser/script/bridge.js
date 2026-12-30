@@ -9,6 +9,7 @@ function initialize(rows,url,view,rects,stamp,compact=false,storage,charset="UTF
     edits.clear();
     now=stamp;
     documentIds.clear();
+    pendingUpgrades=null;
     doc=win.document=new HTMLDocument(activeDocumentToken);
     doc.characterSet=doc.charset=doc.inputEncoding=charset;
     handles.set(0,doc);

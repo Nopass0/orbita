@@ -252,6 +252,43 @@ function registered(name) {
     if(definitionsFor.get(node)!==def) throw TypeError("Invalid custom element");
     return node;
 }
+// Defining a name upgrades only matching elements. Do not materialize a
+// packed document full of unrelated siblings, or revisit the entire tree
+// for every definition in a component library.
+let pendingUpgrades=null;
+function upgradeDocument(name) {
+    if(!hasPageShadow && handles instanceof InitialTree && !handles.reordered.has(doc) &&
+       name.length<=128 && /^[a-z][a-z0-9_.-]*$/.test(name)) {
+        // The transport indexes complete tag names of up to 128 UTF-8
+        // bytes. This is a literal name (including dots), not a selector.
+        const keys=handles.index[":"+name];
+        if(!keys) return;
+        // Resolve the whole candidate list before any author constructor
+        // can move a later element or change the transport slots.
+        const nodes=[];
+        for(const key of keys) nodes.push(handles.node(key));
+        for(const n of nodes) upgrade(n);
+        return;
+    }
+    // Keep shadow-including preorder after structural edits. Removal or
+    // insertion drops the index before any lifecycle callback can reenter.
+    if(!pendingUpgrades) {
+        const index=new Map();
+        for(const n of hasPageShadow?withShadow(doc):descendants(doc)) {
+            if(n.nodeType!==1 || definitionsFor.has(n)) continue;
+            const tag=n.localName;
+            if(typeof tag!=="string" || !tag.includes("-")) continue;
+            const bucket=index.get(tag);
+            if(bucket) bucket.push(n);
+            else index.set(tag,[n]);
+        }
+        pendingUpgrades=index;
+    }
+    const nodes=pendingUpgrades.get(name);
+    if(!nodes) return;
+    pendingUpgrades.delete(name);
+    for(const n of nodes) upgrade(n);
+}
 class CustomElementRegistry {
     define(name,ctor,options) {
         name=string(name);
@@ -269,7 +306,7 @@ class CustomElementRegistry {
         const def={name,ctor,changed,connect,disconnect,observed};
         definitions.set(name,def);
         byConstructor.set(ctor,def);
-        this.upgrade(doc);
+        upgradeDocument(name);
         pendingDefinitions.get(name)?.resolve(ctor);
         pendingDefinitions.delete(name);
     }

@@ -624,6 +624,7 @@ function changedChildren(target,added,removed,prev,next) {
     if(handles instanceof InitialTree && handles.initial(target)) handles.expand(target);
     if(added.some(n=>n.nodeType===1) || removed.some(n=>n.nodeType===1)) {
         baseVersion++;
+        if(active) pendingUpgrades=null;
         if(handles instanceof InitialTree && (active || handles.initial(target)))
             handles.structure(target,added,removed);
         if(active && documentIds.size) documentIds.clear();
