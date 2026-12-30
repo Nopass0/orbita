@@ -132,9 +132,33 @@ struct Directory {
     text: String,
     rows: Vec<Class>,
     declarations: usize,
+    // Preserve the original work budget across DEX members even when
+    // many local references share one retained descriptor.
+    referenced_bytes: usize,
 }
 
 impl Directory {
+    fn intern(&mut self, bytes: &[u8], cached: Option<&mut Span>) -> Result<Span> {
+        self.referenced_bytes = self
+            .referenced_bytes
+            .checked_add(bytes.len())
+            .filter(|&n| n <= POOL)
+            .ok_or(Error::Limit)?;
+        if let Some(span) = cached.as_deref()
+            && span.len != 0
+        {
+            if span.get(&self.text).as_bytes() != bytes {
+                return Err(Bad);
+            }
+            return Ok(*span);
+        }
+        let span = self.add(bytes)?;
+        if let Some(slot) = cached {
+            *slot = span;
+        }
+        Ok(span)
+    }
+
     fn add(&mut self, bytes: &[u8]) -> Result<Span> {
         let value = core::str::from_utf8(bytes).map_err(|_| Bad)?;
         let end = self
@@ -172,7 +196,9 @@ impl Directory {
         mut primary: Option<&mut Vec<Row>>,
     ) -> Result<Counts> {
         let d = File(bytes);
-        let mut work = POOL - self.text.len();
+        let mut work = POOL
+            .checked_sub(self.referenced_bytes)
+            .ok_or(Error::Limit)?;
         let mut symbols = Symbols::read(&d, &mut work)?;
         let defs = d.section(96, 32, CLASSES - self.rows.len())?;
         self.rows
@@ -184,6 +210,13 @@ impl Directory {
             }
             rows.try_reserve_exact(defs.len())
                 .map_err(|_| Error::Limit)?;
+        }
+        // Local type IDs can name unrelated classes in the next member.
+        // Every occurrence still goes through class_name and consumes the
+        // full budget. The optional cache stores only offsets, never borrows.
+        let mut names = Vec::new();
+        if defs.len() > 1 && names.try_reserve_exact(symbols.types.count).is_ok() {
+            names.resize(symbols.types.count, Span::default());
         }
         for (ordinal, def) in defs.enumerate() {
             let ty = d.word(def)?;
@@ -200,14 +233,14 @@ impl Directory {
             if self.declarations > NAME_BYTES {
                 return Err(Error::Limit);
             }
-            let owner = self.add(d.at(at, n)?)?;
+            let owner = self.intern(d.at(at, n)?, names.get_mut(ty))?;
             let parent_id = d.word(def + 8)?;
             if owner.get(&self.text) == OBJECT || parent_id == ty || parent_id == u32::MAX as usize
             {
                 return Err(Bad);
             }
             let (at, n) = symbols.class_name(parent_id)?;
-            let parent = self.add(d.at(at, n)?)?;
+            let parent = self.intern(d.at(at, n)?, names.get_mut(parent_id))?;
             self.rows.push(Class {
                 owner,
                 parent,

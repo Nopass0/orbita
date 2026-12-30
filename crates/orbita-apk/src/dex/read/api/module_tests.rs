@@ -236,3 +236,81 @@ fn provider_entry_check_rejects_wrong_result_opcode_and_static_access() {
     method.access |= 8;
     assert!(provider::check_entry(method, &proto, 2, &words, &valid).is_err());
 }
+
+#[test]
+fn shared_descriptors_charge_every_reference_and_stay_in_one_member() {
+    let index = DexIndex::inspect(STEPS).unwrap();
+    let mut directory = Directory::default();
+    directory.index(1, &index.parts[0]).unwrap();
+    let first = &directory.rows;
+    assert_eq!((first[0].ty, first[1].parent_id), (8, 8));
+    assert_eq!(first[0].owner.at, first[1].parent.at);
+    assert_eq!(first[2].parent.at, first[3].parent.at);
+    assert_eq!(first[2].parent.at, first[4].parent.at);
+    let account = |directory: &Directory| {
+        directory
+            .rows
+            .iter()
+            .map(|row| usize::from(row.owner.len) + usize::from(row.parent.len))
+            .sum::<usize>()
+    };
+    assert_eq!(directory.referenced_bytes, account(&directory));
+    assert_eq!(
+        directory.referenced_bytes - directory.text.len(),
+        "Ldev/orbita/stepsbase/BookActivity;".len() + 2 * OBJECT.len()
+    );
+    let previous = directory.text.len();
+    directory.index(2, &index.parts[1]).unwrap();
+    assert_eq!(directory.referenced_bytes, account(&directory));
+    // A shared descriptor in another DEX keeps an independent local identity.
+    assert_eq!(
+        directory.rows[0].parent.get(&directory.text),
+        directory.rows[6].owner.get(&directory.text)
+    );
+    assert!((directory.rows[6].owner.at as usize) >= previous);
+    assert_eq!(directory.rows[5].owner.at, directory.rows[6].parent.at);
+    directory.finish().unwrap();
+    assert_eq!(
+        directory
+            .get("Ldev/orbita/reading/SectionActivity;")
+            .unwrap()
+            .file,
+        2
+    );
+}
+
+#[test]
+fn descriptor_sharing_never_buys_a_larger_parse_budget() {
+    let index = DexIndex::inspect(STEPS).unwrap();
+    let mut measured = Directory::default();
+    measured.index(1, &index.parts[0]).unwrap();
+    let first = measured.referenced_bytes;
+    assert!(first > measured.text.len());
+    measured.index(2, &index.parts[1]).unwrap();
+    // class_name also charges one terminator per occurrence in this DEX.
+    let exact = POOL - measured.referenced_bytes - 2 * 2;
+    for (extra, succeeds) in [(0, true), (1, false)] {
+        let mut directory = Directory {
+            referenced_bytes: exact + extra,
+            ..Directory::default()
+        };
+        directory.index(1, &index.parts[0]).unwrap();
+        let result = directory.index(2, &index.parts[1]);
+        if succeeds {
+            assert!(result.is_ok());
+        } else {
+            assert!(matches!(result, Err(Error::Limit)));
+        }
+    }
+    let mut directory = Directory::default();
+    let mut slot = Span::default();
+    let a = directory
+        .intern(OBJECT.as_bytes(), Some(&mut slot))
+        .unwrap();
+    let b = directory.intern(OBJECT.as_bytes(), None).unwrap();
+    assert_ne!(a.at, b.at);
+    assert!(matches!(
+        directory.intern(b"Ltest/Other;", Some(&mut slot)),
+        Err(Bad)
+    ));
+}
