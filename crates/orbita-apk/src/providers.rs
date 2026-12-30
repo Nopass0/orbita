@@ -75,6 +75,12 @@ impl Catalog {
         (!row.exported && row.grants && row.paths.is_some()).then_some(row.name.as_str())
     }
 
+    #[cfg(any(test, feature = "startup-probe"))]
+    pub(crate) fn first_details(&self) -> Result<(&str, bool, bool)> {
+        let row = self.rows.first().ok_or(Bad)?;
+        Ok((&row.authority, row.exported, row.grants))
+    }
+
     // Resolve at most one paths document. Metadata is diagnostic only.
     // The lifecycle still requires the real attachInfo and onCreate methods.
     pub(crate) fn report(&self, plan: &Bootstrap, out: &mut String) -> Result<()> {

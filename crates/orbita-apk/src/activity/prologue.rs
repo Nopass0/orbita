@@ -804,8 +804,8 @@ impl<'a> Event<'a> {
                     }
                     #[cfg(all(feature = "stream-launch", any(test, feature = "startup-probe")))]
                     if let Some(runtime) = &self.provider {
-                        runtime.report(plan.provider_target()?.ok_or(Bad)?, &mut out)?;
-                        write!(out,"APK prologue providers={} pending before attachInfo. No provider published or Activity.",names.len()).map_err(|_|Bad)?;
+                        let at = runtime.report(plan.provider_target()?.ok_or(Bad)?, &mut out)?;
+                        write!(out,"APK prologue providers={} pending {at} attachInfo. No provider published or Activity.",names.len()).map_err(|_|Bad)?;
                         return Ok(out);
                     }
                     write!(out,"APK prologue providers={} pending before Application.onCreate. No provider or Activity.",names.len()).map_err(|_| Bad)?;

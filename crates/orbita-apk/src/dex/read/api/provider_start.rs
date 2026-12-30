@@ -3,8 +3,13 @@
 //! and constructor. onCreate waits for the actual attachInfo override.
 use super::*;
 use core::fmt::Write;
+#[cfg(any(test, feature = "startup-probe"))]
+#[path = "provider_start/attach.rs"]
+mod attach;
 #[path = "provider_start/lower.rs"]
 mod lower;
+#[cfg(any(test, feature = "startup-probe"))]
+pub(crate) use attach::Override;
 #[cfg(test)]
 #[path = "provider_start/tests.rs"]
 mod tests;
@@ -225,14 +230,25 @@ pub(crate) struct ProviderStart {
     owner: String,
     // DEX identities are never used as primary method slots.
     ids: [u16; 3],
-    methods: [Option<Method>; 3],
+    methods: [Option<Method>; 4],
+    #[cfg(any(test, feature = "startup-probe"))]
+    pub(crate) binding: Option<Override>,
     scope: Scope,
     attach: u16,
 }
 
 impl ProviderStart {
     pub(crate) fn external_types() -> impl Iterator<Item = &'static str> {
-        [PROVIDER, CONTEXT, INFO, STRING, PATH, MAP].into_iter()
+        [
+            PROVIDER,
+            CONTEXT,
+            INFO,
+            STRING,
+            PATH,
+            MAP,
+            "Ljava/lang/SecurityException;",
+        ]
+        .into_iter()
     }
 
     // Called after index_member validated the file header, checksum, all
@@ -280,7 +296,7 @@ impl ProviderStart {
         }
         let entries = [initializer, constructor, create];
         let mut total = 0;
-        let mut methods = [None, None, None];
+        let mut methods = [None, None, None, None];
         for (index, body) in entries.into_iter().enumerate() {
             let at = body.code_offset.ok_or(Bad)?;
             total += body.code_units;
@@ -306,7 +322,18 @@ impl ProviderStart {
         {
             return Err(Bad);
         }
+        // A missing or unsupported override never authorizes a call to
+        // onCreate. Only an exact body can add the final two entry points.
+        #[cfg(any(test, feature = "startup-probe"))]
+        let binding = attach::compile(&mut symbols, &mut scope, &class, attach, def)
+            .ok()
+            .map(|(body, checked)| {
+                methods[3] = Some(body);
+                checked
+            });
         Ok(Self {
+            #[cfg(any(test, feature = "startup-probe"))]
+            binding,
             file,
             ty,
             owner: owner.into(),
@@ -331,9 +358,8 @@ impl ProviderStart {
 
     pub(crate) fn describe(&self, class: ClassLocation<'_>, out: &mut String) -> Result<()> {
         self.check_class(class)?;
-        let image = crate::native::Image::compile(&self.methods)?;
-        let ops = self
-            .methods
+        let image = crate::native::Image::compile(&self.methods[..3])?;
+        let ops = self.methods[..3]
             .iter()
             .flatten()
             .map(|m| m.ops.len())
@@ -358,7 +384,7 @@ impl ProviderStart {
                     let flags = m
                         .ops
                         .iter()
-                        .map(|op| !matches!(op, Op::Const(..)))
+                        .map(|op| !matches!(op, Op::Const(..) | Op::If { .. }))
                         .collect();
                     crate::native::method_sizes(
                         Method {
@@ -431,6 +457,16 @@ impl Bootstrap {
 
 #[cfg(any(test, feature = "startup-probe"))]
 impl ProviderStart {
+    pub(crate) fn process_methods(&self) -> &[Option<Method>] {
+        if self.binding.is_some() {
+            &self.methods
+        } else {
+            self.construction()
+        }
+    }
+    pub(crate) fn create_id(&self) -> u16 {
+        self.ids[2]
+    }
     pub(crate) fn construction(&self) -> &[Option<Method>] {
         &self.methods[..2]
     }

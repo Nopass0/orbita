@@ -19,7 +19,9 @@ pub(crate) use early::{Cell, Early, ObjectKind, Service};
 #[cfg(feature = "stream-launch")]
 pub(crate) use provider_start::ProviderStart;
 #[cfg(all(feature = "stream-launch", any(test, feature = "startup-probe")))]
-pub(crate) use provider_start::{Initial as ProviderValue, Service as ProviderService};
+pub(crate) use provider_start::{
+    Initial as ProviderValue, Override as ProviderAttach, Service as ProviderService,
+};
 #[path = "bootstrap_checks.rs"]
 mod checks;
 #[cfg(test)]
@@ -130,7 +132,7 @@ impl Bootstrap {
         #[cfg(any(test, feature = "startup-probe"))]
         let tail = self
             .provider_target()?
-            .map(ProviderStart::construction)
+            .map(ProviderStart::process_methods)
             .unwrap_or_default();
         #[cfg(not(any(test, feature = "startup-probe")))]
         let tail = &[];

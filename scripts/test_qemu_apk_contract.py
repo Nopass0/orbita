@@ -31,7 +31,7 @@ def lines(arm, level, providers=False):
         event(arm, 7, probe["base"]["totals"](arm, True)),
         "APK stream Open elapsed_ms=Some(3) result=" + probe["stream"].THROWN,
         "APK prologue refused File unavailable in this home",
-        event(arm, 8, (9412 if arm else 6897, 104, 130) if providers else (8932 if arm else 6561, 88, 113)),
+        event(arm, 8, (10368 if arm else 7578, 119, 149) if providers else (8932 if arm else 6561, 88, 113)),
     ]
     return records + ["APK prologue " + line for line in probe["expected"](arm, level, providers)]
 
@@ -85,27 +85,35 @@ class Contract(unittest.TestCase):
                 self.assertFalse(result["application_on_create"])
                 self.assertFalse(result["activity"])
 
-    def test_provider_construction_follows_attach_and_never_claims_on_create(self):
+    def test_provider_callback_returns_inside_attach_before_private_helper(self):
         for arm in (False, True):
             for level in (19, 20):
                 text = "\n".join(lines(arm, level, True))
                 with redirect_stdout(StringIO()):
                     result = probe["validate"](text, arm, level, True)
-                self.assertEqual(result["completed_methods"], 15)
-                self.assertEqual(result["calls"], 104)
-                self.assertEqual(result["steps"], 130)
-                self.assertEqual(result["provider_code_bytes"], 480 if arm else 336)
+                self.assertEqual(result["completed_methods"], 16)
+                self.assertEqual(result["calls"], 119)
+                self.assertEqual(result["steps"], 149)
+                self.assertEqual(result["provider_code_bytes"], 1436 if arm else 1017)
                 self.assertTrue(result["provider_invoked"])
                 self.assertFalse(result["provider_attached"])
-                self.assertFalse(result["provider_on_create"])
+                self.assertTrue(result["provider_on_create"])
+                self.assertTrue(result["provider_super_bound"])
+                self.assertEqual(result["provider_methods_compiled"], 4)
+                self.assertEqual(result["pending_provider_method"], 12751)
+                self.assertFalse(result["application_on_create"])
+                self.assertEqual(result["uri_grants"], 0)
                 with self.assertRaises(RuntimeError):
                     probe["validate"](text, arm, level)
                 for a, b in [
-                    ("calls=104", "calls=88"), ("steps=130", "steps=113"),
+                    ("calls=119", "calls=104"), ("steps=149", "steps=130"),
                     ("clinit=12742", "clinit=12743"), ("init=12743", "init=12744"),
                     ("writes=4 strings=2", "writes=4 strings=0"), ("maps=1", "maps=0"),
-                    ("detached=true", "detached=false"), ("waiting=12745", "waiting=12757"),
-                    ("pending before attachInfo", "published"),
+                    ("attachInfo=12745", "attachInfo=12746"), ("uid=1000 super_bound", "uid=1001 super_bound"),
+                    ("super_bound=true", "super_bound=false"), ("onCreate=12757", "onCreate=12745"),
+                    ("returned=true", "returned=false"), ("waiting=12751", "waiting=12757"),
+                    ("monitor_held=false waiting", "monitor_held=true waiting"),
+                    ("getPathStrategy", "parsePathStrategy"), ("pending inside attachInfo", "published"),
                 ]:
                     self.assertIn(a, text)
                     with self.subTest(a=a, b=b), self.assertRaises(RuntimeError):

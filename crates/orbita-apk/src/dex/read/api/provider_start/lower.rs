@@ -13,7 +13,13 @@ enum Ty {
     Int(i32),
 }
 
-fn arguments(word: u16, packed: u16, count: usize, outs: usize, regs: usize) -> Result<[u8; 5]> {
+pub(super) fn arguments(
+    word: u16,
+    packed: u16,
+    count: usize,
+    outs: usize,
+    regs: usize,
+) -> Result<[u8; 5]> {
     if !(1..=5).contains(&count) || count > outs || word as usize >> 12 != count {
         return Err(Bad);
     }

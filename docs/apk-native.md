@@ -1683,8 +1683,8 @@ XML. После успешного attach у установленного ист
 В Telegram FOSS ссылка `0x7f120007` указывает на
 `res/xml/provider_paths.xml`. [Разбор XML](../crates/orbita-apk/src/providers/paths.rs)
 различает четыре объявления. Каталоги `files`, внешнее хранилище
-и корень Android остаются виртуальными. Доступ к файлам Orbita,
-выдача URI и вызовы `FileProvider.attachInfo` и `onCreate` отсутствуют.
+и корень Android остаются виртуальными. Чтение XML не предоставляет
+доступ к файлам Orbita или разрешение на выдачу URI.
 
 [Проверка кода первого провайдера](../crates/orbita-apk/src/dex/read/api/provider_start.rs)
 использует текущие байты своего DEX в первом проходе загрузчика.
@@ -1723,7 +1723,7 @@ python3 -B scripts/qemu-apk-contract.py --contract 19 --apk "$APK" --verifier "$
 python3 -B scripts/qemu-apk-contract.py --contract 19 --apk "$APK" --verifier "$VERIFIER" --arm --ram 768 --image "$IMAGE" --out "$OUT/contract-arm"
 ```
 
-### Вызов конструктора первого провайдера
+### Привязка первого провайдера к Application
 
 После явной установки тестовый терминал принимает
 `apk-prologue --providers 19 org.telegram.messenger.beta`.
@@ -1733,9 +1733,10 @@ python3 -B scripts/qemu-apk-contract.py --contract 19 --apk "$APK" --verifier "$
 `--contract` исполняемый код провайдера в процесс не попадает.
 
 [Загрузчик](../crates/orbita-apk/src/dex/read/api/provider_start.rs)
-добавляет в конец того же образа только статический и экземплярный
-конструкторы. Входы приложения и его исходные номера методов
-сохраняются. После успешного `attachBaseContext` в этом же процессе
+добавляет в конец того же образа статический и экземплярный
+конструкторы. Если проверено тело `attachInfo`, туда же попадают
+сам этот метод и `onCreate`. Входы приложения и его исходные номера
+методов сохраняются. После успешного `attachBaseContext` в этом же процессе
 с общим лимитом инструкций [Orbita](../crates/orbita-apk/src/activity/prologue/provider.rs)
 обслуживает обращения к полям, массиву строк, лексическому имени
 `java.io.File`, пустой карте и конструктору `ContentProvider`.
@@ -1743,11 +1744,23 @@ python3 -B scripts/qemu-apk-contract.py --contract 19 --apk "$APK" --verifier "$
 Android API. Его создание не открывает корневой каталог OrbitaFS.
 Вход в методы после отзыва источника запрещён.
 
-Следующая граница — вызов `attachInfo` на созданном экземпляре.
-Собственный контекст провайдера ещё не привязан, URI не опубликованы,
-методы `onCreate` провайдера и Application и запуск Activity ожидают.
-Тестовый сценарий проверяет, что ни один из этих шагов не объявлен
-завершённым.
+[Связывание attachInfo](../crates/orbita-apk/src/dex/read/api/provider_start/attach.rs)
+проверяет оба перехода к `SecurityException`, ссылки на поля и методы,
+оба диапазона защиты монитора и общий обработчик исключений.
+Если форма метода не поддержана, запуск останавливается перед ним.
+При настоящем `invoke-super` [Orbita](../crates/orbita-apk/src/activity/prologue/provider_attach.rs)
+связывает экземпляр с контекстом текущего приложения, передаёт
+`ProviderInfo` из его манифеста и вызывает виртуальный `onCreate()Z`.
+Оба значения результата допустимы. В отчёт попадает значение
+из регистра, которое вернул скомпилированный метод.
+
+В исходном Telegram FOSS внутри `attachInfo` 12745 метод 12757
+возвращает `true`. Сам провайдер проверяет флаги экспорта и выдачи
+прав, выделяет authority и удаляет соответствующую запись из своей
+карты под монитором. Вызов `getPathStrategy` 12751 остаётся
+неразрешённым. Значение `mStrategy` не подставляется, привязка
+провайдера не завершена. Публикации URI, вызовов следующих
+провайдеров, `Application.onCreate` и запуска Activity нет.
 
 ```sh
 python3 -B scripts/qemu-apk-contract.py --providers --contract 19 --apk "$APK" --verifier "$VERIFIER" --efi "$EFI" --pkg "$PKG" --out "$OUT/provider-x86"

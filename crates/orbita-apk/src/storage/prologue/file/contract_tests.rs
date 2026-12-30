@@ -121,7 +121,12 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         let original=ordinary.native_image()?;
         let full=plan.native_image()?;
         assert!(full.code().starts_with(original.code()));
-        assert_eq!(full.code().len()-original.code().len(),336);
+        assert_eq!(initial.process_methods().len(),4);
+        let binding=initial.binding.as_ref().expect("signed attachInfo");
+        assert_eq!(binding.strategy,12751);
+        assert_eq!(binding.strategy_name,"getPathStrategy");
+        assert_eq!(initial.create_id(),12757);
+        assert_eq!(full.code().len()-original.code().len(),1017);
         assert_eq!(full.starts.load(Ordering::Relaxed),0);
         let (ids, pending)=initial.ids();
         assert_eq!(ids,[12742,12743]);
@@ -137,7 +142,7 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert!(plan.checked_attach_contract(19).is_err());
         assert!(ordinary.provider_target()?.is_none());
         assert_eq!(original.starts.load(Ordering::Relaxed),0);
-        std::println!("provider process has {} native bytes, two complete methods appended, no host entry",full.code().len());
+        std::println!("provider process has {} native bytes, four complete methods appended, no host entry",full.code().len());
         Ok((0,String::new()))
     }).unwrap();
     assert!(constructed);

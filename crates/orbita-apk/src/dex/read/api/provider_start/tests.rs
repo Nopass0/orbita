@@ -200,9 +200,18 @@ impl ProviderStart {
             ty: 1,
             owner: "Llocal/Example;".into(),
             ids: [20, 21, 22],
-            methods: [None, None, None],
+            methods: [None, None, None, None],
+            binding: None,
             scope,
             attach: 23,
         }
+    }
+}
+
+impl ProviderStart {
+    pub(crate) fn test_separator(&mut self) -> u16 {
+        let id = self.scope.strings.len();
+        self.scope.strings.push((70002, ";".into()));
+        id as u16
     }
 }

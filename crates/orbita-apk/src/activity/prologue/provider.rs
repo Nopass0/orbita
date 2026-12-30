@@ -5,6 +5,8 @@ use super::*;
 use crate::dex::bootstrap::{ProviderService as Service, ProviderStart, ProviderValue as Initial};
 use alloc::collections::BTreeMap;
 
+#[path = "provider_attach.rs"]
+mod attach;
 const MAX_OBJECTS: usize = 32;
 
 enum Object {
@@ -12,6 +14,8 @@ enum Object {
     Strings(Vec<u16>),
     File(String),
     Map(BTreeMap<String, Value>),
+    Authorities(Vec<String>),
+    SecurityException(Option<u16>),
 }
 
 #[derive(Default)]
@@ -22,8 +26,9 @@ pub(super) struct State {
     // No Context, authority or permission is available until attachInfo.
     detached: bool,
     writes: usize,
-    calls: [usize; 2],
-    steps: [usize; 2],
+    calls: [usize; 4],
+    steps: [usize; 4],
+    attachment: Option<attach::Attachment>,
 }
 
 impl State {
@@ -208,8 +213,8 @@ impl State {
         Ok(false)
     }
 
-    pub(super) fn report(&self, start: &ProviderStart, out: &mut String) -> Result<()> {
-        if !self.detached || self.calls.contains(&0) {
+    pub(super) fn report(&self, start: &ProviderStart, out: &mut String) -> Result<&'static str> {
+        if self.detached == self.attachment.is_some() || self.calls[..2].contains(&0) {
             return Err(Bad);
         }
         let ([init, ctor], attach) = start.ids();
@@ -219,11 +224,32 @@ impl State {
                 Object::Strings(items) => columns += items.len(),
                 Object::File(path) if !path.is_empty() => files += 1,
                 Object::Map(map) if map.is_empty() => maps += 1,
+                Object::Authorities(names)
+                    if self
+                        .attachment
+                        .as_ref()
+                        .is_some_and(|a| names.len() == 1 && names[0] == a.authority) => {}
                 _ => return Err(Bad),
             }
         }
-        writeln!(out,"APK prologue provider constructed clinit={init} calls={} steps={} init={ctor} calls={} steps={} writes={} strings={columns} files={files} maps={maps} detached=true waiting={attach}",
-            self.calls[0],self.steps[0],self.calls[1],self.steps[1],self.writes).map_err(|_|Bad)
+        write!(out,"APK prologue provider constructed clinit={init} calls={} steps={} init={ctor} calls={} steps={} writes={} strings={columns} files={files} maps={maps}",
+            self.calls[0],self.steps[0],self.calls[1],self.steps[1],self.writes).map_err(|_|Bad)?;
+        match (&self.attachment, &start.binding) {
+            (Some(a), Some(binding))
+                if !self.calls.contains(&0)
+                    && a.waiting == Some(binding.strategy)
+                    && a.monitor.is_none() =>
+            {
+                writeln!(out,"\nAPK prologue provider attachInfo={attach} calls={} steps={} uid={} super_bound=true onCreate={} calls={} steps={} returned={} monitor_held=false waiting={} {}",
+                    self.calls[3],self.steps[3],a.uid,start.create_id(),self.calls[2],self.steps[2],a.created.ok_or(Bad)?,binding.strategy,binding.strategy_name.escape_default()).map_err(|_|Bad)?;
+                Ok("inside")
+            }
+            (None, None) if self.calls[2..] == [0, 0] => {
+                writeln!(out, " detached=true waiting={attach}").map_err(|_| Bad)?;
+                Ok("before")
+            }
+            _ => Err(Bad),
+        }
     }
 }
 
@@ -235,52 +261,102 @@ impl Event<'_> {
         {
             return Err(Bad);
         }
-        let methods = start.construction();
-        if methods.len() != 2 {
+        let mut state = State::default();
+        state.fields(start, true)?;
+        self.provider_frame(&mut state, start, 0, &[])?;
+        state.fields(start, false)?;
+        self.provider_frame(&mut state, start, 1, &[Value::Provider])?;
+        if start.binding.is_some() {
+            self.provider_frame(
+                &mut state,
+                start,
+                3,
+                &[Value::Provider, Value::Application, Value::ProviderInfo],
+            )?;
+        }
+        self.provider = Some(state);
+        Ok(())
+    }
+
+    // The class initializer, instance, override and nested callback all
+    // consume the same native image and instruction budget as Application.
+    fn provider_frame(
+        &mut self,
+        state: &mut State,
+        start: &ProviderStart,
+        index: usize,
+        params: &[Value],
+    ) -> Result<()> {
+        self.checked_context()?;
+        let methods = start.process_methods();
+        let mut frame = Frame::from_methods(methods, index, params)?;
+        let body = methods[index].as_ref().ok_or(Bad)?;
+        if state.calls[index] != 0 {
             return Err(Bad);
         }
-        let mut state = State::default();
-        for (index, method) in methods.iter().enumerate() {
+        frame.method = self.plan.methods.len().checked_add(index).ok_or(Bad)?;
+        let n = body.registers as usize;
+        let mut prior = vec![None; n];
+        loop {
+            if self.fuel == 0 {
+                return Err(Error::Budget);
+            }
+            let from = frame.ip;
+            let budget = self.fuel;
+            prior.copy_from_slice(&frame.regs[..n]);
+            frame.service(self.image, self.executor, body.registers, &mut self.fuel)?;
             self.checked_context()?;
-            let body = method.as_ref().ok_or(Bad)?;
-            let shared = index == 0;
-            state.fields(start, shared)?;
-            let params: &[Value] = if shared { &[] } else { &[Value::Provider] };
-            let mut frame = Frame::from_methods(methods, index, params)?;
-            frame.method = self.plan.methods.len().checked_add(index).ok_or(Bad)?;
-            let n = body.registers as usize;
-            let mut prior = vec![None; n];
-            loop {
-                if self.fuel == 0 {
-                    return Err(Error::Budget);
+            let cost = budget - self.fuel;
+            let changed = changed_registers(&prior, &frame.regs[..n]);
+            if let Some(Op::If {
+                condition,
+                left,
+                right: None,
+                target,
+            }) = body.ops.get(from)
+            {
+                // Validate the site already selected by native code. The
+                // only admitted branches test a ProviderInfo boolean.
+                if index != 3
+                    || cost != 2
+                    || changed != 0
+                    || !attach::valid_site(*condition, frame.get(*left)?, from, *target, frame.ip)
+                {
+                    return Err(Bad);
                 }
-                let from = frame.ip;
-                let budget = self.fuel;
-                prior.copy_from_slice(&frame.regs[..n]);
-                frame.service(self.image, self.executor, body.registers, &mut self.fuel)?;
-                self.checked_context()?;
+            } else {
                 let span = body.ops.get(from..frame.ip).ok_or(Bad)?;
-                let cost = budget - self.fuel;
-                let changed = changed_registers(&prior, &frame.regs[..n]);
                 if cost != span.len() + 1
                     || changed & !constant_destinations(span, body.registers)? != 0
                 {
                     return Err(Bad);
                 }
-                let op = *body.ops.get(frame.ip).ok_or(Bad)?;
-                frame.ip += 1;
-                state.calls[index] += 1;
-                state.steps[index] += cost;
-                if state.service(start, shared, op, &mut frame)? {
-                    if frame.ip != body.ops.len() {
-                        return Err(Bad);
-                    }
-                    break;
-                }
             }
+            let op = *body.ops.get(frame.ip).ok_or(Bad)?;
+            frame.ip += 1;
+            state.calls[index] += 1;
+            state.steps[index] += cost;
+            match index {
+                0 | 1 => {
+                    if !state.service(start, index == 0, op, &mut frame)? {
+                        continue;
+                    }
+                }
+                2 => state.created(op, &frame)?,
+                3 => {
+                    // The unresolved APK-local strategy is not a return.
+                    if self.attach_service(state, start, op, &mut frame)? {
+                        return Ok(());
+                    }
+                    continue;
+                }
+                _ => return Err(Bad),
+            }
+            if frame.ip != body.ops.len() {
+                return Err(Bad);
+            }
+            return Ok(());
         }
-        self.provider = Some(state);
-        Ok(())
     }
 }
 
