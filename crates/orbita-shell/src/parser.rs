@@ -43,9 +43,20 @@ impl ShellParser {
         Ok(ParsedCommand::new(input.to_string(), line))
     }
 
-    #[allow(unused_assignments)] // the finish_pipeline! macro reassigns builders
     pub fn parse_script(&self, input: &str) -> Result<ShellScript, ParseError> {
-        let tokens = tokenize(input)?;
+        self.parse_mode(input, false)
+    }
+
+    // Keep script-only expansion, negation and descriptor operators out of
+    // interactive grant checks and other consumers of the shared parser.
+    #[cfg(feature = "runtime")]
+    pub(crate) fn parse_batch(&self, input: &str) -> Result<ShellScript, ParseError> {
+        self.parse_mode(input, true)
+    }
+
+    #[allow(unused_assignments)] // the finish_pipeline! macro reassigns builders
+    fn parse_mode(&self, input: &str, batch: bool) -> Result<ShellScript, ParseError> {
+        let tokens = tokenize(input, batch)?;
         if tokens.is_empty() {
             return Err(ParseError::Empty);
         }
@@ -59,6 +70,9 @@ impl ShellParser {
 
         macro_rules! finish_pipeline {
             () => {
+                if pipeline.negated && pipeline.commands.is_empty() && command.is_empty() {
+                    return Err(ParseError::Empty);
+                }
                 if !command.is_empty() {
                     pipeline.commands.push(command);
                     command = SimpleCommand::new();
@@ -73,12 +87,27 @@ impl ShellParser {
 
         while index < tokens.len() {
             match &tokens[index] {
+                Token::Word(word) if batch && !word.quoted && word.word == "!"
+                    && pipeline.commands.is_empty() && command.is_empty() && !pipeline.negated => {
+                    pipeline.negated = true;
+                }
+                Token::DiscardStderr => {
+                    if command.stdout_to_stderr { return Err(ParseError::MissingRedirectTarget); }
+                    command.discard_stderr = true;
+                }
+                Token::OutputToStderr => {
+                    if command.discard_stderr || !command.redirects.is_empty() {
+                        return Err(ParseError::MissingRedirectTarget);
+                    }
+                    command.stdout_to_stderr = true;
+                }
                 Token::Word(word) => {
                     saw_token = true;
                     if command.name.is_none() && command.args.is_empty() {
                         if let Some((name, value)) = parse_assignment(word) {
                             command.assignments.push(ShellAssignment { name, value });
                         } else {
+                            command.expand_name = batch && word.expand && word.word.contains('$');
                             command.name = Some(CommandName::new(word.word.clone()));
                         }
                     } else {
@@ -86,6 +115,7 @@ impl ShellParser {
                     }
                 }
                 Token::Redirect(kind) => {
+                    if command.stdout_to_stderr { return Err(ParseError::MissingRedirectTarget); }
                     let Some(Token::Word(target)) = tokens.get(index + 1) else {
                         return Err(ParseError::MissingRedirectTarget);
                     };
@@ -143,6 +173,8 @@ impl Default for ShellParser {
 enum Token {
     Word(CommandArg),
     Redirect(RedirectKind),
+    DiscardStderr,
+    OutputToStderr,
     Pipe,
     AndAnd,
     OrOr,
@@ -162,13 +194,18 @@ enum QuoteState {
 /// multiline interpreter accept e.g. `test -f x; then` as an if header.
 #[cfg(feature = "runtime")]
 pub(crate) fn ends_with_keyword_separator(input: &str, keyword: &str) -> bool {
-    tokenize(input).ok().is_some_and(|tokens| {
+    tokenize(input, false).ok().is_some_and(|tokens| {
         matches!(tokens.as_slice(), [.., Token::Separator, Token::Word(word)]
             if word.word == keyword && !word.quoted)
     })
 }
 
-fn tokenize(input: &str) -> Result<Vec<Token>, ParseError> {
+fn consume_suffix(chars: &mut core::iter::Peekable<core::str::Chars<'_>>, suffix: &str) -> bool {
+    suffix.chars().all(|c| chars.next() == Some(c))
+        && chars.peek().is_none_or(|c| c.is_ascii_whitespace() || matches!(c, ';' | '|' | '&'))
+}
+
+fn tokenize(input: &str, batch: bool) -> Result<Vec<Token>, ParseError> {
     let mut tokens = Vec::new();
     let mut current = String::new();
     let mut quote = QuoteState::None;
@@ -307,6 +344,27 @@ fn tokenize(input: &str) -> Result<Vec<Token>, ParseError> {
             '<' => {
                 flush_word(&mut tokens, &mut current, &mut quoted, &mut expand);
                 tokens.push(Token::Redirect(RedirectKind::Input));
+            }
+            '>' if batch && current == "2" && !quoted => {
+                // Only this literal sink is supported. Unsupported 2>FILE
+                // must never truncate FILE as a standard-output destination.
+                if !consume_suffix(&mut chars, "/dev/null") {
+                    return Err(ParseError::MissingRedirectTarget);
+                }
+                current.clear();
+                expand = false;
+                tokens.push(Token::DiscardStderr);
+            }
+            '>' if batch && matches!(chars.peek(), Some('&')) => {
+                if !consume_suffix(&mut chars, "&2") {
+                    return Err(ParseError::MissingRedirectTarget);
+                }
+                if current == "1" && !quoted {
+                    current.clear();
+                    expand = false;
+                }
+                flush_word(&mut tokens, &mut current, &mut quoted, &mut expand);
+                tokens.push(Token::OutputToStderr);
             }
             '>' => {
                 flush_word(&mut tokens, &mut current, &mut quoted, &mut expand);

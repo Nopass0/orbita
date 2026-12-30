@@ -1,6 +1,8 @@
 mod accounts;
 mod permissions;
 mod links;
+#[cfg(test)]
+mod batch_tests;
 mod vpn;
 pub use vpn::VpnCommand;
 mod android;
@@ -77,6 +79,7 @@ impl ShellSystemInfo {
 pub struct ShellEnvironment {
     identity: Option<accounts::Identity>,
     interactive_accounts: bool,
+    source_depth: usize,
     account_request: Option<String>,
     ui_actions: alloc::collections::VecDeque<(String, Vec<String>)>,
     cwd: String,
@@ -102,6 +105,7 @@ impl ShellEnvironment {
         Self {
             identity: None,
             interactive_accounts: false,
+            source_depth: 0,
             account_request: None,
             ui_actions: alloc::collections::VecDeque::new(),
             cwd: String::from("/"),
@@ -507,7 +511,7 @@ impl ShellRuntime {
                 } else {
                     compat::line_launch(env, &script)
                 };
-                self.execute_substituted(env, fs, output, host, &script, 0, launch);
+                self.execute_substituted(env, fs, output, host, &script, 0, launch, false);
             }
             Err(error) => {
                 output.write_line(&format!("parse error: {:?}", error));
@@ -526,7 +530,7 @@ impl ShellRuntime {
         input: &str,
     ) -> Result<(), ParseError> {
         let script = self.parser.parse_script(input)?;
-        self.execute_script(env, fs, output, host, &script);
+        self.execute_script(env, fs, output, host, &script, false);
         Ok(())
     }
 
@@ -537,8 +541,9 @@ impl ShellRuntime {
         output: &mut O,
         host: &mut dyn ShellHost,
         script: &ShellScript,
-    ) {
-        self.execute_substituted(env, fs, output, host, script, 0, Launch::Foreground);
+        errexit: bool,
+    ) -> bool {
+        self.execute_substituted(env, fs, output, host, script, 0, Launch::Foreground, errexit)
     }
 
     /// Depth-carrying executor: pipelines inside `$( … )` substitutions
@@ -552,31 +557,52 @@ impl ShellRuntime {
         script: &ShellScript,
         depth: u32,
         launch: Launch,
-    ) {
-        for pipeline in &script.pipelines {
+        errexit: bool,
+    ) -> bool {
+        let mut pipelines = script.pipelines.iter().peekable();
+        while let Some(pipeline) = pipelines.next() {
             // `&&` / `||` statement chaining (scripting language).
             match pipeline.connector {
                 crate::command::Connector::And if env.last_status != 0 => continue,
                 crate::command::Connector::Or if env.last_status == 0 => continue,
                 _ => {}
             }
+            // Only the final unnegated pipeline in an AND/OR list can
+            // stop a script. A skipped alternative stays skipped.
+            let stop_on_error = errexit && !pipeline.negated
+                && pipelines.peek().is_none_or(|next| next.connector == crate::command::Connector::Always);
             let mut stdin = None;
             let last_index = pipeline.commands.len().saturating_sub(1);
             for (index, command) in pipeline.commands.iter().enumerate() {
                 let final_stage = index == last_index;
-                let result = self.execute_command_at_depth(
+                let mut result = self.execute_command_at_depth(
                     env, fs, host, command, stdin.take(), depth, launch,
                 );
                 env.last_status = result.status;
-                if let Some(message) = result.diagnostic.as_deref() {
-                    output.diagnostic(message);
+                if command.discard_stderr {
+                    if result.builtin_error {
+                        result.stdout.clear();
+                    }
+                    if result.diagnostic.is_some() {
+                        result.status_text = None;
+                    }
+                } else {
+                    if let Some(message) = result.diagnostic.as_deref() {
+                        output.diagnostic(message);
+                    }
+                    if command.stdout_to_stderr {
+                        if let Some(message) = transport::diagnostic_line(&result.stdout) {
+                            output.diagnostic(&message);
+                        }
+                        result.stdout.clear();
+                    }
                 }
 
                 if let Err(message) = apply_redirections(env, fs, command, &result.stdout) {
                     output.write_line(&message);
                     output.set_status("redirection failed");
                     env.last_status = 1;
-                    return;
+                    return stop_on_error;
                 }
 
                 if final_stage && !has_stdout_redirect(command) {
@@ -598,7 +624,14 @@ impl ShellRuntime {
                     stdin = Some(Arc::new(result.stdout));
                 }
             }
+            if pipeline.negated {
+                env.last_status = u32::from(env.last_status == 0);
+            }
+            if stop_on_error && env.last_status != 0 {
+                return true;
+            }
         }
+        false
     }
 
     /// Depth-tracked command executor: `$( )` substitutions recurse
@@ -633,8 +666,34 @@ impl ShellRuntime {
             return CommandResult::ok(String::new(), Some(String::from("ok")));
         };
 
+        // A computed name is still one word. Never re-parse it as a new
+        // pipeline or infer interactive grants from its expanded text.
+        let expanded;
+        let name = if command.expand_name {
+            expanded = crate::command::CommandName::new(expand_argument_from(
+                env, &scoped, &CommandArg::new(name.word.clone(), true, true),
+            ));
+            &expanded
+        } else {
+            name
+        };
         let mut args = Vec::new();
         for arg in &command.args {
+            // A standalone null-command default, e.g. : "${DIR:=$HOME/tmp}".
+            // Expand only if needed. An existing nonempty value wins.
+            if name.word == ":" && arg.expand
+                && let Some((key, fallback)) = arg.word.strip_prefix("${")
+                    .and_then(|text| text.strip_suffix('}'))
+                    .and_then(|text| text.split_once(":="))
+                && is_identifier(key)
+            {
+                if scoped.get(key).is_none_or(String::is_empty) {
+                    let value = expand_argument_from(env, &scoped, &CommandArg::new(fallback, true, true));
+                    env.set_var(key, &value);
+                    scoped.insert(key.into(), value);
+                }
+                continue;
+            }
             args.push(expand_arg_with_substitution(self, env, fs, host, arg, &scoped, depth));
         }
 
@@ -763,10 +822,19 @@ impl ShellRuntime {
             }
             "ps" => command_ps(host),
             "which" | "type" => command_which(env, fs, host, &args),
+            "command" if args.len() == 2 && args[0] == "-v" => {
+                if builtin_command_names().contains(&args[1].as_str()) {
+                    CommandResult::ok(args[1].clone(), None)
+                } else {
+                    let found = command_which(env, fs, host, &args[1..]);
+                    if found.status == 0 { found } else { CommandResult::err("", None) }
+                }
+            }
+            "command" => CommandResult::err("usage: command -v NAME", None),
             "motd" => command_cat(env, fs, &[String::from("/etc/motd")], b""),
             "env" => command_env(env),
             "set" | "export" => command_export(env, &args),
-            "true" => CommandResult::ok(String::new(), Some(String::from("ok"))),
+            ":" | "true" => CommandResult::ok(String::new(), Some(String::from("ok"))),
             "false" => CommandResult::err("false", Some(String::from("false"))),
             "grep" => command_grep(&args, &text()),
             "wc" => command_wc(&text()),
@@ -826,6 +894,9 @@ struct CommandResult {
     status: u32,
     status_text: Option<String>,
     diagnostic: Option<String>,
+    // Historical builtin errors use the display buffer. A nonzero exit
+    // from an external command can still carry real stdout.
+    builtin_error: bool,
     clear_screen: bool,
 }
 
@@ -840,6 +911,7 @@ impl CommandResult {
             status: 0,
             status_text,
             diagnostic: None,
+            builtin_error: false,
             clear_screen: false,
         }
     }
@@ -850,6 +922,7 @@ impl CommandResult {
             status: 1,
             status_text,
             diagnostic: None,
+            builtin_error: true,
             clear_screen: false,
         }
     }
@@ -860,6 +933,7 @@ impl CommandResult {
             status: 0,
             status_text: Some(String::from("cleared")),
             diagnostic: None,
+            builtin_error: false,
             clear_screen: true,
         }
     }
@@ -1354,7 +1428,11 @@ fn command_source(
     fs: &mut MemoryVolume,
     host: &mut dyn ShellHost,
     args: &[String],
-) -> CommandResult {    let Some(path) = args.first() else {
+) -> CommandResult {
+    if env.source_depth >= crate::interp::MAX_SCRIPT_DEPTH {
+        return CommandResult::err("script: nesting too deep", None);
+    }
+    let Some(path) = args.first() else {
         return CommandResult::err("source: missing path", Some(String::from("source failed")));
     };
     let resolved = resolve_path(env.cwd(), path);
@@ -1365,7 +1443,16 @@ fn command_source(
                 script: true,
                 ..Default::default()
             };
-            let status = crate::interp::run_script(runtime, env, fs, &mut buffer, host, &script, 0);
+            let depth = env.source_depth;
+            env.source_depth += 1;
+            let previous = env.vars.insert("0".into(), path.clone());
+            let status = crate::interp::run_script(runtime, env, fs, &mut buffer, host, &script, depth);
+            env.source_depth = depth;
+            if let Some(previous) = previous {
+                env.set_var("0", previous);
+            } else {
+                env.vars.remove("0");
+            }
             CommandResult {
                 stdout: buffer.text.into_bytes(),
                 status,
@@ -1375,6 +1462,7 @@ fn command_source(
                     String::from("ok")
                 }),
                 diagnostic: buffer.diagnostic,
+                builtin_error: false,
                 clear_screen: buffer.clear,
             }
         }
@@ -1399,6 +1487,7 @@ fn command_test(
         status: if ok { 0 } else { 1 },
         status_text: Some(String::from(if ok { "true" } else { "false" })),
         diagnostic: None,
+        builtin_error: false,
         clear_screen: false,
     }
 }
@@ -1521,7 +1610,7 @@ pub fn builtin_command_names() -> &'static [&'static str] {
         "services", "svcrun", "events", "desktop", "prefs", "launch", "toolchains", "netcfg", "ifconfig", "vpn", "ping",
         "pkg", "apt", "apt-get", "apk", "pacman", "dnf", "run", "bg", "jobs", "usb", "server", "fetch", "ps", "which", "type", "motd", "js", "ports", "cc", "telegram",
         "env", "set", "export", "true", "false", "grep", "wc", "head", "tail", "source", "sh",
-        "bash", "test", "[", ".",
+        "bash", "test", "[", ".", ":", "command",
     ]
 }
 
@@ -1887,6 +1976,7 @@ fn run_result(background: bool, stem: &str, result: Result<(i32, String), String
             CommandResult {
                 stdout: stdout.into_bytes(), status: code.unsigned_abs(), status_text: Some(String::from("ok")),
                 diagnostic: None,
+                builtin_error: false,
                 clear_screen: false,
             }
         }
@@ -2040,7 +2130,7 @@ impl ShellOutput for CapturedOutput {
 }
 
 fn has_stdout_redirect(command: &SimpleCommand) -> bool {
-    command
+    command.stdout_to_stderr || command
         .redirects
         .iter()
         .any(|redirect| matches!(redirect.kind, RedirectKind::Output | RedirectKind::Append))
@@ -2054,6 +2144,9 @@ fn apply_redirections(
 ) -> Result<(), String> {
     for redirect in &command.redirects {
         let path = resolve_path(env.cwd(), &expand_argument(env, &redirect.target));
+        if path == "/dev/null" {
+            continue;
+        }
         match redirect.kind {
             RedirectKind::Input => {}
             RedirectKind::Output => {
@@ -2280,9 +2373,9 @@ fn expand_arg_with_substitution(
         };
         let inner: String = chars[index + 2..end].iter().collect();
         let mut captured = CapturedOutput::default();
-        if let Ok(script) = runtime.parser.parse_script(&inner) {
+        if let Ok(script) = runtime.parser.parse_batch(&inner) {
             runtime.execute_substituted(
-                env, fs, &mut captured, host, &script, depth + 1, Launch::Foreground,
+                env, fs, &mut captured, host, &script, depth + 1, Launch::Foreground, false,
             );
             let text = captured.text.trim_end_matches('\n');
             // Multi-line output collapses to spaces (sh semantics).

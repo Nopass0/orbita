@@ -114,6 +114,12 @@ pub struct SimpleCommand {
     pub name: Option<CommandName>,
     pub args: Vec<CommandArg>,
     pub redirects: Vec<RedirectSpec>,
+    /// Expand the command name as one word, only in a saved shell script.
+    pub expand_name: bool,
+    /// A saved script discarded standard error with `2>/dev/null`.
+    pub discard_stderr: bool,
+    /// A saved script sent standard output to its diagnostic channel.
+    pub stdout_to_stderr: bool,
 }
 
 impl SimpleCommand {
@@ -123,6 +129,9 @@ impl SimpleCommand {
             name: None,
             args: Vec::new(),
             redirects: Vec::new(),
+            expand_name: false,
+            discard_stderr: false,
+            stdout_to_stderr: false,
         }
     }
 
@@ -131,6 +140,8 @@ impl SimpleCommand {
             && self.name.is_none()
             && self.args.is_empty()
             && self.redirects.is_empty()
+            && !self.discard_stderr
+            && !self.stdout_to_stderr
     }
 }
 
@@ -152,6 +163,8 @@ pub struct CommandPipeline {
     pub commands: Vec<SimpleCommand>,
     /// Chain relation to the previous pipeline (scripting language).
     pub connector: Connector,
+    /// Invert the status of the whole pipeline after the last stage.
+    pub negated: bool,
 }
 
 impl CommandPipeline {
@@ -159,6 +172,7 @@ impl CommandPipeline {
         Self {
             commands: Vec::new(),
             connector: Connector::Always,
+            negated: false,
         }
     }
 }

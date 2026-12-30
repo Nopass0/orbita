@@ -175,6 +175,8 @@ const GROUPS: &[(Labels, &[Item])] = &[
     (("Ссылки и проверки", "Links and checks"), &[
         ("ln -s TARGET LINK", "Создать ссылку в домашней папке", "Link inside home"),
         ("readlink [-eq] LINK", "Прочитать ссылку", "Read a link"),
+        ("command -v NAME", "Найти команду", "Find a command"),
+        (": [ARGS]", "Раскрыть параметры", "Expand parameters"),
         ("test -L PATH", "Проверить ссылку", "Check for a link"),
         ("test -x PATH", "Проверить право запуска", "Check execute permission"),
     ]),

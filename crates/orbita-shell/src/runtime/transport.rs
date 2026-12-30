@@ -268,6 +268,19 @@ pub(super) fn launch(
     CommandResult::err("use bg telegram [--tcp] with the native boot profile", None)
 }
 
+pub(super) fn diagnostic_line(stderr: &[u8]) -> Option<String> {
+    String::from_utf8_lossy(&stderr[..stderr.len().min(4096)])
+        .lines()
+        .find(|line| !line.trim().is_empty())
+        .map(|line| {
+            line.chars()
+                .filter(|c| !c.is_control())
+                .take(256)
+                .collect::<String>()
+        })
+        .filter(|s| !s.is_empty())
+}
+
 // Only one bounded line of stderr goes to the terminal or status bar.
 // The standard output stays intact until display.
 pub(super) fn streams(path: &str, execution: Result<ConsoleOutput, String>) -> CommandResult {
@@ -280,16 +293,7 @@ pub(super) fn streams(path: &str, execution: Result<ConsoleOutput, String>) -> C
         stdout,
         stderr,
     } = output;
-    let diagnostic = String::from_utf8_lossy(&stderr[..stderr.len().min(4096)])
-        .lines()
-        .find(|line| !line.trim().is_empty())
-        .map(|line| {
-            line.chars()
-                .filter(|c| !c.is_control())
-                .take(256)
-                .collect::<String>()
-        })
-        .filter(|s| !s.is_empty());
+    let diagnostic = diagnostic_line(&stderr);
     let message = diagnostic.clone().unwrap_or_else(|| {
         if status == 0 {
             "ok".into()
@@ -302,6 +306,7 @@ pub(super) fn streams(path: &str, execution: Result<ConsoleOutput, String>) -> C
         status: status.unsigned_abs(),
         status_text: Some(message),
         diagnostic,
+        builtin_error: false,
         clear_screen: false,
     }
 }
@@ -322,6 +327,7 @@ pub(super) fn result(
                 format!("{program} exited with code {code}")
             }),
             diagnostic: None,
+            builtin_error: false,
             clear_screen: false,
         },
         other => run_result(background, program, other),

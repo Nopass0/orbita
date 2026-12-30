@@ -35,6 +35,8 @@
 //! lines. Loops and script nesting are bounded ([`MAX_LOOP_ITERATIONS`],
 //! [`MAX_SCRIPT_DEPTH`]).
 
+mod lines;
+
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
@@ -108,9 +110,25 @@ pub fn run_script<O: ShellOutput>(
         output.write_line("script: nesting too deep");
         return 1;
     }
-    let lines: Vec<String> = text.lines().flat_map(script_lines).collect();
+    let Some(lines) = lines::collect(text) else {
+        output.write_line("script: unterminated quote or continuation");
+        env.set_last_status(2);
+        return 2;
+    };
+    let mut errexit = false;
     let mut stack: Vec<Frame> = Vec::new();
     let mut index = 0usize;
+
+    // A malformed condition is a syntax error. It must not silently select
+    // an alternate branch, especially for an application asking permission.
+    macro_rules! condition {
+        ($line:expr) => {{
+            if run_statement(runtime, env, fs, output, host, $line, false) {
+                return env.last_status();
+            }
+            env.last_status() == 0
+        }};
+    }
 
     while index < lines.len() {
         let line = lines[index].as_str();
@@ -123,7 +141,7 @@ pub fn run_script<O: ShellOutput>(
 
         match keyword {
             Some("if") => {
-                let cond_ok = executing && run_cond(runtime, env, fs, output, host, rest);
+                let cond_ok = executing && condition!(rest);
                 stack.push(Frame::If {
                     parents: executing,
                     active: cond_ok,
@@ -133,7 +151,7 @@ pub fn run_script<O: ShellOutput>(
             Some("elif") => match stack.last_mut() {
                 Some(Frame::If { parents, active, taken }) => {
                     let parent_ok = *parents;
-                    let cond_ok = parent_ok && !*taken && run_cond(runtime, env, fs, output, host, rest);
+                    let cond_ok = parent_ok && !*taken && condition!(rest);
                     *active = cond_ok;
                     *taken = *taken || cond_ok;
                 }
@@ -154,7 +172,7 @@ pub fn run_script<O: ShellOutput>(
             Some("while") | Some("until") => {
                 let until = keyword == Some("until");
                 // `until` loops while the condition is FALSE.
-                let cond_ok = executing && run_cond(runtime, env, fs, output, host, rest) != until;
+                let cond_ok = executing && condition!(rest) != until;
                 stack.push(Frame::While {
                     parents: executing,
                     active: cond_ok,
@@ -208,9 +226,8 @@ pub fn run_script<O: ShellOutput>(
                             output.write_line("script: loop iteration limit reached");
                             stack.pop();
                         } else {
-                            let cond_ok = run_line_at(
-                                runtime, env, fs, output, host, &lines, cond_line, invert,
-                            );
+                            let (_, condition) = split_keyword(&lines[cond_line]);
+                            let cond_ok = condition!(condition) != invert;
                             *active = cond_ok;
                             if cond_ok {
                                 index = cond_line + 1;
@@ -306,7 +323,9 @@ pub fn run_script<O: ShellOutput>(
                                 let one_line = tail.ends_with(";;");
                                 let tail = tail.strip_suffix(";;").unwrap_or(tail).trim();
                                 if !tail.is_empty() {
-                                    run_cond(runtime, env, fs, output, host, tail);
+                                    if run_statement(runtime, env, fs, output, host, tail, errexit) {
+                                        return env.last_status();
+                                    }
                                 }
                                 // `pat) cmd ;;` closes the branch inline.
                                 *in_branch = !one_line;
@@ -361,14 +380,23 @@ pub fn run_script<O: ShellOutput>(
                                 })
                                 .collect();
                             let saved = stash_positional(env, &params);
-                            run_script(
+                            let status = run_script(
                                 runtime, env, fs, output, host, &function, depth + 1,
                             );
                             restore_positional(env, &saved);
+                            env.set_last_status(status);
+                            if errexit && status != 0 {
+                                return status;
+                            }
                             index += 1;
                             continue;
                         }
-                        run_cond(runtime, env, fs, output, host, body);
+                        if matches!(body, "set -e" | "set +e") {
+                            errexit = body == "set -e";
+                            env.set_last_status(0);
+                        } else if run_statement(runtime, env, fs, output, host, body, errexit) {
+                            return env.last_status();
+                        }
                     }
                     if closed_branch {
                         if let Some(Frame::Case { in_branch, .. }) = stack.last_mut() {
@@ -391,45 +419,24 @@ pub fn run_script<O: ShellOutput>(
     env.last_status()
 }
 
-/// Runs one condition/statement line through the normal shell machinery
-/// and returns its exit status.
-fn run_cond<O: ShellOutput>(
+/// True when a syntax error or an unhandled failed command ends this script.
+fn run_statement<O: ShellOutput>(
     runtime: &ShellRuntime,
     env: &mut ShellEnvironment,
     fs: &mut MemoryVolume,
     output: &mut O,
     host: &mut dyn ShellHost,
     line: &str,
+    errexit: bool,
 ) -> bool {
-    match runtime.parser.parse_script(line) {
-        Ok(script) => {
-            runtime.execute_script(env, fs, output, host, &script);
-            env.last_status() == 0
-        }
+    match runtime.parser.parse_batch(line) {
+        Ok(script) => runtime.execute_script(env, fs, output, host, &script, errexit),
         Err(_) => {
             output.write_line("script: parse error");
             env.set_last_status(2);
-            false
+            true
         }
     }
-}
-
-/// Re-runs the `while` condition stored at `cond_index` (used by `done`).
-fn run_line_at<O: ShellOutput>(
-    runtime: &ShellRuntime,
-    env: &mut ShellEnvironment,
-    fs: &mut MemoryVolume,
-    output: &mut O,
-    host: &mut dyn ShellHost,
-    lines: &[String],
-    cond_index: usize,
-    invert: bool,
-) -> bool {
-    // Returns "keep looping?": `until` inverts the condition.
-    let line = lines[cond_index].as_str();
-    let (_, rest) = split_keyword(line);
-    let cond_ok = run_cond(runtime, env, fs, output, host, rest);
-    cond_ok != invert
 }
 
 /// Splits `keyword rest` when the line starts with a control keyword.
