@@ -10,6 +10,9 @@ use crate::{BlockDeviceError, FsError};
 use alloc::{sync::Arc, vec};
 use spin::Mutex;
 
+#[cfg(feature = "protected-read-pair")]
+mod paired;
+
 const SECTORS: u32 = 917_504;
 const FAT: u32 = 32;
 const STRIDE: u32 = 896;

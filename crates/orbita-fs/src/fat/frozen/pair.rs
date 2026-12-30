@@ -61,6 +61,20 @@ pub(super) fn program<D: PairedReadPartition>(
 }
 
 impl<D: PairedReadPartition> FatReadMount<D> {
+    /// Allow the first FAT32 link miss of an observed archive read to
+    /// use the bounded metadata window from [Self::with_archive_links].
+    /// Only payload commands count toward [PairedReads]. Both paths
+    /// use the same frozen generation. Authenticate all returned data.
+    #[cfg(feature = "protected-archive-links")]
+    pub fn with_paired_archive_links<T>(
+        &self, read: impl FnOnce(&mut FatVolume<'_>) -> Result<T, FsError>,
+    ) -> Result<(T, PairedReads), FsError> {
+        self.with_paired_volume(|volume| {
+            volume.media.archive_links = true;
+            read(volume)
+        })
+    }
+
     /// Like [Self::with_volume] but allow an observer to consume up to
     /// 256 consecutive sectors per command, or 512 for a driver explicitly
     /// supporting ARCHIVE_QUADS. A failed read retires the mount. Always

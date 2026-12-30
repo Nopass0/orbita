@@ -282,6 +282,20 @@ class Summary(unittest.TestCase):
                     5, 6, 7, 8, sample=("first-" + name, "a"*64), full_system=True,
                     run_button=True, usb_pair=True, check_cpus=2)
 
+    def test_archive_pair_and_links_change_only_the_release_archive(self):
+        trial, control = cases.ARCHIVE_BOTH, cases.RELEASE_FULL
+        flag, feature = "--release-archive-both", "desktop-usb-archive-both"
+        self.check_full_pair(trial, flag, feature, control=control, common=cases.RELEASE)
+        for other in (FULL, cases.FAST_ARCHIVE_PAIR, cases.FAST_ARCHIVE_LINKS, cases.INITIAL_PAINT):
+            self.assertFalse(cases.valid_sample(other, {flag}, run=True, full=True, profile=False))
+        for other in ("--fast-archive-pair", "--fast-archive-links", "--release-initial-paint"):
+            self.assertFalse(cases.valid_sample(trial, {other}, run=True, full=True, profile=False))
+        manifest = Path(__file__).resolve().parents[1] / "crates/orbita-kernel/Cargo.toml"
+        kernel = tomllib.loads(manifest.read_text())["features"]
+        self.assertEqual(kernel[feature], ["desktop-usb-pair", "desktop-usb-links"])
+        self.assertNotIn(feature, kernel[cases.RELEASE])
+        self.assertNotIn(feature, kernel[cases.FAST])
+
     def test_initial_paint_uses_the_current_release_on_both_sides(self):
         trial, flag, control = cases.INITIAL_PAINT, "--release-initial-paint", cases.RELEASE_FULL
         self.check_full_pair(trial, flag, "desktop-initial-paint", control=control, common=cases.RELEASE)
