@@ -55,7 +55,10 @@ def keyboard(before, after, job):
 
 COUNTS = (2, 4, 8, 16, 32, 64, 124, 125, 126, 128)
 PROGRESS_TAG = "usb-strokes:"
-PROGRESS_ROW = re.compile(r"usb-strokes: pid=([1-9][0-9]{0,9}) events=([1-9][0-9]{0,2}) delivered=(0|[1-9][0-9]{0,2})")
+PROGRESS_ROW = re.compile(
+    r"usb-strokes: pid=([1-9][0-9]{0,9}) events=([1-9][0-9]{0,2}) delivered=(0|[1-9][0-9]{0,2})"
+    r"(?: previous=([0-3]) focused=([01]) committed=([01]))?")
+STAGES = (None, "queued", "sent", "drained")
 
 
 def progress(before, after, job):
@@ -75,11 +78,22 @@ def progress(before, after, job):
         match = PROGRESS_ROW.fullmatch(line.removesuffix("\n").removesuffix("\r"))
         if not started or not match or not line.endswith("\n") or len(rows) >= len(COUNTS):
             raise ValueError("invalid keyboard count row")
-        pid, total, delivered = map(int, match.groups())
+        pid, total, delivered = map(int, match.groups()[:3])
         if (pid != job["pid"] or total != COUNTS[len(rows)]
                 or not 0 <= delivered - sent <= total - seen):
             raise ValueError("inconsistent keyboard counts")
-        rows.append(dict(events=total, delivered=delivered))
+        row = dict(events=total, delivered=delivered)
+        # Accept old runs without inspection, never a mix within one boot.
+        if rows and ("previous" in rows[0]) != (match[4] is not None):
+            raise ValueError("inconsistent keyboard progress format")
+        if match[4] is not None:
+            previous, focused, committed = map(int, match.groups()[3:])
+            if ((not previous and focused) or (committed and previous != 3)
+                    or previous and (delivered < 2 or delivered - sent < min(2, total - seen))):
+                raise ValueError("inconsistent previous keyboard delivery")
+            row["previous"] = (dict(state=STAGES[previous], focused=bool(focused),
+                                    committed=bool(committed)) if previous else None)
+        rows.append(row)
         seen, sent = total, delivered
     return rows
 

@@ -79,6 +79,28 @@ class OfflinePage(unittest.TestCase):
         with self.assertRaises(ValueError):
             page.progress(two, two + first, JOB)
 
+    def test_preceding_packet_requires_an_observed_pair_and_a_drained_same_surface_commit(self):
+        first = "usb-key: pid=3 queued=1 shown=1 receivers=1 delivered=1 frames=7 parked=0 protocol=0\n"
+        row = "usb-strokes: pid=3 events=2 delivered=2"
+        suffix = " previous=3 focused=1 committed=1\r\n"
+        self.assertEqual(page.progress("", first + row + suffix, JOB)[0]["previous"],
+                         dict(state="drained", focused=True, committed=True))
+        for code, expected in [(1, "queued"), (2, "sent"), (3, "drained")]:
+            line = f"{row} previous={code} focused=0 committed=0\n"
+            self.assertEqual(page.progress("", first + line, JOB)[0]["previous"],
+                             dict(state=expected, focused=False, committed=False))
+        unknown = row + " previous=0 focused=0 committed=0\n"
+        self.assertIsNone(page.progress("", first + unknown, JOB)[0]["previous"])
+        later = row.replace("=2", "=4")
+        for bad in (row + suffix.replace("=3", "=2"), row + suffix.replace("=3", "=4"),
+                    row + suffix.replace("=3", "=03"), unknown.replace("focused=0", "focused=1"),
+                    row + suffix.replace("committed=1", "committed=2"),
+                    row + suffix.strip() + "\n", row.replace("delivered=2", "delivered=1") + suffix,
+                    row + suffix + later + "\n", row + "\n" + later + suffix,
+                    row + suffix + later.replace("delivered=4", "delivered=3") + suffix):
+            with self.subTest(line=bad), self.assertRaises(ValueError):
+                page.progress("", first + bad, JOB)
+
     def allow_fixture(self):
         signature = patch.object(page, "ADDRESS_SHA256", page._address_digest(frame()))
         signature.start()

@@ -128,6 +128,8 @@ impl Client {
     /// without emitting an illegal second enter. Revoke stale press serials.
     pub(super) fn resize_focus(&mut self, old: &Rc<(u32, u32)>, new: &Rc<(u32, u32)>) {
         self.discard_grab(old);
+        #[cfg(not(feature = "tools"))]
+        self.replace_key_extent(old, Some(new));
         for object in self.objects.values_mut() {
             if let Object::Pointer(p) = object
                 && p.focus.as_ref().is_some_and(|o| Rc::ptr_eq(old, o))
@@ -147,6 +149,8 @@ impl Client {
     /// its ID still denotes this surface, before the client can reuse it.
     pub(super) fn unfocus(&mut self, id: u32, old: &Rc<(u32, u32)>) -> Result<()> {
         self.discard_grab(old);
+        #[cfg(not(feature = "tools"))]
+        self.replace_key_extent(old, None);
         let serial = self.next_serial();
         for (&pointer, object) in &mut self.objects {
             if let Object::Pointer(p) = object

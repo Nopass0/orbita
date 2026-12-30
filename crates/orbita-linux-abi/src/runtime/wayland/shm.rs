@@ -119,6 +119,8 @@ pub(super) struct Buffer {
 pub(super) struct Queue {
     #[cfg(all(any(feature = "syscall-tail", feature = "input-profile"), not(feature = "tools")))]
     pub(super) input: super::gesture::Trace,
+    #[cfg(all(feature = "source-key-proof", not(feature = "tools")))]
+    pub(super) keys: super::keyboard::proof::Trace,
     #[cfg(all(feature = "frame-turn", not(feature = "tools")))]
     pub(super) turn: turn::Turn,
     pending: Option<Snapshot>,

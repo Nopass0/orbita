@@ -3,13 +3,19 @@
 //! Press and release travel together since desktop repeat is authoritative.
 use super::{Client, Display, Machine, Object, Passed, Result, Word, event, keymap};
 use crate::{prelude::*, runtime::locks::Lease};
-use alloc::rc::Rc;
+use alloc::rc::{Rc, Weak};
 use orbita_abi::window::CanvasInput;
+
+#[cfg(feature = "source-key-proof")]
+pub(super) mod proof;
 
 #[derive(Clone)]
 pub(super) struct Map {
     lease: Rc<Lease>,
     size: u32,
+    // Per connection, independent of keyboard objects. A late bind must
+    // enter the live displayed surface before the next input or repaint.
+    presented: Weak<(u32, u32)>,
 }
 
 pub(super) struct Keyboard {
@@ -30,7 +36,7 @@ impl Machine<'_> {
         let (key, lease) = self.locks.anonymous();
         self.fs.modes.insert(key.clone(), 0o400);
         self.fs.files.insert(key, Rc::new(bytes.into()));
-        display.keymap = Some(Map { lease, size });
+        display.keymap = Some(Map { lease, size, presented: Weak::new() });
         Ok(())
     }
 }
@@ -43,6 +49,7 @@ impl Client {
         }
         let size = map.size;
         let file = Passed::keymap(map.lease.clone());
+        let owner = map.presented.upgrade();
         self.create(
             id,
             Object::Keyboard(Keyboard {
@@ -56,12 +63,30 @@ impl Client {
         if version >= 4 {
             event(&mut self.output, id, 5, &[Word(0), Word(0)])?;
         }
+        if let Some(owner) = owner
+            && let Some(surface) = self.surface_id(&owner)
+        {
+            self.focus_keys(Some((surface, &owner)))?;
+        }
         Ok(())
+    }
+
+    pub(super) fn replace_key_extent(
+        &mut self, old: &Rc<(u32, u32)>, new: Option<&Rc<(u32, u32)>>,
+    ) {
+        if let Some(map) = &mut self.keymap
+            && map.presented.as_ptr() == Rc::as_ptr(old)
+        {
+            map.presented = new.map_or_else(Weak::new, Rc::downgrade);
+        }
     }
 
     /// The focus is tied to the current wl_surface object, not just its ID
     /// or its size. A later client that reuses the same ID gets no input.
     fn focus_keys(&mut self, target: Option<(u32, &Rc<(u32, u32)>)>) -> Result<()> {
+        if let Some(map) = &mut self.keymap {
+            map.presented = target.map_or_else(Weak::new, |(_, owner)| Rc::downgrade(owner));
+        }
         let mut changes = Vec::new();
         for (&id, object) in &self.objects {
             if let Object::Keyboard(keys) = object {
@@ -163,6 +188,8 @@ impl Display {
     }
 
     pub(super) fn keyboard(&mut self, owner: &Rc<(u32, u32)>, input: CanvasInput) -> Result<bool> {
+        #[cfg(feature = "source-key-proof")]
+        self.frame.keys.begin(owner);
         if !self.interactive || self.keymap.is_none() {
             return Ok(false);
         }
@@ -170,12 +197,24 @@ impl Display {
             return Ok(false);
         };
         let ms = self.start.elapsed().as_millis() as u32;
-        for client in &mut self.clients {
-            if let Some(id) = client.surface_id(owner) {
-                client.focus_keys(Some((id, owner)))?;
-                return client.key(owner, ms, code, mask);
-            }
+        let Some(index) = self.clients.iter().position(|c| c.surface_id(owner).is_some()) else {
+            return Ok(false);
+        };
+        #[cfg(feature = "source-key-proof")]
+        let focused = self.clients[index].objects.values().any(|obj| {
+            matches!(obj, Object::Keyboard(k) if k.focus.as_ref().is_some_and(|o| Rc::ptr_eq(o, owner)))
+        });
+        if !self.clients[index].keymap.as_ref()
+            .is_some_and(|m| m.presented.as_ptr() == Rc::as_ptr(owner))
+        {
+            self.focus_keys(owner)?;
         }
-        Ok(false)
+        let client = &mut self.clients[index];
+        let sent = client.key(owner, ms, code, mask)?;
+        #[cfg(feature = "source-key-proof")]
+        if sent {
+            self.frame.keys.sent(owner, focused, &client.socket, client.output.len());
+        }
+        Ok(sent)
     }
 }

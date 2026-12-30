@@ -1083,7 +1083,11 @@ impl Session {
         if let Some(progress) = self.key_proof.progress(
             self.presented_owner, queued, !matches!(event, CanvasInput::Frame(_)), step.keys,
         ) {
-            orbita_platform::log_record_fmt(format_args!("{progress}"));
+            let (previous, focused, committed) = app.preceding_key();
+            orbita_platform::log_record_fmt(format_args!(
+                "{progress} previous={previous} focused={} committed={}",
+                u8::from(focused), u8::from(committed),
+            ));
         }
         #[cfg(feature = "desktop-usb-child-proof")]
         if self.frames != 0 && self.presented_owner.is_some() {

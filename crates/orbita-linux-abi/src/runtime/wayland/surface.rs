@@ -176,6 +176,8 @@ impl Client {
                             }
                         }
                         image.owner = s.owner.clone();
+                        #[cfg(all(feature = "source-key-proof", not(feature = "tools")))]
+                        frame.keys.committed(s.owner.as_ref());
                         #[cfg(all(feature = "initial-paint", not(feature = "tools")))]
                         self.end_paint(r.id);
                         #[cfg(all(feature = "frame-turn", not(feature = "tools")))]

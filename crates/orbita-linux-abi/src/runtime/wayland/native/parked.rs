@@ -192,6 +192,17 @@ impl ParkedDesktop {
             .map_err(WindowFailure::Client)
     }
 
+    /// State of the preceding key packet at the next input on the same
+    /// presented surface. Zero means unavailable. Stages 1 through 3 mean
+    /// queued, written and drained. Flags indicate pre-existing focus and
+    /// a same-surface buffer commit after draining, not text acceptance.
+    #[cfg(feature = "source-key-proof")]
+    pub fn preceding_key(&self) -> (u8, bool, bool) {
+        self.app.as_ref().and_then(|app| {
+            Some(app.machine.display.as_ref()?.frame.keys.report(app.shown.as_ref()?))
+        }).unwrap_or_default()
+    }
+
     /// Reuse a frame only after acceptance by the compositor.
     pub fn recycle(&mut self, frame: WindowFrame) {
         self.state().recycle(frame)

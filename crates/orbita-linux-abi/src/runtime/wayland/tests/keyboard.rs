@@ -242,6 +242,93 @@ fn one_press_release_per_stroke_and_modifiers_clear_on_the_presented_surface_onl
 }
 
 #[test]
+fn a_late_keyboard_enters_the_presented_surface_without_input_and_never_a_reused_id() {
+    let mut fs = Store::new();
+    let (mut m, stream, first, _) = setup(&mut fs);
+    let _ = receive(&mut m, &stream, 13);
+    send(&stream, &[], 13, 0);
+    let _ = output(&mut m, &stream);
+    let display = m.display.as_mut().unwrap();
+    display.focus_keys(&first).unwrap(); // No wl_keyboard yet.
+    let owner = Rc::new((800, 500));
+    let client = &mut display.clients[0];
+    client.resize_focus(&first, &owner);
+    let Some(Object::Surface(s)) = client.objects.get_mut(&7) else { panic!() };
+    s.owner = Some(owner.clone());
+
+    send(&stream, &[Word(13)], 12, 1);
+    m.service_display();
+    let mut buf = [0; 512];
+    let (n, files) = stream.receive_service(&mut buf).unwrap();
+    assert_eq!(files.len(), 1);
+    let (mut keymap, start) = Request::read(&buf[..n]).unwrap().unwrap();
+    assert_eq!((keymap.id, keymap.opcode, keymap.word()), (13, 0, Ok(1)));
+    assert_eq!(keymap.word(), Ok(keymap::build().len() as u32));
+    let (repeat, length) = Request::read(&buf[start..n]).unwrap().unwrap();
+    assert_eq!((repeat.id, repeat.opcode), (13, 5));
+    assert_eq!(words(&buf[start + length..n]), [(1, vec![7, 0]), (4, vec![0; 4])]);
+    let display = m.display.as_mut().unwrap();
+    assert!(display.keyboard(&owner, CanvasInput::Text('q')).unwrap());
+    let events = words(&output(&mut m, &stream));
+    assert_eq!(events.iter().map(|(op, _)| *op).collect::<Vec<_>>(), [3, 3]);
+    let client = &mut m.display.as_mut().unwrap().clients[0];
+    client.unfocus(7, &owner).unwrap();
+    assert_eq!(words(&output(&mut m, &stream)), [(2, vec![7])]);
+    send(&stream, &[], 13, 0);
+    let _ = output(&mut m, &stream);
+    let client = &mut m.display.as_mut().unwrap().clients[0];
+    let Some(Object::Surface(s)) = client.objects.get_mut(&7) else { panic!() };
+    s.owner = Some(Rc::new(*owner));
+    send(&stream, &[Word(13)], 12, 1);
+    m.service_display();
+    let _ = receive(&mut m, &stream, 13); // Map and repeat only.
+    assert!(output(&mut m, &stream).is_empty());
+}
+
+#[cfg(feature = "source-key-proof")]
+#[test]
+fn key_receipts_require_a_full_non_peeking_read_and_a_later_same_surface_commit() {
+    let mut fs = Store::new();
+    let (mut m, stream, owner, _) = setup(&mut fs);
+    let _ = receive(&mut m, &stream, 13);
+    let other = Rc::new(*owner);
+    let input = CanvasInput::Text('a');
+    let display = m.display.as_mut().unwrap();
+    assert!(display.keyboard(&owner, input).unwrap());
+    assert_eq!(display.frame.keys.report(&owner), (0, false, false));
+    assert!(display.keyboard(&owner, input).unwrap());
+    assert_eq!(display.frame.keys.report(&owner), (1, false, false));
+    m.service_display();
+    let mut bytes = [0; 512];
+    let n = stream.recv(&mut bytes, true).unwrap();
+    assert!(n > 1);
+    assert_eq!(stream.recv(&mut bytes[..n-1], false), Ok(n-1));
+    let display = m.display.as_mut().unwrap();
+    display.frame.keys.committed(Some(&owner));
+    assert!(display.keyboard(&owner, input).unwrap());
+    assert_eq!(display.frame.keys.report(&owner), (2, true, false));
+    assert!(!output(&mut m, &stream).is_empty());
+    let display = m.display.as_mut().unwrap();
+    display.frame.keys.committed(Some(&other));
+    assert!(display.keyboard(&owner, input).unwrap());
+    assert_eq!(display.frame.keys.report(&owner), (3, true, false));
+    assert!(!output(&mut m, &stream).is_empty());
+    let display = m.display.as_mut().unwrap();
+    display.frame.keys.committed(Some(&owner));
+    assert!(display.keyboard(&owner, input).unwrap());
+    assert_eq!(display.frame.keys.report(&owner), (3, true, true));
+    assert_eq!(display.frame.keys.report(&other), (0, false, false));
+    assert!(!display.keyboard(&other, input).unwrap());
+    assert_eq!(display.frame.keys.report(&owner), (0, false, false));
+    assert!(display.keyboard(&owner, input).unwrap());
+    assert_eq!(display.frame.keys.report(&owner), (0, false, false));
+    for _ in 0..128 {
+        assert!(display.keyboard(&owner, input).unwrap());
+    }
+    assert_eq!(display.frame.keys.report(&owner), (0, false, false));
+}
+
+#[test]
 fn backpressure_and_short_keymap_writes_do_not_lose_or_duplicate_rights() {
     let mut fs = Store::new();
     let (mut m, stream, _, _) = setup(&mut fs);
