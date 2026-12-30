@@ -19,6 +19,10 @@ mod source;
 pub(crate) use source::start_source;
 #[cfg(any(feature = "test-source-desktop-disk", feature = "desktop-usb-files"))]
 pub(crate) use source::start_mounted;
+#[cfg(feature = "desktop-usb-files")]
+pub(crate) use source::start_mounted_tcp;
+#[cfg(feature = "desktop-usb-files")]
+use orbita_linux_abi::runtime::wayland::SourceTcp;
 #[cfg(feature = "test-kit")]
 mod launch;
 mod delivery;
@@ -173,10 +177,17 @@ fn queue_window(
     program: file::Window, args: &[String], uid: u32,
     fs: &MemoryVolume, folder: Option<DesktopGrant>,
 ) -> Result<u32, String> {
+    let access = folder.map_or(Admission::Private, Admission::Folder);
+    enqueue(program, args, uid, fs, access)
+}
+
+fn enqueue(
+    program: file::Window, args: &[String], uid: u32,
+    fs: &MemoryVolume, access: Admission,
+) -> Result<u32, String> {
     let mut startup = Startup::new("wayland", args.iter().map(String::as_str), [])?
         .with_identity(uid, uid);
     startup.bounding_capabilities = 0;
-    let access = folder.map_or(Admission::Private, Admission::Folder);
     let source = Source::Window(program, args.to_vec(), access);
     let job = Session::new(source, false, fs.desktop_epoch());
     launch(
@@ -292,6 +303,8 @@ impl Report {
 enum Admission {
     Private,
     Folder(DesktopGrant),
+    #[cfg(feature = "desktop-usb-files")]
+    Tcp(Box<SourceTcp>),
     Started,
 }
 
@@ -842,6 +855,13 @@ impl Session {
                     }
                     #[cfg(feature = "test-demand-libraries")]
                     Source::Libraries(_) => return Err("unexpected active desktop".into()),
+                    #[cfg(feature = "desktop-usb-files")]
+                    Source::Window(window, _, Admission::Tcp(check)) if check.percent() < 100 => {
+                        let view = NativeView::reading_application(window.name()?)
+                            .ok_or("cannot display file check")?;
+                        port(|b| b.mount(view)).ok_or("window closed")?;
+                        return Ok(None);
+                    }
                     Source::Window(..) => {}
                 }
             }
@@ -864,6 +884,22 @@ impl Session {
                         // The selected directory is rebound only after admission.
                         return Ok(None);
                     }
+                    #[cfg(feature = "desktop-usb-files")]
+                    if let Admission::Tcp(check) = admission {
+                        let done = check.advance(crate::abi::foreign::source::micros)?;
+                        let percent = check.percent();
+                        let seconds = monotonic_ms().saturating_sub(self.started) / 1000;
+                        if self.progress != percent || self.seconds != seconds {
+                            self.progress = percent;
+                            self.seconds = seconds;
+                            port(|b| {
+                                b.labels.set("loaded", &alloc::format!("{}", u16::from(percent) * 10));
+                                b.labels.set("percent", &alloc::format!("{percent}%"));
+                                b.labels.set("elapsed", &alloc::format!("{:02}:{:02}", seconds / 60, seconds % 60));
+                            });
+                        }
+                        if !done { return Ok(None); }
+                    }
                     let app = match core::mem::replace(admission, Admission::Started) {
                         Admission::Private => {
                             ParkedDesktop::isolated(window.open_private(args, volume)?)
@@ -873,6 +909,20 @@ impl Session {
                             Err(WindowFailure::Revoked) => return self.revoke(),
                             Err(WindowFailure::Client(error)) => return Err(error),
                         },
+                        #[cfg(feature = "desktop-usb-files")]
+                        Admission::Tcp(check) => {
+                            let file::Window::Source { pending, .. } = window else {
+                                return Err("network launch requires an original file".into());
+                            };
+                            let launch = pending.take().ok_or("source window already started")?;
+                            let app = launch.open_tcp(volume, *check)?;
+                            // No connection is possible before the digest, final catalog
+                            // and login checks, and successful private root construction.
+                            port(|b| b.telegram_tcp = Some(network::Grant::default()))
+                                .ok_or("window closed")?;
+                            self.tcp = true;
+                            ParkedDesktop::isolated(app)
+                        }
                         Admission::Started => return Err("window admission consumed".into()),
                     };
                     #[cfg(feature = "desktop-usb-profile")]
@@ -895,7 +945,8 @@ impl Session {
                             app.profile_launch(desktop::now_us);
                         }
                         log_line_fmt(format_args!(
-                            "linux: Wayland mapped private root sdk=0 network=offline name={} elapsed_ms={}",
+                            "linux: Wayland mapped private root sdk=0 network={} name={} elapsed_ms={}",
+                            if self.tcp { "tcp" } else { "offline" },
                             window.name()?, monotonic_ms().saturating_sub(self.started)
                         ));
                     }

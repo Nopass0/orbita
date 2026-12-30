@@ -1,5 +1,7 @@
 """Common headless desktop test fixture. Only operates on fresh temporary disks."""
 import argparse
+from contextlib import ExitStack
+from functools import partial
 import os
 from pathlib import Path
 import runpy
@@ -137,7 +139,9 @@ def graphics_qemu_args(graphics, *, windows=None):
 def run(args, exercise, *, seed=None, devices=(), network=False, graphics=None, cpus=4,
         displays=0, reboot=None, portrait=False, offline_reboot=False, tls_peer_port=None,
         desktop_mode=None, pass_fds=(), memory_mib=768, private_medium=False, usb_boot=False,
-        record_usb=False):
+        record_usb=False, usb_tcp=False):
+    if usb_tcp and (not usb_boot or record_usb or os.name != "posix"):
+        raise ValueError("the local Ethernet peer requires a single POSIX USB boot")
     if record_usb and not usb_boot:
         raise ValueError("screen recording requires an isolated offline USB boot")
     if usb_boot and (seed or reboot or private_medium or devices or network or pass_fds
@@ -173,7 +177,7 @@ def run(args, exercise, *, seed=None, devices=(), network=False, graphics=None, 
         raise FileNotFoundError("provide a QEMU binary")
     if not usb_boot and (seed or (not portrait and desktop_mode is None)) and not args.verifier.is_file():
         raise FileNotFoundError("build gui_workflow_disk")
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory() as tmp, ExitStack() as links:
         root = Path(tmp)
         boot = root / "esp/EFI/BOOT"
         if not usb_boot:
@@ -257,6 +261,14 @@ def run(args, exercise, *, seed=None, devices=(), network=False, graphics=None, 
             log = out / ("reboot.log" if index else "serial.log")
             net = (["-netdev", "user,id=net" + peer, "-device", "e1000,netdev=net"]
                    if network and not (index and offline_reboot) else ["-nic", "none"])
+            if usb_tcp:
+                # Arbitrary devices, user networking and inherited descriptors
+                # remain forbidden. Only the local ACK fixture owns this link.
+                from desktop_tcp_peer import isolated
+                fd, totals = links.enter_context(isolated(clock=time.monotonic_ns))
+                net = ["-netdev", f"socket,id=link,fd={fd}", "-device", "e1000,netdev=link"]
+                inherited = {"pass_fds": (fd,)}
+                scenario = partial(scenario, counters=totals)
             with subprocess.Popen([*command, *net, *tail], cwd=root, stdin=subprocess.PIPE,
                                   stdout=subprocess.PIPE, **inherited) as vm:
                 try:

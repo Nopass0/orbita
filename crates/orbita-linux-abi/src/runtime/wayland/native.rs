@@ -1,6 +1,10 @@
 //! Run a Linux desktop process in short slices on its own user root.
 //! All state remains in the scheduler. A frame crosses into Orbita UI as
 //! checked BGRA rows, never as a reference into a live guest mapping.
+#[cfg(all(feature = "source-desktop-disk", not(any(feature = "tools", target_os = "orbita"))))]
+mod online;
+#[cfg(all(feature = "source-desktop-disk", not(any(feature = "tools", target_os = "orbita"))))]
+pub use online::SourceTcp;
 mod parked;
 pub use parked::{ParkedDesktop, WindowFailure};
 

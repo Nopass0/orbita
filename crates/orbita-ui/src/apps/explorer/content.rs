@@ -6,7 +6,34 @@ fn local_kind(e: &DirEntry, lang: orbita_abi::appearance::Language) -> &'static 
     crate::apps::icon_pack::documents::Kind::for_file(&e.name, e.is_dir).title(lang)
 }
 
+fn row_kind(e: &DirEntry, program: bool, lang: orbita_abi::appearance::Language) -> &'static str {
+    if program { lang.text("Программа Linux", "Linux program") } else { local_kind(e, lang) }
+}
+
+fn draw_entry(
+    ui: &mut crate::ui::Ui, e: &DirEntry, r: Rect, thumb: Option<&Thumb>, program: bool,
+) {
+    if program {
+        crate::apps::icon_pack::accent(ui, r, Icon::ITerminal);
+    } else {
+        draw_file(ui, e, r, ui.theme.ink, thumb);
+    }
+}
+
 impl ExplorerApp {
+    // Use the identity already captured on selection for all representations.
+    // Never probe files while scrolling, hovering or updating a thumbnail.
+    fn program_row(&self, _index: usize, _touch: bool) -> bool {
+        #[cfg(feature = "source-window")]
+        if !_touch && self.selected == Some(_index) && self.picked.len() == 1
+            && let Some(source) = &self.source
+            && let Some(entry) = self.entries.get(_index)
+        {
+            return !entry.is_dir && source.matches_row(&self.path, &entry.name);
+        }
+        false
+    }
+
     pub(super) fn content(&mut self, cx: &mut AppCx, inner: Rect, compact: bool) {
         let d = cx.ui.views.files;
         let t = cx.ui.theme;
@@ -183,7 +210,8 @@ impl ExplorerApp {
                 Ease::Soft,
             );
             let e = &self.entries[i];
-            let thumb = self.thumbnails.get(i);
+            let program = self.program_row(i, cx.ui.touch);
+            let thumb = if program { None } else { self.thumbnails.get(i) };
             if list {
                 let bg = t.stroke_subtle.fade(h.max(t_press)).mix(t.accent_soft, s);
                 cx.ui.p.rect_ex(
@@ -199,7 +227,7 @@ impl ExplorerApp {
                     (row - 10.).clamp(20., 36.)
                 };
                 let icon = r.split_left(sz + 18.).0.center_box(sz, sz);
-                draw_file(cx.ui, e, icon, t.ink, thumb);
+                draw_entry(cx.ui, e, icon, thumb, program);
                 let name = Rect::new(
                     icon.right() + 10.,
                     r.y,
@@ -230,7 +258,7 @@ impl ExplorerApp {
                     cx.ui.p.text_in(
                         Rect::new(r.right() - c2 - c3 - 8., r.y, c2, r.h),
                         &text::BODY_SM,
-                        local_kind(e, lang),
+                        row_kind(e, program, lang),
                         t.ink_muted,
                         0.,
                     );
@@ -269,7 +297,7 @@ impl ExplorerApp {
                     side,
                 );
                 let icon = crate::apps::icon_pack::pressed(cx.ui, id, icon, resp.down && resp.hovered);
-                draw_file(cx.ui, e, icon, t.ink, thumb);
+                draw_entry(cx.ui, e, icon, thumb, program);
                 if self.tags.any() {
                     let path = join_path(&self.path, &e.name);
                     for (slot, tag) in Tag::ALL
@@ -371,7 +399,11 @@ impl ExplorerApp {
                 let names=self.picked.iter().filter_map(|&pos|self.entries.get(pos))
                     .map(|entry|entry.name.clone()).collect();
                 let entry=&self.entries[i];
-                let source=(&*entry.name,file_icon(&entry.name,entry.is_dir),self.thumbnails.get(i));
+                let source = if self.program_row(i, cx.ui.touch) {
+                    (&*entry.name, Icon::ITerminal, None)
+                } else {
+                    (&*entry.name, file_icon(&entry.name, entry.is_dir), self.thumbnails.get(i))
+                };
                 cx.ui.files.arm(cx.ui.mouse,Some(cx.wid),&self.path,names,source);
             }
         }
@@ -429,7 +461,8 @@ impl ExplorerApp {
         if let Some(index) = selected
             && let Some(e) = self.entries.get(index)
         {
-            let thumb = self.thumbnails.get(index);
+            let program = self.program_row(index, cx.ui.touch);
+            let thumb = if program { None } else { self.thumbnails.get(index) };
             let icon_zone = pane.split_top((pane.h * 0.32).clamp(88., 164.)).0;
             let side = (icon_zone.h - 12.).min(108.);
             let icon = if thumb.is_some() {
@@ -437,20 +470,15 @@ impl ExplorerApp {
             } else {
                 icon_zone.center_box(side, side)
             };
-            draw_file(cx.ui, e, icon, t.ink, thumb);
+            draw_entry(cx.ui, e, icon, thumb, program);
             y = icon_zone.bottom();
             name = e.name.as_str();
             let path = join_path(&self.path, &e.name);
-            let kind = local_kind(e, lang);
+            let kind = row_kind(e, program, lang);
             #[cfg(feature = "source-window")]
-            let kind = if let Some(source) = self.source.as_ref().filter(|s| !cx.ui.touch && s.matches(&path)) {
-                if source.permitted() {
-                    action = Some((lang.text("Запустить", "Run"), Icon::IPlay));
-                }
-                lang.text("Программа Linux", "Linux program")
-            } else {
-                kind
-            };
+            if program && self.source.as_ref().is_some_and(|s| s.permitted()) {
+                action = Some((lang.text("Запустить", "Run"), Icon::IPlay));
+            }
             values = [
                 (lang.text("Тип", "Kind"), String::from(kind)),
                 (

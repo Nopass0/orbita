@@ -1,0 +1,183 @@
+//! Explicit, single-use network admission for an unconverted desktop file.
+//! Discovery and ordinary opens do not enter the reader. Only the same
+//! immutable file object can reuse a successful digest, never a grant.
+use super::Desktop;
+use alloc::{
+    string::String,
+    sync::{Arc, Weak},
+    vec::Vec,
+};
+use orbita_fs::FileSource;
+use sha2::{Digest, Sha256};
+use spin::Mutex;
+
+const DENIED: &str = "network application identity unavailable";
+const CHUNK: usize = 64 << 10;
+const MAX_BYTES: usize = 1 << 20;
+const MAX_US: u64 = 4_000;
+
+struct Profile {
+    path: &'static str,
+    title: &'static str,
+    len: usize,
+    digest: [u8; 32],
+}
+
+// Original standalone Linux executables. The system volume is verified by
+// its own loader. Never admit an argument, sidecar, directory or helper.
+static PROFILES: &[Profile] = &[Profile {
+    path: "/programs/Telegram",
+    title: "Telegram Desktop 7.5.4",
+    len: 279_234_536,
+    digest: [
+        0x73, 0x9b, 0xd1, 0x08, 0xee, 0xe6, 0xad, 0xe6, 0x27, 0x4f, 0x9b, 0xaa, 0x72, 0x04, 0x7e,
+        0xd0, 0xc8, 0x2d, 0xb7, 0x8a, 0x53, 0x13, 0xc2, 0x9f, 0x33, 0x13, 0xad, 0xca, 0x3b, 0x27,
+        0x18, 0xe2,
+    ],
+}];
+
+struct Known {
+    profile: &'static Profile,
+    file: Weak<dyn FileSource>,
+}
+static KNOWN: Mutex<Option<Known>> = Mutex::new(None);
+
+/// A pending identity check, never an active network permission. The
+/// scheduler must reauthorize the source and the system before dispatch.
+pub struct SourceTcp {
+    profile: &'static Profile,
+    file: Arc<dyn FileSource>,
+    read: usize,
+    buffer: Vec<u8>,
+    hash: Sha256,
+    failed: bool,
+}
+
+impl SourceTcp {
+    fn profile(path: &str, len: usize) -> Option<&'static Profile> {
+        PROFILES.iter().find(|p| path == p.path && len == p.len)
+    }
+
+    /// Menu hint from metadata alone. The contents are still untrusted.
+    pub fn candidate(path: &str, len: usize) -> Option<&'static str> {
+        Self::profile(path, len).map(|p| p.title)
+    }
+
+    /// Start only after explicit consent and boot catalog authorization.
+    /// No file transfer takes place on the UI thread.
+    pub fn begin(path: &str, file: Arc<dyn FileSource>) -> Result<Self, &'static str> {
+        let profile = Self::profile(path, file.range_len().ok_or(DENIED)?).ok_or(DENIED)?;
+        Self::new(profile, file)
+    }
+
+    fn new(profile: &'static Profile, file: Arc<dyn FileSource>) -> Result<Self, &'static str> {
+        if file.range_len() != Some(profile.len) || file.range_failed() {
+            return Err(DENIED);
+        }
+        let known = KNOWN.lock().as_ref().is_some_and(|k| {
+            core::ptr::eq(k.profile, profile) && k.file.ptr_eq(&Arc::downgrade(&file))
+        });
+        Ok(Self {
+            profile,
+            file,
+            read: if known { profile.len } else { 0 },
+            buffer: Vec::new(),
+            hash: Sha256::new(),
+            failed: false,
+        })
+    }
+
+    /// Percentage of bytes read from the original file. Only a successful
+    /// final digest can make a completed read usable for launch.
+    pub fn percent(&self) -> u8 {
+        ((self.read as u64 * 100) / self.profile.len as u64) as u8
+    }
+
+    fn live(&self) -> bool {
+        !self.failed && !self.file.range_failed() && self.file.range_len() == Some(self.profile.len)
+    }
+
+    /// Read at most one bounded turn. Return to the scheduler between turns
+    /// to check cancellation and login changes. A failed read is terminal.
+    pub fn advance(&mut self, now_us: impl Fn() -> u64) -> Result<bool, &'static str> {
+        if !self.live() {
+            self.failed = true;
+            return Err(DENIED);
+        }
+        if self.read == self.profile.len {
+            return Ok(true);
+        }
+        self.failed = true;
+        if self.buffer.is_empty() {
+            self.buffer.try_reserve_exact(CHUNK).map_err(|_| DENIED)?;
+            self.buffer.resize(CHUNK, 0);
+        }
+        let start = now_us();
+        let end = self.profile.len.min(self.read + MAX_BYTES);
+        while self.read < end {
+            let len = CHUNK.min(end - self.read);
+            let buf = &mut self.buffer[..len];
+            if self.file.read_at(self.read, buf) != Ok(len)
+                || self.file.range_failed()
+                || self.file.range_len() != Some(self.profile.len)
+            {
+                return Err(DENIED);
+            }
+            self.hash.update(buf);
+            self.read += len;
+            if now_us().saturating_sub(start) >= MAX_US {
+                break;
+            }
+        }
+        let complete = self.read == self.profile.len;
+        if complete {
+            if self.hash.finalize_reset()[..] != self.profile.digest {
+                return Err(DENIED);
+            }
+            *KNOWN.lock() = Some(Known {
+                profile: self.profile,
+                file: Arc::downgrade(&self.file),
+            });
+        }
+        self.failed = false;
+        Ok(complete)
+    }
+
+    fn admit(self, name: &str, file: &Arc<dyn FileSource>) -> Result<(), &'static str> {
+        if !self.live()
+            || self.read != self.profile.len
+            || !Arc::ptr_eq(&self.file, file)
+            || self.profile.path.strip_prefix("/programs/") != Some(name)
+        {
+            return Err(DENIED);
+        }
+        Ok(())
+    }
+}
+
+impl Desktop<'static> {
+    /// Consume one completed, file-bound admission. The caller owns the
+    /// per-job dial service and enforces its regular destination policy.
+    pub fn open_source_with_tcp(
+        program: crate::runtime::console::linked::SourceWindow,
+        check: SourceTcp,
+        dial: crate::kernel::tcp::Connect,
+    ) -> Result<Self, String> {
+        check.admit(program.name(), program.disk_source().ok_or(DENIED)?)?;
+        #[cfg(feature = "source-tools")]
+        if program.has_source_tool() {
+            return Err(DENIED.into());
+        }
+        let mut app = Self::open_source(program, &[])?;
+        #[cfg(feature = "source-resources")]
+        if app.machine.fs.resources.is_some() {
+            return Err(DENIED.into());
+        }
+        app.machine.dial = Some(dial);
+        app.machine.ip = crate::runtime::ip::Policy::Client;
+        Ok(app)
+    }
+}
+
+#[cfg(test)]
+mod tests;

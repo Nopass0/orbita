@@ -438,6 +438,27 @@ impl SystemPort for KernelPort {
         result
     }
 
+    #[cfg(feature = "desktop-usb-files")]
+    fn source_tcp_candidate(&self, path: &str) -> Option<&'static str> {
+        // SAFETY: same BSP metadata borrow as desktop_program. The catalog
+        // compares the mounted handle without opening an application.
+        let file = crate::boot::packages::desktop::disk_source(unsafe { &*self.k.fs }, path).ok()?;
+        orbita_linux_abi::runtime::wayland::SourceTcp::candidate(path, file.range_len()?)
+    }
+
+    #[cfg(feature = "desktop-usb-files")]
+    fn start_picked_source_tcp(
+        &mut self, path: &str, selection: &orbita_ui::system::source_window::Selection,
+    ) -> Result<u32, orbita_ui::system::source_window::Failure> {
+        use orbita_ui::system::source_window::Failure;
+        // SAFETY: same exclusive Files callback as start_picked_source.
+        let uid = unsafe { &*self.k.env }.login_uid().unwrap_or(1000);
+        let fs = unsafe { &mut *self.k.fs };
+        let file = selection.resolve_mounted(fs, uid, path)?;
+        crate::abi::linux_window::start_mounted_tcp(path, file, uid, fs)
+            .map_err(|_| Failure::Unavailable)
+    }
+
     fn start_telegram_online(&mut self, reserved: u64) -> Option<Result<u32, String>> {
         Some(self.start_telegram(reserved, true))
     }

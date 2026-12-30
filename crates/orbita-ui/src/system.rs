@@ -578,6 +578,18 @@ pub trait SystemPort {
         _folder: Option<source_window::Folder>,
     ) -> Result<u32, source_window::Failure> { Err(source_window::Failure::Unavailable) }
 
+    /// Name of the profile to verify on explicit request. Metadata only.
+    /// This is a menu hint and cannot grant access or start a reader.
+    #[cfg(feature = "source-desktop-disk")]
+    fn source_tcp_candidate(&self, _path: &str) -> Option<&'static str> { None }
+
+    /// Confirm one checked file for public outbound TCP, without granting
+    /// any folder or adding arguments. The kernel authenticates it again.
+    #[cfg(feature = "source-desktop-disk")]
+    fn start_picked_source_tcp(
+        &mut self, _path: &str, _selection: &source_window::Selection,
+    ) -> Result<u32, source_window::Failure> { Err(source_window::Failure::Unavailable) }
+
     /// Launch the registered Telegram once with outbound public TCP. Only
     /// the dedicated user action may request this. No package argument,
     /// saved preference or already running process inherits the permission.

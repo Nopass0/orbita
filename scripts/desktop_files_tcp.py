@@ -1,0 +1,215 @@
+#!/usr/bin/env python3
+"""Check one public TCP grant from Files against a host-local ACK peer.
+
+Each cold boot uses exactly one protected USB image. The same release EFI
+runs the ordinary launch, consent and a second ordinary launch after close.
+No account entries, destinations, serial traces or packet bodies in reports.
+"""
+from functools import partial
+import hashlib
+import json
+from pathlib import Path
+import re
+import runpy
+import time
+
+import desktop_usb
+import elf_telegram as tg
+import frame_timing
+from gui_fixture import actions, arguments, gui, move_pointer, run
+import telegram_short_view as view
+
+USB = runpy.run_path(str(Path(__file__).with_name("qemu-desktop-usb.py")))
+CLIENT, BUILD = USB["CLIENT"], USB["BUILD"]
+LOAD, WINDOW = USB["LOAD"], USB["WINDOW"]
+EXIT = "desktop job wayland exit="
+TRAFFIC = ("attempts", "syn", "established", "data", "first_syn_ns", "first_data_ns")
+
+
+def quiet(counters, baseline):
+    if counters["leases"] < 1 or any(counters[k] != baseline[k] for k in TRAFFIC):
+        raise ValueError("missing local DHCP lease or unexpected TCP activity")
+
+
+def transport(counters, start, finish):
+    syn, data = counters["first_syn_ns"], counters["first_data_ns"]
+    if (not 0 < counters["established"] <= counters["syn"] <= counters["attempts"]
+            or counters["leases"] < 1 or counters["data"] <= 0
+            or not start < syn <= data <= finish):
+        raise ValueError("no TCP data attributable to the confirmed launch")
+    return dict(connected=counters["established"], received_bytes=counters["data"],
+                action_to_first_syn_ns=syn-start, action_to_first_payload_ns=data-start)
+
+
+def check_boot(log, previous):
+    """Accept the unique recorded close of an earlier owner, never a crash."""
+    if previous is not None:
+        stops = [line for line in log.splitlines() if line.startswith(EXIT)]
+        if len(stops) != 1 or not re.fullmatch(
+                EXIT + rf"0 slices=[1-9]\d* pid={previous} ap_ticks=\d+ ap_calls=\d+", stops[0]):
+            raise ValueError("network owner did not close normally")
+        log = log.replace(stops[0], "", 1)
+    USB["boot_state"](log)
+
+
+def owner(before, after, previous):
+    check_boot(after, previous)
+    if not after.startswith(before):
+        raise ValueError("guest changed while launching Telegram")
+    rows = [line for line in after[len(before):].splitlines() if line.startswith((LOAD, WINDOW))]
+    admitted = re.fullmatch(LOAD + r"pid=([1-9]\d*) mapping\+image=\d+ms sdk_pages=0", rows[0]) if len(rows) == 2 else None
+    if (not admitted or int(admitted[1]) == previous
+            or not re.fullmatch(WINDOW + rf"pid={admitted[1]} mount_ms=\d+", rows[1])):
+        raise ValueError("missing distinct application and window owner")
+    return int(admitted[1])
+
+
+def consent(qmp, target, key, capture, online):
+    """First entry is Cancel. Down selects Allow once only on the second boot."""
+    move_pointer(qmp, *target)
+    for down in (True, False):
+        qmp.call("input-send-event", events=[dict(type="btn", data=dict(button="right", down=down))])
+        time.sleep(.15)
+    for code in ("home", "down", "down", "right"):
+        key(code)
+    if online:
+        key("down")
+    capture("consent" if online else "cancel")
+    if not online:
+        key("ret")
+        if USB["FILES"]["selected_tile"](capture("cancelled")) != target:
+            raise ValueError("Cancel did not return to the selected file")
+
+
+def stable(capture, out, name, detect, current, origin):
+    """Timestamp the first of two agreeing physical screenshots, no placeholders."""
+    deadline = time.monotonic() + 240
+    prior = first = previous = None
+    while time.monotonic() < deadline:
+        current()
+        frame, stamp = capture("probe", settle=False, timed=True)
+        value = detect(frame)
+        if not value:
+            prior, previous = stamp, None
+        elif value != previous:
+            first, previous = stamp, value
+            (out / "desktop-probe.ppm").replace(out / f"desktop-{name}.ppm")
+        elif stamp.start - first.finish >= 80_000_000:
+            return frame, value, frame_timing.bounds(origin, prior, first)
+        time.sleep(.04)
+    raise TimeoutError("no verified Telegram " + name)
+
+
+def launch(qmp, serial, out, key, capture, target, counters, *, online, previous=None):
+    baseline = counters.copy()
+    if previous is None:
+        quiet(counters, dict.fromkeys(TRAFFIC, 0))
+        consent(qmp, target, key, capture, online)
+    if not online:
+        move_pointer(qmp, *target)
+    before = serial.read_text(errors="replace")
+    if previous is None:
+        USB["cold"](before)
+    else:
+        check_boot(before, previous)
+    quiet(counters, baseline)
+    media = CLIENT["media_stats"](qmp)
+    start = time.monotonic_ns()
+    if online:
+        key("ret")
+    else:
+        for down in (True, False, True, False):
+            qmp.call("input-send-event", events=[dict(type="btn", data=dict(button="left", down=down))])
+
+    def current():
+        log = serial.read_text(errors="replace")
+        check_boot(log, previous)
+        if not log.startswith(before):
+            raise ValueError("serial log changed")
+        if not online:
+            quiet(counters, baseline)
+        return log
+
+    def welcome(frame):
+        button = tg.welcome_button(frame)
+        box = view.surface(frame, button)
+        if box and not view.navigation(frame, box):
+            return button, box
+
+    tag = "reopened-" if previous is not None else ""
+    ready, (button, box), first = stable(capture, out, tag+"welcome", welcome, current, start)
+    _, release = tg.welcome_input(qmp, *button[:2], quick=False)
+    form, _, login = stable(capture, out, tag+"login", lambda f: view.form(f, box), current, release)
+    if tg.transition(ready, form, button) <= .04:
+        raise ValueError("no transition after the welcome button")
+    deadline = time.monotonic() + (45 if online else 5)
+    while time.monotonic() < deadline:
+        current()
+        if online and counters["data"] > 0:
+            break
+        time.sleep(.1)
+    pid = owner(before, current(), previous)
+    reads = CLIENT["media_stats"](qmp) - media
+    if reads <= 0 or online and reads < CLIENT["PROGRAM"][0]:
+        raise ValueError("missing original program reads")
+    peer = transport(counters.copy(), start, time.monotonic_ns()) if online else None
+    events = dict(action_to_welcome=first, start_release_to_form=login)
+    row = dict(pid=pid, network=online, tcp=peer, read_bytes=reads,
+               action="allow_once" if online else "double_click",
+               host_observed_ns={key: event["upper_ns"] for key, event in events.items()})
+    frame_timing.add(row, events)
+    frame_timing.checked(row, events)
+    return row
+
+
+def exercise(qmp, out, root, verifier, *, online, efi, counters):
+    serial = root / "serial.log"
+    key, _, capture, _ = actions(qmp, out, root, verifier, "desktop")
+    _, target = USB["select"](qmp, serial, key, capture)
+    first = launch(qmp, serial, out, key, capture, target, counters, online=online)
+    runs = [first]
+    if online:
+        key("alt", "f4")
+        deadline = time.monotonic() + 30
+        while EXIT not in serial.read_text(errors="replace"):
+            if time.monotonic() > deadline:
+                raise TimeoutError("network application remained open")
+            time.sleep(.1)
+        check_boot(serial.read_text(errors="replace"), first["pid"])
+        gui["wait_for_gui_cycles"](serial, 4)
+        target = USB["FILES"]["selected_tile"](capture("closed"))
+        runs.append(launch(qmp, serial, out, key, capture, target, counters,
+                           online=False, previous=first["pid"]))
+    volume = desktop_usb.partition(root / "packages.img")
+    CLIENT["check_media"](volume, indexed=False)
+    BUILD["require_archive_only"](volume)
+    report = dict(efi_sha256=efi, program=CLIENT["MAIN"], sha256=CLIENT["PROGRAM"][1],
+                  device_writes=0, external_forwarding=False, peer="isolated Ethernet",
+                  network_approvals=int(online), cancelled=int(not online), runs=runs)
+    (out / "results.json").write_text(json.dumps(report, indent=2) + "\n")
+    print("DESKTOP_FILES_TCP_PASS", json.dumps(report), flush=True)
+
+
+def main():
+    parser = arguments(__doc__)
+    parser.add_argument("--program", required=True, type=Path)
+    parser.add_argument("--system", required=True, type=Path)
+    args = parser.parse_args()
+    if args.cpu_accelerator != "kvm" or args.program.name != "Telegram":
+        parser.error("requires KVM and the original Telegram")
+    CLIENT["validate"](args.program, CLIENT["PROGRAM"])
+    CLIENT["validate"](args.system, CLIENT["SYSTEM"])
+    root = args.out
+    root.mkdir(parents=True)
+    digest = hashlib.sha256(args.efi.read_bytes()).hexdigest()
+    args.pkg = lambda path: BUILD["build"](path, args.efi, args.system, None, [args.program])
+    for online in (False, True):
+        args.out = root / ("online" if online else "control")
+        if digest != hashlib.sha256(args.efi.read_bytes()).hexdigest():
+            raise ValueError("different EFI")
+        run(args, partial(exercise, online=online, efi=digest), cpus=1, memory_mib=3072,
+            network=False, usb_boot=True, usb_tcp=True)
+
+
+if __name__ == "__main__":
+    main()

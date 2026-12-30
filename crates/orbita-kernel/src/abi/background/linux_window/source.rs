@@ -22,6 +22,19 @@ pub(super) struct Pending {
 }
 
 impl Pending {
+    #[cfg(feature = "desktop-usb-files")]
+    pub(super) fn open_tcp(
+        self: Box<Self>, fs: &mut MemoryVolume, check: super::SourceTcp,
+    ) -> Result<super::Desktop<'static>, String> {
+        // This path cannot bind a home, optional USB data or helpers.
+        let system = self.program.application_system().ok_or("missing application system")?;
+        crate::abi::foreign::source::desktop::recheck(
+            fs, self.uid, &self.path, &self.program, system,
+        )?;
+        let dial = orbita_linux_abi::kernel::tcp::stack::connect::<super::network::Network>;
+        super::Desktop::open_source_with_tcp(self.program, check, dial)
+    }
+
     pub(super) fn admit(
         self: Box<Self>, fs: &mut MemoryVolume,
     ) -> Result<SourceWindow, String> {
@@ -64,6 +77,32 @@ impl Pending {
         self.program.with_resources(fs, self.uid, &self.path, compact, items)
             .map_err(String::from)
     }
+}
+
+/// One explicit Files action. Only the built-in, capability-free reader
+/// may inspect the selected source before the digest has been verified.
+#[cfg(feature = "desktop-usb-files")]
+pub(crate) fn start_mounted_tcp(
+    path: &str, source: Arc<dyn orbita_fs::FileSource>, uid: u32, fs: &mut MemoryVolume,
+) -> Result<u32, String> {
+    let boot = crate::boot::packages::desktop::disk_source(fs, path)
+        .map_err(|_| "mounted program unavailable")?;
+    if !Arc::ptr_eq(&source, &boot) { return Err("mounted program changed".into()); }
+    let check = super::SourceTcp::begin(path, source.clone())?;
+    let program = crate::abi::foreign::source::desktop::open_file(
+        fs, uid, path, source,
+        #[cfg(feature = "desktop-usb-profile")]
+        &mut [0; 2],
+        #[cfg(all(feature = "desktop-source-reader-root", feature = "desktop-usb-profile"))]
+        &mut None,
+    )?;
+    let window = Window::Source {
+        #[cfg(feature = "desktop-usb-profile")]
+        profile: None,
+        name: program.name().into(),
+        pending: Some(Box::new(Pending { uid, path: path.into(), program, authority: None })),
+    };
+    super::enqueue(window, &[], uid, fs, super::Admission::Tcp(Box::new(check)))
 }
 
 #[cfg(any(feature = "test-source-desktop-disk", feature = "desktop-usb-files"))]

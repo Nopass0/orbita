@@ -55,9 +55,12 @@ def lease(mac, datagram):
 
 class Peer:
     """A receive-only local endpoint. The only responses are transport acknowledgements."""
-    def __init__(self):
+    def __init__(self, *, clock=None):
+        self.clock = clock
         self.flows = {}
         self.totals = {"syn": 0, "established": 0, "data": 0}
+        if clock is not None:
+            self.totals.update(first_syn_ns=0, first_data_ns=0, attempts=0, leases=0)
 
     def answer(self, frame):
         if not 14 <= len(frame) <= 1518:
@@ -74,7 +77,10 @@ class Peer:
         payload = frame[34:14 + count]
         mac = frame[6:12]
         if ip[9] == 17:
-            return lease(mac, payload)
+            reply = lease(mac, payload)
+            if self.clock is not None and reply is not None and reply[42 + 242] == 5:
+                self.totals["leases"] += 1
+            return reply
         src, dst = ip[12:16], ip[16:20]
         if (ip[9] != 6 or src != ADDRESS or len(payload) < 20 or frame[:6] != MAC
                 or checksum(pseudo(src, dst, 6, len(payload)) + payload)):
@@ -88,6 +94,10 @@ class Peer:
             self.flows.pop(key, None)
             return None
         if flags & 2 and not flags & 16:
+            if self.clock is not None:
+                if not self.totals["attempts"]:
+                    self.totals["first_syn_ns"] = self.clock()
+                self.totals["attempts"] += 1
             if key not in self.flows:
                 if len(self.flows) >= 128:
                     return None
@@ -106,6 +116,8 @@ class Peer:
                 return None
             if seq == flow[0]:
                 n = len(payload) - size
+                if self.clock is not None and n and not self.totals["data"]:
+                    self.totals["first_data_ns"] = self.clock()
                 self.totals["data"] += n
                 flow[0] = (seq + n + (flags & 1)) & MASK
             tx, result = ack, 0x10
@@ -132,9 +144,9 @@ class Peer:
 
 
 @contextlib.contextmanager
-def isolated():
+def isolated(*, clock=None):
     """Hand a single connected descriptor to QEMU. No host IP sockets are opened."""
-    peer = Peer()
+    peer = Peer(clock=clock)
     host, guest = socket.socketpair()
     with host, guest:
         errors = []

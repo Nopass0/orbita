@@ -110,6 +110,25 @@ impl ExplorerApp {
                         Some(Icon::IFolder),
                     ),
                 );
+                #[cfg(feature = "source-desktop-disk")]
+                if self.folder.is_none() && source.mounted()
+                    && let Some(path) = self.context.path()
+                    && let Some(title) = cx.sys.source_tcp_candidate(path)
+                {
+                    items.insert(2, MenuItem::new(
+                        lang.text("Запустить с сетью", "Run with network"),
+                        Some(Icon::IGlobe),
+                    ).submenu(alloc::vec![
+                        MenuItem::caption(lang.text("Проверка файла", "Verify file"), None),
+                        MenuItem::caption(title, None),
+                        MenuItem::caption("TCP · 80, 443, 5222", None),
+                        MenuItem::caption(lang.text("Без доступа к папкам", "No folder access"), None),
+                        MenuItem::sep(),
+                        MenuItem::new(lang.text("Отмена", "Cancel"), None),
+                        MenuItem::new(lang.text("Разрешить один раз", "Allow once"), Some(Icon::IPlay)),
+                    ]));
+                    return (cx.id("source-tcp-menu"), items);
+                }
                 return (cx.id("source-menu"), items);
             }
             item.label = lang.text("Открыть", "Open").into();
@@ -118,7 +137,29 @@ impl ExplorerApp {
     }
 
     pub(super) fn source_choice(&mut self, cx: &mut AppCx) -> bool {
-        if let Some((index, child)) = cx.ui.take_popup_path(cx.id("source-menu")) {
+        let choice = cx.ui.take_popup_path(cx.id("source-menu"));
+        #[cfg(feature = "source-desktop-disk")]
+        let choice = if let Some((row, child)) = cx.ui.take_popup_path(cx.id("source-tcp-menu")) {
+            // Only the explicit leaf in this exact menu grants consent.
+            // Opening the branch and pressing Enter defaults to Cancel.
+            if row == 2 {
+                if child == Some(6) && cx.focused && !cx.ui.touch && self.folder.is_none()
+                    && let Some(path) = self.context.path()
+                    && let Some(program) = self.source.take().filter(|s| s.mounted() && s.matches(path))
+                    && cx.sys.start_picked_source_tcp(path, &program).is_err()
+                {
+                    let lang = cx.settings.language;
+                    cx.notify(Notice::new(
+                        lang.text("Запуск отменён", "Launch cancelled"),
+                        lang.text("Проверьте файл и выберите его снова.", "Check the file and select it again."),
+                        Status::Danger,
+                    ));
+                }
+                return true;
+            }
+            Some((row - usize::from(row > 2), child))
+        } else { choice };
+        if let Some((index, child)) = choice {
             if !cx.focused || cx.ui.touch {
                 return true;
             }

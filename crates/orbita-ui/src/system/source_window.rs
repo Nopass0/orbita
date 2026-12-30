@@ -105,6 +105,11 @@ impl Selection {
         self.path == path
     }
 
+    /// Match a visible row without allocating a path or consulting storage.
+    pub(crate) fn matches_row(&self, directory: &str, name: &str) -> bool {
+        self.path.rsplit_once('/') == Some((directory, name))
+    }
+
     /// A denied selection may display a message, never an executable action.
     pub fn permitted(&self) -> bool {
         self.version.is_some()
@@ -309,6 +314,17 @@ mod tests {
             fs.select_desktop_home(1000, [0; 16], false).unwrap();
             assert_eq!(choice.resolve_mounted(&mut fs, 1000, PROGRAM).err(), Some(Failure::Changed));
         }
+    }
+
+    #[test]
+    fn program_row_matches_only_the_selected_parent_and_literal_basename() {
+        let mut fs = fixture();
+        let file = pick(&mut fs);
+        let (parent, name) = FILE.rsplit_once('/').unwrap();
+        assert!(file.matches_row(parent, name));
+        assert!(!file.matches_row("/programs", name));
+        assert!(!file.matches_row(parent, "other"));
+        assert!(!file.matches_row("/home/user", "dir with $/weston-simple-shm"));
     }
 
     fn pick(fs: &mut MemoryVolume) -> Selection {

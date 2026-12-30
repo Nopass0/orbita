@@ -22,6 +22,8 @@ struct Port {
     inner: ShellPort,
     grants: Vec<DesktopGrant>,
     isolated: usize,
+    #[cfg(feature = "source-desktop-disk")]
+    online: usize,
     refused: usize,
 }
 
@@ -32,12 +34,35 @@ impl SystemPort for Port {
     fn pick_source_folder(&mut self, path: &str) -> Option<Folder> {
         Folder::capture(&mut self.inner.fs, 1000, path)
     }
+    #[cfg(feature = "source-desktop-disk")]
+    fn source_tcp_candidate(&self, path: &str) -> Option<&'static str> {
+        (path == "/programs/Telegram").then_some("Telegram Desktop 7.5.4")
+    }
+    #[cfg(feature = "source-desktop-disk")]
+    fn start_picked_source_tcp(
+        &mut self, path: &str, selection: &Selection,
+    ) -> Result<u32, Failure> {
+        assert_eq!(path, "/programs/Telegram");
+        if let Err(reason) = selection.resolve_mounted(&mut self.inner.fs, 1000, path) {
+            self.refused += 1;
+            return Err(reason);
+        }
+        self.online += 1;
+        Ok(1)
+    }
     fn start_picked_source(
         &mut self,
         path: &str,
         selection: &Selection,
         folder: Option<Folder>,
     ) -> Result<u32, Failure> {
+        #[cfg(feature = "source-desktop-disk")]
+        if selection.mounted() {
+            assert!(folder.is_none());
+            selection.resolve_mounted(&mut self.inner.fs, 1000, path)?;
+            self.isolated += 1;
+            return Ok(1);
+        }
         assert_eq!(path, CLIENT);
         let fs = &mut self.inner.fs;
         let verified = selection
@@ -101,10 +126,14 @@ struct Files {
 
 impl Files {
     fn new(lang: Language) -> Self {
+        Self::with_blocks(lang, 8192)
+    }
+
+    fn with_blocks(lang: Language, blocks: u64) -> Self {
         let mut fs = MemoryVolume::new(
             VolumeId(7),
             BlockSize(512),
-            8192,
+            blocks,
             FsCapabilities {
                 block_size: BlockSize(512),
                 features: &[],
@@ -134,6 +163,8 @@ impl Files {
             inner,
             grants: Vec::new(),
             isolated: 0,
+            #[cfg(feature = "source-desktop-disk")]
+            online: 0,
             refused: 0,
         };
         let mut app = ExplorerApp::new("/home/user", &mut port);
@@ -160,11 +191,11 @@ impl Files {
             time: self.ui.now + 0.25,
             keys: key
                 .into_iter()
-                .map(|key| KeyEvent {
+                .flat_map(|key| [true, false].map(move |down| KeyEvent {
                     key,
-                    down: true,
+                    down,
                     mods: Modifiers::default(),
-                })
+                }))
                 .collect(),
             ..Default::default()
         });
@@ -364,3 +395,6 @@ fn identity_or_access_change_after_the_menu_aborts_without_fallback() {
         );
     }
 }
+
+#[cfg(feature = "source-desktop-disk")]
+mod online;

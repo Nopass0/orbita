@@ -18,6 +18,8 @@ mod native;
 pub use native::{Desktop, ParkedDesktop, Statistics, Step, WindowFailure};
 #[cfg(not(feature = "tools"))]
 pub use shm::WindowFrame;
+#[cfg(all(feature = "source-desktop-disk", not(any(feature = "tools", target_os = "orbita"))))]
+pub use native::SourceTcp;
 mod geometry;
 #[cfg(all(any(feature = "syscall-tail", feature = "input-profile"), not(feature = "tools")))]
 mod gesture;
