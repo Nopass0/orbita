@@ -60,6 +60,7 @@ jobs:
         run: |
           shopt -s nullglob
           for file in target/devtools/web-*.ppm target/devtools/failure.ppm; do
+            test -f "$file" || continue
             ffmpeg -nostdin -xerror -v error -threads 1 -i "$file" -map_metadata -1 -frames:v 1 \
               -threads 1 -n "${file%.ppm}.png"
           done
