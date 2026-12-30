@@ -128,6 +128,12 @@ class ReleasePairTests(unittest.TestCase):
         for x in range(1200, 1250):
             paint(x, 702, white)
         self.assertEqual(target(shot), (1214, 701))
+        with self.assertRaises(ValueError):
+            target(shot, second_tile=True)
+        with patch.dict(API["FILES"], selected_tile=Mock(return_value=(889, 340))):
+            self.assertEqual(target(shot, second_tile=True), (1214, 701))
+            with self.assertRaises(ValueError):
+                target(shot)
         with patch.dict(API["FILES"], selected_tile=Mock(return_value=(1018, 589))):
             with self.assertRaises(ValueError):
                 target(shot)

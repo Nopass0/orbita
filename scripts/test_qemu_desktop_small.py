@@ -57,6 +57,16 @@ class SmallRelease(unittest.TestCase):
                 *(call("minus" if c == "-" else c) for c in name)])
             capture.assert_called_once_with("selected")
 
+    def test_verified_weston_keeps_its_position_after_literal_find(self):
+        select = USB["select"]
+        serial = Mock(read_text=Mock(return_value=BOOT.replace("programs=1", "programs=2")))
+        click, capture, wait = Mock(), Mock(), Mock()
+        with patch.dict(select.__globals__, gui=mock_gui(), move_pointer=Mock(),
+                        wait_folder=wait, run_target=click):
+            select(Mock(), serial, Mock(), capture, name=API["NAME"], run_button=True, programs=2)
+        wait.assert_called_with(capture, "programs", programs=2)
+        click.assert_called_once_with(capture.return_value, second_tile=True)
+
     def test_release_pid_and_one_clean_exit_only_after_input(self):
         check = API["lifecycle"]
         self.assertEqual(check(BOOT, BOOT + OPEN, BOOT + OPEN + EXIT), 2)

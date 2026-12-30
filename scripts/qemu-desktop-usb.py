@@ -114,15 +114,15 @@ def result(before, after, changed, reads, *, run_button=False, full_system=False
                 changed_fraction=round(changed, 5), **({"guest_start": guest} if guest else {}))
 
 
-def run_target(frame):
+def run_target(frame, *, second_tile=False):
     """Require the active 200x38 primary action and its white Play triangle.
 
     The right pane can also offer a normal Open action. A selected tile or
     a blue rectangle alone must never authorize this click.
     """
     x, y = FILES["selected_tile"](frame)
-    if x != 760 or abs(y - 344) > 8:
-        raise ValueError("expected the only program in the first tile")
+    if x != (889 if second_tile else 760) or abs(y - 344) > 8:
+        raise ValueError("unexpected selected program position")
     width, _, pixels = frame
 
     def rgb(x, y):
@@ -217,10 +217,11 @@ def select(qmp, serial, key, capture, *, run_button=False, name="Telegram", sect
         key("minus" if c == "-" else c)
         if index % 3 == 0:
             gui["wait_for_gui_cycles"](serial, 1)
-    # The literal filter already selects its sole result and resolves the
-    # permitted action. Do not click the application before the measurement.
+    # Find selects the literal match in place. In the verified two-file
+    # delivery Weston is still to the right of Telegram after Ctrl+F.
     frame = capture("selected")
-    target = run_target(frame) if run_button else FILES["selected_tile"](frame)
+    second = programs == 2 and name == FILES["NAME"]
+    target = run_target(frame, second_tile=second) if run_button else FILES["selected_tile"](frame)
     before = serial.read_text(errors="replace")
     cold(before, sectors=sectors, programs=programs)
     return before, target
