@@ -217,6 +217,20 @@ class Summary(unittest.TestCase):
         self.assertFalse(cases.valid_sample(cases.FAST_WORKER, {"--fast-port-pair"},
                                             run=True, full=True, profile=False))
 
+    def test_worker_series_requires_its_own_full_archive_comparison(self):
+        trial, flag = cases.FAST_SERIES, "--fast-worker-series"
+        self.check_full_pair(trial, flag, "desktop-worker-series")
+        crates = Path(__file__).resolve().parents[1] / "crates"
+        kernel = tomllib.loads((crates / "orbita-kernel/Cargo.toml").read_text())["features"]
+        abi = tomllib.loads((crates / "orbita-linux-abi/Cargo.toml").read_text())["features"]
+        self.assertEqual(kernel["desktop-worker-series"],
+                         ["desktop-worker-budget", "orbita-linux-abi/worker-series"])
+        self.assertEqual(abi["worker-series"], ["worker-budget"])
+        self.assertNotIn("desktop-worker-series", kernel[cases.FAST])
+        worker = "--fast-worker-pair"
+        for name, flags in ((trial, {worker}), (cases.FAST_WORKER, {flag}), (FULL, {worker, flag})):
+            self.assertFalse(cases.valid_sample(name, flags, run=True, full=True, profile=False))
+
     def check_full_pair(self, trial, flag, feature):
         self.assertEqual(cases.fields(trial),
                          (trial, FULL, cases.FAST, feature, flag, "-", "1"))

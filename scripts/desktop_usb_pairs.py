@@ -30,13 +30,14 @@ ARCHIVE_TRIALS = (FAST_INDEX, FAST_READS)
 ARCHIVE_MODES = (FAST_FULL, *ARCHIVE_TRIALS)
 FAST_PORT = "fast-port"
 FAST_WORKER = "fast-worker"
+FAST_SERIES = "fast-worker-series"
 FAST_ARCHIVE_PAIR = "fast-archive-pair"
 FAST_ARCHIVE_QUAD = "fast-archive-quad"
 FAST_FORK_SCALAR = "fast-fork-scalar"
 FAST_ARCHIVE_LINKS = "fast-archive-links"
 FAST_R128_SEQ = "fast-r128-seq"
-FULL_TRIALS = (FAST_PORT, FAST_WORKER, FAST_ARCHIVE_PAIR, FAST_ARCHIVE_QUAD, FAST_FORK_SCALAR,
-               FAST_ARCHIVE_LINKS, FAST_R128_SEQ)
+FULL_TRIALS = (FAST_PORT, FAST_WORKER, FAST_SERIES, FAST_ARCHIVE_PAIR, FAST_ARCHIVE_QUAD,
+               FAST_FORK_SCALAR, FAST_ARCHIVE_LINKS, FAST_R128_SEQ)
 
 # All names are internal constants. The caller can only select one row.
 # Compact media have their own disk, command and acceptance criteria.
@@ -61,6 +62,7 @@ PAIRS = {
     FAST_READS: Pair("desktop-usb-index-reads", FAST_INDEX, FAST + ",desktop-usb-index", "--index-reads-pair"),
     FAST_PORT: Pair("desktop-usb-port", FAST_FULL, FAST, "--fast-port-pair"),
     FAST_WORKER: Pair("desktop-worker-budget", FAST_FULL, FAST, "--fast-worker-pair"),
+    FAST_SERIES: Pair("desktop-worker-series", FAST_FULL, FAST, "--fast-worker-series"),
     FAST_ARCHIVE_PAIR: Pair("desktop-usb-pair", FAST_FULL, FAST, "--fast-archive-pair"),
     FAST_ARCHIVE_QUAD: Pair("desktop-usb-quad", FAST_FULL, FAST, "--fast-archive-quad"),
     FAST_FORK_SCALAR: Pair("desktop-fork-scalar", FAST_FULL, FAST, "--fast-fork-scalar"),

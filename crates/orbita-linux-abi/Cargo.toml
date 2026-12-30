@@ -118,6 +118,8 @@ repeat-profile = ["launch-profile"]
 repeat-handoff = ["repeat-profile"]
 # Keep the ordinary full-batch budget independent of short FIFO returns.
 worker-budget = []
+# Allow two further FIFO returns on an exact continuing alternating pair.
+worker-series = ["worker-budget"]
 tools = ["dep:orbita-sdk", "dep:flate2", "dep:getrandom"]
 v8-worker = ["tools"]
 

@@ -60,7 +60,9 @@ fn last_full_batch_can_yield_once_more_without_changing_the_leader_limit() {
     let (mut m, first, mut r, tid) = launch(&mut fs);
     start_worker(&mut m, &mut r, tid);
     for i in 1..=128 {
-        full(&mut m, &mut r, i % 2 == 0);
+        // Single-number repetition keeps the old one-return limit even
+        // with the optional alternating series enabled.
+        full(&mut m, &mut r, !cfg!(feature = "worker-series") && i % 2 == 0);
         assert_eq!((m.tid, counts(&m)), (1, (i, i - 1)));
         resume_worker(&mut m, &mut r, tid);
         let offer = m.take_repeat(m.linux_labels().is_some()).unwrap();
@@ -82,6 +84,10 @@ fn last_full_batch_can_yield_once_more_without_changing_the_leader_limit() {
     assert_eq!(m.display.as_ref().unwrap().clients.len(), 1);
     full(&mut m, &mut r, true);
     assert_eq!((m.tid, counts(&m), turns(&m)), (tid, (128, 128), 256));
+    // A non-alternating pair cannot leave a usable short offer. The
+    // series control has a higher global cap, covered in series.rs.
+    assert_eq!(m.take_repeat(true), None);
+    #[cfg(not(feature = "worker-series"))]
     assert!(!m.display.as_ref().unwrap().allow_batch_handoff(true));
     for _ in 256..512 {
         m.rotate(&mut r, true).unwrap();
@@ -94,6 +100,9 @@ fn last_full_batch_can_yield_once_more_without_changing_the_leader_limit() {
     }
     assert_eq!(turns(&m), 512);
 }
+
+#[cfg(feature = "worker-series")]
+mod series;
 
 #[test]
 fn interrupted_or_nonmatching_stops_dont_buy_more_full_batches() {

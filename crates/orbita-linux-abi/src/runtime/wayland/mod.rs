@@ -67,6 +67,12 @@ pub const REPEAT_HANDOFF: bool = (cfg!(feature = "repeat-handoff")
 #[cfg(all(feature = "worker-budget", not(feature = "tools")))]
 pub(super) const SPLIT_BUDGET: bool = REPEAT_HANDOFF && !cfg!(feature = "repeat-profile");
 
+// After a full batch one short handoff has always been possible here.
+// The separate series experiment earns up to two more. An interrupted
+// series cannot spend the unused opportunities on another worker.
+#[cfg(all(feature = "worker-budget", not(feature = "tools")))]
+pub(super) const EXTRA_RETURNS: u8 = if cfg!(feature = "worker-series") { 2 } else { 0 };
+
 /// A packed RGB display buffer for the command-line tools.
 #[cfg(any(test, feature = "tools"))]
 pub struct Frame {
@@ -134,12 +140,12 @@ impl Display {
                 if stats.initial_configure || stats.commits != 0 {
                     return false;
                 }
-                // The last full handoff can still earn its single short
-                // return. Missed offers do not replenish the full budget.
+                // The last full handoff can still earn its short returns.
+                // Missed offers do not replenish the full budget.
                 #[cfg(feature = "worker-budget")]
                 if SPLIT_BUDGET && short {
-                    return stats.short_handoffs < stats.batch_handoffs
-                        && stats.short_handoffs < WORKER_HANDOFF_LIMIT;
+                    let limit = stats.batch_handoffs.min(WORKER_HANDOFF_LIMIT);
+                    return stats.short_handoffs < limit * (1 + u16::from(EXTRA_RETURNS));
                 }
                 stats.batch_handoffs < WORKER_HANDOFF_LIMIT
             })

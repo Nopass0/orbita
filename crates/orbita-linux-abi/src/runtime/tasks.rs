@@ -14,14 +14,41 @@ pub(super) struct Offer {
     pub worker: u64,
     pub number: u64,
     pub tail: [u8; 2],
+    #[cfg(feature = "worker-series")]
+    continuations: u8,
 }
 
 #[cfg(all(any(feature = "repeat-profile", feature = "worker-budget"), not(feature = "tools")))]
 impl Offer {
-    // Entries 63 and 64 were answered locally. Only use this evidence
-    // after entries 65 and 66 were each dispatched in full for this TID.
+    // Initially entries 63 and 64 were answered locally. The following
+    // pair was dispatched in full for the same TID. A continuation only
+    // shifts this comparison by one successful ordinary dispatch.
     pub(super) fn alternating(self, number: u64) -> bool {
         self.number != number && self.tail.map(u64::from) == [self.number, number]
+    }
+
+    fn same(self, number: u64) -> bool {
+        // Only the initial offer accepts a single-number repetition.
+        #[cfg(feature = "worker-series")]
+        if self.continuations != 0 {
+            return false;
+        }
+        self.number == number
+    }
+
+    #[cfg(feature = "worker-series")]
+    fn continuation(mut self, number: u64) -> Option<Self> {
+        // After A B A B, only A is eligible. A second B must terminate
+        // the series. Never create credit from a non-alternating pair.
+        if !super::wayland::SPLIT_BUDGET || !self.alternating(number)
+            || self.continuations >= super::wayland::EXTRA_RETURNS
+        {
+            return None;
+        }
+        self.number = number;
+        self.tail.reverse();
+        self.continuations += 1;
+        Some(self)
     }
 }
 
@@ -724,7 +751,7 @@ impl Machine<'_> {
         #[cfg(any(feature = "repeat-profile", feature = "worker-budget"))]
         let early = super::wayland::REPEAT_HANDOFF && completed == 0 && success
             && repeat.is_some_and(|key| key.worker == self.tid && self.family.pid() == 1
-                && (key.number == number || paired))
+                && (key.same(number) || paired))
             && LocalCalls::accepts(number);
         #[cfg(feature = "repeat-profile")]
         if early {
@@ -782,8 +809,8 @@ impl Machine<'_> {
                 && let Some(display) = self.display.as_deref_mut()
             {
                 display.record_batch_handoff(#[cfg(feature = "worker-budget")] early);
-                // A short stop can never create another offer. Both
-                // paths went through the same FIFO poll.
+                // Both paths went through the same FIFO poll. Only a
+                // completed return to the same leader can carry a hint.
                 #[cfg(feature = "repeat-profile")]
                 if early {
                     self.launch.repeat(Repeat::Handoff);
@@ -793,7 +820,15 @@ impl Machine<'_> {
                 }
                 #[cfg(any(feature = "repeat-profile", feature = "worker-budget"))]
                 if offer && self.tid == 1 {
-                    self.tasks.repeat = Some(Offer { worker, number, tail: batch.tail });
+                    self.tasks.repeat = Some(Offer {
+                        worker, number, tail: batch.tail,
+                        #[cfg(feature = "worker-series")]
+                        continuations: 0,
+                    });
+                }
+                #[cfg(feature = "worker-series")]
+                if early && self.tid == 1 {
+                    self.tasks.repeat = repeat.and_then(|key| key.continuation(number));
                 }
                 // No bypass of an earlier peer or of an already ready
                 // second thread, including a partially retried I/O call.
