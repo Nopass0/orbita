@@ -30,6 +30,8 @@ pub(super) mod native;
 mod range;
 mod root;
 mod timestamps;
+mod write_input;
+use write_input::Input;
 
 #[derive(Clone)]
 enum ProcFile {
@@ -770,14 +772,19 @@ impl Machine<'_> {
             self.vm.copy_out(at, data)?;
             return self.write_bytes(n, data, pos);
         }
-        let data = self.vm.read(at, len)?;
-        self.write_bytes(n, &data, pos)
+        self.vm.readable(at, len)?;
+        self.write_input(n, Input::Process(at, len), pos)
     }
     fn write_bytes(&mut self, n: i32, data: &[u8], pos: Option<usize>) -> Result<u64> {
+        self.write_input(n, Input::Ready(Cow::Borrowed(data)), pos)
+    }
+    fn write_input(&mut self, n: i32, input: Input<'_>, pos: Option<usize>) -> Result<u64> {
+        let len = input.len();
         if self.events.has(n) {
-            return self.events.write(n, data, self.family.actor());
+            return self.events.write(n, &input.bytes(&self.vm)?, self.family.actor());
         }
         if self.fd(n)?.console() && self.fd(n)?.status() & 3 != 0 {
+            let data = &*input.bytes(&self.vm)?;
             #[cfg(not(feature = "tools"))]
             if let Some(channel) = self.fd(n)?.channel {
                 if pos.is_some() {
@@ -793,6 +800,7 @@ impl Machine<'_> {
                 return Err(9);
             }
             if let Some(file) = &f.desktop {
+                let data = &*input.bytes(&self.vm)?;
                 let start = (f.status() & 1024 == 0).then_some(pos.unwrap_or(f.offset.get()) as u64);
                 let end = file.write(self.desktop_files.as_mut().ok_or(9)?, start, data)
                     .map_err(desktop::errno)?;
@@ -807,6 +815,7 @@ impl Machine<'_> {
                 return Ok(data.len() as u64);
             }
             if let Some(control) = f.user_control() {
+                let data = &*input.bytes(&self.vm)?;
                 if f.status() & 1024 != 0 {
                     return Err(22);
                 }
@@ -818,7 +827,7 @@ impl Machine<'_> {
                 }
                 return Ok(data.len() as u64);
             }
-            if f.path != "/dev/null" && !data.is_empty() {
+            if f.path != "/dev/null" && len != 0 {
                 if f.sealed_for_writes() {
                     return Err(1);
                 }
@@ -829,12 +838,13 @@ impl Machine<'_> {
                     f.offset.get()
                 });
                 let end = start
-                    .checked_add(data.len())
+                    .checked_add(len)
                     .filter(|n| *n <= 512 << 20)
                     .ok_or(27)?;
                 if end > bytes.len() && !f.resize_allowed(bytes.len(), end) {
                     return Err(1);
                 }
+                let input = input.prepare(&self.vm, bytes, start)?;
                 let bytes = store::edit(bytes)?;
                 if bytes.len() < end {
                     bytes.try_reserve(end - bytes.len()).map_err(|_| {
@@ -842,16 +852,15 @@ impl Machine<'_> {
                         self.family.record_tool_growth(bytes.capacity(), end);
                         12
                     })?;
-                    bytes.resize(end, 0);
                 }
-                bytes[start..end].copy_from_slice(data);
+                input.commit(&self.vm, bytes, start, end)?;
                 self.changed(f.current_path().as_ref(), false);
                 if pos.is_none() {
                     self.fd(n)?.offset.set(end)
                 }
             }
         }
-        Ok(data.len() as u64)
+        Ok(len as u64)
     }
     pub(super) fn flush(&mut self, done: bool) {
         while !self.output.is_empty() {
@@ -1819,6 +1828,36 @@ mod tests {
             &**m.fs.file("/data").unwrap(),
             b"aqcdefghijklmnopabcdefghijklmnopq"
         );
+    }
+
+    #[test]
+    fn appends_keep_offsets_zero_sparse_bytes_and_leave_snapshots_unchanged() {
+        let mut fs = Store::new();
+        fs.insert("/data", b"old".to_vec());
+        let mut m = Machine::new(&mut fs, false);
+        let p = m.vm.allocate(3 * 4096, 4096, 3).unwrap();
+        m.vm.write(p, b"/data\0").unwrap();
+        let src = p + 4096 - 5;
+        let block = vec![0x43; 8192];
+        m.vm.write(src, &block).unwrap();
+        let fd = m.files(2, [p, 2 | 1024, 0, 0, 0, 0]).unwrap();
+        let cursor = m.files(8, [fd, 0, 1, 0, 0, 0]).unwrap();
+        m.vm.protect(p + 4096, 4096, 0).unwrap();
+        assert_eq!(m.files(1, [fd, src, 8192, 0, 0, 0]), Err(14));
+        assert_eq!(m.fs.file("/data").unwrap().as_slice(), b"old");
+        assert_eq!(m.files(8, [fd, 0, 1, 0, 0, 0]), Ok(cursor));
+        m.vm.protect(p + 4096, 4096, 1).unwrap();
+        assert_eq!(m.files(1, [fd, src, 8192, 0, 0, 0]), Ok(8192));
+        assert_eq!(&m.fs.file("/data").unwrap()[3..], block.as_slice());
+        let before = m.fs.file("/data").unwrap().clone();
+        assert_eq!(m.files(18, [fd, src, 8192, 9000, 0, 0]), Ok(8192));
+        assert_eq!(m.files(8, [fd, 0, 1, 0, 0, 0]), Ok(8195));
+        assert_eq!(before.len(), 8195);
+        assert_eq!(&before[3..], block.as_slice());
+        let current = m.fs.file("/data").unwrap();
+        assert_eq!(&current[..8195], before.as_slice());
+        assert!(current[8195..9000].iter().all(|&x| x == 0));
+        assert_eq!(&current[9000..], block.as_slice());
     }
 
     #[test]

@@ -46,6 +46,10 @@ impl Content {
             if Arc::ptr_eq(volume, owner) && *range == member)
     }
 
+    pub(crate) fn is_private(&self) -> bool {
+        matches!(self.0, Backing::Private(_))
+    }
+
     #[cfg(test)]
     pub(crate) fn capacity(&self) -> usize {
         match &self.0 {
@@ -88,7 +92,7 @@ impl fmt::Debug for Content {
 /// Do not invalidate the original contents if allocation fails. Even an
 /// outstanding Weak program reference must lose its identity on mutation.
 pub(crate) fn edit(bytes: &mut Bytes) -> Result<&mut Vec<u8>> {
-    if Rc::strong_count(bytes) == 1 && matches!(bytes.0, Backing::Private(_)) {
+    if Rc::strong_count(bytes) == 1 && bytes.is_private() {
         if Rc::weak_count(bytes) != 0 {
             // A mapping hint owns only a Weak. Retire that identity by
             // moving the Vec into a new owner instead of copying its bytes.
