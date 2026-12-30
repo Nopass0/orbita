@@ -785,6 +785,13 @@ impl<'a> Event<'a> {
                             .map_err(|_| Bad)?;
                         }
                     }
+                    #[cfg(feature = "stream-launch")]
+                    if let Some(file) = &attach.file
+                        && file.installed_reference()
+                        && let Some(catalog) = &plan.loader()?.providers
+                    {
+                        catalog.report(plan, &mut out)?;
+                    }
                     write!(out,"APK prologue providers={} pending before Application.onCreate. No provider or Activity.",names.len()).map_err(|_| Bad)?;
                 }
                 (Phase::CreationPending, _) => {

@@ -9,9 +9,27 @@ struct Application {
     directory: Directory,
     primary: Vec<u8>,
     rows: Vec<Row>,
+    #[cfg(feature = "stream-launch")]
+    providers: Option<crate::providers::Catalog>,
 }
 
 impl ModuleReview for Application {
+    const PROVIDERS: bool = cfg!(feature = "stream-launch");
+
+    #[cfg(feature = "stream-launch")]
+    fn providers(&mut self, manifest: &[u8], index: Option<orbita_zip::AndroidProviderFiles>) {
+        if self
+            .info
+            .components
+            .iter()
+            .any(|(kind, _)| *kind == "Provider")
+        {
+            // The independent lifecycle list survives any unsupported XML.
+            // A missing catalog cannot make a provider disappear.
+            self.providers = crate::providers::Catalog::parse(manifest, &self.info, index).ok();
+        }
+    }
+
     fn manifest(info: Info) -> Result<Self> {
         Ok(Self {
             info,
@@ -19,6 +37,8 @@ impl ModuleReview for Application {
             directory: Directory::default(),
             primary: Vec::new(),
             rows: Vec::new(),
+            #[cfg(feature = "stream-launch")]
+            providers: None,
         })
     }
 
@@ -119,6 +139,8 @@ impl SignedClassPath {
                 min_sdk,
                 files: report.files,
                 directory: app.directory,
+                #[cfg(feature = "stream-launch")]
+                providers: app.providers,
             },
             pages,
         ))

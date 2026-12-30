@@ -71,6 +71,11 @@ def expected(arm, level):
         f"factory returned={base['APP']} entered=13 completed=13 calls={calls} steps={steps} stores=10 code={size}",
         f"BaseContext bound uid=1000 bytes={APK[1]}",
         *(f"pending provider={dex}/{ty} {name}" for dex, ty, name in PROVIDERS),
+        f"provider info=3/1721 authority={PACKAGE}.provider exported=false grantUriPermissions=true metadata=1",
+        f"provider info=4/5487 authority={PACKAGE}.notification_image_provider exported=false grantUriPermissions=true metadata=0",
+        f"provider info=4/6279 authority={PACKAGE}.call_sound_provider exported=true grantUriPermissions=false metadata=0",
+        f"provider info=3/3384 authority={PACKAGE}.androidx-startup exported=false grantUriPermissions=false metadata=2",
+        "provider xml=0x7f120007 res/xml/provider_paths.xml roots=4 no URI grants",
         END,
     ]
 
@@ -111,6 +116,8 @@ def validate(text, arm, level):
             "certificate_sha256": CERT, "ordinary_sdk": 0, "ordinary_exception": stream.CAUSE,
             "diagnostic_attach_api": level, "code_bytes": event[0], "calls": event[1], "steps": event[2],
             "completed_methods": len(ROUTE), "pending_providers": len(PROVIDERS),
+            "provider_xml": "res/xml/provider_paths.xml", "declared_roots": 4,
+            "provider_invoked": False, "uri_grants": 0,
             "application_on_create": False, "activity": False}
 
 

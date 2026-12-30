@@ -35,6 +35,8 @@ pub struct SignedClassPath {
     /// Contiguous DEX members in this APK.
     pub files: usize,
     directory: Directory,
+    #[cfg(feature = "stream-launch")]
+    pub(crate) providers: Option<crate::providers::Catalog>,
 }
 
 struct Index {
@@ -92,6 +94,8 @@ impl SignedClassPath {
             min_sdk: index.min_sdk,
             files: index.files,
             directory: index.directory,
+            #[cfg(feature = "stream-launch")]
+            providers: None,
         }
     }
 

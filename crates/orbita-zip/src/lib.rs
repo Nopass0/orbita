@@ -9,6 +9,7 @@ pub use ranges::android_manifest_at;
 #[cfg(any(test, feature = "sector-headers"))]
 pub use ranges::android_manifest_sector_layout_at;
 pub use ranges::dex::{AndroidDex, AndroidModules, AndroidPrimary};
+pub use ranges::provider::AndroidProviderFiles;
 pub use ranges::{MAX_MANIFEST_REPORT, android_manifest_layout_at, android_manifest_report_at};
 pub mod volume;
 #[cfg(any(test, feature = "write"))]

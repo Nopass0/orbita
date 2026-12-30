@@ -126,6 +126,37 @@ impl ProbeFile {
         result
     }
 
+    // No file name lookup. Both calls resolve offsets indexed on this
+    // very same authenticated ZIP. Stop at the first failed page.
+    #[cfg(feature = "stream-launch")]
+    pub(crate) fn provider_resource(
+        &self,
+        index: &orbita_zip::AndroidProviderFiles,
+        path: Option<&str>,
+    ) -> Result<Vec<u8>> {
+        self.installed_size()?;
+        let mut failure = None;
+        let read = |at, out: &mut [u8]| {
+            if failure.is_some() {
+                return None;
+            }
+            if let Err(error) = self.read_exact_at(at, out) {
+                failure = Some(error);
+                return None;
+            }
+            Some(out.len())
+        };
+        let result = match path {
+            Some(name) => index.xml(name, read),
+            None => index.table(read),
+        };
+        if let Some(error) = failure {
+            return Err(error);
+        }
+        self.check()?;
+        Ok(result?)
+    }
+
     // Resolve the real ZIP end record on the version which will back
     // BaseContext. Its signed offset may precede a ZIP comment. Do not
     // assume that the last four bytes of the file are the ZIP marker.

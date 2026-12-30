@@ -22,6 +22,8 @@ mod manifest;
     all(target_os = "none", target_arch = "aarch64")
 ))]
 pub mod native;
+#[cfg(feature = "stream-launch")]
+mod providers;
 mod resources;
 mod signature;
 #[cfg(feature = "storage")]

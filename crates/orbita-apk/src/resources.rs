@@ -10,6 +10,8 @@ pub use menu::{MenuItem, OptionsMenu};
 pub use preference::{Preference, PreferenceKind, PreferenceScreen};
 mod table;
 pub(super) use table::preview::resolve as preview;
+#[cfg(feature = "stream-launch")]
+pub(crate) use table::provider::provider_path;
 
 use super::{Error, Error::Resources as Bad, Result, dex::Node, xml};
 use alloc::{

@@ -1,0 +1,254 @@
+//! Provider declarations from the same signed manifest as the class path.
+//! No registry, publication, FileProvider invocation or URI access here.
+use crate::{
+    Error,
+    Error::Manifest as Bad,
+    Info, Result,
+    dex::bootstrap::Bootstrap,
+    manifest::qualified,
+    resources::provider_path,
+    xml::{self, Attrs, Value, Visitor},
+};
+use alloc::{collections::BTreeMap, string::String, vec::Vec};
+use core::fmt::Write;
+use orbita_zip::AndroidProviderFiles;
+
+mod paths;
+#[cfg(test)]
+mod tests;
+
+const FILE_PATHS: &str = "android.support.FILE_PROVIDER_PATHS";
+
+struct ProviderInfo {
+    name: String,
+    authority: String,
+    exported: bool,
+    grants: bool,
+    metadata: BTreeMap<String, String>,
+    paths: Option<u32>,
+}
+
+impl ProviderInfo {
+    fn metadata_count(&self) -> usize {
+        self.metadata.len() + usize::from(self.paths.is_some())
+    }
+}
+
+pub(crate) struct Catalog {
+    rows: Vec<ProviderInfo>,
+    files: Option<AndroidProviderFiles>,
+}
+
+impl Catalog {
+    pub(crate) fn parse(
+        manifest: &[u8],
+        info: &Info,
+        files: Option<AndroidProviderFiles>,
+    ) -> Result<Self> {
+        let mut reader = Manifest {
+            package: &info.id,
+            rows: Vec::new(),
+            current: None,
+        };
+        xml::walk(manifest, &mut reader)?;
+        if reader.rows.is_empty()
+            || !reader.rows.iter().map(|row| &row.name).eq(info
+                .components
+                .iter()
+                .filter(|(kind, _)| *kind == "Provider")
+                .map(|(_, name)| name))
+        {
+            return Err(Bad);
+        }
+        Ok(Self {
+            rows: reader.rows,
+            files,
+        })
+    }
+
+    // Resolve at most one paths document. Metadata is diagnostic only.
+    // The lifecycle still requires the real attachInfo and onCreate methods.
+    pub(crate) fn report(&self, plan: &Bootstrap, out: &mut String) -> Result<()> {
+        let mut output = String::new();
+        let loader = plan.loader()?;
+        let attach = plan.attach.as_ref().ok_or(Bad)?;
+        let file = attach.file.as_ref().ok_or(Error::Storage)?;
+        if !core::ptr::eq(self, loader.providers.as_ref().ok_or(Bad)?)
+            || !file.installed_reference()
+            || file.installed_size()? != attach.source.size
+            || !self.rows.iter().map(|row| &row.name).eq(&attach
+                .lifecycle
+                .as_ref()
+                .ok_or(Bad)?
+                .providers)
+        {
+            return Err(Error::Changed);
+        }
+        let mut selected = None;
+        for row in &self.rows {
+            let class = loader.lookup(&row.name)?.ok_or(Bad)?;
+            writeln!(output,
+                "APK prologue provider info={}/{} authority={} exported={} grantUriPermissions={} metadata={}",
+                class.file, class.type_id, row.authority, row.exported, row.grants, row.metadata_count())
+                .map_err(|_| Bad)?;
+            if let Some(id) = row.paths {
+                if row.exported || !row.grants || selected.is_some() {
+                    return Err(Error::Framework);
+                }
+                selected = Some(id);
+            }
+        }
+        if let Some(id) = selected {
+            let files = self.files.as_ref().ok_or(Error::Resources)?;
+            let table = file.provider_resource(files, None)?;
+            let name = provider_path(&table, &plan.package, id)?;
+            drop(table);
+            let bytes = file.provider_resource(files, Some(&name))?;
+            let paths = paths::Paths::parse(&bytes)?;
+            writeln!(
+                output,
+                "APK prologue provider xml={id:#010x} {name} roots={} no URI grants",
+                paths.len()
+            )
+            .map_err(|_| Bad)?;
+        }
+        file.check()?;
+        out.push_str(&output);
+        Ok(())
+    }
+}
+
+struct Manifest<'a> {
+    package: &'a str,
+    rows: Vec<ProviderInfo>,
+    current: Option<usize>,
+}
+
+fn flag(attrs: &Attrs<'_>, name: &str, default: Option<bool>) -> Result<bool> {
+    match attrs.0.get(name) {
+        Some(Value::Integer(0)) => Ok(false),
+        Some(Value::Integer(1 | u32::MAX)) => Ok(true),
+        None => default.ok_or(Bad),
+        _ => Err(Bad),
+    }
+}
+
+impl Visitor for Manifest<'_> {
+    const CHECK_MAP: bool = true;
+    fn attributes(parent: &str, tag: &str) -> Option<&'static [(&'static str, u32)]> {
+        match (parent, tag) {
+            ("application", "provider") => Some(&[
+                ("name", 0x0101_0003),
+                ("enabled", 0x0101_000e),
+                ("exported", 0x0101_0010),
+                ("authorities", 0x0101_0018),
+                ("grantUriPermissions", 0x0101_001b),
+            ]),
+            ("provider", "meta-data") => Some(&[
+                ("name", 0x0101_0003),
+                ("value", 0x0101_0024),
+                ("resource", 0x0101_0025),
+            ]),
+            _ => None,
+        }
+    }
+
+    fn accepts_type(name: &str, kind: u8) -> bool {
+        match name {
+            "name" | "authorities" | "value" => kind == 3,
+            "resource" => kind == 1,
+            "enabled" | "exported" | "grantUriPermissions" => kind == 0x12,
+            _ => false,
+        }
+    }
+
+    fn enter(&mut self, parent: &str, tag: &str, attrs: Attrs<'_>, depth: usize) -> Result<()> {
+        match (depth, parent, tag) {
+            (1, "manifest", "application") => {
+                if !flag(&attrs, "enabled", Some(true))?
+                    || [
+                        "permission",
+                        "process",
+                        "directBootAware",
+                        "isolatedProcess",
+                    ]
+                    .iter()
+                    .any(|key| attrs.0.contains_key(*key))
+                {
+                    return Err(Bad);
+                }
+            }
+            (2, "application", "provider") => {
+                if !flag(&attrs, "enabled", Some(true))? {
+                    return Ok(());
+                }
+                let name = qualified(self.package, attrs.text("name").ok_or(Bad)?)?;
+                let authority = attrs.text("authorities").ok_or(Bad)?;
+                let local = authority
+                    .strip_prefix(self.package)
+                    .and_then(|s| s.strip_prefix('.'))
+                    .ok_or(Bad)?;
+                if self.rows.len() >= 16
+                    || authority.len() > 255
+                    || !local.split('.').all(|s| {
+                        !s.is_empty()
+                            && s.bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+                    })
+                    || self
+                        .rows
+                        .iter()
+                        .any(|p| p.name == name || p.authority == authority)
+                {
+                    return Err(Bad);
+                }
+                self.current = Some(self.rows.len());
+                self.rows.push(ProviderInfo {
+                    name,
+                    authority: authority.into(),
+                    exported: flag(&attrs, "exported", None)?,
+                    grants: flag(&attrs, "grantUriPermissions", Some(false))?,
+                    metadata: BTreeMap::new(),
+                    paths: None,
+                });
+            }
+            (3, "provider", "meta-data") => {
+                let Some(index) = self.current else {
+                    return Ok(());
+                };
+                let row = &mut self.rows[index];
+                let name = attrs.text("name").ok_or(Bad)?;
+                if !xml::visible(name, 192)
+                    || row.metadata_count() >= 16
+                    || row.metadata.contains_key(name)
+                    || name == FILE_PATHS && row.paths.is_some()
+                {
+                    return Err(Bad);
+                }
+                match (attrs.0.get("resource"), attrs.0.get("value")) {
+                    (Some(Value::Reference(id)), None)
+                        if name == FILE_PATHS && *id >> 24 == 0x7f =>
+                    {
+                        row.paths = Some(*id);
+                    }
+                    (None, Some(Value::String(s)))
+                        if name != FILE_PATHS && xml::visible(s, 192) =>
+                    {
+                        row.metadata.insert(name.into(), String::from(*s));
+                    }
+                    _ => return Err(Bad),
+                }
+            }
+            (_, _, "provider") => return Err(Bad),
+            _ if self.current.is_some() => return Err(Bad),
+            _ => (),
+        }
+        Ok(())
+    }
+
+    fn leave(&mut self, tag: &str, depth: usize) {
+        if depth == 2 && tag == "provider" {
+            self.current = None;
+        }
+    }
+}

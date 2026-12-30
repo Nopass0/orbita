@@ -3,14 +3,14 @@
 use super::*;
 use crate::Info;
 
-struct Strings<'a> {
+pub(super) struct Strings<'a> {
     offsets: &'a [u8],
     values: &'a [u8],
     utf8: bool,
 }
 
 impl<'a> Strings<'a> {
-    fn take(rest: &mut &'a [u8]) -> Result<Self> {
+    pub(super) fn take(rest: &mut &'a [u8]) -> Result<Self> {
         let chunk = take(rest, 1)?;
         let b = chunk.bytes;
         if chunk.header != 28 || word(b, 12)? != 0 || word(b, 24)? != 0 {
@@ -28,7 +28,7 @@ impl<'a> Strings<'a> {
         })
     }
 
-    fn read(&self, i: usize) -> Result<String> {
+    pub(super) fn read(&self, i: usize) -> Result<String> {
         let at = word(self.offsets, i.checked_mul(4).ok_or(Bad)?)? as usize;
         let raw = self.values.get(at..).ok_or(Bad)?;
         // Restrict each materialized string to a short path or caption.
@@ -36,7 +36,12 @@ impl<'a> Strings<'a> {
     }
 }
 
-fn entry_offset(offsets: &[u8], flags: u8, count: usize, slot: usize) -> Result<Option<usize>> {
+pub(super) fn entry_offset(
+    offsets: &[u8],
+    flags: u8,
+    count: usize,
+    slot: usize,
+) -> Result<Option<usize>> {
     if count > 65_536 || slot > 65_535 {
         return Err(Bad);
     }

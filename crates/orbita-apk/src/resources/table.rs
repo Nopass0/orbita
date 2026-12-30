@@ -4,6 +4,8 @@ use super::*;
 mod arrays;
 mod icon;
 pub(in crate::resources) mod preview;
+#[cfg(feature = "stream-launch")]
+pub(crate) mod provider;
 mod styles;
 use locale::{Locale, MAX_VARIANTS};
 use xml::{pool, short, word};

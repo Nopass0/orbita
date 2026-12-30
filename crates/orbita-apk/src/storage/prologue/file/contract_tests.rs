@@ -69,6 +69,39 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
             assert_eq!(image.code().len(), 6561);
             assert_eq!(image.starts.load(Ordering::Relaxed), 0);
             assert_eq!(image.code(), ordinary.native_image()?.code());
+
+            let catalog = loader.providers.as_ref().expect("signed ProviderInfo");
+            let mut out = String::new();
+            let before = source.calls.load(Ordering::Relaxed);
+            let bytes = source.bytes.load(Ordering::Relaxed);
+            // A second instance from the very same source cannot lend its
+            // catalog to the diagnostic, even with matching signer and UID.
+            assert_eq!(catalog.report(ordinary, &mut out), Err(Error::Changed));
+            assert!(out.is_empty());
+            assert_eq!(source.calls.load(Ordering::Relaxed), before);
+            catalog.report(plan, &mut out)?;
+            assert_eq!(out, concat!(
+                "APK prologue provider info=3/1721 authority=org.telegram.messenger.beta.provider exported=false grantUriPermissions=true metadata=1\n",
+                "APK prologue provider info=4/5487 authority=org.telegram.messenger.beta.notification_image_provider exported=false grantUriPermissions=true metadata=0\n",
+                "APK prologue provider info=4/6279 authority=org.telegram.messenger.beta.call_sound_provider exported=true grantUriPermissions=false metadata=0\n",
+                "APK prologue provider info=3/3384 authority=org.telegram.messenger.beta.androidx-startup exported=false grantUriPermissions=false metadata=2\n",
+                "APK prologue provider xml=0x7f120007 res/xml/provider_paths.xml roots=4 no URI grants\n",
+            ));
+            let reads = source.calls.load(Ordering::Relaxed) - before;
+            let total = source.bytes.load(Ordering::Relaxed) - bytes;
+            assert_eq!((reads, total), (98, 98 * 65536));
+            std::println!("{out}provider XML reads={reads} bytes={total}");
+            // Alter one transient copy of the second table page. No writes
+            // to the APK, no follow-up XML read or reusable partial report.
+            let before = source.calls.load(Ordering::Relaxed);
+            source.fault.store(386 * 65536, Ordering::Relaxed);
+            out.clear();
+            assert_eq!(catalog.report(plan, &mut out), Err(Error::Changed));
+            source.fault.store(usize::MAX, Ordering::Relaxed);
+            assert_eq!(catalog.report(plan, &mut out), Err(Error::Changed));
+            assert!(out.is_empty());
+            assert_eq!(source.calls.load(Ordering::Relaxed) - before, 2);
+            assert_eq!(image.starts.load(Ordering::Relaxed), 0);
             Ok((0, String::new()))
         })
         .unwrap();

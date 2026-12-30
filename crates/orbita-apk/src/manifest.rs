@@ -36,7 +36,7 @@ struct Context {
     other_data: bool,
 }
 
-fn qualified(id: &str, name: &str) -> Result<String> {
+pub(crate) fn qualified(id: &str, name: &str) -> Result<String> {
     if !visible(name, 192) || name.contains(['/', ';', '[']) {
         return Err(Bad);
     }

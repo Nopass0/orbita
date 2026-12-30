@@ -2,6 +2,7 @@
 //! same directory walk with direct slices. A range source never becomes
 //! an Archive or exposes an installation or execution handle.
 pub(super) mod dex;
+pub(super) mod provider;
 #[cfg(any(test, feature = "sector-headers"))]
 mod sectors;
 use super::{

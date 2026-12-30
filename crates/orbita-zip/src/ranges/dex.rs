@@ -15,6 +15,7 @@ pub struct AndroidDex<F, const FILES: usize = MAX_FILES> {
     source: Parts<F>,
     members: [Option<Member>; FILES],
     count: usize,
+    provider: Option<alloc::boxed::Box<provider::AndroidProviderFiles>>,
 }
 
 impl<F: FnMut(usize, &mut [u8]) -> Option<usize>, const FILES: usize> Prefix
@@ -26,6 +27,13 @@ impl<F: FnMut(usize, &mut [u8]) -> Option<usize>, const FILES: usize> Prefix
 
     fn member(&mut self, name: &str, offset: usize, entry: &[u8]) -> Result<()> {
         self.source.member(name, offset, entry)?;
+        // An unsupported optional index neither cancels DEX validation
+        // nor exposes a partial file list. Every ZIP record is checked.
+        if let Some(files) = &mut self.provider
+            && files.record(name, offset, entry).is_err()
+        {
+            self.provider = None;
+        }
         let Some(suffix) = name
             .strip_prefix("classes")
             .and_then(|s| s.strip_suffix(".dex"))
@@ -65,7 +73,7 @@ impl<F: FnMut(usize, &mut [u8]) -> Option<usize>> AndroidDex<F> {
     /// The callback must fill each buffer (at most 64 KiB) with the requested
     /// version's bytes and report their exact count. Errors abort the read.
     pub fn open(size: usize, read_at: F) -> Result<(Vec<u8>, Self)> {
-        let (manifest, members, _) = Self::checked(size, read_at, NORMAL)?;
+        let (manifest, members, _) = Self::checked(size, read_at, NORMAL, false)?;
         Ok((manifest, members))
     }
 }
@@ -116,7 +124,8 @@ impl AndroidPrimary {
         size: usize,
         read_at: impl FnMut(usize, &mut [u8]) -> Option<usize>,
     ) -> Result<Self> {
-        let (manifest, mut members, layout) = AndroidDex::<_, 32>::checked(size, read_at, REPORT)?;
+        let (manifest, mut members, layout) =
+            AndroidDex::<_, 32>::checked(size, read_at, REPORT, false)?;
         Ok(Self {
             layout,
             manifest,
@@ -127,7 +136,12 @@ impl AndroidPrimary {
 }
 
 impl<F: FnMut(usize, &mut [u8]) -> Option<usize>, const FILES: usize> AndroidDex<F, FILES> {
-    fn checked(size: usize, read_at: F, limits: Limits) -> Result<(Vec<u8>, Self, crate::Layout)> {
+    fn checked(
+        size: usize,
+        read_at: F,
+        limits: Limits,
+        provider: bool,
+    ) -> Result<(Vec<u8>, Self, crate::Layout)> {
         if size > limits.size {
             return Err(Error::Limit);
         }
@@ -138,6 +152,7 @@ impl<F: FnMut(usize, &mut [u8]) -> Option<usize>, const FILES: usize> AndroidDex
                 manifest: None,
             },
             count: 0,
+            provider: provider.then(Default::default),
             members: [const { None }; FILES],
         };
         let layout = {
@@ -235,8 +250,21 @@ impl<F: FnMut(usize, &mut [u8]) -> Option<usize>> AndroidModules<F> {
     /// At most 32 members, 16 MiB per member and 64 MiB in total are accepted.
     /// Every requested range (up to 64 KiB) must return its exact byte count.
     pub fn open(size: usize, read_at: F) -> Result<(Vec<u8>, Self, crate::Layout)> {
-        let (manifest, archive, layout) = AndroidDex::checked(size, read_at, REPORT)?;
+        let (manifest, archive, layout) = AndroidDex::checked(size, read_at, REPORT, false)?;
         Ok((manifest, Self(archive), layout))
+    }
+
+    /// Perform the same full ZIP validation as [Self::open]. Retain
+    /// optional table and XML locations only, without reading payloads.
+    pub fn with_provider_files(size: usize, read_at: F) -> Result<(Vec<u8>, Self, crate::Layout)> {
+        let (manifest, archive, layout) = AndroidDex::checked(size, read_at, REPORT, true)?;
+        Ok((manifest, Self(archive), layout))
+    }
+
+    /// Move the bounded, untrusted XML index out once. No index is
+    /// available on ordinary reads or if a resource limit was exceeded.
+    pub fn take_provider_files(&mut self) -> Option<provider::AndroidProviderFiles> {
+        self.0.provider.take().map(|index| *index)
     }
 
     /// Visit all DEX files in numeric order. The callback borrows the sole

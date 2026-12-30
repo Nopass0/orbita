@@ -454,6 +454,9 @@ pub(crate) fn primary(
 /// No DEX bytes or signer identity escape until both passes and a final
 /// revalidation of the backing source have succeeded.
 pub(crate) trait ModuleReview: Sized {
+    // Only Application linking can retain provider resource locations.
+    const PROVIDERS: bool = false;
+    fn providers(&mut self, _manifest: &[u8], _index: Option<orbita_zip::AndroidProviderFiles>) {}
     fn manifest(info: Info) -> crate::Result<Self>;
     fn index(&mut self, number: usize, bytes: &[u8], capacity: usize) -> crate::Result<()>;
     fn select(&mut self) -> crate::Result<u32>;
@@ -519,7 +522,7 @@ fn scan_modules<T: ModuleReview>(
     let layout = pages.seal.layout;
     let mut error = None;
     let result = (|| -> crate::Result<T> {
-        let (manifest, members, current) = orbita_zip::AndroidModules::open(size, |at, out| {
+        let read = |at, out: &mut [u8]| {
             if error.is_some() {
                 return None;
             }
@@ -530,11 +533,17 @@ fn scan_modules<T: ModuleReview>(
                     None
                 }
             }
-        })?;
+        };
+        let (manifest, mut members, current) = if T::PROVIDERS {
+            orbita_zip::AndroidModules::with_provider_files(size, read)?
+        } else {
+            orbita_zip::AndroidModules::open(size, read)?
+        };
         if current != layout {
             return Err(Error::Changed);
         }
         let mut review = manifest_review(Info::manifest(&manifest)?)?;
+        review.providers(&manifest, members.take_provider_files());
         drop(manifest);
         let mut reader = members.scan(|file, body, capacity| review.index(file, body, capacity))?;
         let mut selected = review.select()?;

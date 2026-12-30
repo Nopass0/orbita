@@ -127,7 +127,13 @@ impl<'a> Attrs<'a> {
             _ => false,
         }
     }
-    fn read<V: Visitor>(data: &[u8], strings: &'a [String], ids: &[u8]) -> Result<Self> {
+    fn read<V: Visitor>(
+        data: &[u8],
+        strings: &'a [String],
+        ids: &[u8],
+        parent: &str,
+        tag: &str,
+    ) -> Result<Self> {
         let get = |n: u32| strings.get(n as usize).map(String::as_str).ok_or(Bad);
         let p = short(data, 8)?;
         let n = short(data, 12)?;
@@ -156,7 +162,19 @@ impl<'a> Attrs<'a> {
                 _ => Value::Unknown,
             };
             let android = ns != NONE && get(ns)? == ANDROID;
-            if let Some(required) = V::ANDROID_ATTRIBUTES {
+            if V::PLAIN_STRINGS {
+                // FileProvider paths use unqualified, literal attributes.
+                // No Android IDs, second raw spelling or namespace aliases.
+                if ns != NONE
+                    || a[15] != 3
+                    || (word(a, 8)? != NONE && word(a, 8)? != raw)
+                    || map.insert(name, value).is_some()
+                {
+                    return Err(Bad);
+                }
+                continue;
+            }
+            if let Some(required) = V::attributes(parent, tag) {
                 // Numeric resource IDs and names must agree. Do not silently
                 // discard custom attributes or permit unqualified handlers.
                 let id = word(ids, (index as usize).checked_mul(4).ok_or(Bad)?)?;
@@ -178,6 +196,11 @@ impl<'a> Attrs<'a> {
 /// authorize Android permissions, and manifests cannot construct widgets.
 pub(super) trait Visitor {
     const ANDROID_ATTRIBUTES: Option<&'static [(&'static str, u32)]> = None;
+    const CHECK_MAP: bool = Self::ANDROID_ATTRIBUTES.is_some();
+    const PLAIN_STRINGS: bool = false;
+    fn attributes(_parent: &str, _tag: &str) -> Option<&'static [(&'static str, u32)]> {
+        Self::ANDROID_ATTRIBUTES
+    }
     fn accepts_type(_name: &str, _kind: u8) -> bool {
         true
     }
@@ -214,13 +237,15 @@ pub(super) fn walk<V: Visitor>(data: &[u8], context: &mut V) -> Result<()> {
         match tag {
             1 if chunks == 1 => strings = pool(chunk, header)?,
             0x0180 if header == 8 && !started => {
-                if V::ANDROID_ATTRIBUTES.is_some() && (ids.is_some() || d.len() / 4 > strings.len())
+                if (V::PLAIN_STRINGS && !d.is_empty())
+                    || ((V::CHECK_MAP || V::PLAIN_STRINGS)
+                        && (ids.is_some() || d.len() / 4 > strings.len()))
                 {
                     return Err(Bad);
                 }
                 ids = Some(d);
             }
-            0x100 | 0x101 if header == 16 && d.len() == 8 => {
+            0x100 | 0x101 if !V::PLAIN_STRINGS && header == 16 && d.len() == 8 => {
                 let pair = (word(d, 0)?, word(d, 4)?);
                 if pair.0 != NONE {
                     get(pair.0)?;
@@ -241,7 +266,7 @@ pub(super) fn walk<V: Visitor>(data: &[u8], context: &mut V) -> Result<()> {
                 context.enter(
                     parent,
                     get(key)?,
-                    Attrs::read::<V>(d, &strings, ids.unwrap_or_default())?,
+                    Attrs::read::<V>(d, &strings, ids.unwrap_or_default(), parent, get(key)?)?,
                     stack.len(),
                 )?;
                 stack.push(key);
@@ -287,12 +312,14 @@ mod strict_tests {
         data[32] = 8;
         data[35] = 1;
         let title = 0x0101_01e1u32.to_le_bytes();
-        assert!(Attrs::read::<Strict>(&data, &strings, &title).is_ok());
-        assert!(Attrs::read::<Strict>(&data, &strings, &[]).is_err());
-        assert!(Attrs::read::<Strict>(&data, &strings, &0x0101_00d0u32.to_le_bytes()).is_err());
+        assert!(Attrs::read::<Strict>(&data, &strings, &title, "", "").is_ok());
+        assert!(Attrs::read::<Strict>(&data, &strings, &[], "", "").is_err());
+        assert!(
+            Attrs::read::<Strict>(&data, &strings, &0x0101_00d0u32.to_le_bytes(), "", "").is_err()
+        );
         data[20] = 2;
-        assert!(Attrs::read::<Strict>(&data, &strings, &title).is_err());
+        assert!(Attrs::read::<Strict>(&data, &strings, &title, "", "").is_err());
         data[20..24].copy_from_slice(&u32::MAX.to_le_bytes());
-        assert!(Attrs::read::<Strict>(&data, &strings, &title).is_err());
+        assert!(Attrs::read::<Strict>(&data, &strings, &title, "", "").is_err());
     }
 }
