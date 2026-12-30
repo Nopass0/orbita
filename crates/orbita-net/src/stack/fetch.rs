@@ -10,6 +10,7 @@ mod client;
 mod decode;
 mod hsts;
 mod encoding;
+mod preflight;
 mod request;
 mod resolve;
 mod persistent;
@@ -344,7 +345,9 @@ impl NetworkStack {
     ) -> Result<(), &'static str> {
         let target = parse(url)?;
         #[cfg(feature = "web-timing")]
-        if let Some(observe) = self.fetch.observer {
+        if let Some(observe) = self.fetch.observer
+            && !matches!(scope, Scope::Submitted(_))
+        {
             observe(ticket, if hops == 0 { "start" } else { "redirect" }, 0);
         }
         #[cfg(all(target_os = "uefi", not(target_feature = "sse2")))]
@@ -411,7 +414,7 @@ impl NetworkStack {
         } else {
             None
         };
-        if post.is_some() && (scope.range().is_some() || scope.cors().is_some()) {
+        if post.is_some() && !matches!(scope, Scope::SameOrigin | Scope::Submitted(_)) {
             return Err(scope::DENIED);
         }
         let connection = if group.is_some() { "keep-alive" } else { "close" };
@@ -422,7 +425,14 @@ impl NetworkStack {
         if matches!(scope, Scope::Navigation) && post.is_none() && client.is_some() {
             decoder.browser_navigation(target.url.target());
         }
-        let request = Wire::encode(&target.url, post, connection, scope.cors(), scope.range(), identity);
+        let request = if let Scope::Preflight(origin, body) = &scope {
+            let permit = preflight::Permit::new(body);
+            let headers = permit.content_type();
+            decoder.preflight = Some(permit);
+            Wire::options(&target.url, origin, identity.ok_or(scope::DENIED)?, headers)
+        } else {
+            Wire::encode(&target.url, post, connection, scope.cors(), scope.range(), identity)
+        };
         let port = target.url.port();
         #[cfg(all(target_os = "uefi", feature = "https-egress-probe"))]
         let (proxied, tunnel) = {
@@ -663,6 +673,7 @@ impl NetworkStack {
         #[cfg(feature = "web-timing")]
         if let Some(observe) = self.fetch.observer
             && matches!(job.endpoint, Endpoint::Tcp(_))
+            && !matches!(job.scope, Scope::Preflight(..))
             && advanced.is_ok()
         {
             if waiting && job.decoder.received() != 0 {
@@ -676,7 +687,8 @@ impl NetworkStack {
             Ok(false) => {
                 // A background poll can cross an entire redirect. Never let
                 // an intermediate body increase the measured byte counter.
-                let redirect = matches!(job.scope, Scope::Measure { .. }) && job.decoder.location.is_some();
+                let redirect = matches!(job.scope, Scope::Preflight(..))
+                    || matches!(job.scope, Scope::Measure { .. }) && job.decoder.location.is_some();
                 let progress = FetchProgress::Receiving {
                     received: match &job.endpoint {
                         Endpoint::Decoding(stream) => stream.wire_size(),
@@ -695,6 +707,9 @@ impl NetworkStack {
                     if !self.park(id, &mut job) {
                         self.release_fetch_socket(id);
                     }
+                }
+                if matches!(job.scope, Scope::Preflight(..)) {
+                    return self.submit_preflighted(job);
                 }
                 if let Some(location) = &job.decoder.location {
                     // A POST -> GET transition may legitimately point back

@@ -470,7 +470,8 @@ impl Change {
         // Up to sixteen new operations and cancellations of older requests.
         let mut admitted = 0;
         for row in list(requests, 32)? {
-            if let [id] = list(row, 4)? {
+            let operation = list(row, 5)?;
+            if let [id] = operation {
                 fetch.push(Fetch::Abort(key(id)?));
                 continue;
             }
@@ -478,7 +479,7 @@ impl Change {
             if admitted > 16 {
                 return Err(Fault::Message);
             }
-            let (id, url, body, range, cors) = match list(row, 4)? {
+            let (id, url, body, range, cors) = match operation {
                 [kind, id, code, data] if kind.as_str() == Some("ws") => {
                     sockets.push(super::super::sockets::Command::parse(key(id)?, key(code)?, data)
                         .ok_or(Fault::Message)?);
@@ -506,13 +507,18 @@ impl Change {
                         policy.as_bool().ok_or(Fault::Message)?,
                     )
                 }
-                [id, url, mime, data] => {
+                [id, url, mime, data, flags @ ..] => {
+                    let cors = match flags {
+                        [] => false,
+                        [enabled] if enabled.as_bool() == Some(true) => true,
+                        _ => return Err(Fault::Message),
+                    };
                     let body = orbita_web::Post::new(
                         mime.as_str().ok_or(Fault::Message)?,
                         text(data, orbita_web::POST_LIMIT)?,
                     )
                     .ok_or(Fault::Message)?;
-                    (id, url, Some(body), None, false)
+                    (id, url, Some(body), None, cors)
                 }
                 _ => return Err(Fault::Message),
             };
@@ -802,6 +808,33 @@ mod tests {
             "[1,1,0,0,1]",
             "[1,2,0]",
             "[1,2,true,0]",
+        ] {
+            assert!(decode(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn anonymous_post_is_an_explicit_typed_request_only() {
+        let decode = |tail: &str| {
+            Change::decode(&alloc::format!(
+                r#"[null,[],[[1,"https://static.example.net/data",{tail}]],null,false,null,null,0]"#
+            ))
+        };
+        let change = decode(r#""text/plain","hello",true"#).unwrap();
+        assert!(matches!(
+            change.fetch.as_slice(),
+            [super::Fetch::Request { body: Some(post), cors: true, range: None, .. }]
+                if post.bytes() == b"hello"
+        ));
+        for bad in [
+            r#""text/plain","x",0"#,
+            r#""text/plain","x",false"#,
+            r#""text/plain","x",null"#,
+            r#""text/plain","x",true,true"#,
+            r#""text/html","x",true"#,
+            r#""bytes=1-",true,true"#,
+            r#""text/plain",false,true"#,
+            r#"[1],{},true"#,
         ] {
             assert!(decode(bad).is_err(), "{bad}");
         }

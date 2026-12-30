@@ -75,6 +75,10 @@ pub enum BrowserRequest<'a> {
     Anonymous(&'a str),
     /// One validated interval. The final flag requests anonymous CORS.
     Range(&'a str, ByteRange, bool),
+    /// Anonymous HTTPS body. The native client must obtain an explicit
+    /// grant by OPTIONS before sending the body, then check CORS again.
+    /// Neither step accepts redirects.
+    AnonymousPost(&'a str, Post),
     /// Same-origin body with a fixed set of allowed content types.
     Post(&'a str, Post),
 }

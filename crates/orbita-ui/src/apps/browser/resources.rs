@@ -1,6 +1,6 @@
 //! Subresources have distinct tickets and never enter history or Downloads.
-//! POST stays on the document origin. External GETs require anonymous
-//! HTTPS, explicit control of the destination, settings and CORS. Local HTML
+//! External GETs and preflighted script POSTs require anonymous HTTPS,
+//! explicit control of the destination, settings and CORS. Local HTML
 //! may use inline data. It cannot access sibling files or network hosts.
 mod backgrounds;
 pub(super) mod canvas;
@@ -1580,7 +1580,9 @@ impl Resources {
             });
             let response = match &outcome {
                 Ok(reply @ HttpProgress::Complete { url, .. })
-                    if pending.request.valid_reply(page, url, self.external) =>
+                    if (!pending.request.anonymous || pending.method != "POST"
+                        || pending.request.url == *url)
+                        && pending.request.valid_reply(page, url, self.external) =>
                 {
                     Reply::Response(reply)
                 }

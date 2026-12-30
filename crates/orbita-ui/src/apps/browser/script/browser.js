@@ -236,7 +236,8 @@ class Request {
     constructor(resource, init={}, copy) {
         if(requestCounters) countRequest(2);
         const raw=string(resource?.url ?? resource);
-        this.url=URL.parse(raw,doc.baseURI)?.href ?? raw;
+        const target=URL.parse(raw,doc.baseURI);
+        this.url=target?.href ?? raw;
         this.method=string(init.method ?? resource?.method ?? "GET").toUpperCase();
         this.headers=new Headers(init.headers ?? resource?.headers);
         const original=requestBodies.get(resource),replacement=init.body;
@@ -261,7 +262,8 @@ class Request {
                 body=checkedRequestText(body??"");
         }
         if(original && replacement==null && copy!==copyRequestBody) transferRequestBody(original);
-        requestBodies.set(this,{text:body,stream:null,used:false});
+        const foreign=!!target && target.origin!==doc.location.origin;
+        requestBodies.set(this,{text:body,stream:null,used:false,foreign});
     }
     get body(){return requestStream(bodyInfo(this));}
     get bodyUsed(){return bodyRead(bodyInfo(this));}
@@ -295,6 +297,15 @@ function requestPayload(req) {
     let range=null,kind=null;
     for(const [name,value] of req.headers) {
         if(name==="accept" && value==="*/*") continue;
+        // Accept an exact restatement of the browser-generated preference.
+        // The native client still chooses the only value sent on the wire,
+        // and never transmits a region on an anonymous request.
+        if(name==="accept-language") {
+            const primary=languages[languages.length-1];
+            const normal=bodyInfo(req).foreign || languages.length===1?
+                primary:languages[0]+","+primary+";q=0.9";
+            if(value===normal) continue;
+        }
         if(name==="range" && req.method==="GET") {
             const m=/^bytes=(\d+)-(\d*)$/i.exec(value);
             if(!m || value.length>128 || !Number.isSafeInteger(+m[1]) ||
@@ -337,6 +348,9 @@ function fetch(resource, init={}) {
         pending.set(id,{resolve,reject,signal,stop});
         const args=[id,req.url];
         if(payload) args.push(payload[0],payload[1]);
+        // Only this explicit fifth field requests an anonymous preflight.
+        // The broker independently resolves the URL and checks both sites.
+        if(req.method==="POST" && req.mode==="cors" && bodyInfo(req).foreign) args.push(true);
         requests.push(args);
         if(requestCounters) countRequest(11);
     });

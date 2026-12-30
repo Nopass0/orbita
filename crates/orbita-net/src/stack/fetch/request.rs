@@ -31,6 +31,28 @@ impl Wire {
         Self::encode(url, None, "keep-alive", None, None, None)
     }
 
+    /// A separate message with no payload or script-supplied header names.
+    /// The native client has already removed region and preference hints.
+    pub(super) fn options(
+        url: &Address,
+        origin: &CorsOrigin,
+        identity: super::client::Identity,
+        content_type: bool,
+    ) -> Self {
+        let mut bytes = Zeroizing::new(format!(
+            "OPTIONS {} HTTP/1.1\r\nHost: {}\r\n", url.target(), url.authority()
+        ).into_bytes());
+        identity.append(&mut bytes, true);
+        bytes.extend_from_slice(b"Accept: */*\r\nConnection: close\r\nOrigin: ");
+        bytes.extend_from_slice(origin.as_str().as_bytes());
+        bytes.extend_from_slice(b"\r\nAccess-Control-Request-Method: POST\r\n");
+        if content_type {
+            bytes.extend_from_slice(b"Access-Control-Request-Headers: content-type\r\n");
+        }
+        bytes.extend_from_slice(b"\r\n");
+        Self { bytes, post: None, identity: Some(identity) }
+    }
+
     pub(super) fn encode(
         url: &Address,
         post: Option<Post>,
@@ -81,10 +103,12 @@ impl Wire {
             bytes.extend_from_slice(format!("Range: {range}\r\n").as_bytes());
         }
         if let Some(body) = post.as_ref() {
-            let scheme = if url.secure() { "https" } else { "http" };
+            if origin.is_none() {
+                let scheme = if url.secure() { "https" } else { "http" };
+                bytes.extend_from_slice(format!("Origin: {scheme}://{}\r\n", url.authority()).as_bytes());
+            }
             let headers = format!(
-                "Origin: {scheme}://{}\r\nContent-Type: {}\r\nContent-Length: {}\r\n\r\n",
-                url.authority(),
+                "Content-Type: {}\r\nContent-Length: {}\r\n\r\n",
                 body.content_type(),
                 body.bytes().len(),
             );

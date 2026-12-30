@@ -1,7 +1,7 @@
 //! Authorize one destination per request. Scripts do not choose a transport
-//! method. The broker keeps all videos, forms and POST on
-//! the document origin. A cross-origin subresource additionally needs an
-//! authenticated, anonymous GET and explicit CORS permission in the stack.
+//! method. The broker keeps videos and forms on the document origin.
+//! Cross-origin fetch requires anonymous HTTPS with CORS. The stack
+//! obtains a non-transferable preflight grant before any POST body.
 use super::{Address, Role, location};
 use alloc::string::String;
 use orbita_web::{BrowserRequest, CorsOrigin};
@@ -57,8 +57,12 @@ impl super::Request {
             return None;
         }
         Some(match (self.body.take(), self.range) {
-            (Some(post), None) if self.role == Role::Fetch && !self.anonymous => {
-                BrowserRequest::Post(page, post)
+            (Some(post), None) if self.role == Role::Fetch => {
+                if self.anonymous {
+                    BrowserRequest::AnonymousPost(page, post)
+                } else {
+                    BrowserRequest::Post(page, post)
+                }
             }
             (None, Some(range)) if self.role == Role::Fetch => {
                 BrowserRequest::Range(page, range, self.anonymous)

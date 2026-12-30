@@ -249,6 +249,48 @@ def check_request_bodies(worker):
                 f"{group} sent an unexpected payload")
 
 
+def check_anonymous_post(worker):
+    """Observe only the requested policy and body. No transport is run."""
+    from check_v8_timing import packet
+    source = "https://reader.example.org/"
+    target = "https://media.example.net/data"
+    script = """
+        const endpoint="https://media.example.net/data";
+        let rejected=0;
+        for(const opt of [
+            {mode:"same-origin"}, {credentials:"omit"}, {credentials:"include"},
+            {headers:{"Accept-Language":"en"}}, {headers:{"Accept-Language":"en-US"}},
+            {headers:{Authorization:"privateValue"}}, {headers:{Cookie:"privateValue"}},
+            {headers:{"Content-Type":"application/json"}}
+        ])fetch(endpoint,{method:"POST",body:"{}",...opt}).catch(()=>++rejected);
+        const xhr=new XMLHttpRequest();
+        xhr.open("POST",endpoint);
+        xhr.send("data");
+    """
+    mount = json.loads(MOUNT)
+    mount[2] = source
+    mount[3] += [100, 0, 0, 800, True, "US"]
+    boot = [(3, ""), (4, json.dumps(mount)), (5, source), (0, script), (4, "[2]"),
+            (0, "if(rejected!==4) throw Error()")]
+    lookup = lambda value, base: packet(
+        16, struct.pack("<I", len(value)) + value.encode() + base.encode())
+    answer = lambda value: packet(144, b"\x01" + value.encode())
+    out = run(worker, request(1, FLUSH, boot) + answer(source) + answer(target) * 9)
+    expected = lookup(source, "") + lookup(target, source) * 9
+    require(out.startswith(expected) and b"privateValue" not in out, "bad POST URL or credential")
+    raw = out[len(expected):]
+    size, magic, seq, kind, errors = struct.unpack_from("<I4sIBI", raw)
+    require(size == len(raw) - 4 and magic == b"OBV1" and seq == 1 and not kind and not errors,
+            "fetch POST policy rejected the wrong request")
+    frame = json.loads(raw[17:])
+    text = "text/plain;charset=UTF-8"
+    require(not frame[7] and frame[2] == [
+        [1, target, text, "{}"], [2, target, text, "{}", True],
+        [3, target, text, "{}", True], [4, target, "application/json", "{}", True],
+        [5, target, text, "data", True],
+    ], "anonymous POST policy was not preserved")
+
+
 def check_cdata(worker):
     fixture = Path(__file__).resolve().parents[1] / "crates/orbita-ui/src/apps/browser/script/tests/cdata.js"
     boot = BOOT.copy() + [(4, "[2]"), (0, fixture.read_text(encoding="utf-8"))]
@@ -330,6 +372,7 @@ if __name__ == "__main__":
     check_dom_boundaries(binary)
     check_request_profile(binary)
     check_request_bodies(binary)
+    check_anonymous_post(binary)
     check_cdata(binary)
     check_processing_instruction(binary)
     print("V8_PLAYBACK_PASS  opt-in, codecs, attachment, play, pause and deferred delivery")

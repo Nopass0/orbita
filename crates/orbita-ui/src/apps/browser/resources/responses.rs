@@ -253,13 +253,16 @@ impl Resources {
             Admission::Destination
         };
         if !self.cancelled
-            && (body.is_none() || range.is_none() && !cors)
+            && (body.is_none() || range.is_none())
             && let Some(Destination { url, anonymous }) = Destination::resolve(
                 page,
                 &path,
                 Role::Fetch,
-                self.external && cors && body.is_none(),
+                self.external && cors,
             )
+            // A five-field request is never a way to recover a direct
+            // POST. Only a four-field local request can use that path.
+            && (body.is_none() || cors == anonymous)
             && {
                 #[cfg(feature = "web-request-profile")]
                 {
@@ -290,7 +293,7 @@ impl Resources {
             {
                 self.note_fetch(body.is_some(), refused);
                 if body.is_some() && matches!(refused, Admission::Destination) {
-                    self.note_post_refusal(page, &path, range.is_some() || cors);
+                    self.note_post_refusal(page, &path, range.is_some(), cors);
                 }
             }
             self.replies.push_back(Reply::rejected(id));

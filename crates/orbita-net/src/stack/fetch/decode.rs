@@ -1,4 +1,4 @@
-//! Incremental HTTP/1.0 and 1.1 response framing for a single GET request.
+//! Incremental HTTP/1.0 and 1.1 response framing for a single request.
 use super::{encoding::Coding, scope::DENIED};
 use alloc::{string::String, vec::Vec};
 use orbita_web::{ByteRange, ContentRange, CorsOrigin};
@@ -16,6 +16,12 @@ const APK_BODY: usize = 8 * 1024 * 1024;
 const APK_LARGE: &str = "Размер APK превышает 8 МиБ";
 const INVALID: &str = "Некорректный ответ HTTP";
 const LARGE: &str = "Размер ответа превышает 2 МиБ";
+
+// Exposed response names and preflight lists use the same HTTP token syntax.
+pub(super) fn cors_token(name: &str) -> bool {
+    !name.is_empty()
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_|~\x60".contains(&b))
+}
 
 #[derive(Debug, Default, PartialEq, Eq)]
 enum Apk {
@@ -51,6 +57,7 @@ pub(super) struct Decoder {
     counted: Option<usize>,
     pub(super) encoding: Option<Coding>,
     pub(super) location: Option<String>,
+    pub(super) preflight: Option<super::preflight::Permit>,
     origin: Option<CorsOrigin>,
     pub(super) reusable: bool,
     pub(super) range: Option<ByteRange>,
@@ -71,6 +78,13 @@ impl Decoder {
             origin,
             ..Self::default()
         }
+    }
+
+    /// Completing the final frame and checking its headers are both required.
+    pub(super) fn approved_post(&self) -> bool {
+        self.framing == Framing::Complete
+            && self.location.is_none()
+            && self.preflight.as_ref().is_some_and(|p| p.granted())
     }
 
     /// Only a typed browser request can opt in. Final response headers
@@ -234,6 +248,7 @@ impl Decoder {
         let mut allowed = false;
         let mut typed = false;
         let mut duplicate_type = false;
+        let mut grants = super::preflight::Grants::default();
         let mut saw_hsts = false;
         let mut content_range = None;
         let mut expose = false;
@@ -258,6 +273,9 @@ impl Decoder {
             if self.status >= 200
                 && let Some(origin) = &self.origin
             {
+                if self.preflight.is_some() {
+                    grants.observe(key, value)?;
+                }
                 if key.eq_ignore_ascii_case("Access-Control-Allow-Origin") {
                     if allowed || !origin.permits(value) {
                         return Err(DENIED);
@@ -266,10 +284,7 @@ impl Decoder {
                 } else if key.eq_ignore_ascii_case("Access-Control-Expose-Headers") {
                     for name in value.split(',') {
                         let name = name.trim_matches([' ', '\t']);
-                        valid_names &= !name.is_empty()
-                            && name.bytes().all(|b| {
-                                b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_|~\x60".contains(&b)
-                            });
+                        valid_names &= cors_token(name);
                         expose |= name == "*" || name.eq_ignore_ascii_case("Content-Range");
                     }
                 }
@@ -364,6 +379,14 @@ impl Decoder {
         // the first byte of an unapproved body enters the decoder buffer.
         if self.origin.is_some() && !allowed {
             return Err(DENIED);
+        }
+        if let Some(permit) = self.preflight.as_mut() {
+            // A 204 ends at the blank line. Contradictory framing cannot
+            // grant permission while the peer still promises a payload.
+            if self.status == 204 && (chunked || self.total.is_some_and(|n| n != 0)) {
+                return Err(INVALID);
+            }
+            permit.check(self.status, allowed, grants)?;
         }
         // A URL suffix, a 103 hint or a redirect cannot select the script
         // budget. Require one authoritative MIME type and unambiguous framing.

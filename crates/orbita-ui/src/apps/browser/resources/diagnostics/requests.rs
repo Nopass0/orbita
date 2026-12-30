@@ -48,16 +48,22 @@ impl Resources {
         &mut self,
         page: &str,
         path: &str,
-        incompatible_options: bool,
+        range: bool,
+        cors: bool,
     ) {
-        let reason = if incompatible_options {
+        let reason = if range {
             1 << 5
         } else if path.len() <= orbita_web::URL_LIMIT
             && let Some(owner) = orbita_web::Address::parse(page)
             && let Some(target) = owner.resolve(path.trim())
-            && !owner.same_origin(&target)
         {
-            1 << 7
+            if !owner.same_origin(&target) {
+                1 << 7
+            } else if cors {
+                1 << 5
+            } else {
+                1 << 6
+            }
         } else {
             1 << 6
         };

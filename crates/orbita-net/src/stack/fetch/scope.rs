@@ -1,7 +1,7 @@
 //! Transport policies are selected once, before DNS. A redirect cannot
 //! promote a subresource into navigation or a credential-bearing request.
 use super::{Address, FetchDns, Ipv4Address, NetworkStack};
-use orbita_web::{BrowserClient, BrowserRequest, ByteRange, CorsOrigin};
+use orbita_web::{BrowserClient, BrowserRequest, ByteRange, CorsOrigin, Post};
 
 #[derive(Debug)]
 pub(super) enum Scope {
@@ -11,6 +11,9 @@ pub(super) enum Scope {
     // Opt in explicitly. This key comes only from the native document's
     // resource queue and is never supplied by JS or a response header.
     Asset(u64),
+    // During OPTIONS the body lives only here, never on the wire.
+    Preflight(CorsOrigin, Post),
+    Submitted(CorsOrigin),
     Anonymous(CorsOrigin),
     ClassicScript {
         group: u64,
@@ -33,7 +36,9 @@ impl Scope {
 
     pub(super) fn cors(&self) -> Option<&CorsOrigin> {
         match self {
-            Self::Anonymous(origin)
+            Self::Preflight(origin, _)
+            | Self::Submitted(origin)
+            | Self::Anonymous(origin)
             | Self::Range(_, Some(origin))
             | Self::ClassicScript { origin: Some(origin), .. } => Some(origin),
             _ => None,
@@ -47,7 +52,8 @@ impl Scope {
         }
     }
     pub(super) fn allows_redirect(&self, from: &Address, to: &Address) -> bool {
-        matches!(self, Self::Navigation | Self::Measure { .. }) || from.same_origin(to)
+        !matches!(self, Self::Preflight(..) | Self::Submitted(_))
+            && (matches!(self, Self::Navigation | Self::Measure { .. }) || from.same_origin(to))
     }
     pub(super) fn destination_ip(
         &self,
@@ -147,7 +153,7 @@ impl NetworkStack {
     }
 
     /// Request an anonymous HTTPS resource on behalf of a different secure
-    /// origin. Only GET is available. The Origin header is generated from the
+    /// origin. This method only issues GET. The Origin header is generated from the
     /// document. Every final response and redirect must opt in via CORS.
     pub fn fetch_anonymous(
         &mut self,
@@ -217,6 +223,13 @@ impl NetworkStack {
             BrowserRequest::Resource(doc) => {
                 same(doc)?;
                 Scope::SameOrigin
+            }
+            BrowserRequest::AnonymousPost(doc, data) => {
+                // Only a live browser document can initiate a preflight.
+                if client.is_none_or(|c| c.document == 0) {
+                    return Err(DENIED);
+                }
+                Scope::Preflight(anonymous(doc)?, data)
             }
             BrowserRequest::Post(doc, data) => {
                 same(doc)?;

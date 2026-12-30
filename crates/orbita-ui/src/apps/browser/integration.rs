@@ -223,6 +223,15 @@ impl SystemPort for Broker {
         match request {
             Request::Navigate => self.http_start(url),
             Request::Resource(page) => self.http_resource(url, page),
+            Request::AnonymousPost(page, body) => {
+                // This fixture grants POST only for /summary. A range
+                // resource accepts GET and declines the preflight.
+                if url != "https://static.example.net/summary" {
+                    return Err("CORS preflight denied".into());
+                }
+                self.posts.push(body);
+                self.http_anonymous(url, page)
+            }
             Request::Post(page, body) => self.http_post(url, page, body),
             Request::Asset(page, group) => {
                 assert_eq!(group, client.document);
@@ -421,6 +430,7 @@ impl SystemPort for Broker {
         }
         if !url.starts_with("https://example.test/") {
             let (mime, body) = match url.as_str() {
+                "https://static.example.net/summary" => ("application/json", br#"{"ok":1}"# as &[u8]),
                 "https://static.example.net/theme.css" => ("text/css", EXTERNAL_STYLE),
                 "https://static.example.net/bad.css" => ("", EXTERNAL_STYLE),
                 "https://static.example.net/app.mjs" => ("text/javascript", EXTERNAL_SCRIPT),
@@ -1495,6 +1505,49 @@ fn legacy_module_still_requires_utf8_and_invalid_binary_is_savable() {
         Err(Problem::Limit)
     );
     assert!(tab.document.spans.is_empty());
+}
+
+#[test]
+fn only_external_anonymous_post_reaches_the_preflight_port() {
+    let _slot = JS_SLOT.lock().unwrap();
+    let html = r#"<script>
+        async function check() {
+            const url="https://static.example.net/summary";
+            const request={method:"POST",body:"{}",headers:{"Content-Type":"application/json"}};
+            let denied=0;
+            for (const [endpoint,options] of [
+                [url,{mode:"same-origin"}],
+                [url,{credentials:"include"}],
+                [url,{headers:{Authorization:"private"}}],
+                ["http://static.example.net/summary",{}],
+                ["https://127.0.0.1/data",{}],
+                ["https://files.internal/data",{}],
+                ["https://static.example.net:8443/summary",{}]
+            ]) {
+                try {await fetch(endpoint,{...request,...options})} catch {denied++}
+            }
+            try {
+                const reply=await fetch(url,request);
+                const json=await reply.json();
+                document.title=[denied,reply.type,json.ok].join("/");
+            } catch {document.title=denied+"/refused"}
+        }
+        check();
+    </script>"#;
+    for (external, expected) in [(true, "7/cors/1"), (false, "7/refused")] {
+        let mut tab = secure_page(html, external);
+        let mut sys = Broker::default();
+        drain(&mut tab, &mut sys);
+        assert_eq!(tab.session.fault, None);
+        assert_eq!(tab.session.errors, 0);
+        assert_eq!(tab.document.title, expected);
+        assert_eq!(sys.posts.len(), usize::from(external));
+        assert_eq!(sys.requests.len(), usize::from(external));
+        if external {
+            assert_eq!(sys.posts[0].bytes(), b"{}");
+            assert_eq!(sys.posts[0].content_type(), "application/json");
+        }
+    }
 }
 
 #[test]

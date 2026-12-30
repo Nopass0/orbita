@@ -54,7 +54,7 @@ const PROBES: &str = r#"
     test({Accept:"application/json"});
     test({Range:"bytes=2-1"});
     test({"Content-Type":"application/json"});
-    test({"Accept-Language":"en"});
+    test({"Accept-Language":"en-GB"});
     test({get "X-Private"(){reads++;return "private-value";}});
     new Request("/private-path",{headers:{Accept:"*/*",Range:"bytes=0-"}});
     if(reads!==1 || "headerRefusals" in globalThis || "rejectedHeader" in globalThis ||
