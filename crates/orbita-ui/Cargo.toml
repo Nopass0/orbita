@@ -16,8 +16,11 @@ source-key-proof = []
 # Guest-only timing probes. No per-frame work in ordinary builds.
 web-timing = []
 web-v8-wait = ["web-timing"]
-test-v8-pulse = ["web-v8-wait"]
-test-v8-inline-url = ["test-v8-pulse"]
+# Ordinary callbacks require neither timing nor a test kit.
+v8-callbacks = []
+v8-inline-url = ["v8-callbacks"]
+test-v8-pulse = ["web-v8-wait", "v8-callbacks"]
+test-v8-inline-url = ["test-v8-pulse", "v8-inline-url"]
 web-request-profile = ["web-timing"]
 # Hardware inspector and test shortcuts for the disposable USB image only.
 test-kit = []

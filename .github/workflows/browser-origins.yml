@@ -65,7 +65,9 @@ jobs:
             *) echo "Unsupported V8 callback policy" >&2; exit 2 ;;
           esac
           echo "V8 callback policy: $POLICY"
-          cargo kernel --locked --features "web-online-trace,web-request-profile,$timing"
+          # Start each policy from the same kernel without the default inline URL service.
+          cargo kernel --locked --no-default-features \
+            --features "v8-browser,desktop-screenshots,package-pipeline,web-online-trace,web-request-profile,$timing"
           python3 -B scripts/check_v8_native.py target/x86_64-orbita-uefi/release/orbita-kernel.efi
       - name: Check status classification
         run: |

@@ -327,7 +327,7 @@ pub trait V8Port: Send {
     #[cfg(feature = "web-timing")]
     fn prototype_filter(&self) -> bool { false }
     /// A hint cannot select another packet. Recheck the channel and sequence.
-    #[cfg(feature = "test-v8-pulse")]
+    #[cfg(feature = "v8-callbacks")]
     fn pending_short_callback(&self, _sequence: u32) -> bool { false }
     /// Host-measured callback round trips for this private channel.
     #[cfg(feature = "web-v8-wait")]

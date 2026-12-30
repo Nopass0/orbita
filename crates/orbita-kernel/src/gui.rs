@@ -876,7 +876,7 @@ impl SystemPort for KernelPort {
     #[cfg(feature = "web-v8-wait")]
     fn web_callback_waits(&self, document: u64, counts: [u64; 10]) {
         let [url, css, entropy, canvas, short, pickup, answer, longest, early, inline] = counts;
-        let mode = if cfg!(feature = "test-v8-inline-url") { 2 } else { u8::from(cfg!(feature = "test-v8-pulse")) };
+        let mode = if cfg!(feature = "v8-inline-url") { 2 } else { u8::from(cfg!(feature = "v8-callbacks")) };
         orbita_std::println!(
             "web-online: js-wait {} {} {} {} {} {} {} {} {} {} {} {}",
             document, mode, url, css, entropy, canvas, short, pickup, answer, longest, early, inline
@@ -2686,12 +2686,12 @@ pub(crate) fn run(
         charge(Part::Layout);
         // Consume even stale hints. A due frame already polls all tabs, and
         // an active gesture or display transition always has priority.
-        #[cfg(feature = "test-v8-pulse")]
+        #[cfg(feature = "v8-callbacks")]
         let callback = crate::abi::script::PULSE.take();
         if !pacer.due_at_with_idle(
             now(), interaction, animating || link_clock.dirty, desktop.settings.animation_hz, slow_idle,
         ) {
-            #[cfg(feature = "test-v8-pulse")]
+            #[cfg(feature = "v8-callbacks")]
             if !changed && input.buttons.0 == 0 && let Some(group) = callback {
                 desktop.service_v8_callback(group);
             }

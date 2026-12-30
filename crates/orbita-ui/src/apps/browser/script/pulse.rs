@@ -70,17 +70,23 @@ impl Session {
         let Some(input) = waiting.receive(sys)? else {
             return Ok(());
         };
-        #[cfg(feature = "test-v8-inline-url")]
+        #[cfg(feature = "v8-inline-url")]
         if input.short_url() {
             waiting.answer_url(input)?;
-            self.callback_counts[0] = self.callback_counts[0].saturating_add(1);
-            self.callback_counts[1] = self.callback_counts[1].saturating_add(1);
+            #[cfg(any(test, feature = "web-v8-wait"))]
+            {
+                self.callback_counts[0] = self.callback_counts[0].saturating_add(1);
+                self.callback_counts[1] = self.callback_counts[1].saturating_add(1);
+            }
             return Ok(());
         }
         let short = input.short_callback();
         self.work = Some(self.waiting.take().ok_or(Fault::Engine)?.answer(input));
         if short {
-            self.callback_counts[0] = self.callback_counts[0].saturating_add(1);
+            #[cfg(any(test, feature = "web-v8-wait"))]
+            {
+                self.callback_counts[0] = self.callback_counts[0].saturating_add(1);
+            }
             self.collect_pulse(sys)?;
         }
         Ok(())
@@ -158,7 +164,7 @@ mod tests {
         assert_eq!(tab.callback_counts[0], 1);
         assert_eq!(
             tab.callback_counts[1],
-            u64::from(cfg!(feature = "test-v8-inline-url"))
+            u64::from(cfg!(feature = "v8-inline-url"))
         );
         assert!(tab.waiting.is_some() && tab.work.is_none() && tab.initial);
         assert_eq!(tab.waiting_since, Some(7));

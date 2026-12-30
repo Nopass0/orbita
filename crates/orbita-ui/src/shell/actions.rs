@@ -182,7 +182,7 @@ impl Desktop {
 
     /// Consume at most one hint between frames. No frame is invalidated.
     /// A sign-in surface or pending account transition owns this turn.
-    #[cfg(feature = "test-v8-pulse")]
+    #[cfg(feature = "v8-callbacks")]
     pub fn service_v8_callback(&mut self, group: u64) {
         if group == 0 || self.sign_in_active() || self.ui.accounts.pending.is_some() {
             return;

@@ -63,7 +63,7 @@ impl<T: Send + 'static> Work<T> {
     }
     // A pulse may collect an already returned Waiting token only. Poll the
     // ordinary ticket afterwards, so a failed handoff is still terminal.
-    #[cfg(feature = "test-v8-pulse")]
+    #[cfg(feature = "v8-callbacks")]
     pub(super) fn returned(&self, accept: impl FnOnce(&T) -> bool) -> bool {
         self.pending.is_some()
             && self.slot.try_lock().is_some_and(|state| match &*state {
@@ -107,7 +107,7 @@ impl<T: Send + 'static> Work<T> {
     }
 }
 
-#[cfg(all(test, feature = "test-v8-pulse"))]
+#[cfg(all(test, feature = "v8-callbacks"))]
 mod pulse_tests {
     use super::*;
     use crate::system::NullSystem;

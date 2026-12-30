@@ -6,7 +6,7 @@ mod console;
 pub(super) use console::COMMAND;
 mod debug;
 pub(super) use debug::{CallStep, Recording};
-#[cfg(feature = "test-v8-pulse")]
+#[cfg(feature = "v8-callbacks")]
 mod pulse;
 mod dynamic;
 mod engine;
@@ -389,9 +389,9 @@ pub(super) struct Session {
     native: bool,
     waiting: Option<Box<Engine>>,
     waiting_since: Option<u64>,
-    #[cfg(feature = "web-v8-wait")]
+    #[cfg(any(feature = "web-v8-wait", all(test, feature = "v8-callbacks")))]
     callback_counts: [u64; 2],
-    #[cfg(feature = "test-v8-pulse")]
+    #[cfg(feature = "v8-callbacks")]
     callback_fault: Option<Fault>,
     work: Option<Work<State>>,
     media: media::Monitor,
@@ -977,7 +977,7 @@ impl Session {
         r: &mut Resources,
         p: &mut Page,
     ) -> Result<Poll<Option<(Change, DefaultAction)>>, Fault> {
-        #[cfg(feature = "test-v8-pulse")]
+        #[cfg(feature = "v8-callbacks")]
         if let Some(error) = self.callback_fault.take() {
             return Err(error);
         }

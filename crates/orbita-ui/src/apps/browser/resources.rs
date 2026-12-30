@@ -1477,7 +1477,7 @@ impl Resources {
             .ok()
     }
 
-    #[cfg(feature = "test-v8-pulse")]
+    #[cfg(feature = "v8-callbacks")]
     pub(super) fn owns_active_group(&self, group: u64) -> bool {
         group != 0 && !self.cancelled && self.group == group
     }
@@ -1746,7 +1746,7 @@ impl Resources {
     }
 }
 
-#[cfg(all(test, feature = "test-v8-pulse"))]
+#[cfg(all(test, feature = "v8-callbacks"))]
 #[test]
 fn callback_hints_never_create_or_migrate_an_asset_group() {
     let mut resources = Resources::default();

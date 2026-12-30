@@ -167,7 +167,7 @@ impl BrowserApp {
         self.transfers().next()
     }
 
-    #[cfg(feature = "test-v8-pulse")]
+    #[cfg(feature = "v8-callbacks")]
     pub(crate) fn service_v8_callback(
         &mut self,
         sys: &mut dyn SystemPort,

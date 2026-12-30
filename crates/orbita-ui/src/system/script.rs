@@ -199,6 +199,21 @@ impl Exchange {
         true
     }
 
+    /// Return the sequence of the current short URL or CSS request.
+    /// Peeking neither consumes the packet nor changes its cold deadline.
+    /// The normal receiver must still validate and handle the whole packet.
+    #[cfg(feature = "v8-callbacks")]
+    pub fn short_callback_sequence(&self) -> Option<u32> {
+        let State::Reply(bytes) = &self.state else { return None };
+        if !(9..=1033).contains(&bytes.len()) || !bytes.starts_with(b"OBV1")
+            || !matches!(bytes[8], 16 | 17)
+        {
+            return None;
+        }
+        let sequence = u32::from_le_bytes(bytes[4..8].try_into().ok()?);
+        (sequence != 0).then_some(sequence)
+    }
+
     /// Browser-side poll. None indicates a terminal error, never a replay.
     pub fn receive(&mut self, now: u64) -> Poll<Option<Vec<u8>>> {
         if self.closed(now) {
@@ -218,6 +233,34 @@ impl Exchange {
 mod tests {
     use super::*;
     use alloc::vec;
+
+    #[cfg(feature = "v8-callbacks")]
+    #[test]
+    fn an_idle_callback_hint_only_describes_the_live_bounded_reply() {
+        for (kind, n, seq, expected) in [
+            (16, 9, 7u32, Some(7)), (17, 1033, 9, Some(9)),
+            (16, 1034, 3, None), (18, 10, 3, None), (19, 9, 3, None),
+            (22, 9, 3, None), (16, 9, 0, None), (17, 8, 11, None),
+        ] {
+            let mut c = Exchange::new(0);
+            assert!(c.send(vec![1], 1));
+            assert_eq!(c.short_callback_sequence(), None);
+            assert_eq!(c.request(32, 2), Poll::Ready(Some(vec![1])));
+            let mut bytes = Vec::from(*b"OBV1");
+            bytes.extend(seq.to_le_bytes());
+            bytes.push(kind);
+            bytes.resize(n, 0);
+            assert!(c.reply(&bytes, 3));
+            let deadline = c.deadline;
+            assert_eq!(c.short_callback_sequence(), expected);
+            assert_eq!(c.short_callback_sequence(), expected);
+            assert_eq!(c.deadline, deadline);
+            assert_eq!(c.receive(4), Poll::Ready(Some(bytes)));
+            assert_eq!(c.short_callback_sequence(), None);
+            c.close();
+            assert_eq!(c.short_callback_sequence(), None);
+        }
+    }
 
     #[test]
     fn a_parked_sender_only_wakes_for_a_reply_cancellation_or_expiry() {

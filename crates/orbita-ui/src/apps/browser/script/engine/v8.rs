@@ -984,9 +984,9 @@ mod tests {
     }
 }
 
-#[cfg(feature = "test-v8-pulse")]
+#[cfg(feature = "v8-callbacks")]
 impl Incoming {
-    #[cfg(feature = "test-v8-inline-url")]
+    #[cfg(feature = "v8-inline-url")]
     pub(in crate::apps::browser::script) fn short_url(&self) -> bool {
         self.short_callback() && self.bytes.get(8) == Some(&URL)
     }
@@ -1008,7 +1008,7 @@ impl Engine {
     }
     // Only canonicalize a bounded URL. Do not interpret the result as
     // permission to navigate or fetch. Keep the ordinary response encoder.
-    #[cfg(feature = "test-v8-inline-url")]
+    #[cfg(feature = "v8-inline-url")]
     pub(in crate::apps::browser::script) fn answer_url(
         &mut self,
         input: Incoming,
@@ -1023,7 +1023,7 @@ impl Engine {
         }
     }
 
-    #[cfg(feature = "test-v8-pulse")]
+    #[cfg(feature = "v8-callbacks")]
     pub(in crate::apps::browser::script) fn pending_short_callback(&mut self) -> bool {
         Self::remote(&mut self.realm)
             .is_some_and(|remote| remote.port.pending_short_callback(remote.sequence))

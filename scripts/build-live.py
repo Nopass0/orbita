@@ -116,7 +116,7 @@ def main():
     env = dict(os.environ, ORBITA_LIVE_PACKAGES=str(ROOT / "target" / disk))
     cache = "target/live-test-build" if args.test_kit else "target/live-build"
     features = "live-usb,test-kit" if args.test_kit else "live-usb"
-    features += ",v8-browser"
+    features += ",v8-browser,v8-inline-url"
     telegram = None
     if args.telegram_native:
         features += ",live-telegram"

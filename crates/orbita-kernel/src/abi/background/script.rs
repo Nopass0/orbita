@@ -9,17 +9,17 @@ use orbita_ui::system::{V8_LARGE_REQUEST_LIMIT, V8_REPLY_LIMIT, V8_REQUEST_LIMIT
 
 const NAME: &str = "v8-engine";
 const TEST_DOCUMENT: &str = "http://10.0.2.2:18167/v8";
-#[cfg(feature = "web-v8-wait")]
+#[cfg(any(feature = "web-v8-wait", feature = "v8-callbacks"))]
 mod callback;
-#[cfg(feature = "test-v8-pulse")]
+#[cfg(feature = "v8-callbacks")]
 pub(crate) use callback::PULSE;
-#[cfg(feature = "web-v8-wait")]
+#[cfg(any(feature = "web-v8-wait", feature = "v8-callbacks"))]
 type Channel = Arc<Mutex<callback::Channel>>;
-#[cfg(not(feature = "web-v8-wait"))]
+#[cfg(not(any(feature = "web-v8-wait", feature = "v8-callbacks")))]
 type Channel = Arc<Mutex<Exchange>>;
 
 fn make_channel(exchange: Exchange, _group: u64) -> Channel {
-    #[cfg(feature = "web-v8-wait")]
+    #[cfg(any(feature = "web-v8-wait", feature = "v8-callbacks"))]
     let exchange = callback::Channel::new(exchange, _group);
     Arc::new(Mutex::new(exchange))
 }
@@ -165,7 +165,7 @@ impl V8Port for Browser {
     fn prototype_filter(&self) -> bool {
         self.2.prototype_filter
     }
-    #[cfg(feature = "test-v8-pulse")]
+    #[cfg(feature = "v8-callbacks")]
     fn pending_short_callback(&self, sequence: u32) -> bool {
         self.0.try_lock().is_some_and(|channel| channel.callback_pending(sequence))
     }
@@ -478,7 +478,7 @@ pub(in crate::abi) fn direct(
             if !accepted {
                 return rejected;
             }
-            #[cfg(feature = "web-v8-wait")]
+            #[cfg(any(feature = "web-v8-wait", feature = "v8-callbacks"))]
             q.accepted(bytes);
             #[cfg(feature = "test-kit")]
             if bytes.starts_with(b"OBV1") && bytes.get(8) == Some(&22) {

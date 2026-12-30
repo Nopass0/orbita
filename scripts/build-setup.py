@@ -51,7 +51,7 @@ def build(cache, trace=False, test_kit=False, v8_native=None, commands=None):
         ("live-usb-ram-only", "DEMO.EFI", "ORBITA_SETUP_DEMO"),
         ("installed", "SYSTEM.EFI", "ORBITA_SETUP_SYSTEM"),
     ]:
-        features = mode + (",test-kit" if test_kit else "") + ",v8-browser"
+        features = mode + (",test-kit" if test_kit else "") + ",v8-browser,v8-inline-url"
         command("cargo", "kernel", "--locked", "--no-default-features", "--features", features, "--target-dir", cache, env=env)
         # Atomic replacement also keeps a stale local symlink out of the copy path.
         with TemporaryDirectory(dir=cache) as tmp:

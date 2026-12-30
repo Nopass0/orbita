@@ -1,8 +1,10 @@
-//! Count time that V8 explicitly excludes from its per-command clock.
+//! A short pending request can wake the active browser between frames.
+//! Only diagnostic configurations read the clock and keep wait counters.
 //! A live channel has one request in flight. No packet payload is retained.
 use super::Exchange;
 use core::ops::{Deref, DerefMut};
 
+#[cfg(any(test, feature = "web-v8-wait"))]
 struct Pending {
     sequence: u32,
     kind: u8,
@@ -11,6 +13,7 @@ struct Pending {
     taken: Option<u64>,
 }
 
+#[cfg(any(test, feature = "web-v8-wait"))]
 #[derive(Default)]
 struct Waits {
     pending: Option<Pending>,
@@ -18,12 +21,14 @@ struct Waits {
     invalid: bool,
 }
 
+#[cfg(any(test, feature = "web-v8-wait"))]
 fn header(packet: &[u8]) -> Option<(u32, u8)> {
     let bytes = packet.get(..9)?;
     let sequence = u32::from_le_bytes(bytes[4..8].try_into().ok()?);
     (bytes.starts_with(b"OBV1") && sequence != 0).then_some((sequence, bytes[8]))
 }
 
+#[cfg(any(test, feature = "web-v8-wait"))]
 impl Waits {
     fn begin(&mut self, packet: &[u8], now: u64) -> bool {
         // Inspector controls, fragments and imports have different lifetimes.
@@ -83,6 +88,7 @@ impl Waits {
 
 pub(super) struct Channel {
     inner: Exchange,
+    #[cfg(feature = "web-v8-wait")]
     waits: Waits,
     group: u64,
 }
@@ -91,37 +97,41 @@ impl Channel {
     pub(super) fn new(inner: Exchange, group: u64) -> Self {
         Self {
             inner,
+            #[cfg(feature = "web-v8-wait")]
             waits: Waits::default(),
             group,
         }
     }
 
-    pub(super) fn accepted(&mut self, bytes: &[u8]) {
-        if self.waits.begin(bytes, now_us()) {
-            #[cfg(feature = "test-v8-pulse")]
+    pub(super) fn accepted(&mut self, _bytes: &[u8]) {
+        #[cfg(feature = "web-v8-wait")]
+        self.waits.begin(_bytes, now_us());
+        #[cfg(feature = "v8-callbacks")]
+        if self.inner.short_callback_sequence().is_some() {
             PULSE.publish(self.group);
         }
     }
 
+    #[cfg(feature = "web-v8-wait")]
     pub(super) fn collected(&mut self, bytes: &[u8]) {
         self.waits.taken(bytes, now_us());
     }
 
+    #[cfg(feature = "web-v8-wait")]
     pub(super) fn delivered(&mut self, bytes: &[u8]) {
         self.waits.finish(bytes, now_us());
     }
 
-    #[cfg(feature = "test-v8-pulse")]
+    #[cfg(feature = "v8-callbacks")]
     pub(super) fn callback_pending(&self, sequence: u32) -> bool {
-        self.group != 0
-            && !self.waits.invalid
-            && self
-                .waits
-                .pending
-                .as_ref()
-                .is_some_and(|p| p.sequence == sequence && p.short && p.taken.is_none())
+        #[cfg(feature = "web-v8-wait")]
+        if self.waits.invalid {
+            return false;
+        }
+        self.group != 0 && self.inner.short_callback_sequence() == Some(sequence)
     }
 
+    #[cfg(feature = "web-v8-wait")]
     pub(super) fn snapshot(&self) -> Option<[u64; 8]> {
         (self.group != 0).then(|| self.waits.snapshot()).flatten()
     }
@@ -139,23 +149,24 @@ impl DerefMut for Channel {
     }
 }
 
+#[cfg(feature = "web-v8-wait")]
 fn now_us() -> u64 {
     (crate::gui::now_s() * 1_000_000.) as u64
 }
 
-#[cfg(feature = "test-v8-pulse")]
+#[cfg(feature = "v8-callbacks")]
 use core::sync::atomic::{AtomicU64, Ordering};
 
 /// A hint, never a grant. The regular frame handles overwritten signals.
 /// The sole producer is the BSP after an accepted SCRIPT_WRITE.
-#[cfg(feature = "test-v8-pulse")]
+#[cfg(feature = "v8-callbacks")]
 #[derive(Default)]
 pub(crate) struct Pulse(AtomicU64);
 
-#[cfg(feature = "test-v8-pulse")]
+#[cfg(feature = "v8-callbacks")]
 pub(crate) static PULSE: Pulse = Pulse(AtomicU64::new(0));
 
-#[cfg(feature = "test-v8-pulse")]
+#[cfg(feature = "v8-callbacks")]
 impl Pulse {
     fn publish(&self, group: u64) {
         if group != 0 {
@@ -234,7 +245,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "test-v8-pulse")]
+    #[cfg(feature = "v8-callbacks")]
     #[test]
     fn a_pulse_has_no_queue_and_is_consumed_once() {
         let pulse = Pulse::default();

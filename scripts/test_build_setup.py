@@ -109,7 +109,7 @@ class TestBuild(unittest.TestCase):
         native.write_bytes(b"worker" + native_v8.browser_source() + b"\0")
         for trace, test_kit, standalone, commands in product((False, True), repeat=4):
             suffix = b",test-kit" if test_kit else b""
-            suffix += b",v8-browser"
+            suffix += b",v8-browser,v8-inline-url"
             cache = self.root / f"{trace}-{test_kit}-{standalone}-{commands}"
             built = cache / setup.TARGET / "release"
             built.mkdir(parents=True)
