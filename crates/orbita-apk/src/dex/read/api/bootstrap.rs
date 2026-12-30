@@ -106,11 +106,19 @@ impl Bootstrap {
         Ok(Self::link(&report, &index)?)
     }
 
+    #[cfg(test)]
     pub(crate) fn read_attach_at(
         origin: Origin,
         read: impl FnMut(usize, &mut [u8]) -> Option<usize>,
     ) -> core::result::Result<Self, SignatureError> {
-        let (mut plan, loader) =
+        Self::read_attached_file(origin, read).map(|(plan, _)| plan)
+    }
+
+    pub(crate) fn read_attached_file(
+        origin: Origin,
+        read: impl FnMut(usize, &mut [u8]) -> Option<usize>,
+    ) -> core::result::Result<(Self, crate::signature::PageSeal), SignatureError> {
+        let (mut plan, loader, pages) =
             SignedClassPath::prepare_application(origin.size, read, |report, index| {
                 Self::link_profile(report, index, Some(origin))
             })?;
@@ -124,7 +132,7 @@ impl Bootstrap {
         }
         plan.loader = Some(loader);
         plan.application_class()?;
-        Ok(plan)
+        Ok((plan, pages))
     }
 
     pub(crate) fn loader(&self) -> Result<&SignedClassPath> {

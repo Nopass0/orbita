@@ -8,7 +8,7 @@ use super::*;
         any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
     )
 ))]
-mod prologue;
+pub(crate) mod prologue;
 #[cfg(test)]
 pub(crate) use prologue::prepare as prepare_probe;
 mod state;

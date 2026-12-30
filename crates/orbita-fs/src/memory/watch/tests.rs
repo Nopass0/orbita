@@ -198,3 +198,113 @@ fn never_load_a_cold_file_or_reopen_a_dead_medium() {
     assert!(weak.upgrade().is_none());
     assert_eq!(source.loads.load(Relaxed), 1);
 }
+
+#[derive(Default)]
+struct Lazy {
+    calls: AtomicUsize,
+    short: AtomicBool,
+    fail: AtomicBool,
+    gone: AtomicBool,
+}
+impl FileSource for Lazy {
+    fn load(&self) -> Result<Arc<Vec<u8>>, FsError> {
+        panic!("a range watch must not force a load");
+    }
+    fn range_len(&self) -> Option<usize> {
+        Some(3)
+    }
+    fn range_failed(&self) -> bool {
+        self.gone.load(Relaxed)
+    }
+    fn read_at(&self, at: usize, out: &mut [u8]) -> Result<usize, FsError> {
+        self.calls.fetch_add(1, Relaxed);
+        out.copy_from_slice(&b"apk"[at..at + out.len()]);
+        if self.fail.load(Relaxed) {
+            self.gone.store(true, Relaxed);
+        }
+        Ok(out.len() - usize::from(self.short.load(Relaxed)))
+    }
+}
+
+#[test]
+fn ranges_follow_the_exact_checked_source_without_pinning_a_volume_or_its_bytes() {
+    let mut fs = volume();
+    let source = Arc::new(Lazy::default());
+    fs.install_source(APP, 3, source.clone()).unwrap();
+    fs.install_source("/home/user/other", 3, source.clone())
+        .unwrap();
+    let selected = fs.file_source(APP).unwrap();
+    let other = fs.file_source("/home/user/other").unwrap();
+    fs.install_source("/home/user/wrong-size", 4, source.clone())
+        .unwrap();
+    let mismatch = fs.file_source("/home/user/wrong-size").unwrap();
+    assert!(
+        fs.watch_file_source("/home/user/wrong-size", &mismatch)
+            .is_err()
+    );
+    assert!(fs.watch_file_source(APP, &other).is_err());
+    fs.create_symlink_path("/home/user/link", "/home/user/apps")
+        .unwrap();
+    assert!(
+        fs.watch_file_source("/home/user/link/base.apk", &selected)
+            .is_err()
+    );
+    let view = fs.watch_file_source(APP, &selected).unwrap();
+    assert_eq!(Arc::strong_count(&selected), 2);
+    let mut bytes = [0; 2];
+    view.read_exact_at(1, &mut bytes).unwrap();
+    assert_eq!(&bytes, b"pk");
+    assert!(view.read_exact_at(usize::MAX, &mut bytes).is_err());
+    assert_eq!(bytes, [0; 2]);
+    assert_eq!(source.calls.load(Relaxed), 1);
+    drop(fs);
+    assert!(view.read_exact_at(0, &mut bytes).is_err());
+    assert_eq!(source.calls.load(Relaxed), 1);
+    assert_eq!(Arc::strong_count(&selected), 1);
+}
+
+#[test]
+fn range_views_reject_short_reads_loss_of_media_and_policy_changes() {
+    for case in 0..12 {
+        let mut fs = volume();
+        let source = Arc::new(Lazy::default());
+        fs.install_source(APP, 3, source.clone()).unwrap();
+        let selected = fs.file_source(APP).unwrap();
+        let view = fs.watch_file_source(APP, &selected).unwrap();
+        fs.create_file_path("/home/user/apps/sibling", b"data")
+            .unwrap();
+        assert_eq!(view.checked_size(), Ok(3));
+        match case {
+            0 => fs.install_source(APP, 3, source.clone()).unwrap(),
+            1 => fs.remove_path(APP).unwrap(),
+            2 => fs.rename_path("/home/user/apps", "/home/user/old").unwrap(),
+            3 => fs.create_hard_link_path(APP, "/home/user/alias").unwrap(),
+            4 => fs.select_desktop_home(1000, [0; 16], false).unwrap(),
+            5 => fs.set_owner_path(APP, 1002, 1002).unwrap(),
+            6 => fs
+                .set_permissions_path("/home/user/apps", InodePermissions(0))
+                .unwrap(),
+            7 => fs.set_owner_path("/home/user/apps", 1002, 1002).unwrap(),
+            8 => fs
+                .set_acl_path(
+                    "/home/user/apps",
+                    &[
+                        AclEntry::new(crate::ACL_USER_OBJ, 0, 0),
+                        AclEntry::new(crate::ACL_GROUP_OBJ, 0, 0),
+                        AclEntry::new(crate::ACL_OTHER, 0, 0),
+                    ],
+                )
+                .unwrap(),
+            9 => fs.set_capabilities_path("/home/user/apps", 1).unwrap(),
+            10 => source.short.store(true, Relaxed),
+            _ => source.fail.store(true, Relaxed),
+        }
+        let mut bytes = [0xff; 2];
+        assert!(view.read_exact_at(1, &mut bytes).is_err());
+        assert_eq!(bytes, [0; 2]);
+        assert_eq!(source.calls.load(Relaxed), usize::from(case >= 10));
+        if case != 10 {
+            assert!(view.checked_size().is_err());
+        }
+    }
+}

@@ -2,6 +2,9 @@
 use super::*;
 use crate::dex::bootstrap::{Bootstrap, Origin};
 use orbita_fs::{AccessRequest, DesktopFiles};
+mod file;
+pub(crate) use file::ProbeFile;
+use file::Selection;
 type Check<T> = core::result::Result<T, SignatureError>;
 
 pub(crate) fn prepare(fs: &mut MemoryVolume, uid: u32, cwd: &str, line: &str) -> Check<Bootstrap> {
@@ -40,46 +43,51 @@ pub(crate) fn prepare(fs: &mut MemoryVolume, uid: u32, cwd: &str, line: &str) ->
     if owned.inode != current.inode || owned.size_bytes != size {
         return Err(Error::Changed.into());
     }
-    let link = |read: &mut dyn FnMut(usize, &mut [u8]) -> Option<usize>| {
-        if attach {
-            Bootstrap::read_attach_at(
-                Origin {
-                    uid,
-                    inode: owned.inode.0,
-                    path: path.clone(),
-                    size: size as usize,
-                },
-                read,
+    let input = match fs.file_source(&path) {
+        Ok(source) => {
+            if !attach {
+                return Bootstrap::read_at(size as usize, |at, out| source.read_at(at, out).ok());
+            }
+            Selection::Deferred(
+                fs.watch_file_source(&path, &source)
+                    .map_err(|_| Error::Storage)?,
             )
-        } else {
-            Bootstrap::read_at(size as usize, read)
         }
-    };
-    match fs.file_source(&path) {
-        Ok(source) => link(&mut |at, out| source.read_at(at, out).ok()),
         Err(FsError::Unsupported) => {
             let bytes = version(fs, &path, size)?;
-            let mut plan = link(&mut |at, out| {
-                out.copy_from_slice(bytes.get(at..at.checked_add(out.len())?)?);
-                Some(out.len())
-            })?;
-            // Bind only the literal, already installed version. Selecting the
-            // same signed bytes elsewhere must not acquire its identity.
-            if let Some(a) = &mut plan.attach
-                && bytes.len() <= MAX_APK
-                && installed_path(&plan.package).as_deref() == Some(path.as_str())
-            {
-                a.installed = Some(state::checked_probe_source(
-                    fs,
-                    &plan.package,
-                    plan.verified.file_sha256,
-                    &bytes,
-                )?);
+            if !attach {
+                return Bootstrap::read_at(bytes.len(), |at, out| {
+                    out.copy_from_slice(bytes.get(at..at.checked_add(out.len())?)?);
+                    Some(out.len())
+                });
             }
-            Ok(plan)
+            Selection::Resident(
+                fs.watch_file_version(&path, &bytes)
+                    .and_then(|watch| watch.open())
+                    .map_err(|_| Error::Changed)?,
+            )
         }
-        Err(_) => Err(Error::Storage.into()),
+        Err(_) => return Err(Error::Storage.into()),
+    };
+    let (mut plan, seal) = Bootstrap::read_attached_file(
+        Origin {
+            uid,
+            inode: owned.inode.0,
+            path,
+            size: size as usize,
+        },
+        |at, out| input.read(at, out),
+    )?;
+    let context = plan.attach.as_mut().ok_or(Error::Storage)?;
+    // A signed selection is not an installation. Keep the ordinary size
+    // limit and the private record check even for a cold installed version.
+    let installed = size <= MAX_APK as u64
+        && installed_path(&plan.package).as_deref() == Some(context.source.path.as_str());
+    if installed {
+        state::checked_probe_source(fs, &plan.package, plan.verified.file_sha256)?;
     }
+    context.file = Some(ProbeFile::new(input, seal, installed)?);
+    Ok(plan)
 }
 
 /// Run only the signed, closed Application prologue on the active desktop's

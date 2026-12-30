@@ -1,7 +1,8 @@
 //! Test image only. Run the linked factory and construct one Application.
 //! The same native process, opaque handles, trap sites and fuel accounting
-//! are used as for Activity events. A resident installation may expose
-//! its own path names through a revocable version view. No file operations,
+//! are used as for Activity events. A bound context verifies its own
+//! APK via a revocable view. Only an installation may expose its path names.
+//! No general file operations,
 //! provider registry, permission grants, network, JNI or UI callbacks.
 use super::*;
 use crate::{
@@ -165,7 +166,8 @@ impl<'a> Event<'a> {
     }
 
     fn bind(&mut self) -> Result<()> {
-        let source = &self.plan.attach.as_ref().ok_or(Bad)?.source;
+        let attachment = self.plan.attach.as_ref().ok_or(Bad)?;
+        let source = &attachment.source;
         if self.phase != Phase::Binding
             || self.context.is_some()
             || self.plan.package.is_empty()
@@ -174,6 +176,10 @@ impl<'a> Event<'a> {
             || !source.path.starts_with('/')
         {
             return Err(Error::Framework);
+        }
+        #[cfg(feature = "storage")]
+        if let Some(file) = &attachment.file {
+            file.confirm()?;
         }
         self.context = Some(Context {
             source,
@@ -196,6 +202,10 @@ impl<'a> Event<'a> {
             )
         {
             return Err(Bad);
+        }
+        #[cfg(feature = "storage")]
+        if let Some(file) = &self.plan.attach.as_ref().ok_or(Bad)?.file {
+            file.check()?;
         }
         Ok(context)
     }
@@ -689,6 +699,12 @@ impl<'a> Event<'a> {
 
 #[cfg(any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64")))]
 pub(crate) fn run(plan: Bootstrap) -> Result<(u32, String)> {
+    // A real attached entry always requires its selected OrbitaFS version,
+    // before compiling anything or invoking the native factory.
+    #[cfg(feature = "storage")]
+    if let Some(attachment) = &plan.attach {
+        attachment.file.as_ref().ok_or(Error::Storage)?.check()?;
+    }
     let image = Image::compile(&plan.methods)?;
     let mut executor = crate::native::begin(&image)?;
     Event::new(&plan, &image, executor.as_mut()).run()
@@ -872,6 +888,49 @@ mod tests {
         assert!(out.contains("APK prologue loader files="));
         assert!(out.contains("attachBaseContext returned"));
         assert!(!out.contains("stopped"));
+    }
+
+    #[cfg(feature = "storage")]
+    #[test]
+    fn bound_context_cannot_follow_another_login_or_the_same_path_again() {
+        use orbita_fs::{BlockSize, FsCapabilities, MemoryVolume, VolumeId};
+        let block = BlockSize(4096);
+        let mut fs = MemoryVolume::new(
+            VolumeId(1),
+            block,
+            8192,
+            FsCapabilities {
+                block_size: block,
+                features: &[],
+            },
+        );
+        fs.select_desktop_home(1000, [0; 16], false).unwrap();
+        fs.replace_file_path("/home/user/probe.apk", APP).unwrap();
+        let plan = crate::storage::prepare_probe(
+            &mut fs,
+            1000,
+            "/home/user",
+            "apk-prologue --attach probe.apk",
+        )
+        .unwrap();
+        let image = Image::compile(&plan.methods).unwrap();
+        let mut executor = Services {
+            image: &image,
+            fail: None,
+            calls: 0,
+        };
+        let mut event = Event::new(&plan, &image, &mut executor);
+        event.phase = Phase::Binding;
+        event.bind().unwrap();
+        assert_eq!(event.checked_context().unwrap().source.uid, 1000);
+        fs.select_desktop_home(1002, [2; 16], true).unwrap();
+        assert!(matches!(event.checked_context(), Err(Error::Changed)));
+        fs.select_desktop_home(1000, [0; 16], false).unwrap();
+        let mut event = Event::new(&plan, &image, &mut executor);
+        event.phase = Phase::Binding;
+        assert_eq!(event.bind(), Err(Error::Changed));
+        assert!(event.context.is_none());
+        assert_eq!(executor.calls, 0);
     }
 
     #[test]

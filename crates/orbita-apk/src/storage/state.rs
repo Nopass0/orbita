@@ -113,7 +113,7 @@ pub(super) fn migration(
 }
 
 // Keep the diagnostic independent of launch state. It receives no record
-// contents or file API, only a revocable view of the bytes just verified.
+// contents or file API. The caller already watches the exact APK version.
 #[cfg(any(
     test,
     all(
@@ -121,19 +121,12 @@ pub(super) fn migration(
         any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
     )
 ))]
-pub(super) fn checked_probe_source(
-    fs: &MemoryVolume,
-    id: &str,
-    digest: [u8; 32],
-    bytes: &Arc<Vec<u8>>,
-) -> Result<orbita_fs::FileVersionView> {
+pub(super) fn checked_probe_source(fs: &MemoryVolume, id: &str, digest: [u8; 32]) -> Result<()> {
     installed(fs, id)?;
     if let Some(saved) = record(fs, &path(id)?)? {
         decode(read(fs, saved)?, id, Some(digest))?;
     }
-    fs.watch_file_version(&installed_path(id).ok_or(Error::Storage)?, bytes)
-        .and_then(|watch| watch.open())
-        .map_err(|_| Error::Changed)
+    Ok(())
 }
 
 /// Bind a private state snapshot only after the explicit launch decision.

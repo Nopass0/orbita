@@ -206,23 +206,94 @@ pub struct SignedReads {
     pub selected_bytes: usize,
     /// Number of original pages, with the final page possibly shorter.
     pub pages: usize,
-    /// Allocated SHA-256 table capacity in bytes. Released before returning a report.
+    /// SHA-256 table capacity in bytes. Only an attached Application can retain it.
     pub digest_bytes: usize,
     /// Allocated temporary page capacity. Released before returning a report.
     pub cache_bytes: usize,
 }
 
-struct Pages<F> {
-    reader: F,
+// Move the original table to the one selected Application when needed.
+// The seal alone has no file, volume, permissions or execution authority.
+pub(crate) struct PageSeal {
     size: usize,
     hashes: Vec<[u8; 32]>,
+    layout: orbita_zip::Layout,
+}
+
+impl PageSeal {
+    fn check(
+        &self,
+        index: usize,
+        cache: &mut [u8],
+        mut read: impl FnMut(usize, &mut [u8]) -> Option<usize>,
+    ) -> crate::Result<usize> {
+        let expected = self.hashes.get(index).ok_or(Error::Storage)?;
+        let start = index * TRANSFER;
+        let part = &mut cache[..TRANSFER.min(self.size - start)];
+        if read(start, part) != Some(part.len()) {
+            return Err(Error::Storage);
+        }
+        if Sha256::digest(&*part).as_slice() != expected {
+            return Err(Error::Changed);
+        }
+        Ok(part.len())
+    }
+}
+
+#[cfg(any(
+    test,
+    all(
+        feature = "startup-probe",
+        any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
+    )
+))]
+#[cfg(feature = "storage")]
+impl PageSeal {
+    pub(crate) fn size(&self) -> usize {
+        self.size
+    }
+
+    pub(crate) fn layout(&self) -> orbita_zip::Layout {
+        self.layout
+    }
+
+    // Validate the entire signed page even for a one-byte request. No
+    // speculative reads, page retention or allocation proportional to APK size.
+    pub(crate) fn read_exact_at(
+        &self,
+        mut at: usize,
+        mut out: &mut [u8],
+        mut read: impl FnMut(usize, &mut [u8]) -> Option<usize>,
+    ) -> crate::Result<()> {
+        if at.checked_add(out.len()).is_none_or(|end| end > self.size) {
+            return Err(Error::Storage);
+        }
+        if out.is_empty() {
+            return Ok(());
+        }
+        let mut scratch = buffer(TRANSFER.min(self.size)).map_err(|_| Error::Limit)?;
+        while !out.is_empty() {
+            let n = self.check(at / TRANSFER, &mut scratch, &mut read)?;
+            let offset = at % TRANSFER;
+            let take = out.len().min(n - offset);
+            out[..take].copy_from_slice(&scratch[offset..offset + take]);
+            at += take;
+            out = &mut out[take..];
+        }
+        Ok(())
+    }
+}
+
+struct Pages<F> {
+    reader: F,
+    seal: PageSeal,
     cache: Vec<u8>,
     page: Option<usize>,
     stats: SignedReads,
 }
 
 impl<F: FnMut(usize, &mut [u8]) -> Option<usize>> Pages<F> {
-    fn verify(size: usize, mut reader: F) -> Result<(Self, VerifiedSignature, orbita_zip::Layout)> {
+    fn verify(size: usize, mut reader: F) -> Result<(Self, VerifiedSignature)> {
         if size == 0 || size > orbita_zip::MAX_MANIFEST_REPORT {
             return Err(Error::Limit.into());
         }
@@ -265,41 +336,38 @@ impl<F: FnMut(usize, &mut [u8]) -> Option<usize>> Pages<F> {
         Ok((
             Self {
                 reader,
-                size,
-                hashes,
+                seal: PageSeal {
+                    size,
+                    hashes,
+                    layout,
+                },
                 cache,
                 page: None,
                 stats,
             },
             verified,
-            layout,
         ))
     }
 
     fn load(&mut self, index: usize) -> crate::Result<()> {
         // Adversarial central-directory ordering must not amplify tiny
         // header requests into an unlimited series of full-page rereads.
-        if self.stats.page_calls >= 2 * self.hashes.len() + 32 {
+        if self.stats.page_calls >= 2 * self.seal.hashes.len() + 32 {
             return Err(Error::Limit);
         }
         self.page = None;
-        let expected = self.hashes.get(index).ok_or(Error::Storage)?;
-        let start = index * TRANSFER;
-        let part = &mut self.cache[..TRANSFER.min(self.size - start)];
-        if (self.reader)(start, part) != Some(part.len()) {
-            return Err(Error::Storage);
-        }
+        let n = self.seal.check(index, &mut self.cache, &mut self.reader)?;
         self.stats.page_calls += 1;
-        self.stats.page_bytes += part.len();
-        if Sha256::digest(&*part).as_slice() != expected {
-            return Err(Error::Changed);
-        }
+        self.stats.page_bytes += n;
         self.page = Some(index);
         Ok(())
     }
 
     fn read(&mut self, mut at: usize, mut out: &mut [u8]) -> crate::Result<()> {
-        if at.checked_add(out.len()).is_none_or(|end| end > self.size) {
+        if at
+            .checked_add(out.len())
+            .is_none_or(|end| end > self.seal.size)
+        {
             return Err(Error::Storage);
         }
         self.stats.selected_bytes += out.len();
@@ -322,7 +390,7 @@ pub(crate) fn primary(
     size: usize,
     read: impl FnMut(usize, &mut [u8]) -> Option<usize>,
 ) -> Result<(VerifiedSignature, SignedReads, orbita_zip::AndroidPrimary)> {
-    let (mut pages, verified, layout) = Pages::verify(size, read)?;
+    let (mut pages, verified) = Pages::verify(size, read)?;
     let mut error = None;
     let selected = orbita_zip::AndroidPrimary::read_at(size, |at, out| {
         if error.is_some() {
@@ -340,7 +408,7 @@ pub(crate) fn primary(
         return Err(e.into());
     }
     let selected = selected.map_err(Error::from)?;
-    if selected.layout != layout {
+    if selected.layout != pages.seal.layout {
         return Err(Error::Changed.into());
     }
     // Even fully cached selections must observe a revoked source before
@@ -372,7 +440,17 @@ pub(crate) fn modules_with<T: ModuleReview>(
     read: impl FnMut(usize, &mut [u8]) -> Option<usize>,
     manifest_review: impl FnOnce(Info) -> crate::Result<T>,
 ) -> Result<(VerifiedSignature, SignedReads, T)> {
-    let (mut pages, verified, layout) = Pages::verify(size, read)?;
+    let (verified, stats, review, _) = sealed_modules(size, read, manifest_review)?;
+    Ok((verified, stats, review))
+}
+
+pub(crate) fn sealed_modules<T: ModuleReview>(
+    size: usize,
+    read: impl FnMut(usize, &mut [u8]) -> Option<usize>,
+    manifest_review: impl FnOnce(Info) -> crate::Result<T>,
+) -> Result<(VerifiedSignature, SignedReads, T, PageSeal)> {
+    let (mut pages, verified) = Pages::verify(size, read)?;
+    let layout = pages.seal.layout;
     let mut error = None;
     let result = (|| -> crate::Result<T> {
         let (manifest, members, current) = orbita_zip::AndroidModules::open(size, |at, out| {
@@ -411,5 +489,5 @@ pub(crate) fn modules_with<T: ModuleReview>(
     }
     let review = result?;
     pages.load(pages.stats.pages - 1)?;
-    Ok((verified, pages.stats, review))
+    Ok((verified, pages.stats, review, pages.seal))
 }

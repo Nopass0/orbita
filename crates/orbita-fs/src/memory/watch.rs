@@ -1,4 +1,4 @@
-//! Observe the lifetime of one already loaded, verified file. No pathname
+//! Observe the lifetime of one exact resident or deferred version. No pathname
 //! lookup, payload load or reference to a volume survives the initial check.
 //! Unlike a normal open file description an unlinked version is revoked.
 use super::*;
@@ -64,6 +64,14 @@ pub struct FileVersionView {
     pin: Arc<Pin>,
 }
 
+/// Revocable, range-only access to one immutable source. Neither the
+/// filesystem nor the medium stays alive solely because of this view.
+pub struct FileRangeView {
+    state: Arc<State>,
+    source: Weak<source::CheckedSource>,
+    size: usize,
+}
+
 impl MemoryVolume {
     /// Observe the exact cached allocation already held by the caller.
     /// The caller must have authorized access to this file. Observation
@@ -84,6 +92,41 @@ impl MemoryVolume {
             MemoryNodeData::File(FileData::Deferred { source, .. }) => Some(Arc::downgrade(source)),
             _ => return Err(FsError::Corrupted),
         };
+        Ok(FileVersionWatch {
+            state: self.watch_state(inode, node)?,
+            bytes: Arc::downgrade(verified),
+            source,
+        })
+    }
+    /// Observe only the exact range source returned by `file_source`.
+    /// The caller must first check the login and access rights. No device
+    /// I/O, link following, resident fallback or permanent mount pin.
+    pub fn watch_file_source(
+        &self,
+        path: &str,
+        verified: &Arc<dyn FileSource>,
+    ) -> Result<FileRangeView, FsError> {
+        let meta = self.metadata_literal_file(path)?;
+        let node = self.nodes.get(&meta.inode).ok_or(FsError::Corrupted)?;
+        let MemoryNodeData::File(FileData::Deferred { source, .. }) = &node.data else {
+            return Err(FsError::InvalidHandle);
+        };
+        let current: Arc<dyn FileSource> = source.clone();
+        let size = usize::try_from(meta.size_bytes).map_err(|_| FsError::Corrupted)?;
+        if !Arc::ptr_eq(&current, verified)
+            || source.range_failed()
+            || source.range_len() != Some(size)
+        {
+            return Err(FsError::InvalidHandle);
+        }
+        Ok(FileRangeView {
+            state: self.watch_state(meta.inode, node)?,
+            source: Arc::downgrade(source),
+            size,
+        })
+    }
+
+    fn watch_state(&self, inode: InodeId, node: &MemoryNode) -> Result<Arc<State>, FsError> {
         let mut entries = self.watched.0.lock();
         let state = if let Some(state) = entries.get(&inode).and_then(|e| e.state.upgrade()) {
             state
@@ -111,11 +154,7 @@ impl MemoryVolume {
             );
             state
         };
-        Ok(FileVersionWatch {
-            state,
-            bytes: Arc::downgrade(verified),
-            source,
-        })
+        Ok(state)
     }
 }
 
@@ -156,6 +195,44 @@ impl FileVersionView {
         self.watch.check_source()?;
         let bytes = self.pin.lock().clone().ok_or(FsError::InvalidHandle)?;
         Ok(read(&bytes))
+    }
+}
+
+impl FileRangeView {
+    fn live(&self) -> Result<Arc<source::CheckedSource>, FsError> {
+        let source = self.source.upgrade().ok_or(FsError::InvalidHandle)?;
+        if source.range_failed() || source.range_len() != Some(self.size) {
+            revoke(&self.state);
+            return Err(FsError::InvalidHandle);
+        }
+        if self.state.lock().is_none() {
+            return Err(FsError::InvalidHandle);
+        }
+        Ok(source)
+    }
+
+    /// Check that the original version remains available, without I/O.
+    pub fn checked_size(&self) -> Result<usize, FsError> {
+        self.live().map(|_| self.size)
+    }
+
+    /// Read exactly this range. No mutex is held over device I/O. A short
+    /// read, media error or revocation during I/O invalidates the result.
+    /// On error the destination contains no data from this file.
+    pub fn read_exact_at(&self, offset: usize, out: &mut [u8]) -> Result<(), FsError> {
+        let result = (|| {
+            let source = self.live()?;
+            if offset.checked_add(out.len()).is_none_or(|n| n > self.size) {
+                return Err(FsError::InvalidPath);
+            }
+            source.read_at(offset, out)?;
+            self.live()?;
+            Ok(())
+        })();
+        if result.is_err() {
+            out.fill(0);
+        }
+        result
     }
 }
 

@@ -62,8 +62,9 @@ impl SignedClassPath {
         size: usize,
         read: impl FnMut(usize, &mut [u8]) -> Option<usize>,
         link: impl FnOnce(&SignedStartup, &DexIndex<'_>) -> Result<T>,
-    ) -> core::result::Result<(T, Self), SignatureError> {
-        let (verified, reads, app) = crate::signature::modules::<Application>(size, read)?;
+    ) -> core::result::Result<(T, Self, crate::signature::PageSeal), SignatureError> {
+        let (verified, reads, app, pages) =
+            crate::signature::sealed_modules(size, read, Application::manifest)?;
         // The full v2 check, all DEX CRCs, uniqueness and the final
         // source revalidation precede *any* linking or native lowering.
         let primary = DexIndex::from_checked_rows(vec![Cow::Owned(app.primary)], app.rows)?;
@@ -79,6 +80,7 @@ impl SignedClassPath {
                 files: report.files,
                 directory: app.directory,
             },
+            pages,
         ))
     }
 
@@ -108,7 +110,7 @@ mod tests {
     #[test]
     fn application_catalog_visits_each_dex_once_and_does_not_expand_code_authority() {
         let standalone = SignedClassPath::read_at(APK.len(), read).unwrap();
-        let (primary, path) =
+        let (primary, path, _) =
             SignedClassPath::prepare_application(APK.len(), read, |report, index| {
                 assert_eq!(report.files, 2);
                 assert_eq!(index.parts.len(), 1);

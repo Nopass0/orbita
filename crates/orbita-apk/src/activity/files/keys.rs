@@ -1,4 +1,4 @@
-//! Immutable names for Set<File>. An Activity may retain a set between
+//! Immutable names for `Set<File>`. An Activity may retain a set between
 //! events, but all handles, including listing slots, expire at event end.
 //! A key is usable only for comparisons. It cannot be opened as a File.
 use super::*;

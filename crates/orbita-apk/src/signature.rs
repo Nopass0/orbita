@@ -93,6 +93,14 @@ mod ranges;
 mod rolling;
 pub use preview::Preview;
 pub(crate) use ranges::{ModuleReview, modules, modules_with, primary};
+#[cfg(any(
+    test,
+    all(
+        feature = "startup-probe",
+        any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
+    )
+))]
+pub(crate) use ranges::{PageSeal, sealed_modules};
 pub use ranges::{SignatureError, SignedReads, VerifiedSignature};
 
 pub(super) fn verify(bytes: &[u8], zip: Layout) -> Signature {

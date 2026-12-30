@@ -144,6 +144,12 @@ impl Runtime {
         if let Some(value) = self.paths[slot] {
             return Ok(value);
         }
+        // Resolve sourceDir on the exact installation before issuing its
+        // opaque name. Reuse checks revocation above without another I/O.
+        #[cfg(feature = "storage")]
+        if slot == 0 {
+            installed_file(plan)?.confirm_directory()?;
+        }
         let value = self.save(path(&plan.package)?)?;
         self.paths[slot] = Some(value);
         Ok(value)
@@ -380,6 +386,14 @@ impl Runtime {
 // Revalidate every use. A probe on a detached file is never an
 // installation. Removal, replacement and logout revoke the same view
 // as getPackageCodePath in the regular Activity service.
+#[cfg(feature = "storage")]
+fn installed_file(plan: &Bootstrap) -> Result<&crate::storage::prologue::ProbeFile> {
+    plan.attach
+        .as_ref()
+        .and_then(|a| a.file.as_ref())
+        .ok_or(Error::Storage)
+}
+
 fn installed(plan: &Bootstrap) -> Result<()> {
     let attach = plan.attach.as_ref().ok_or(Error::Storage)?;
     if crate::installed_path(&plan.package).as_deref() != Some(attach.source.path.as_str()) {
@@ -387,12 +401,7 @@ fn installed(plan: &Bootstrap) -> Result<()> {
     }
     #[cfg(feature = "storage")]
     {
-        let size = attach
-            .installed
-            .as_ref()
-            .ok_or(Error::Storage)?
-            .with_bytes(|bytes| bytes.len())
-            .map_err(|_| Error::Changed)?;
+        let size = installed_file(plan)?.installed_size()?;
         if size != attach.source.size {
             return Err(Error::Changed);
         }
@@ -880,6 +889,75 @@ mod tests {
         for member in [Member::DataDir, Member::SourceDir] {
             assert_eq!(r.read_path(&plan, member, actor), Err(Error::Changed));
         }
+
+        // Simulate opening the same installed package on cold storage.
+        // No materialization, even for the private installation check.
+        use alloc::sync::Arc;
+        use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use orbita_fs::{FileSource, FsError};
+        struct Cold {
+            tampered: AtomicBool,
+            calls: AtomicUsize,
+        }
+        impl FileSource for Cold {
+            fn load(&self) -> core::result::Result<Arc<Vec<u8>>, FsError> {
+                panic!("no whole-file load")
+            }
+            fn range_len(&self) -> Option<usize> {
+                Some(APP.len())
+            }
+            fn read_at(&self, at: usize, out: &mut [u8]) -> core::result::Result<usize, FsError> {
+                out.copy_from_slice(&APP[at..at + out.len()]);
+                self.calls.fetch_add(1, Ordering::Relaxed);
+                if self.tampered.load(Ordering::Relaxed) && at == 0 && !out.is_empty() {
+                    out[0] ^= 1;
+                }
+                Ok(out.len())
+            }
+        }
+        let source = Arc::new(Cold {
+            tampered: AtomicBool::new(false),
+            calls: AtomicUsize::new(0),
+        });
+        let path = "/home/user/Android/dev.orbita.application.apk";
+        fs.install_source(path, APP.len(), source.clone()).unwrap();
+        let revision = fs.revision();
+        let cold = storage::prepare_probe(&mut fs, 1000, "/home/user", line).unwrap();
+        let view = cold.attach.as_ref().unwrap().file.as_ref().unwrap();
+        view.confirm().unwrap();
+        let mut r = Runtime::new(&e);
+        let before = source.calls.load(Ordering::Relaxed);
+        let name = r.read_path(&cold, Member::SourceDir, actor).unwrap();
+        assert_eq!(source.calls.load(Ordering::Relaxed), before + 1);
+        assert_eq!(
+            r.string(&e, name),
+            Ok("/data/app/dev.orbita.application/base.apk")
+        );
+        assert_eq!(fs.revision(), revision);
+        // A cached path needs only a live version. New path issuance reads
+        // and authenticates the central directory, even on a single page.
+        assert_eq!(r.read_path(&cold, Member::SourceDir, actor), Ok(name));
+        assert_eq!(source.calls.load(Ordering::Relaxed), before + 1);
+        source.tampered.store(true, Ordering::Relaxed);
+        let mut fresh = Runtime::new(&e);
+        assert_eq!(
+            fresh.read_path(&cold, Member::SourceDir, actor),
+            Err(Error::Changed)
+        );
+        source.tampered.store(false, Ordering::Relaxed);
+        assert_eq!(
+            r.read_path(&cold, Member::SourceDir, actor),
+            Err(Error::Changed)
+        );
+        let reopened = storage::prepare_probe(&mut fs, 1000, "/home/user", line).unwrap();
+        let view = reopened.attach.as_ref().unwrap().file.as_ref().unwrap();
+        view.confirm().unwrap();
+        fs.install_source(path, APP.len(), source).unwrap();
+        assert_eq!(view.confirm(), Err(Error::Changed));
+        assert_eq!(
+            r.read_path(&reopened, Member::SourceDir, actor),
+            Err(Error::Changed)
+        );
     }
 
     #[test]

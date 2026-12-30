@@ -6,7 +6,7 @@ pub use desktop::{DesktopDescription, DesktopFiles, DesktopGrant, DesktopHandle}
 mod session;
 mod source;
 mod watch;
-pub use watch::{FileVersionWatch, FileVersionView};
+pub use watch::{FileRangeView, FileVersionWatch, FileVersionView};
 pub use source::{FileRead, FileSource};
 use source::FileData;
 
@@ -766,12 +766,22 @@ impl MemoryVolume {
         Ok(self.node(inode)?.metadata)
     }
 
+    // A watch obtained through a directory must also expire if its
+    // access policy changes. Creating a sibling does not change this policy.
+    fn policy_mut(&mut self, inode: InodeId) -> Result<&mut MemoryNode, FsError> {
+        if self.node(inode)?.metadata.is_directory() {
+            self.session_access(inode, true)?;
+            self.watched.moved(inode);
+        }
+        self.node_mut(inode)
+    }
+
     /// Change permissions of an inode already resolved by a descriptor.
     pub fn set_permissions_inode(
         &mut self, inode: InodeId, permissions: InodePermissions,
     ) -> Result<(), FsError> {
         if permissions.0 & 0o6000 != 0 { self.session_privileged()?; }
-        self.node_mut(inode)?.metadata.permissions = permissions;
+        self.policy_mut(inode)?.metadata.permissions = permissions;
         Ok(())
     }
 
@@ -833,7 +843,7 @@ impl MemoryVolume {
     ) -> Result<(), FsError> {
         let inode = self.resolve_path(path)?;
         if permissions.0 & 0o6000 != 0 { self.session_privileged()?; }
-        self.node_mut(inode)?.metadata.permissions = permissions;
+        self.policy_mut(inode)?.metadata.permissions = permissions;
         Ok(())
     }
 
@@ -844,7 +854,7 @@ impl MemoryVolume {
     /// ownership. The active desktop mount also protects owner changes.
     pub fn set_owner_inode(&mut self, inode: InodeId, uid: u32, gid: u32) -> Result<(), FsError> {
         self.session_privileged()?;
-        let metadata = &mut self.node_mut(inode)?.metadata;
+        let metadata = &mut self.policy_mut(inode)?.metadata;
         if uid != u32::MAX {
             metadata.uid = uid;
         }
@@ -884,14 +894,14 @@ impl MemoryVolume {
     pub fn set_acl_path(&mut self, path: &str, entries: &[AclEntry]) -> Result<(), FsError> {
         let inode = self.resolve_path(path)?;
         validate_acl(entries)?;
-        self.node_mut(inode)?.acl = Some(entries.to_vec());
+        self.policy_mut(inode)?.acl = Some(entries.to_vec());
         Ok(())
     }
 
     /// Remove an extended access ACL, returning the inode to mode-bit checks.
     pub fn clear_acl_path(&mut self, path: &str) -> Result<(), FsError> {
         let inode = self.resolve_path(path)?;
-        self.node_mut(inode)?.acl = None;
+        self.policy_mut(inode)?.acl = None;
         Ok(())
     }
 
@@ -937,7 +947,7 @@ impl MemoryVolume {
     pub fn set_capabilities_path(&mut self, path: &str, bits: u64) -> Result<(), FsError> {
         let inode = self.resolve_path(path)?;
         self.session_privileged()?;
-        self.node_mut(inode)?.capabilities = bits;
+        self.policy_mut(inode)?.capabilities = bits;
         Ok(())
     }
 
@@ -960,7 +970,7 @@ impl MemoryVolume {
     ) -> Result<(), FsError> {
         let inode = self.resolve_path(path)?;
         self.session_privileged()?;
-        let node = self.node_mut(inode)?;
+        let node = self.policy_mut(inode)?;
         node.capabilities = sets.permitted;
         node.inheritable_capabilities = sets.inheritable;
         node.capabilities_effective = sets.effective;
