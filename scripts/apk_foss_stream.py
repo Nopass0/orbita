@@ -72,6 +72,28 @@ def wait_action(phone, arm, totals, count):
     raise TimeoutError("missing foreground " + ACTIONS[count - 1])
 
 
+def same_open_button(first, again):
+    """Hover changes the blue fill. Match the actual bright glyph pixels."""
+    if len(first) != 480 * 1040 * 3 or len(again) != len(first):
+        return False
+
+    def label(frame):
+        pixels = 0
+        ink = set()
+        for y in range(927, 960):
+            for x in range(244, 445):
+                at = 3 * (480 * y + x)
+                red, green, blue = frame[at:at + 3]
+                if blue >= 155 and blue - red >= 75:
+                    pixels += 1
+                elif red >= 215:
+                    ink.add(at)
+        return ink if pixels >= 5800 and len(ink) >= 60 else None
+
+    ink = label(first)
+    return ink is not None and ink == label(again)
+
+
 def exercise(phone, read, android, apk, cert, package, totals, *, arm):
     name = "/home/user/Android/" + package
     ref, copy = name + ".ref", name + ".apk"
@@ -100,7 +122,8 @@ def exercise(phone, read, android, apk, cert, package, totals, *, arm):
             tap(phone, *review.BACK, 2)
             phone.frame("linked-catalog", lambda f: delta(stopped, f, card) > 0.07)
             tap(phone, 155, 194, 2)
-            restored = phone.frame("reopened", lambda f: delta(installed, f, sheet, 35) < 0.012
+            restored = phone.frame("reopened", lambda f: same_open_button(installed, f)
+                                   and delta(installed, f, (40, 884, 214, 978), 35) < 0.012
                                    and delta(installed, f, card) < 0.015 and review.verified_rows(f))
             review.check_rows(restored)
             trace(phone.log.read_text(errors="replace"), arm, totals, 2)

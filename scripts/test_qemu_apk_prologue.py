@@ -328,6 +328,35 @@ class Prologue(unittest.TestCase):
         mark(316, 372, 945)
         self.assertTrue(review.visible(frame, contrast, split=True))
 
+    def test_stream_reopen_requires_the_same_label_across_hover_states(self):
+        same = probe["apk_foss_stream"].same_open_button
+        blank = bytearray(480 * 1040 * 3)
+
+        def button(red, offset):
+            frame = blank.copy()
+            for y in range(927, 960):
+                for x in range(244, 445):
+                    n = 3 * (480 * y + x)
+                    frame[n:n+3] = (255, 255, 255) if offset <= x < offset + 4 else (red, 90, 231)
+            return frame
+
+        action = button(38, 315)
+        self.assertTrue(same(action, button(56, 315)))
+        self.assertFalse(same(action, button(56, 318)))
+        self.assertFalse(same(action, blank))
+        self.assertFalse(same(blank, blank))
+        self.assertFalse(same(action, action[:-1]))
+
+    def test_stream_x86_cpu_count_is_explicit_and_limited_to_that_mode(self):
+        parser = probe["release"]["arguments"]("test")
+        parser.add_argument("--stream-launch", action="store_true")
+        argv = ["prologue", "--out", "unused", "--cpus", "3"]
+        with patch.object(sys, "argv", [*argv, "--stream-launch"]):
+            self.assertEqual(probe["release"]["parse"](parser).cpus, 3)
+        with patch.object(sys, "argv", argv), patch.object(sys, "stderr", new_callable=StringIO):
+            with self.assertRaises(SystemExit):
+                probe["release"]["parse"](parser)
+
     def test_stream_conflicts_rejected_before_seeding_or_downloading(self):
         for flags in (["--arm", "--frozen-home"], ["--register"], ["--review"], ["--attach"]):
             argv = ["prologue", "--out", "unused", "--stream-launch", "--download", *flags]

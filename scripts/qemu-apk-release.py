@@ -143,7 +143,7 @@ def phone_arguments(description):
     parser.add_argument("--image", type=Path, default=Path("target/orbita-phone-arm64.Image"))
     parser.add_argument("--ram", type=int, choices=(384, 512, 768, 1024), default=384)
     parser.add_argument("--cpus", type=int, choices=range(1, 5), default=None,
-                        help="ARM64 vCPUs. Defaults to one for ARM and two for x86-64")
+                        help="ARM64 vCPUs (default 1) or x86-64 --stream-launch vCPUs (default 2)")
     parser.set_defaults(qemu=None)
     return parser
 
@@ -157,8 +157,8 @@ def arguments(description):
 
 def parse(parser):
     args = parser.parse_args()
-    if not args.arm and args.cpus is not None:
-        parser.error("--cpus requires --arm")
+    if not args.arm and args.cpus is not None and not getattr(args, "stream_launch", False):
+        parser.error("--cpus requires --arm or --stream-launch")
     if args.arm and args.cpus is None:
         args.cpus = 1
     if args.qemu is None:

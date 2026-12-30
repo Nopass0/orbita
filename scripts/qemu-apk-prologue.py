@@ -365,7 +365,7 @@ def check(args, apk):
             disk = android["Disk"](root, verifier)
             return review(phone, key, command, disk.read, root / "disk.img")
         exercise(phone, command, root / "disk.img", verifier, False, args.attach)
-    gui_fixture.run(args, run, seed=seed, network=False, portrait=True, cpus=2)
+    gui_fixture.run(args, run, seed=seed, network=False, portrait=True, cpus=args.cpus or 2)
 
 
 def main():
