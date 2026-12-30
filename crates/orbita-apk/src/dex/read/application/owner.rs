@@ -108,13 +108,17 @@ impl Input<'_> {
             })
             .ok_or(Unsupported)?;
         if !(1..=32).contains(&site)
-            || self.ops[site..]
-                .iter()
-                .any(|op| matches!(op, Op::StaticContext { .. }))
+            || (self.ops.len() > site + 1 && !matches!(self.ops.last(), Some(Op::Return(None))))
         {
             return Err(Unsupported);
         }
-        if let Some(g) = self.guard {
+        if self
+            .guard
+            .is_some_and(|g| g.kind == Fault::OwnPackage && usize::from(g.first) <= site)
+        {
+            return Err(Unsupported);
+        }
+        if let Some(g) = self.guard.filter(|g| g.kind != Fault::OwnPackage) {
             if g.kind != Fault::ContextSetup
                 || g.first >= g.limit
                 || g.limit.checked_add(1) != Some(g.handler)
@@ -228,6 +232,24 @@ impl Input<'_> {
         }
         if pending || stored[0].is_none() || !matches!(code.u16(2 * words)? & 255, 0x6f | 0x75) {
             return Err(Unsupported);
+        }
+        // Reload only a Context established by this same prelude.
+        // Neither an Application reference nor a replacement store can
+        // be used as a post-super Context capability.
+        for op in &self.ops[site + 1..] {
+            if let Op::StaticContext {
+                field,
+                register,
+                store,
+            } = *op
+                && (store
+                    || usize::from(register) >= this
+                    || !stored.contains(&Some(field))
+                    || self.fields.get(usize::from(field))
+                        != Some(&Field::ApplicationSlot(Context)))
+            {
+                return Err(Unsupported);
+            }
         }
         let contexts = regs
             .iter()
@@ -345,6 +367,20 @@ mod tests {
             let mut bad = ops;
             bad[at] = replacement;
             assert!(check(&bad, &code, &declared).is_err());
+        }
+        let mut after = ops.to_vec();
+        after.insert(7, field(0, 1, false));
+        let mut version = code.clone();
+        version.splice(30..30, [0x62, 0, 1, 0]);
+        check(&after, &version, &declared).unwrap();
+        for wrong in [
+            field(0, 1, true),
+            field(0, 0, false),
+            field(0, 2, false),
+            field(1, 1, false),
+        ] {
+            after[7] = wrong;
+            assert!(check(&after, &version, &declared).is_err());
         }
         let mut bad = declared;
         bad[1] = Field::AppContext;

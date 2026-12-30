@@ -23,6 +23,8 @@ pub(crate) enum CatalogOp {
     Manager,
     Owner,
     FindPackage,
+    // Linked only in a verified Application callback. Never a general lookup.
+    OwnPackage,
     FindApplication,
     Installed,
     Archive,

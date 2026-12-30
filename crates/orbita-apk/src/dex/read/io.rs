@@ -166,6 +166,14 @@ impl Pending {
         self.kind == Fault::NoPackage
     }
 
+    pub(super) fn own_package(mut self) -> Result<Self> {
+        if !self.lookup() {
+            return Err(Error::Version);
+        }
+        self.kind = Fault::OwnPackage;
+        Ok(self)
+    }
+
     pub(super) fn dispatch(self) -> bool {
         self.kind == Fault::NoActivity
     }
@@ -237,6 +245,30 @@ impl Pending {
             || !matches!(ops.get(id - 1), Some(Op::Return(_) | Op::Goto(_)))
         {
             return Err(Bad);
+        }
+        if self.kind == Fault::OwnPackage {
+            // Only Java's checked NameNotFoundException declaration on
+            // the exact lookup and version read. No alternate user code.
+            let region = ops.get(usize::from(first)..usize::from(limit)).ok_or(Bad)?;
+            if !matches!(region, [
+                Op::Invoke{ target:Call::Catalog(CatalogOp::FindPackage),argc:3,.. },
+                Op::Result(info),
+                Op::PackageRead{actor,member:Member::Code,..}
+            ] if actor == info)
+                || !matches!(
+                    ops.get(id - 1..),
+                    Some([Op::Return(None), Op::DiscardException(_), Op::Return(None)])
+                )
+                || ops.iter().any(|op| op.branch_target().is_some())
+            {
+                return Err(Error::Framework);
+            }
+            return Ok(Guard {
+                first,
+                limit,
+                handler,
+                kind: self.kind,
+            });
         }
         if self.kind == Fault::ContextSetup {
             if limit + 1 != handler
@@ -609,6 +641,61 @@ mod tests {
             ..pending
         };
         assert!(extended.resolve(&starts, &inside).is_err());
+    }
+
+    #[test]
+    fn application_version_guard_preserves_the_exact_read_and_terminal_handler() {
+        let guard = Pending {
+            first: 0,
+            limit: 3,
+            handler: 4,
+            kind: Fault::NoPackage,
+        }
+        .own_package()
+        .unwrap();
+        let starts = [0, 1, 2, 3, 4, 5];
+        let ops = [
+            Op::Invoke {
+                target: Call::Catalog(CatalogOp::FindPackage),
+                argc: 3,
+                args: [0, 1, 2, 0, 0],
+            },
+            Op::Result(1),
+            Op::PackageRead {
+                dst: 0,
+                actor: 1,
+                member: Member::Code,
+            },
+            Op::Return(None),
+            Op::DiscardException(2),
+            Op::Return(None),
+        ];
+        assert!(
+            !guard
+                .resolve(&starts, &ops)
+                .unwrap()
+                .catches(1, Fault::NoPackage)
+        );
+        assert!(guard.own_package().is_err());
+        for (i, wrong) in [
+            (0, invoke()),
+            (1, Op::Result(0)),
+            (
+                2,
+                Op::PackageRead {
+                    dst: 0,
+                    actor: 1,
+                    member: Member::Version,
+                },
+            ),
+            (3, Op::Goto(5)),
+            (4, Op::Nop),
+            (5, Op::Return(Some(0))),
+        ] {
+            let mut bad = ops;
+            bad[i] = wrong;
+            assert!(guard.resolve(&starts, &bad).is_err());
+        }
     }
 
     #[test]

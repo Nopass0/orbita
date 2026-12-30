@@ -35,10 +35,23 @@ impl Application {
         self.terminal.role(id) == Some(call)
     }
 
-    pub(crate) fn owns_slot(&self, method: usize, ip: usize) -> bool {
-        self.slot_prefixes
-            .iter()
-            .any(|&(owner, len)| method == owner && (1..=len).contains(&ip))
+    pub(crate) fn owns_slot(
+        &self,
+        method: usize,
+        ip: usize,
+        after_super: bool,
+        store: bool,
+    ) -> bool {
+        self.slot_prefixes.iter().any(|&(owner, len)| {
+            method == owner
+                && if after_super {
+                    // The runtime also checks the exact operation, field and
+                    // register at this continuation. The prefix is now closed.
+                    !store && ip > len + 1
+                } else {
+                    (1..=len).contains(&ip)
+                }
+        })
     }
 
     pub(crate) fn super_ip(&self, call: Call) -> usize {
@@ -321,16 +334,26 @@ impl<'a> Chain<'a> {
                     let method = methods.get(id).and_then(Option::as_ref).ok_or(Bad)?;
                     reads_settings |= method.ops.iter().any(is_settings_read);
                     steps = steps.checked_add(method.ops.len()).ok_or(Error::Limit)?;
-                    if method
-                        .guard
-                        .is_some_and(|guard| guard.kind != Fault::ContextSetup)
-                    {
+                    if method.guard.is_some_and(|guard| {
+                        !matches!(guard.kind, Fault::ContextSetup | Fault::OwnPackage)
+                    }) {
                         if kind != Call::AppCreate || m.role(id) != Some(kind) {
                             return Err(Error::Framework);
                         }
                         guarded_preferences(method)?;
                     } else {
-                        m.validate(id, usize::from(method.registers), &method.ops, |callee| {
+                        // The checked Java handler consists solely of a
+                        // discard and return. Its body remains in the image.
+                        let normal =
+                            if let Some(g) = method.guard.filter(|g| g.kind == Fault::OwnPackage) {
+                                if kind != Call::AppCreate {
+                                    return Err(Error::Framework);
+                                }
+                                method.ops.get(..usize::from(g.handler)).ok_or(Bad)?
+                            } else {
+                                &method.ops
+                            };
+                        m.validate(id, usize::from(method.registers), normal, |callee| {
                             let &(owner, scope) =
                                 links.bootstrap.get(&callee).ok_or(Error::Framework)?;
                             if !scope.visible(owner, level.name) {
@@ -419,13 +442,25 @@ impl<'a> Chain<'a> {
     }
 }
 
+// Application creation has no general package lookup capability. The
+// typed verifier separately proves the name and flags after relocation.
+pub(in crate::dex::read) fn bind_package(ops: &mut [Op]) {
+    for op in ops {
+        if let Op::Invoke { target, .. } = op
+            && *target == Call::Catalog(CatalogOp::FindPackage)
+        {
+            *target = Call::Catalog(CatalogOp::OwnPackage);
+        }
+    }
+}
+
 pub(super) fn context(name: &str, proto: &Proto) -> Result<Target> {
     // D8 can name an intermediate class even if it inherited the method.
     let target = Target::framework(APPLICATION, false, name, proto)?;
     if matches!(
         target.call,
         Call::Preferences(Access::Open)
-            | Call::Catalog(CatalogOp::Owner)
+            | Call::Catalog(CatalogOp::Owner | CatalogOp::Manager)
             | Call::File(FileOp::DataDir | FileOp::Files | FileOp::Cache | FileOp::CodePath)
             | Call::ApplicationContext
             | Call::GetClassLoader
@@ -642,7 +677,7 @@ fn body_with_contexts(
     params: usize,
     body: &[Op],
     initialized: u64,
-    clock_stores: bool,
+    primary_create: bool,
     mut helper: impl FnMut(usize) -> Result<()>,
 ) -> Result<()> {
     use Call::*;
@@ -669,7 +704,7 @@ fn body_with_contexts(
             Op::Invoke {
                 target: Millis(_) | Nanos(_),
                 ..
-            } if clock_stores => {
+            } if primary_create => {
                 let (reg, _) = numbers::clock_store(&body[index..])?;
                 let lo = usize::from(reg);
                 // A pair may reuse locals but never the receiver. Neither
@@ -680,7 +715,48 @@ fn body_with_contexts(
                 values[lo..lo + 2].fill(Kind::Other);
                 checked = index + 3;
             }
-            // A class field never supplies the proof of a literal, a live
+            // prepare_owner has bound each read to the very same
+            // Context slot written in this method before the super call.
+            Op::StaticContext {
+                store: false,
+                register,
+                ..
+            } if primary_create && initialized != 0 => {
+                values[usize::from(register)] = Kind::Context
+            }
+            Op::Invoke {
+                target: Catalog(CatalogOp::Manager),
+                argc: 1,
+                args,
+            } if primary_create && values[usize::from(args[0])] == Kind::Context => {
+                result = Kind::Manager
+            }
+            Op::Invoke {
+                target: GetPackageName,
+                argc: 1,
+                args,
+            } if primary_create && values[usize::from(args[0])] == Kind::Context => {
+                result = Kind::OwnName
+            }
+            Op::Invoke {
+                target: Catalog(CatalogOp::OwnPackage),
+                argc: 3,
+                args,
+            } if primary_create
+                && values[usize::from(args[0])] == Kind::Manager
+                && values[usize::from(args[1])] == Kind::OwnName
+                && values[usize::from(args[2])] == Kind::Null =>
+            {
+                result = Kind::OwnPackage
+            }
+            Op::PackageRead {
+                dst,
+                actor,
+                member: Member::Code,
+            } if primary_create && values[usize::from(actor)] == Kind::OwnPackage => {
+                values[usize::from(dst)] = Kind::Other
+            }
+            // A settings field never supplies the proof of a literal, a live
             // Context or an authorized path required by bootstrap services.
             Op::SettingsField {
                 store: false,
@@ -802,6 +878,62 @@ mod tests {
             target,
             argc: 1,
             args: [receiver, 0, 0, 0, 0],
+        }
+    }
+
+    #[test]
+    fn application_version_requires_the_own_name_and_zero_flags() {
+        let create = Methods {
+            create: Some(0),
+            ..Default::default()
+        };
+        let read = |member| Op::PackageRead {
+            dst: 2,
+            actor: 2,
+            member,
+        };
+        let mut body = [
+            call(Call::AppCreate, 4),
+            call(Call::Catalog(CatalogOp::Manager), 4),
+            Op::Result(2),
+            call(Call::GetPackageName, 4),
+            Op::Result(3),
+            Op::Const(1, 0),
+            Op::Invoke {
+                target: Call::Catalog(CatalogOp::FindPackage),
+                argc: 3,
+                args: [2, 3, 1, 0, 0],
+            },
+            Op::Result(2),
+            read(Member::Code),
+            Op::Return(None),
+        ];
+        let check = |ops: &[Op]| create.validate(0, 5, ops, no_helpers);
+        assert!(check(&body).is_err());
+        bind_package(&mut body);
+        check(&body).unwrap();
+        assert!(body_ops(Call::AppCreate, 5, 1, &body[1..9], no_helpers).is_err());
+        for (i, bad) in [
+            (1, call(Call::Catalog(CatalogOp::Manager), 0)),
+            (3, call(Call::GetPackageName, 2)),
+            (4, Op::Label(3, 0)),
+            (5, Op::Const(1, 1)),
+            (5, Op::Move(1, 3)),
+            (
+                6,
+                Op::Invoke {
+                    target: Call::Catalog(CatalogOp::FindApplication),
+                    argc: 3,
+                    args: [2, 3, 1, 0, 0],
+                },
+            ),
+            (7, Op::Result(0)),
+            (8, read(Member::Version)),
+            (8, read(Member::DataDir)),
+        ] {
+            let mut wrong = body;
+            wrong[i] = bad;
+            assert!(check(&wrong).is_err());
         }
     }
 

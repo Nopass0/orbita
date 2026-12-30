@@ -42,6 +42,8 @@ mod share;
 #[cfg(test)]
 mod tune_tests;
 #[cfg(test)]
+mod version_tests;
+#[cfg(test)]
 mod window_tests;
 pub use share::ShareText;
 mod uri;
@@ -402,6 +404,7 @@ impl State {
             initialized: false,
             // A nested Activity shares its existing bound Application.
             // Without an override the platform binds the base context.
+            application_creating: false,
             application_bound: running.is_some()
                 || p.application
                     .as_ref()
@@ -456,6 +459,7 @@ impl State {
                 let frame = Frame::new(p, id, &[Value::Application])?;
                 state.run(p, frame, &mut budget)?;
             }
+            state.application_creating = false;
             state.numbers.publish(p)?;
         }
         state.instantiate(

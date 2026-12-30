@@ -2,11 +2,12 @@
 //! lower two complete methods that use this same builder overload. Never
 //! re-enter onCreate in its middle or issue a launchable program here.
 use super::*;
-use crate::dex::{Clock, StringOp, strings::BUILDER};
+use crate::dex::{CatalogOp, Clock, Member, StringOp, catalog, strings::BUILDER};
 
 const APP: &str = "Lorg/telegram/messenger/ApplicationLoader;";
 const UTIL: &str = "Lorg/telegram/messenger/AndroidUtilities;";
 const CLOCK: &str = "Landroid/os/SystemClock;";
+const PM: &str = "Landroid/content/pm/PackageManager;";
 const FORMAT: &str = "(JI)Ljava/lang/String;";
 const PART: &str = "(Ljava/lang/StringBuilder;J)V";
 
@@ -14,7 +15,7 @@ pub(super) fn check(index: &DexIndex<'_>, unit: &Tables<'_>) {
     let app = index.class(APP).unwrap().unwrap();
     let util = index.class(UTIL).unwrap().unwrap();
     assert_eq!((app.file, util.file), (1, 1));
-    for platform in [CLOCK, BUILDER, STRING] {
+    for platform in [CLOCK, BUILDER, STRING, CONTEXT, PM, catalog::INFO] {
         assert!(index.find(platform).is_none());
     }
     let d = &unit.d;
@@ -31,6 +32,19 @@ pub(super) fn check(index: &DexIndex<'_>, unit: &Tables<'_>) {
         unit.methods.len()
     ];
     for (id, owner, name, desc) in [
+        (
+            102,
+            CONTEXT,
+            "getPackageManager",
+            "()Landroid/content/pm/PackageManager;",
+        ),
+        (103, CONTEXT, "getPackageName", "()Ljava/lang/String;"),
+        (
+            157,
+            PM,
+            "getPackageInfo",
+            "(Ljava/lang/String;I)Landroid/content/pm/PackageInfo;",
+        ),
         (345, CLOCK, "elapsedRealtime", "()J"),
         (1203, BUILDER, "<init>", "()V"),
         (1210, BUILDER, "append", "(I)Ljava/lang/StringBuilder;"),
@@ -122,37 +136,62 @@ pub(super) fn check(index: &DexIndex<'_>, unit: &Tables<'_>) {
             owners[field] = d.u16(row).unwrap();
             assert_eq!(owners[field], owner);
             fields[field] = numbers::field(ty, flags, access).unwrap();
+        } else if field == op(55) {
+            let row = table.at(field).unwrap();
+            let ty = unit.class(d.u16(row + 2).unwrap()).unwrap();
+            let name = symbols.symbol(d.word(row + 4).unwrap()).unwrap();
+            assert_eq!(
+                (field, ty, access, name.as_str()),
+                (771, CONTEXT, 0x49, "applicationContext")
+            );
+            owners[field] = d.u16(row).unwrap();
+            assert_eq!(owners[field], owner);
+            fields[field] = owner::slot(APP, ty, access).unwrap();
         }
     }
+    let member = op(71);
+    let row = table.at(member).unwrap();
+    let declaring = unit.class(d.u16(row).unwrap()).unwrap();
+    let ty = unit.class(d.u16(row + 2).unwrap()).unwrap();
+    let name = symbols.symbol(d.word(row + 4).unwrap()).unwrap();
+    assert_eq!(
+        (member, declaring, ty, name.as_str()),
+        (7, catalog::INFO, "I", "versionCode")
+    );
+    fields[member] = catalog::field(declaring, &name, ty).unwrap();
+    owners[member] = d.u16(row).unwrap();
     let words = d.at(code + 2 * 18, 2 * (41 - 18)).unwrap();
     let types = unit.type_names();
-    let (ops, guard) = code::Compiler {
-        owner,
-        application: Some(APP),
-        listeners: &Default::default(),
-        instances: &Default::default(),
-        method: usize::from(create.id),
-        client: None,
-        client_init: None,
-        launcher: usize::MAX,
-        file_callback: false,
-        screens: &Default::default(),
-        methods: &unit.methods,
-        field_owners: &owners,
-        inherited: None,
-        words,
-        registers: d.u16(code - 16).unwrap() as u8,
-        outs: d.u16(code - 12).unwrap() as u8,
-        types: &types,
-        targets: &targets,
-        fields: &fields,
-        strings: &unit.strings,
-        returns: false,
-        wide_return: false,
-        widths: &widths,
-    }
-    .compile(None)
-    .unwrap();
+    let inspect = |words: &[u8]| {
+        code::Compiler {
+            owner,
+            application: Some(APP),
+            listeners: &Default::default(),
+            instances: &Default::default(),
+            method: usize::from(create.id),
+            client: None,
+            client_init: None,
+            launcher: usize::MAX,
+            file_callback: false,
+            screens: &Default::default(),
+            methods: &unit.methods,
+            field_owners: &owners,
+            inherited: None,
+            words,
+            registers: d.u16(code - 16).unwrap() as u8,
+            outs: d.u16(code - 12).unwrap() as u8,
+            types: &types,
+            targets: &targets,
+            fields: &fields,
+            strings: &unit.strings,
+            returns: false,
+            wide_return: false,
+            widths: &widths,
+        }
+        .compile(None)
+        .unwrap()
+    };
+    let (ops, guard) = inspect(words);
     assert_eq!(ops.len(), 10);
     assert!(guard.is_none());
     let input = owner::Input {
@@ -174,6 +213,72 @@ pub(super) fn check(index: &DexIndex<'_>, unit: &Tables<'_>) {
         }
     ));
     std::println!("verified timer 9446 pc 18..41, field 791, clock pair v2/v3, no partial entry");
+
+    // Keep the original branch, logging helper and exception handler
+    // outside this inspection. None of these slices has an entry point.
+    assert_eq!(op(15), 0x0112); // const/4 v1, 0
+    assert_eq!([55, 61, 88, 98].map(op), [771; 4]);
+    assert_eq!([54, 60, 87, 97].map(op), [0x0262, 0x0362, 0x0062, 0x0062]);
+    let (mut query, guard) = inspect(d.at(code + 2 * 44, 2 * (79 - 44)).unwrap());
+    assert!(guard.is_none());
+    assert_eq!(query.len(), 16);
+    assert!(matches!(
+        query[10],
+        Op::Invoke {
+            target: Call::Catalog(CatalogOp::FindPackage),
+            ..
+        }
+    ));
+    crate::dex::read::application::bind_package(&mut query);
+    assert!(matches!(
+        &query[4..13],
+        [
+            Op::StaticContext {
+                register: 2,
+                field: 771,
+                store: false
+            },
+            Op::Invoke {
+                target: Call::Catalog(CatalogOp::Manager),
+                argc: 1,
+                args: [2, ..]
+            },
+            Op::Result(2),
+            Op::StaticContext {
+                register: 3,
+                field: 771,
+                store: false
+            },
+            Op::Invoke {
+                target: Call::GetPackageName,
+                argc: 1,
+                args: [3, ..]
+            },
+            Op::Result(3),
+            Op::Invoke {
+                target: Call::Catalog(CatalogOp::OwnPackage),
+                argc: 3,
+                args: [2, 3, 1, ..]
+            },
+            Op::Result(2),
+            Op::PackageRead {
+                actor: 2,
+                dst: 2,
+                member: Member::Code
+            },
+        ]
+    ));
+    assert!(matches!(
+        query[13],
+        Op::Invoke {
+            target: Call::Strings(StringOp::AppendInt),
+            argc: 2,
+            args: [0, 2, ..]
+        }
+    ));
+    std::println!(
+        "verified version 9446 pc 44..79, context 771, PackageInfo.versionCode 7, no partial entry"
+    );
 
     let part = util.method("normalizeTimePart", PART).unwrap();
     let format = util.method("formatTimerDurationFast", FORMAT).unwrap();

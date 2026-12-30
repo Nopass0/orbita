@@ -669,6 +669,7 @@ struct State {
     initialized: bool,
     // Application.attachBaseContext finishes before Activity construction.
     application_bound: bool,
+    application_creating: bool,
     attached: bool,
     created: bool,
 }
@@ -845,11 +846,14 @@ impl State {
                 return Err(Bad);
             }
             self.application_bound = true;
-        } else if target == Call::AppCreate && !app.clock_stores.is_empty() {
-            if !self.application_bound {
+        } else if target == Call::AppCreate {
+            if !self.application_bound || self.application_creating {
                 return Err(Bad);
             }
-            self.numbers.begin_clocks(p)?;
+            if !app.clock_stores.is_empty() {
+                self.numbers.begin_clocks(p)?;
+            }
+            self.application_creating = true;
         }
         Ok(())
     }

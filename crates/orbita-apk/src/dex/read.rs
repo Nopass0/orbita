@@ -1009,7 +1009,7 @@ impl<'a> Tables<'a> {
             {
                 Some(io::Pending::context_setup(d, p + 16, count)?)
             } else if tries == 1 {
-                let guard = io::parse(d, p + 16, count, &types)?;
+                let mut guard = io::parse(d, p + 16, count, &types)?;
                 if guard.decimal() {
                     let m = &methods[i];
                     if targets[i].call != Call::AppCreate
@@ -1019,6 +1019,13 @@ impl<'a> Tables<'a> {
                     {
                         return Err(Error::Version);
                     }
+                } else if guard.lookup()
+                    && targets[i].call == Call::AppCreate
+                    && !targets[i].is_static
+                    && app.contains(class(methods[i].class)?)
+                    && protos[methods[i].signature].descriptor == "()V"
+                {
+                    guard = guard.own_package()?;
                 } else if guard.lookup() {
                     let m = &methods[i];
                     let result = protos[m.signature]
@@ -1160,6 +1167,9 @@ impl<'a> Tables<'a> {
                         guard,
                     },
                 )?;
+                if targets[i].call == Call::AppCreate {
+                    application::bind_package(&mut ops);
+                }
             }
             app.check_super(self, i, method_base + i, code, &ops)?;
             factory::validate(factory.as_ref(), i, registers, code, &ops, guard.is_some())?;
@@ -1276,7 +1286,7 @@ impl<'a> Tables<'a> {
                         ..
                     } => {
                         out.reads_catalog |= *kind == CatalogOp::Installed || kind.lookup();
-                        out.reads_owner |= *kind == CatalogOp::Owner;
+                        out.reads_owner |= matches!(kind, CatalogOp::Owner | CatalogOp::OwnPackage);
                     }
                     Op::PackageRead {
                         member: Member::SourceDir,

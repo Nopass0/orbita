@@ -50,9 +50,9 @@ impl super::State {
                     && !self.attached
                     && !self.initialized
                     && !self.created
-                    && p.application
-                        .as_ref()
-                        .is_some_and(|a| a.owns_slot(frame.method, frame.ip)) =>
+                    && p.application.as_ref().is_some_and(|a| {
+                        a.owns_slot(frame.method, frame.ip, self.application_creating, store)
+                    }) =>
             {
                 true
             }

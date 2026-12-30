@@ -142,6 +142,8 @@ impl Compiler<'_> {
                                     | Call::GetClassLoader
                                     | Call::LoadClass
                                     | Call::Strings(StringOp::AppendLong)
+                                    | Call::Catalog(CatalogOp::Manager | CatalogOp::FindPackage)
+                                    | Call::GetPackageName
                                     | Call::Fragment(
                                         FragmentOp::Manager
                                             | FragmentOp::Begin
@@ -977,7 +979,9 @@ impl Compiler<'_> {
                             | DisplayOp::PixelSize
                             | DisplayOp::PixelOffset,
                         ) => !matches!(code, 0x6e | 0x74),
-                        Call::Catalog(CatalogOp::Owner)
+                        Call::Catalog(
+                            CatalogOp::Owner | CatalogOp::Manager | CatalogOp::FindPackage,
+                        )
                         | Call::File(
                             FileOp::Files
                             | FileOp::Cache

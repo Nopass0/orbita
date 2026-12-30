@@ -737,6 +737,9 @@ pub(super) enum Fault {
     Missing,
     NoActivity,
     NoPackage,
+    // An exact lookup of the immutable manifest record. Internal errors
+    // are not NameNotFoundException and must never reach its handler.
+    OwnPackage,
     Number,
     // Describes a statically non-throwing local Context access. It
     // cannot intercept a service failure or any other Java exception.
@@ -753,7 +756,7 @@ pub(super) struct Guard {
 
 impl Guard {
     pub fn catches(self, ip: usize, error: Fault) -> bool {
-        self.kind != Fault::ContextSetup
+        !matches!(self.kind, Fault::ContextSetup | Fault::OwnPackage)
             && self.first as usize <= ip
             && ip < self.limit as usize
             && (self.kind == error || (self.kind == Fault::Io && error == Fault::Missing))

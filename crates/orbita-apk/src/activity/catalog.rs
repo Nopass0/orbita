@@ -157,6 +157,19 @@ impl State {
         };
         Ok(match (op, params) {
             (Manager, [This | Value::Application]) => Pm,
+            // The package-name handle originates in the real Context.
+            // Never search a user-approved list or accept a text literal
+            // on this path, even when its spelling matches the owner.
+            (OwnPackage, [Pm, Value::PackageName, Int(0)])
+                if self.application_creating
+                    && self.application_bound
+                    && !self.initialized
+                    && !self.attached
+                    && !self.created
+                    && p.catalog.first().is_some_and(|v| v.id == p.package_name) =>
+            {
+                Value::PackageInfo(0)
+            }
             (Owner, [actor])
                 if self.local_context(p, *actor)
                     && p.catalog.first().is_some_and(|v| v.id == p.package_name) =>

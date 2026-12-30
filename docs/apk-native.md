@@ -427,6 +427,40 @@ flowchart TD
 cargo test --locked -p orbita-apk --features storage application_clock
 ```
 
+### Версия собственного пакета при запуске
+
+После возврата из `super.onCreate()` [проверенный код](../crates/orbita-apk/src/dex/read/application/owner.rs)
+может прочитать собственное поле типа `Context`, которое этот же метод
+записал перед вызовом родителя. Для каждого чтения проверяются метод,
+позиция, поле и регистр. Выдаётся ссылка на уже привязанную Application.
+Чужое поле, пустая ячейка или повторная запись закрывают этот путь.
+
+```mermaid
+flowchart TD
+    A["Проверенный Context"] --> B["getPackageManager"]
+    A --> C["getPackageName"]
+    B --> D["getPackageInfo с флагами 0"]
+    C --> D
+    D --> E{"Первая запись принадлежит текущему пакету?"}
+    E -->|Да| F["Прочитать versionCode из манифеста"]
+    E -->|Нет| G["Прервать создание"]
+```
+
+[Служба пакетов](../crates/orbita-apk/src/activity/catalog.rs) принимает
+только имя, полученное от контекста, и нулевые флаги. Даже совпадающая
+строка из программы не заменяет ссылку. В таком запросе нет перебора
+чужих пакетов. Он не требует раскрытия списка установленных приложений.
+Для Java допускается отдельный `NameNotFoundException` с немедленным
+выходом, если защищены только вызов, получение объекта и чтение версии.
+Ошибка целостности данных прерывает создание приложения.
+
+[Проверка исходного Telegram FOSS](telegram-foss.md#запрос-кода-версии)
+покрывает ссылки из первой части `ApplicationLoader.onCreate`.
+
+```sh
+cargo test --locked -p orbita-apk --features storage application_version
+```
+
 ### Первый запрос настроек из другого DEX
 
 В [ReadingMode](../crates/orbita-apk/tests/readingmode)
