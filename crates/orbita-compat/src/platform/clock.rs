@@ -6,7 +6,7 @@ const HZ: u64 = 10_000_000;
 const NS_PER_COUNT: u64 = 1_000_000_000 / HZ;
 const NS_PER_MS: u64 = 1_000_000;
 // 1601-01-01 to 1970-01-01 UTC in units of 100 ns.
-const FILETIME_EPOCH: u64 = 11_644_473_600 * HZ;
+pub(super) const FILETIME_EPOCH: u64 = 11_644_473_600 * HZ;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Call {

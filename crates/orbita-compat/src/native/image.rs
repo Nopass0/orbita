@@ -452,6 +452,12 @@ mod tests {
         check_windows_import("MoveFileExW", WinCall::MoveExW, 87, 12);
     }
 
+    #[test]
+    fn file_time_imports_follow_moves_and_use_three_optional_pointers() {
+        check_windows_import("GetFileTime", WinCall::GetFileTime, 88, 16);
+        check_windows_import("SetFileTime", WinCall::SetFileTime, 89, 16);
+    }
+
     fn check_windows_import(symbol: &str, call: WinCall, id: u8, cleanup: u16) {
         let win32 = include_bytes!("../../tests/examples/hello32.exe").as_slice();
         for (source, lookup, iat) in [(win32, 0x5c, 0x6c), (WIN64, 0x60, 0x80)] {

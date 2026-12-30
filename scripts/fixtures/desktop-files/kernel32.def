@@ -18,3 +18,5 @@ MoveFileA
 MoveFileW
 MoveFileExA
 MoveFileExW
+GetFileTime
+SetFileTime

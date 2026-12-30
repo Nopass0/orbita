@@ -67,7 +67,7 @@ impl Search {
             return Err(if after.is_none() { 2 } else { 18 });
         };
         // WIN32_FIND_DATAW. Native names have at most 255 UTF-8 bytes.
-        // No short alias or reparse tag, and no timestamps in InodeMetadata.
+        // Access and modification times share the handle format. No short alias or reparse tag.
         let mut record = [0; 592];
         write_attributes(&mut record, &meta, 28);
         for (slot, unit) in record[44..564].chunks_exact_mut(2).zip(name.encode_utf16()) {

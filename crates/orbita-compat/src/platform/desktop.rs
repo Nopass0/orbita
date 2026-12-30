@@ -8,6 +8,7 @@ mod moves;
 #[cfg(test)]
 mod path_tests;
 mod search;
+mod times;
 use search::Search;
 
 const ROOT: &str = "/home/user";
@@ -26,6 +27,8 @@ struct File {
     path: String,
     position: u64,
     rights: u32,
+    read_attributes: bool,
+    write_attributes: bool,
     sharing: u32,
     append: bool,
 }
@@ -159,11 +162,7 @@ fn attributes(meta: &InodeMetadata) -> u32 {
 
 fn write_attributes(data: &mut [u8], meta: &InodeMetadata, size: usize) {
     data[..4].copy_from_slice(&attributes(meta).to_le_bytes());
-    // FILETIME counts 100 ns ticks from 1601. Creation time is unknown.
-    // Floor negative Unix fractions rather than rounding into the next tick.
-    const UNIX_TICKS: i64 = 116_444_736_000_000_000;
-    for (at, ns) in [(12, meta.times.accessed_ns), (20, meta.times.modified_ns)] {
-        let ticks = ns.map_or(0, |n| (UNIX_TICKS + n.div_euclid(100)) as u64);
+    for (at, ticks) in [4, 12, 20].into_iter().zip(times::values(meta)) {
         data[at..at + 8].copy_from_slice(&ticks.to_le_bytes());
     }
     data[size..size + 4].copy_from_slice(&((meta.size_bytes >> 32) as u32).to_le_bytes());
@@ -217,6 +216,8 @@ impl Files {
             | Api::SetFilePointerEx
             | Api::GetFileSizeEx
             | Api::GetFileInformationByHandle
+            | Api::GetFileTime
+            | Api::SetFileTime
             | Api::GetFinalPathNameByHandleA
             | Api::GetFinalPathNameByHandleW => (FIRST..=LAST).contains(&token),
             _ => false,
@@ -313,7 +314,7 @@ impl Files {
         let sharing = sharing as u32;
         let disposition = parameter(mem, sp, 4)? as u32;
         let flags = parameter(mem, sp, 5)? as u32;
-        if desired & !0xc000_0007 != 0
+        if desired & !0xc000_0187 != 0
             || sharing & !7 != 0
             || security != 0
             || !(1..=5).contains(&disposition)
@@ -323,20 +324,32 @@ impl Files {
         {
             return Err(INVALID);
         }
-        let access = AccessRequest {
+        let data = AccessRequest {
             read: desired & 0x8000_0001 != 0,
             write: desired & 0x4000_0006 != 0,
             execute: false,
         };
+        // An attribute grant must pass the live ACL checks, but never
+        // grants data I/O, truncation or a sharing veto on the contents.
+        let read_attributes = desired & 0x8000_0080 != 0;
+        let write_attributes = desired & 0x4000_0100 != 0;
+        if desired != 0 && !data.read && !data.write && disposition != 3 {
+            return Err(DENIED);
+        }
+        let access = AccessRequest {
+            read: data.read || read_attributes,
+            write: data.write || write_attributes,
+            execute: false,
+        };
         let append = desired & 4 != 0 && desired & 0x4000_0002 == 0;
         let truncate = matches!(disposition, 2 | 5);
-        if truncate && (!access.write || append) {
+        if truncate && (!data.write || append) {
             return Err(DENIED);
         }
         if self.limit_reached() {
             return Err(4);
         }
-        let rights = u32::from(access.read) | (u32::from(access.write) << 1);
+        let rights = u32::from(data.read) | (u32::from(data.write) << 1);
         // OPEN_EXISTING cannot create or truncate. With no sharing
         // constraints we can check the object type on the authorized
         // handle and avoid walking the path twice for the first Open.
@@ -392,6 +405,8 @@ impl Files {
             path,
             position: 0,
             rights,
+            read_attributes,
+            write_attributes,
             sharing,
             append,
         });
@@ -506,6 +521,8 @@ impl Files {
                 let size = handle.stat(home).map_err(winerror)?.size_bytes;
                 store(mem, b, &size.to_le_bytes())?;
             }
+            Api::GetFileTime => file.get_times(mem, home, [b, c, d])?,
+            Api::SetFileTime => file.set_times(mem, home, [b, c, d])?,
             Api::GetFileInformationByHandle => {
                 let meta = handle.stat(home).map_err(winerror)?;
                 return information(mem, b, meta, Some(u32::from(!handle.is_deleted())));

@@ -122,6 +122,8 @@ table! {
     MoveW => MoveFileW,
     MoveExA => MoveFileExA,
     MoveExW => MoveFileExW,
+    GetFileTime => GetFileTime,
+    SetFileTime => SetFileTime,
 }
 
 impl WinCall {
