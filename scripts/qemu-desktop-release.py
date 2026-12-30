@@ -428,6 +428,25 @@ def boot(args, program, *, arm=None):
         network=False, cpus=1, memory_mib=3072, usb_boot=True, usb_read_proof=args.offline_page)
 
 
+def page_requirements(args):
+    """Keep the same pinned widget and offline checks with default V8 arguments."""
+    if args.widget_map and not args.widget_file:
+        return "--widget-map requires --widget-file"
+    if args.widget_file and not args.widget:
+        return "--widget-file requires --widget"
+    if args.widget and not (args.jitless or args.widget_map):
+        return "--widget requires --jitless or --widget-map"
+    if args.widget and not args.offline_page:
+        return "--widget requires --offline-page"
+    if args.jitless and not args.offline_page:
+        return "--jitless requires --offline-page"
+    if args.offline_page and not args.first_run:
+        return "--offline-page requires --first-run"
+    if args.first_run and not args.crashpad_root:
+        return "--first-run requires --crashpad-root"
+    return None
+
+
 if __name__ == "__main__":
     parser = arguments(__doc__)
     parser.add_argument("--app", choices=tuple(release.PROGRAMS), required=True)
@@ -446,7 +465,7 @@ if __name__ == "__main__":
     parser.add_argument("--widget-file", action="store_true",
                         help="require original file reads while the native module remains mapped")
     parser.add_argument("--widget", action="store_true",
-                        help="include the reviewed browser module with --crashpad-root and --jitless")
+                        help="include the reviewed browser module for the offline test with --jitless or --widget-map")
     parser.add_argument("--jitless", action="store_true",
                         help="require the pinned browser's --js-flags=--jitless launch receipt")
     parser.add_argument("--offline-page", action="store_true",
@@ -459,18 +478,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if any(bool(path) != (args.app == "yandex") for path in (args.system, args.index, args.extra)):
         parser.error("only Yandex needs the two complete indexed volumes")
-    if args.widget_map and not args.widget_file:
-        parser.error("--widget-map requires --widget-file")
-    if args.widget_file and not args.widget:
-        parser.error("--widget-file requires --widget")
-    if args.widget and (not args.crashpad_root or not args.jitless):
-        parser.error("--widget requires --crashpad-root and --jitless")
-    if args.jitless and not args.offline_page:
-        parser.error("--jitless requires --offline-page")
-    if args.offline_page and not args.first_run:
-        parser.error("--offline-page requires --first-run")
-    if args.first_run and not args.crashpad_root:
-        parser.error("--first-run requires --crashpad-root")
+    if message := page_requirements(args):
+        parser.error(message)
     if args.retain_resources and (not args.resources or args.paired_efi or args.resource_pair):
         parser.error("--retain-resources requires --resources and a single EFI")
     if args.resource_pair and not args.paired_efi:

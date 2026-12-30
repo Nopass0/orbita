@@ -2,6 +2,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
+from types import SimpleNamespace
 import runpy
 import tarfile
 import tempfile
@@ -18,6 +19,20 @@ EXIT = "desktop job wayland exit=1 slices=8 pid=2 ap_ticks=0 ap_calls=0\n"
 
 
 class VendorProgram(unittest.TestCase):
+    def test_default_browser_arguments_still_require_the_mapped_widget_and_owner(self):
+        validate = TRIAL["page_requirements"]
+        flags = dict(widget=True, widget_map=True, widget_file=True, first_run=True,
+                     offline_page=True, jitless=False, crashpad_root=Path("pinned"))
+        self.assertIsNone(validate(SimpleNamespace(**flags)))
+        for flag in ("widget", "widget_map", "widget_file", "first_run", "offline_page", "crashpad_root"):
+            with self.subTest(flag=flag):
+                self.assertIsNotNone(validate(SimpleNamespace(**{**flags, flag: False})))
+        for file, mapped in ((False, False), (True, False), (True, True)):
+            old = dict(flags, jitless=True, widget_file=file, widget_map=mapped)
+            self.assertIsNone(validate(SimpleNamespace(**old)))
+        ordinary = dict(flags, widget=False, widget_file=False, widget_map=False)
+        self.assertIsNone(validate(SimpleNamespace(**ordinary)))
+
     def test_only_selected_ordinary_executable_may_be_copied(self):
         def copy(mode=0o755, kind=tarfile.REGTYPE, data=b"main", count=1, sparse=False):
             def archive(_, accept):

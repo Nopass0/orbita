@@ -34,7 +34,7 @@ on:
       offline_page:
         type: choice
         description: Type a local URL through browser UI (requires first_run). Optionally compare V8 without JIT.
-        options: ['false', 'true', 'jitless', 'jitless-widget', 'jitless-widget-file', 'jitless-widget-map', 'jitless-widget-stack']
+        options: ['false', 'true', 'jitless', 'jitless-widget', 'jitless-widget-file', 'jitless-widget-map', 'jitless-widget-stack', 'widget-stack']
         default: 'false'
       reuse_pair:
         type: boolean
@@ -210,24 +210,24 @@ jobs:
               if [[ "${{ inputs.crashpad }}" == true ]]; then
                 bin="$RUNNER_TEMP/browser-release"
                 extra=()
-                if [[ "${{ inputs.offline_page }}" == jitless-widget* ]]; then
+                if [[ "${{ inputs.offline_page }}" == jitless-widget* || "${{ inputs.offline_page }}" == widget-stack ]]; then
                   extra+=(--with-widget)
                   features+=,desktop-usb-widget
                   widget_features=source-widget,source-reexec,source-child-proof
-                  if [[ "${{ inputs.offline_page }}" == jitless-widget-* ]]; then
+                  if [[ "${{ inputs.offline_page }}" == jitless-widget-* || "${{ inputs.offline_page }}" == widget-stack ]]; then
                     features+=,desktop-usb-widget-file
                     widget_features+=,source-widget-file
                   fi
-                  if [[ "${{ inputs.offline_page }}" == jitless-widget-map || "${{ inputs.offline_page }}" == jitless-widget-stack ]]; then
+                  if [[ "${{ inputs.offline_page }}" == jitless-widget-map || "${{ inputs.offline_page }}" == *widget-stack ]]; then
                     features+=,desktop-usb-widget-map
                     widget_features+=,source-widget-map
-                    if [[ "${{ inputs.offline_page }}" == jitless-widget-stack ]]; then
+                    if [[ "${{ inputs.offline_page }}" == *widget-stack ]]; then
                       features+=,desktop-bsp-stack
                     fi
                   fi
                 fi
                 python3 -B scripts/desktop_release.py yandex "$bin" --with-crashpad "${extra[@]}"
-                if [[ "${{ inputs.offline_page }}" == jitless-widget* ]]; then
+                if [[ "${{ inputs.offline_page }}" == jitless-widget* || "${{ inputs.offline_page }}" == widget-stack ]]; then
                   ORBITA_WIDGET_FILE="$bin/yandex_browser.tools/yandex-widget.so" \
                     cargo test --locked --lib -p orbita-linux-abi --features "$widget_features" \
                     -- --ignored verified_private_widget_supports_the_native_linker
@@ -289,9 +289,9 @@ jobs:
           if [[ "${{ inputs.first_run }}" == true ]]; then options+=(--first-run); fi
           if [[ "${{ inputs.offline_page }}" != false ]]; then options+=(--offline-page); fi
           if [[ "${{ inputs.offline_page }}" == jitless* ]]; then options+=(--jitless); fi
-          if [[ "${{ inputs.offline_page }}" == jitless-widget* ]]; then options+=(--widget); fi
-          if [[ "${{ inputs.offline_page }}" == jitless-widget-* ]]; then options+=(--widget-file); fi
-          if [[ "${{ inputs.offline_page }}" == jitless-widget-map || "${{ inputs.offline_page }}" == jitless-widget-stack ]]; then options+=(--widget-map); fi
+          if [[ "${{ inputs.offline_page }}" == jitless-widget* || "${{ inputs.offline_page }}" == widget-stack ]]; then options+=(--widget); fi
+          if [[ "${{ inputs.offline_page }}" == jitless-widget-* || "${{ inputs.offline_page }}" == widget-stack ]]; then options+=(--widget-file); fi
+          if [[ "${{ inputs.offline_page }}" == jitless-widget-map || "${{ inputs.offline_page }}" == *widget-stack ]]; then options+=(--widget-map); fi
           if [[ "${{ inputs.resource_pair }}" == true ]]; then options+=(--resource-pair); fi
           if [[ "${{ inputs.reuse_pair }}" == true || "${{ inputs.resource_pair }}" == true ]]; then
             options+=(--efi "$RUNNER_TEMP/control.efi" --paired-efi target/x86_64-orbita-uefi/release/orbita-kernel.efi)
