@@ -357,3 +357,34 @@ fn closing_a_tab_discards_a_pending_script_without_executing_either_branch() {
     assert!(!terminal(&d).awaiting_answer());
     assert!(d.sys.read_file("/answer").is_err());
 }
+
+#[test]
+fn switching_tabs_breaks_a_pending_press() {
+    let mut d = desktop();
+    command(
+        &mut d,
+        "yad --question --no-markup --default-cancel --text=Continue?",
+    );
+    assert!(terminal(&d).awaiting_answer());
+    press(&mut d, None, "", false, false);
+    press(&mut d, Some(Key::F(8)), "", false, false);
+    shortcut(&mut d, Key::Char('t'));
+    assert!(!terminal(&d).awaiting_answer());
+    shortcut(&mut d, Key::Char('w'));
+    assert!(terminal(&d).awaiting_answer());
+    d.frame(&FrameInput {
+        width: 980,
+        height: 704,
+        scale: 1.,
+        time: d.ui.now + 0.2,
+        keys: alloc::vec![KeyEvent {
+            key: Key::F(8),
+            down: false,
+            mods: Modifiers::default()
+        }],
+        ..Default::default()
+    });
+    assert!(terminal(&d).awaiting_answer());
+    press(&mut d, Some(Key::Escape), "", false, false);
+    assert!(!terminal(&d).awaiting_answer());
+}

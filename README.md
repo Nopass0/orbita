@@ -22,6 +22,10 @@
 
 [![Панель сети браузера Orbita](docs/media/orbita-dec30-bytes.webp)](docs/screenshots.md#dec30-v8)
 
+[Общий файл Linux и Windows, Steam и APK](docs/screenshots.md#dec30-shared) · [Замеры Telegram с USB](docs/telegram-short-click.md)
+
+<img src="docs/media/orbita-dec30-usb-release.webp" width="640" alt="Telegram Desktop из исходного файла на рабочем столе Orbita">
+
 [Orbita Office](docs/office.md) открывает и сохраняет документы DOCX,
 таблицы XLSX с локальными формулами и презентации PPTX.
 [Снимки трёх редакторов](docs/screenshots.md#dec27-office)
