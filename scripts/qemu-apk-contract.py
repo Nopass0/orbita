@@ -200,7 +200,7 @@ def main():
         verifier = args.verifier.resolve()
         base["check_disk"](verifier, disk)
         result = exercise(phone, command, read, args.arm, args.contract)
-        base["check_disk"](verifier, disk)
+        base["check_disk"](verifier, disk, installed=True)
         (phone.out / "contract.json").write_text(json.dumps(result, indent=2) + "\n")
         print("APK_CONTRACT_PASS", result, flush=True)
 

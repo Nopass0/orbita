@@ -170,13 +170,29 @@ def wait(phone, marker, *, seconds=120, count=1):
     raise TimeoutError(f"guest did not reach {marker}")
 
 
-def check_disk(verifier, disk):
+def check_disk(verifier, disk, *, installed=False):
     with subprocess.Popen([verifier, "read", disk, SOURCE], stdout=subprocess.PIPE) as proc:
         digest = hashlib.file_digest(proc.stdout, "sha256").hexdigest()
         require(proc.wait(timeout=30) == 0 and digest == APK[2], "APK changed on disk")
-    files = subprocess.run([verifier, "list", disk, "/home/user/Android"],
-                           capture_output=True, timeout=20)
-    require(files.returncode in (0, 3) and not files.stdout, "unexpected Android installation or state")
+    check_installation(verifier, disk, installed=installed)
+
+
+def check_installation(verifier, disk, *, installed):
+    directory = "/home/user/Android"
+    files = subprocess.run([verifier, "list", disk, directory], capture_output=True, timeout=20)
+    if not installed:
+        require(files.returncode in (0, 3) and not files.stdout and not files.stderr,
+                "unexpected Android installation or state")
+        return
+    # The attach probe deliberately leaves exactly one signed binding.
+    name = PACKAGE + ".ref"
+    require(files.returncode == 0 and not files.stderr and files.stdout == name.encode() + b"\0",
+            "unexpected installed Android entries")
+    binding = subprocess.run([verifier, "read", disk, directory + "/" + name],
+                             capture_output=True, timeout=20)
+    require(binding.returncode == 0 and not binding.stderr
+            and binding.stdout == apk_foss_stream.receipt(APK, CERT, PACKAGE),
+            "unexpected installed Android binding")
 
 
 def frozen_trace(text):

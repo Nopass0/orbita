@@ -2,6 +2,8 @@
 from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
+from subprocess import CompletedProcess
+from unittest.mock import patch
 import runpy
 import sys
 import unittest
@@ -35,6 +37,33 @@ def lines(arm, level):
 
 
 class Contract(unittest.TestCase):
+    def test_disk_after_attach_has_only_the_original_signed_binding(self):
+        check = probe["base"]["check_installation"]
+        name = (probe["PACKAGE"] + ".ref").encode() + b"\0"
+        receipt = probe["stream"].receipt(probe["APK"], probe["CERT"], probe["PACKAGE"])
+
+        def response(data, code=0, error=b""):
+            return CompletedProcess([], code, stdout=data, stderr=error)
+
+        with patch("subprocess.run") as run:
+            for installed, listing in ((False, response(b"")), (False, response(b"", 3)),
+                                       (True, response(name))):
+                run.side_effect = [listing, response(receipt)]
+                check("verifier", "disk", installed=installed)
+            for installed, listing, binding in (
+                    (False, response(name), response(receipt)),
+                    (False, response(b"", 3, b"error"), response(receipt)),
+                    (True, response(b"", 3), response(receipt)),
+                    (True, response(name, 3), response(receipt)),
+                    (True, response(name + b".storage\0"), response(receipt)),
+                    (True, response(name.rstrip(b"\0")), response(receipt)),
+                    (True, response(name), response(receipt, 1)),
+                    (True, response(name), response(receipt, error=b"error")),
+                    (True, response(name), response(receipt[:-1]))):
+                run.side_effect = [listing, binding]
+                with self.assertRaises(RuntimeError):
+                    check("verifier", "disk", installed=installed)
+
     def test_same_image_preserves_real_exception_then_enters_all_helpers(self):
         for arm in (False, True):
             for level in (19, 20):
