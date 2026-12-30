@@ -8,8 +8,10 @@ authors.workspace = true
 
 [features]
 storage = ["dep:orbita-fs"]
-# Explicit guest test profile. No entry point in regular builds or on the host.
-startup-probe = ["storage"]
+# Ordinary Phone review of signed APK sources retained by their owner.
+stream-launch = ["storage"]
+# Only the test guest has the explicit terminal command.
+startup-probe = ["stream-launch"]
 # Pinned Telegram FOSS APK on a protected desktop USB test image.
 startup-probe-usb = ["startup-probe", "orbita-zip/sector-headers"]
 

@@ -59,18 +59,13 @@ mod looper;
 mod meter;
 #[cfg(any(
     test,
+    feature = "stream-launch",
     target_os = "uefi",
     all(target_os = "none", target_arch = "aarch64")
 ))]
 mod native;
 pub(crate) mod network;
-#[cfg(any(
-    test,
-    all(
-        feature = "startup-probe",
-        any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
-    )
-))]
+#[cfg(any(test, feature = "stream-launch"))]
 pub(crate) mod prologue;
 mod wide;
 pub use network::Network;
@@ -1832,13 +1827,7 @@ impl State {
                 Op::NewString(dst) => frame.put(dst, budget.new_string()?),
                 Op::NewBuffer(dst) => frame.put(dst, budget.new_buffer()?),
                 Op::NewGroup(dst, kind) => frame.put(dst, self.groups.allocate(kind, budget)?),
-                #[cfg(any(
-                    test,
-                    all(
-                        feature = "startup-probe",
-                        any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
-                    )
-                ))]
+                #[cfg(any(test, feature = "stream-launch"))]
                 Op::Startup(_) => return Err(Bad),
                 Op::ComponentCast(reg, kind) => {
                     self.check_component(p, frame, kind, frame.get(reg)?)?;

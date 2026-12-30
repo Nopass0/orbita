@@ -8,14 +8,14 @@ const MAGIC: &[u8] = b"ORBREF\x01";
 const FIELDS: usize = 8 + 8 + 1 + 32 + 32;
 const MAX_RECORD: usize = MAGIC.len() + 4 + 52 + 1 + FIELDS + 1024;
 
-fn path(id: &str) -> Result<String> {
+pub(super) fn path(id: &str) -> Result<String> {
     if !valid_id(id) {
         return Err(Error::Storage);
     }
     Ok(format!("{DIRECTORY}/{id}.ref"))
 }
 
-fn external(source: &str) -> Result<()> {
+pub(super) fn external(source: &str) -> Result<()> {
     if !user_apk(source) || source.starts_with("/home/user/Android/") {
         return Err(Error::Storage);
     }
@@ -23,7 +23,22 @@ fn external(source: &str) -> Result<()> {
 }
 
 fn encode(plan: &Bootstrap) -> Result<Vec<u8>> {
-    let original = &plan.attach.as_ref().ok_or(Error::Storage)?.source;
+    expected(
+        &plan.attach.as_ref().ok_or(Error::Storage)?.source,
+        &plan.package,
+        plan.version_code,
+        plan.loader()?.files,
+        &plan.verified,
+    )
+}
+
+pub(super) fn expected(
+    original: &Origin,
+    id: &str,
+    version: u64,
+    files: usize,
+    verified: &crate::VerifiedSignature,
+) -> Result<Vec<u8>> {
     external(&original.path)?;
     let mut bytes = Vec::new();
     bytes
@@ -31,20 +46,20 @@ fn encode(plan: &Bootstrap) -> Result<Vec<u8>> {
         .map_err(|_| Error::Limit)?;
     bytes.extend_from_slice(MAGIC);
     bytes.extend_from_slice(&original.uid.to_le_bytes());
-    bytes.extend_from_slice(plan.package.as_bytes());
+    bytes.extend_from_slice(id.as_bytes());
     bytes.push(0);
-    bytes.extend_from_slice(&plan.version_code.to_le_bytes());
+    bytes.extend_from_slice(&version.to_le_bytes());
     bytes.extend_from_slice(&(original.size as u64).to_le_bytes());
-    bytes.push(u8::try_from(plan.loader()?.files).map_err(|_| Error::Multidex)?);
-    bytes.extend_from_slice(&plan.verified.certificate_sha256);
-    bytes.extend_from_slice(&plan.verified.file_sha256);
+    bytes.push(u8::try_from(files).map_err(|_| Error::Multidex)?);
+    bytes.extend_from_slice(&verified.certificate_sha256);
+    bytes.extend_from_slice(&verified.file_sha256);
     bytes.extend_from_slice(original.path.as_bytes());
     Ok(bytes)
 }
 
 // Parsing a record grants no authority. Reopening on a cold session must
 // authenticate the original and compare *every* byte of encode() again.
-fn selected<'a>(bytes: &'a [u8], uid: u32, id: &str) -> Result<&'a str> {
+pub(super) fn selected<'a>(bytes: &'a [u8], uid: u32, id: &str) -> Result<&'a str> {
     let fields = bytes
         .strip_prefix(MAGIC)
         .and_then(|p| p.strip_prefix(&uid.to_le_bytes()))
@@ -69,7 +84,7 @@ fn home(fs: &mut MemoryVolume, uid: u32) -> Result<DesktopFiles<'_>> {
 
 // Check both names under the login's effective rights. No probes may
 // supply metadata for another installation or touch its private data.
-fn available(fs: &mut MemoryVolume, uid: u32, id: &str) -> Result<()> {
+pub(super) fn available(fs: &mut MemoryVolume, uid: u32, id: &str) -> Result<()> {
     let canonical = installed_path(id).ok_or(Error::Storage)?;
     let view = home(fs, uid)?;
     match view.lookup(DIRECTORY, AccessRequest::EXECUTE) {
@@ -87,7 +102,7 @@ fn available(fs: &mut MemoryVolume, uid: u32, id: &str) -> Result<()> {
     Ok(())
 }
 
-fn read(fs: &mut MemoryVolume, uid: u32, name: &str) -> Result<Arc<Vec<u8>>> {
+pub(super) fn read(fs: &mut MemoryVolume, uid: u32, name: &str) -> Result<Arc<Vec<u8>>> {
     let view = home(fs, uid)?;
     let meta = view
         .lookup(name, AccessRequest::READ)
@@ -168,6 +183,13 @@ pub(super) fn publish(fs: &mut MemoryVolume, uid: u32, plan: &mut Bootstrap) -> 
     result
 }
 
+#[cfg(any(
+    test,
+    all(
+        feature = "startup-probe",
+        any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
+    )
+))]
 pub(super) fn reopen(fs: &mut MemoryVolume, uid: u32, id: &str) -> Check<Bootstrap> {
     let name = path(id)?;
     available(fs, uid, id)?;

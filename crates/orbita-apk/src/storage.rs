@@ -1,13 +1,7 @@
 //! Per-profile APK storage. Only the desktop and shell have access to this
 //! module. A running Activity never receives a filesystem handle.
 use super::*;
-#[cfg(any(
-    test,
-    all(
-        feature = "startup-probe",
-        any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
-    )
-))]
+#[cfg(any(test, feature = "stream-launch"))]
 pub(crate) mod prologue;
 #[cfg(test)]
 pub(crate) use prologue::prepare as prepare_probe;
@@ -20,6 +14,8 @@ use orbita_fs::{AccessRequest, DesktopFiles, FileSource, FsError, MemoryVolume};
     any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
 ))]
 pub use prologue::{ProbeSession, probe_command};
+#[cfg(feature = "stream-launch")]
+pub use prologue::{StreamAction, StreamReview, StreamStop, stream_catalog, stream_review};
 pub(crate) use state::Binding;
 pub use state::{preferences, save_preferences};
 
@@ -99,8 +95,17 @@ fn review(fs: &MemoryVolume, path: &str) -> Result<Review> {
 }
 
 /// Pin just one regular, non-aliased file for incremental read-only review.
-/// The metadata size budget does not apply to installation or execution.
+/// A large owner-bound Phone review retains only authenticated page hashes
+/// for a subsequent, separately confirmed reference registration. It cannot
+/// widen the executable snapshot limit or transfer authority to another file.
 pub fn preview(fs: &MemoryVolume, path: &str) -> Result<Preview> {
+    #[cfg(feature = "stream-launch")]
+    if !path.starts_with("/home/user/Android/") {
+        let size = literal_size(fs, path, orbita_zip::MAX_MANIFEST_REPORT)?;
+        if size > MAX_APK as u64 {
+            return Preview::for_owner(fs, path, size as usize);
+        }
+    }
     match review(fs, path)? {
         Review::Ranges(size, source) => Preview::from_ranges(size, source),
         Review::Resident(bytes) => Preview::new(bytes),
@@ -309,6 +314,8 @@ pub fn install(fs: &mut MemoryVolume, package: &Package) -> Result<()> {
     if names.iter().any(|name| name == id) {
         return Err(Error::Changed);
     }
+    #[cfg(feature = "stream-launch")]
+    prologue::room(fs, id, names.len())?;
     if names.len() >= MAX_INSTALLED
         || total.saturating_add(package.size() as u64) > MAX_TOTAL as u64
     {

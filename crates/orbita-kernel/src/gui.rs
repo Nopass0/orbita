@@ -687,6 +687,44 @@ impl SystemPort for KernelPort {
         orbita_apk::storage::preview(unsafe { &*self.k.fs }, path)
     }
 
+    #[cfg(feature = "phone")]
+    fn android_stream_catalog(&mut self) -> Result<Vec<String>, orbita_apk::Error> {
+        // SAFETY: only the GUI thread may read its active volume here.
+        orbita_apk::storage::stream_catalog(unsafe { &mut *self.k.fs })
+    }
+    #[cfg(feature = "phone")]
+    fn android_stream_review(
+        &mut self, path: &str, preview: &mut orbita_apk::Preview,
+    ) -> Result<Option<orbita_apk::storage::StreamReview>, orbita_apk::Error> {
+        // SAFETY: the GUI owns the active volume and disk mirror.
+        if cfg!(feature = "live-usb") || unsafe { (*self.k.disk).is_none() } {
+            return Ok(None);
+        }
+        // SAFETY: the card receives revocation checks, never the volume.
+        orbita_apk::storage::stream_review(unsafe { &mut *self.k.fs }, path, preview)
+    }
+    #[cfg(feature = "phone")]
+    fn android_stream_apply(
+        &mut self, review: &mut orbita_apk::storage::StreamReview,
+        action: orbita_apk::storage::StreamAction,
+    ) -> Result<Option<orbita_apk::storage::StreamStop>, orbita_apk::Error> {
+        // SAFETY: keep the ordinary installation policy even on a cached card.
+        if cfg!(feature = "live-usb") || unsafe { (*self.k.disk).is_none() } {
+            return Err(orbita_apk::Error::Storage);
+        }
+        // SAFETY: source code receives no filesystem reference. The GUI
+        // exclusively owns the volume throughout this synchronous action.
+        #[cfg(feature = "test-android-bootstrap")]
+        let start = self.android_uptime_ms();
+        let result = review.apply(unsafe { &mut *self.k.fs }, action);
+        #[cfg(feature = "test-android-bootstrap")]
+        {
+            let elapsed = start.zip(self.android_uptime_ms()).and_then(|(a, b)| b.checked_sub(a));
+            println!("APK stream {action:?} elapsed_ms={elapsed:?} result={result:?}");
+        }
+        result
+    }
+
     fn android_snapshot(&mut self, path: &str) -> Result<alloc::sync::Arc<Vec<u8>>, orbita_apk::Error> {
         // SAFETY: only the owned snapshot leaves this synchronous call.
         orbita_apk::storage::snapshot(unsafe { &*self.k.fs }, path)

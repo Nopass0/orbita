@@ -1,0 +1,123 @@
+"""Offline, foreground-only Phone path for the original pinned APK."""
+import re
+import struct
+import time
+
+import apk_foss_review as review
+import arm_fixture
+import check_android_native as x86
+
+require = arm_fixture.require
+MARK = "APK stream "
+CAUSE = "MultiDex installation failed. SDK 0 is unsupported. Min SDK version is 4."
+THROWN = 'Ok(Some(Exception { method: 779, unit: 139, message: "' + CAUSE + '" }))'
+ACTIONS = ("Install", "Open", "Open", "Remove")
+
+
+def receipt(apk, cert, package):
+    """Compare the full owner, signed identity and source, including both digests."""
+    return (b"ORBREF\1" + struct.pack("<I", 1000) + package.encode() + b"\0"
+            + struct.pack("<QQB", 49279, apk[1], 6)
+            + bytes.fromhex(cert) + bytes.fromhex(apk[2]) + review.SOURCE.encode())
+
+
+def trace(text, arm, totals, count):
+    boot = "Orbita Phone ARM64 EL1" if arm else "UEFI entry reached"
+    require(text.count(boot) == 1 and 0 <= count <= len(ACTIONS), "unexpected reset or action")
+    for item in ("APK prologue ", "PANIC:", "Exception Type", "panicked at", "ARM64 panic",
+                 "ARM64 fault", "disk error", "flushed=false", "android offloaded to AP worker"):
+        require(item not in text, "guest error, terminal invocation or snapshot dispatch")
+    ready, times, pids, pending = not arm, [], set(), False
+    for line in text.splitlines():
+        if line == arm_fixture.READY:
+            require(arm and not ready, "duplicate or foreign EL0 boot")
+            ready = True
+            continue
+        if "ARM64 APK " in line or x86.PREFIX in line:
+            require(ready and not pending and len(times) in (1, 2),
+                    "process outside the two confirmed openings")
+            if arm:
+                event = arm_fixture.EVENT.fullmatch(line)
+                require(event and tuple(map(int, event.groups())) == totals, "unexpected EL0 code")
+            else:
+                require(x86.PREFIX in line, "foreign process")
+                event = x86.ENTRY.fullmatch(line[line.index(x86.PREFIX):].rstrip())
+                require(event and tuple(map(int, event.groups()[1:4])) == totals, "unexpected ring 3 code")
+                pid = int(event[1])
+                require(0 < pid < 2**32 and pid not in pids, "reused process")
+                pids.add(pid)
+            pending = True
+        elif MARK in line:
+            match = re.fullmatch(r"APK stream (Install|Open|Remove) elapsed_ms=Some\(([0-9]{1,10})\) result=(.+)",
+                                 line[line.index(MARK):].rstrip())
+            require(match and len(times) < count and match[1] == ACTIONS[len(times)],
+                    "unexpected, repeated or incomplete card action")
+            opening = match[1] == "Open"
+            require(pending == opening and match[3] == (THROWN if opening else "Ok(None)"),
+                    "missing native event or unexpected stop")
+            times.append(int(match[2]))
+            pending = False
+    require(ready and len(times) == count and not pending, "incomplete confirmation sequence")
+    return times
+
+
+def wait_action(phone, arm, totals, count):
+    # Linking six signed DEX members may outlast a normal frame deadline.
+    limit = time.monotonic() + (1200 if count == 1 else 150)
+    while time.monotonic() < limit:
+        text = phone.log.read_text(errors="replace")
+        if text.count(MARK) >= count or any(m in text for m in ("PANIC:", "ARM64 panic", "ARM64 fault")):
+            return trace(text, arm, totals, count)
+        time.sleep(0.35)
+    raise TimeoutError("missing foreground " + ACTIONS[count - 1])
+
+
+def exercise(phone, read, android, apk, cert, package, totals, *, arm):
+    name = "/home/user/Android/" + package
+    ref, copy = name + ".ref", name + ".apk"
+    expected = receipt(apk, cert, package)
+    delta, tap = android["fraction"], android["tap"]
+    sheet, card = android["SHEET"], android["CARD"]
+    _, index, checked = review.inspect_card(phone, android, split=True)
+    require(read(ref) is None and read(copy) is None, "unexpected publication before confirmation")
+    trace(phone.log.read_text(errors="replace"), arm, totals, 0)
+    phone.tap(336, 944)
+    wait_action(phone, arm, totals, 1)
+    installed = phone.frame("linked", lambda f: delta(checked, f, sheet, 35) > 0.022, timeout=80)
+    review.check_rows(installed)
+    require(review.saved(read, ref) == expected and read(copy) is None, "wrong registration or duplicated APK")
+    for attempt in range(2):
+        time.sleep(0.7)
+        phone.tap(340, 944)
+        wait_action(phone, arm, totals, 2 + attempt)
+        stopped = phone.frame("exception-" + str(attempt + 1),
+                              lambda f: delta(installed, f, card, 35) > 0.025
+                              and android["contrast"](f, (26, 265, 235, 287), 45) > 140)
+        require(read(ref) == expected and read(copy) is None, "opening changed the registration")
+        time.sleep(0.7)
+        if attempt == 0:
+            tap(phone, *review.BACK, 2)
+            phone.frame("linked-catalog", lambda f: delta(stopped, f, card) > 0.07)
+            tap(phone, 155, 194, 2)
+            restored = phone.frame("reopened", lambda f: delta(installed, f, sheet, 35) < 0.012
+                                   and delta(installed, f, card) < 0.015)
+            review.check_rows(restored)
+            trace(phone.log.read_text(errors="replace"), arm, totals, 2)
+    tap(phone, 188, 944)
+    phone.frame("confirm-unlink", lambda f: delta(stopped, f, sheet, 40) > 0.12)
+    require(read(ref) == expected, "removal without confirmation")
+    trace(phone.log.read_text(errors="replace"), arm, totals, 3)
+    time.sleep(0.7)
+    phone.tap(334, 944)
+    wait_action(phone, arm, totals, 4)
+    phone.frame("unlinked", lambda f: delta(index, f, card) < 0.02)
+    until = time.monotonic() + 70
+    while read(ref) is not None:
+        require(time.monotonic() < until, "registration remained on disk")
+        time.sleep(0.35)
+    times = trace(phone.log.read_text(errors="replace"), arm, totals, 4)
+    return {"architecture": "aarch64" if arm else "x86_64", "file_sha256": apk[2],
+            "certificate_sha256": cert, "apk_bytes": apk[1], "reference_bytes": len(expected),
+            "guest_install_ms": times[0], "guest_open_ms": times[1:3], "guest_unlink_ms": times[3],
+            "code_bytes": totals[0], "calls": totals[1], "steps": totals[2], "dex_files": 6,
+            "method": 779, "unit": 139, "exception": CAUSE, "activity": False}

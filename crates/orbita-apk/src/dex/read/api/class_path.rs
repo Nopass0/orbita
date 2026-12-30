@@ -208,12 +208,6 @@ fn signed_class_path_checks_parent_identity_and_cycles() {
     assert_eq!(index.lookup("dev.orbita.classpath.R"), Err(Bad));
 }
 
-#[cfg(any(
-    test,
-    all(
-        feature = "startup-probe",
-        any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
-    )
-))]
+#[cfg(any(test, feature = "stream-launch"))]
 #[path = "application_loader.rs"]
 mod application_loader;

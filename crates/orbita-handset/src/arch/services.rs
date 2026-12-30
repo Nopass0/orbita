@@ -377,6 +377,28 @@ impl SystemPort for Services {
     fn android_preview(&mut self, path: &str) -> Result<orbita_apk::Preview, orbita_apk::Error> {
         self.local.android_preview(path)
     }
+    fn android_stream_catalog(&mut self) -> Result<Vec<String>, orbita_apk::Error> {
+        self.local.android_stream_catalog()
+    }
+    fn android_stream_review(
+        &mut self, path: &str, preview: &mut orbita_apk::Preview,
+    ) -> Result<Option<orbita_apk::storage::StreamReview>, orbita_apk::Error> {
+        self.local.android_stream_review(path, preview)
+    }
+    fn android_stream_apply(
+        &mut self, review: &mut orbita_apk::storage::StreamReview,
+        action: orbita_apk::storage::StreamAction,
+    ) -> Result<Option<orbita_apk::storage::StreamStop>, orbita_apk::Error> {
+        #[cfg(feature = "test-android-bootstrap")]
+        let start = self.android_uptime_ms();
+        let result = self.local.android_stream_apply(review, action);
+        #[cfg(feature = "test-android-bootstrap")]
+        {
+            let elapsed = start.zip(self.android_uptime_ms()).and_then(|(a, b)| b.checked_sub(a));
+            log!("APK stream {action:?} elapsed_ms={elapsed:?} result={result:?}");
+        }
+        result
+    }
     fn android_snapshot(&mut self, path: &str) -> Result<Arc<Vec<u8>>, orbita_apk::Error> {
         self.local.android_snapshot(path)
     }

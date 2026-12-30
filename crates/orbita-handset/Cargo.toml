@@ -25,7 +25,7 @@ doc = false
 [target.'cfg(all(target_os = "none", target_arch = "aarch64"))'.dependencies]
 orbita-mm = { path = "../orbita-mm" }
 orbita-mobile = { path = "../orbita-mobile" }
-orbita-ui = { path = "../orbita-ui" }
+orbita-ui = { path = "../orbita-ui", features = ["stream-launch"] }
 orbita-fs = { path = "../orbita-fs" }
 orbita-shell = { path = "../orbita-shell" }
 virtio-drivers = { version = "=0.14.0", default-features = false, features = ["alloc"] }

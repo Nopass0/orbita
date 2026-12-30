@@ -130,13 +130,7 @@ pub(super) fn migration(
 }
 
 // A separate registration gets no access to existing private records.
-#[cfg(any(
-    test,
-    all(
-        feature = "startup-probe",
-        any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
-    )
-))]
+#[cfg(any(test, feature = "stream-launch"))]
 pub(super) fn probe_vacant(fs: &MemoryVolume, id: &str) -> Result<bool> {
     Ok(record(fs, &path(id)?)?.is_none())
 }
@@ -144,6 +138,7 @@ pub(super) fn probe_vacant(fs: &MemoryVolume, id: &str) -> Result<bool> {
 // The diagnostic keeps only a weak revocation check. The ordinary
 // installer still owns all private data and the only writer. Observe the
 // closest vacant child on a first launch, even before .storage exists.
+#[cfg(any(test, feature = "stream-launch"))]
 #[cfg(any(
     test,
     all(

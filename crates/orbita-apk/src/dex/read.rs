@@ -1,11 +1,5 @@
 mod api;
-#[cfg(any(
-    test,
-    all(
-        feature = "startup-probe",
-        any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
-    )
-))]
+#[cfg(any(test, feature = "stream-launch"))]
 pub(crate) use api::bootstrap;
 mod application;
 mod arrays;

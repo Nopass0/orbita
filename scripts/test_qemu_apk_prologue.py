@@ -269,6 +269,74 @@ class Prologue(unittest.TestCase):
                         probe["main"]()
                     run.assert_not_called()
 
+    def test_stream_two_distinct_processes_and_strict_stop_before_activity(self):
+        stream = probe["apk_foss_stream"]
+        for arm in (False, True):
+            code, calls, steps = totals = probe["totals"](arm, True)
+            boot = trace(arm)[:1 + int(arm)]
+            records = boot + ["APK stream Install elapsed_ms=Some(100) result=Ok(None)"]
+            for pid in (7, 8):
+                native = (f"ARM64 APK EL0 code={code} calls={calls} steps={steps}" if arm else
+                          f"native: Android ring3 pid={pid} code={code} calls={calls} steps={steps} elapsed_ms=1")
+                records.extend((native, "APK stream Open elapsed_ms=Some(3) result=" + stream.THROWN))
+            records.append("APK stream Remove elapsed_ms=Some(0) result=Ok(None)")
+            text = "\n".join(records)
+            for n, end in enumerate((0, 1, 3, 5, 6)):
+                part = "\n".join(records[:len(boot) + end])
+                self.assertEqual(stream.trace(part, arm, totals, n), [100, 3, 3, 0][:n])
+            for k in range(len(records)):
+                for changed in (records[:k] + records[k+1:], records[:k] + [records[k]] + records[k:]):
+                    with self.assertRaises(RuntimeError):
+                        stream.trace("\n".join(changed), arm, totals, 4)
+            for old, new in (("Install", "Remove"), ("Some(3)", "None"), ("779", "778"),
+                             ("139", "138"), (stream.CAUSE, "unexpected"), ("calls=", "lost=")):
+                with self.assertRaises(RuntimeError):
+                    stream.trace(text.replace(old, new), arm, totals, 4)
+            with self.assertRaises(RuntimeError):
+                stream.trace(text + "\nAPK prologue refused", arm, totals, 4)
+            if not arm:
+                with self.assertRaises(RuntimeError):
+                    stream.trace(text.replace("pid=8", "pid=7"), arm, totals, 4)
+
+    def test_stream_owner_and_source_bind_the_full_receipt(self):
+        stream = probe["apk_foss_stream"]
+        data = stream.receipt(probe["APK"], probe["CERT"], probe["PACKAGE"])
+        self.assertTrue(data.startswith(b"ORBREF\1\xe8\x03\0\0org.telegram.messenger.beta\0"))
+        self.assertTrue(data.endswith(b"/home/user/probe.apk"))
+        self.assertIn(bytes.fromhex(probe["CERT"]) + bytes.fromhex(probe["APK"][2]), data)
+        self.assertEqual(len(data), 140)
+
+    def test_review_back_never_touches_install_and_requires_split_controls_to_launch(self):
+        review = probe["apk_foss_review"]
+        self.assertEqual(review.BACK, (78, 944))
+        contrast = probe["android"]["contrast"]
+        frame = bytearray(480 * 1040 * 3)
+
+        def mark(left, right, y):
+            for row in range(y - 7, y + 7):
+                offset = (480 * row + left) * 3
+                frame[offset:offset + (right - left)*3] = b"\xff" * ((right - left) * 3)
+
+        for y in (151, 176, 240, 873, 945):
+            mark(150, 192, y)
+            mark(215, 252, y)
+        self.assertTrue(review.visible(frame, contrast))
+        self.assertFalse(review.visible(frame, contrast, split=True))
+        mark(59, 101, 945)
+        self.assertFalse(review.visible(frame, contrast, split=True))
+        mark(316, 372, 945)
+        self.assertTrue(review.visible(frame, contrast, split=True))
+
+    def test_stream_conflicts_rejected_before_seeding_or_downloading(self):
+        for flags in (["--arm", "--frozen-home"], ["--register"], ["--review"], ["--attach"]):
+            argv = ["prologue", "--out", "unused", "--stream-launch", "--download", *flags]
+            with patch.object(sys, "argv", argv), patch.object(sys, "stderr", new_callable=StringIO), \
+                    patch.object(probe["subprocess"], "run") as run:
+                with self.assertRaises(SystemExit) as outcome:
+                    probe["main"]()
+                self.assertEqual(outcome.exception.code, 2)
+                run.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

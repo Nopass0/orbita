@@ -1,4 +1,4 @@
-//! Explicit test-guest terminal action, outside shell scripts and review.
+//! Verified source bindings. Only the test guest exposes terminal commands.
 use super::*;
 use crate::dex::bootstrap::{Bootstrap, Origin};
 use orbita_fs::{AccessRequest, DesktopFiles};
@@ -8,9 +8,36 @@ mod registration;
 pub(crate) mod usb;
 pub(crate) use file::ProbeFile;
 use file::Selection;
+#[cfg(any(
+    test,
+    all(
+        feature = "startup-probe",
+        any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
+    )
+))]
 pub use registration::ProbeSession;
+#[cfg(feature = "stream-launch")]
+pub(super) use registration::stream::room;
+#[cfg(feature = "stream-launch")]
+pub use registration::stream::{
+    StreamAction, StreamReview, StreamStop, stream_catalog, stream_review,
+};
+#[cfg(any(
+    test,
+    all(
+        feature = "startup-probe",
+        any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
+    )
+))]
 type Check<T> = core::result::Result<T, SignatureError>;
 
+#[cfg(any(
+    test,
+    all(
+        feature = "startup-probe",
+        any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
+    )
+))]
 pub(crate) fn prepare(fs: &mut MemoryVolume, uid: u32, cwd: &str, line: &str) -> Check<Bootstrap> {
     let arg = line.strip_prefix("apk-prologue ").ok_or(Error::Storage)?;
     let (arg, attach) = arg
@@ -19,6 +46,13 @@ pub(crate) fn prepare(fs: &mut MemoryVolume, uid: u32, cwd: &str, line: &str) ->
     prepare_file(fs, uid, cwd, arg, attach)
 }
 
+#[cfg(any(
+    test,
+    all(
+        feature = "startup-probe",
+        any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
+    )
+))]
 fn prepare_file(
     fs: &mut MemoryVolume,
     uid: u32,
@@ -34,6 +68,13 @@ fn prepare_file(
     Ok(plan)
 }
 
+#[cfg(any(
+    test,
+    all(
+        feature = "startup-probe",
+        any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
+    )
+))]
 fn read_file(
     fs: &mut MemoryVolume,
     uid: u32,
@@ -122,7 +163,10 @@ fn read_file(
 /// Register, open or forget a checked APK in the active test desktop.
 /// Only an explicit open or direct prologue command may enter native code.
 /// No review, ordinary installer or scripted shell path calls this entry.
-#[cfg(any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64")))]
+#[cfg(all(
+    feature = "startup-probe",
+    any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
+))]
 pub fn probe_command(
     session: &mut ProbeSession,
     fs: &mut MemoryVolume,

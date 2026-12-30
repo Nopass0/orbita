@@ -58,6 +58,13 @@ impl ModuleReview for Application {
 }
 
 impl SignedClassPath {
+    #[cfg(any(
+        test,
+        all(
+            feature = "startup-probe",
+            any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
+        )
+    ))]
     pub(in crate::dex::read::api::directory) fn prepare_application<T>(
         size: usize,
         read: impl FnMut(usize, &mut [u8]) -> Option<usize>,
@@ -65,6 +72,28 @@ impl SignedClassPath {
     ) -> core::result::Result<(T, Self, crate::signature::PageSeal), SignatureError> {
         let (verified, reads, app, pages) =
             crate::signature::sealed_modules(size, read, Application::manifest)?;
+        Self::link_application(size, verified, reads, app, pages, link)
+    }
+
+    #[cfg(feature = "stream-launch")]
+    pub(in crate::dex::read::api::directory) fn reviewed_application<T>(
+        pages: crate::signature::CheckedPages,
+        read: impl FnMut(usize, &mut [u8]) -> Option<usize>,
+        link: impl FnOnce(&SignedStartup, &DexIndex<'_>) -> Result<T>,
+    ) -> core::result::Result<(T, Self, crate::signature::PageSeal), SignatureError> {
+        let (verified, reads, app, seal) =
+            crate::signature::checked_modules(pages, read, Application::manifest)?;
+        Self::link_application(seal.size(), verified, reads, app, seal, link)
+    }
+
+    fn link_application<T>(
+        size: usize,
+        verified: crate::VerifiedSignature,
+        reads: crate::SignedReads,
+        app: Application,
+        pages: crate::signature::PageSeal,
+        link: impl FnOnce(&SignedStartup, &DexIndex<'_>) -> Result<T>,
+    ) -> core::result::Result<(T, Self, crate::signature::PageSeal), SignatureError> {
         // The full v2 check, all DEX CRCs, uniqueness and the final
         // source revalidation precede *any* linking or native lowering.
         let primary = DexIndex::from_checked_rows(vec![Cow::Owned(app.primary)], app.rows)?;

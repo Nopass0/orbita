@@ -92,7 +92,8 @@ mod preview;
 mod ranges;
 mod rolling;
 pub use preview::Preview;
-pub(crate) use ranges::{ModuleReview, modules, modules_with, primary};
+#[cfg(any(test, feature = "stream-launch"))]
+pub(crate) use ranges::PageSeal;
 #[cfg(any(
     test,
     all(
@@ -100,7 +101,10 @@ pub(crate) use ranges::{ModuleReview, modules, modules_with, primary};
         any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
     )
 ))]
-pub(crate) use ranges::{PageSeal, sealed_modules};
+pub(crate) use ranges::sealed_modules;
+#[cfg(feature = "stream-launch")]
+pub(crate) use ranges::{CheckedPages, checked_modules};
+pub(crate) use ranges::{ModuleReview, modules, modules_with, primary};
 pub use ranges::{SignatureError, SignedReads, VerifiedSignature};
 
 pub(super) fn verify(bytes: &[u8], zip: Layout) -> Signature {

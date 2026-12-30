@@ -453,6 +453,8 @@ pub(super) enum Sheet<'a> {
         deleting: bool,
     },
     Manifest {
+        #[cfg(feature = "stream-launch")]
+        stream: Option<stream::Status<'a>>,
         preview: &'a orbita_apk::Preview,
         logo: Option<&'a icon_pack::Tile>,
         source: &'a str,
@@ -519,6 +521,11 @@ pub(super) fn review(
         Sheet::Package { package, .. } => (Some(package.signature()), package.update_from(), None),
         Sheet::Manifest { preview, .. } => (preview.signature(), None, Some(*preview)),
     };
+    #[cfg(feature = "stream-launch")]
+    let stream = match &sheet {
+        Sheet::Manifest { stream, .. } => *stream,
+        _ => None,
+    };
     let (info, size, installed, deleting, unsupported, source, logo, metadata) = match sheet {
         Sheet::Package {
             package,
@@ -540,6 +547,7 @@ pub(super) fn review(
             preview,
             source,
             logo,
+            ..
         } => (
             &preview.info,
             preview.size(),
@@ -552,6 +560,11 @@ pub(super) fn review(
         ),
     };
     let controls = Rect::new(r.x, r.bottom() - s.control, r.w, s.control);
+    #[cfg(feature = "stream-launch")]
+    let (installed, deleting, unsupported) = stream.map_or(
+        (installed, deleting, unsupported),
+        |status| (status.registered, status.deleting, None),
+    );
     let note = Rect::new(r.x, controls.y - 67., r.w, 58.);
     let content = Rect::new(r.x, r.y, r.w, (note.y - r.y - s.gap).max(1.));
     let count = info.permissions.len();
@@ -573,7 +586,7 @@ pub(super) fn review(
         } else {
             0
         }
-        + if unsupported.is_some() {
+        + if unsupported.is_some() || metadata {
             1 + info.diagnostics.len()
                 + info.abis.len()
                 + info.activities.len()
@@ -581,6 +594,10 @@ pub(super) fn review(
         } else {
             0
         };
+    #[cfg(feature = "stream-launch")]
+    let details = stream.map(|s| s.details(columns)).unwrap_or_default();
+    #[cfg(feature = "stream-launch")]
+    let extras = extras + details.len();
     let n = s.facts.iter().count() + count + extras;
     let h = s.icon + 34. + s.gap + s.fact * n as f32 + 18.;
     let offset = cx.ui.scroll(cx.id("android-sheet"), content, h, scroll);
@@ -623,15 +640,22 @@ pub(super) fn review(
     let mut row = Rect::new(panel.x + 14., panel.y + 8., panel.w - 28., s.fact);
     let level = |v: Option<u32>| v.map_or_else(|| String::from("—"), |n| format!("{n}"));
     if metadata {
-        text_line(
-            cx.ui,
-            row,
-            &text::LABEL_MD,
-            l.text("Превышен лимит установки", "Exceeds install limits"),
-            t.ink,
-            0.,
-        );
+        let heading = l.text("Превышен лимит установки", "Exceeds install limits");
+        #[cfg(feature = "stream-launch")]
+        let heading = if signature.is_none() {
+            l.text("Проверка APK…", "Checking APK…")
+        } else {
+            stream.map_or(heading, |s| s.heading(l))
+        };
+        text_line(cx.ui, row, &text::LABEL_MD, heading, t.ink, 0.);
         row.y += s.fact;
+        #[cfg(feature = "stream-launch")]
+        for detail in details {
+            if !row.intersect(&content).is_empty() {
+                text_line(cx.ui, row, &text::MONO_SM, &detail, t.danger, 0.);
+            }
+            row.y += s.fact;
+        }
     }
     for origin in s.origin.iter() {
         match origin {
@@ -808,7 +832,7 @@ pub(super) fn review(
             );
             row.y += s.fact;
         }
-        if fact == 2 && unsupported.is_some() {
+        if fact == 2 && (unsupported.is_some() || metadata) {
             text_line(
                 cx.ui,
                 row,
@@ -916,6 +940,8 @@ pub(super) fn review(
             t.ink,
         )
     };
+    #[cfg(feature = "stream-launch")]
+    let (label, sub, ink) = stream.map_or((label, sub, ink), |s| s.note(l, t.ink, t.danger));
     let icon = Rect::new(note.x + 3., note.center().y - 13., 26., 26.);
     cx.ui.icon_w(Icon::IShield, icon, ink, 1.1);
     let label_box = Rect::new(icon.right() + 10., note.center().y - 22., note.w - 40., 22.);

@@ -50,13 +50,7 @@ mod read;
 #[cfg(any(unix, windows))]
 pub use read::AndroidApi;
 pub(crate) use read::SECTIONS;
-#[cfg(any(
-    test,
-    all(
-        feature = "startup-probe",
-        any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
-    )
-))]
+#[cfg(any(test, feature = "stream-launch"))]
 pub(crate) use read::bootstrap;
 pub use read::{
     ActivityLinks, ArrayCall, ArrayLinks, ArrayMethod, ClassLocation, ConstructorLink, DexClass,
@@ -525,13 +519,7 @@ impl LoaderClass {
 
 // Only produced in the isolated primary-DEX compiler. Ordinary Activity
 // validation and dispatch cannot consume any of these operations.
-#[cfg(any(
-    test,
-    all(
-        feature = "startup-probe",
-        any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
-    )
-))]
+#[cfg(any(test, feature = "stream-launch"))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum StartupOp {
     Implements { dst: u8, object: u8, interface: u16 },
@@ -548,13 +536,7 @@ pub(crate) enum StartupOp {
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Op {
-    #[cfg(any(
-        test,
-        all(
-            feature = "startup-probe",
-            any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
-        )
-    ))]
+    #[cfg(any(test, feature = "stream-launch"))]
     Startup(StartupOp),
     LoaderTest {
         dst: u8,

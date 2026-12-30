@@ -44,13 +44,7 @@ impl Compiler<'_> {
 
     // Additional operations require a separate, complete method check by
     // the primary-DEX linker. They are never enabled by the regular loader.
-    #[cfg(any(
-        test,
-        all(
-            feature = "startup-probe",
-            any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
-        )
-    ))]
+    #[cfg(any(test, feature = "stream-launch"))]
     pub(in crate::dex) fn startup(self, slots: &[u16]) -> Result<(Vec<Op>, Option<Guard>)> {
         if slots.len() != self.methods.len() {
             return Err(Bad);
@@ -312,16 +306,7 @@ impl Compiler<'_> {
                     let object = y()?;
                     match LoaderClass::resolve(ty) {
                         Some(class) => Op::LoaderTest { dst, object, class },
-                        #[cfg(any(
-                            test,
-                            all(
-                                feature = "startup-probe",
-                                any(
-                                    target_os = "uefi",
-                                    all(target_os = "none", target_arch = "aarch64")
-                                )
-                            )
-                        ))]
+                        #[cfg(any(test, feature = "stream-launch"))]
                         None if _startup => Op::Startup(StartupOp::Implements {
                             dst,
                             object,
@@ -330,13 +315,7 @@ impl Compiler<'_> {
                         None => return Err(Error::Framework),
                     }
                 }
-                #[cfg(any(
-                    test,
-                    all(
-                        feature = "startup-probe",
-                        any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
-                    )
-                ))]
+                #[cfg(any(test, feature = "stream-launch"))]
                 0x67..=0x6a if _startup => {
                     let src = a()?;
                     if code == 0x68 {
@@ -348,13 +327,7 @@ impl Compiler<'_> {
                         opcode: code,
                     })
                 }
-                #[cfg(any(
-                    test,
-                    all(
-                        feature = "startup-probe",
-                        any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
-                    )
-                ))]
+                #[cfg(any(test, feature = "stream-launch"))]
                 // A two-register Set call uses the standard resolver below.
                 // A factory interface getter still has exactly one receiver.
                 0x72 | 0x78 if _startup && !(code == 0x72 && high == 0x20) => {
@@ -395,16 +368,7 @@ impl Compiler<'_> {
                     } else if let Some(kind) = Component::from_class(target) {
                         Op::ComponentCast(a()?, kind)
                     } else {
-                        #[cfg(any(
-                            test,
-                            all(
-                                feature = "startup-probe",
-                                any(
-                                    target_os = "uefi",
-                                    all(target_os = "none", target_arch = "aarch64")
-                                )
-                            )
-                        ))]
+                        #[cfg(any(test, feature = "stream-launch"))]
                         if _startup {
                             ops.push(Op::Startup(StartupOp::Cast {
                                 object: a()?,
@@ -422,68 +386,32 @@ impl Compiler<'_> {
                         )
                     }
                 }
-                #[cfg(any(
-                    test,
-                    all(
-                        feature = "startup-probe",
-                        any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
-                    )
-                ))]
+                #[cfg(any(test, feature = "stream-launch"))]
                 0x0d if _startup && guard.is_none() => Op::Startup(StartupOp::Catch(a()?)),
-                #[cfg(any(
-                    test,
-                    all(
-                        feature = "startup-probe",
-                        any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
-                    )
-                ))]
+                #[cfg(any(test, feature = "stream-launch"))]
                 0x22 if _startup => {
                     let kind = take()?;
                     self.types.get(usize::from(kind)).ok_or(Bad)?;
                     Op::Startup(StartupOp::Allocate { dst: a()?, kind })
                 }
-                #[cfg(any(
-                    test,
-                    all(
-                        feature = "startup-probe",
-                        any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
-                    )
-                ))]
+                #[cfg(any(test, feature = "stream-launch"))]
                 0x27 if _startup => Op::Startup(StartupOp::Throw(
                     a()?,
                     u16::try_from(base).map_err(|_| Bad)?,
                 )),
-                #[cfg(any(
-                    test,
-                    all(
-                        feature = "startup-probe",
-                        any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
-                    )
-                ))]
+                #[cfg(any(test, feature = "stream-launch"))]
                 0x60 | 0x62 | 0x63 if _startup => Op::Startup(StartupOp::ReadStatic {
                     dst: a()?,
                     field: take()?,
                     opcode: code,
                 }),
-                #[cfg(any(
-                    test,
-                    all(
-                        feature = "startup-probe",
-                        any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
-                    )
-                ))]
+                #[cfg(any(test, feature = "stream-launch"))]
                 0x54 if _startup => Op::Startup(StartupOp::ReadMember {
                     dst: x()?,
                     receiver: y()?,
                     field: take()?,
                 }),
-                #[cfg(any(
-                    test,
-                    all(
-                        feature = "startup-probe",
-                        any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
-                    )
-                ))]
+                #[cfg(any(test, feature = "stream-launch"))]
                 0x77 if _startup && high == 6 => {
                     if self.outs < 6 {
                         return Err(Bad);

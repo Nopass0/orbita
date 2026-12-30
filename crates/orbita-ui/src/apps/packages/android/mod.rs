@@ -21,6 +21,8 @@ mod drops;
 mod keys;
 mod links;
 mod runner;
+#[cfg(feature = "stream-launch")]
+mod stream;
 #[cfg(all(test, feature = "system"))]
 mod tests;
 mod text_share;
@@ -103,6 +105,8 @@ pub(super) struct Android {
     camera: camera::Bridge,
     picker: Option<content::Picker>,
     archive: Option<archive::Selection>,
+    #[cfg(feature = "stream-launch")]
+    stream: stream::Card,
     visibility: Option<visibility::Consent>,
     attachment: Option<crate::system::Thumbnail>,
     receiver: Option<drops::Recipient>,
@@ -214,7 +218,12 @@ impl Android {
         self.approved_download = None;
         self.approved_visit = None;
         self.web_prompt = None;
-        self.page = page;
+        #[cfg(feature = "stream-launch")]
+        self.stream.leave(core::mem::replace(&mut self.page, page));
+        #[cfg(not(feature = "stream-launch"))]
+        {
+            self.page = page;
+        }
         self.entered = None;
         self.scroll = 0.;
         self.selected = None;
@@ -311,6 +320,11 @@ impl Android {
                 return;
             }
         }
+        #[cfg(feature = "stream-launch")]
+        if let Err(error) = self.stream_catalog(sys, &mut items) {
+            self.set(Page::Failed(error));
+            return;
+        }
         self.downloads(sys, items, false);
     }
 
@@ -346,6 +360,10 @@ impl Android {
                     continue;
                 }
                 let path = format!("{dir}/{}", file.name);
+                #[cfg(feature = "stream-launch")]
+                if !pc && items.iter().any(|item| item.path == path) {
+                    continue;
+                }
                 if (pc && orbita_compat::user_path(&path)) || (!pc && user_apk(&path)) {
                     items.push(Entry {
                         name: file.name,
@@ -363,11 +381,27 @@ impl Android {
     }
 
     fn poll(&mut self, cx: &mut AppCx) {
+        #[cfg(feature = "stream-launch")]
+        {
+            self.stream.evict_stale();
+            if self.restore_stream(cx.ui.now) {
+                return;
+            }
+        }
         if let Page::Metadata { preview, .. } = &mut self.page {
-            if !preview.advance() {
+            #[cfg(feature = "stream-launch")]
+            let complete = stream::advance(preview, cx.sys);
+            #[cfg(not(feature = "stream-launch"))]
+            let complete = preview.advance();
+            if !complete {
                 cx.ui.anims.mark_active();
             } else if let Some(error) = preview.error() {
                 self.set(Page::Failed(error));
+            } else {
+                #[cfg(feature = "stream-launch")]
+                if let Err(error) = self.checked_stream(cx) {
+                    self.set(Page::Failed(error));
+                }
             }
             return;
         }
@@ -747,6 +781,10 @@ impl Android {
             cx.ui.focus = None;
             cx.ui.hide_keyboard = true;
         }
+        #[cfg(feature = "stream-launch")]
+        if self.stream_event(cx, &event) {
+            return;
+        }
         match event {
             Event::Native | Event::RefreshNative => self.set(Page::Hidden),
             Event::Catalog => self.catalog(cx.sys),
@@ -1036,6 +1074,8 @@ impl Android {
                 cx,
                 main,
                 view::Sheet::Manifest {
+                    #[cfg(feature = "stream-launch")]
+                    stream: self.stream.status(),
                     preview,
                     logo: logo.as_ref(),
                     source,

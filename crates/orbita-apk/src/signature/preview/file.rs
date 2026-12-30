@@ -17,6 +17,8 @@ pub(super) struct Pages {
     size: usize,
     cache: Vec<u8>,
     seen: Journal,
+    #[cfg(feature = "stream-launch")]
+    stats: crate::SignedReads,
 }
 
 impl Pages {
@@ -35,6 +37,8 @@ impl Pages {
             size,
             cache,
             seen,
+            #[cfg(feature = "stream-launch")]
+            stats: crate::SignedReads::default(),
         })
     }
 
@@ -62,6 +66,11 @@ impl Pages {
         }
         for bytes in out.chunks_mut(TRANSFER) {
             self.exact(at, bytes)?;
+            #[cfg(feature = "stream-launch")]
+            {
+                self.stats.verification_calls += 1;
+                self.stats.verification_bytes += bytes.len();
+            }
             self.seen.record(at, bytes)?;
             at += bytes.len();
         }
@@ -73,6 +82,7 @@ impl Pages {
         file: &mut Sha256,
         offset: &mut usize,
         content: &mut Option<Check>,
+        #[cfg(feature = "stream-launch")] mut observation: Option<&mut super::Observation>,
     ) -> Result<bool> {
         for _ in 0..4 {
             // Always reread, even when the initial lookup ended on this page.
@@ -84,6 +94,15 @@ impl Pages {
             self.live()?;
             let bytes = &self.cache[..n];
             self.seen.check(*offset / TRANSFER, bytes)?;
+            #[cfg(feature = "stream-launch")]
+            if let Some(o) = observation.as_deref_mut() {
+                self.stats.verification_calls += 1;
+                self.stats.verification_bytes += n;
+                o.hashes.push(Sha256::digest(bytes).into());
+                if *offset + n == self.size {
+                    o.stats = core::mem::take(&mut self.stats);
+                }
+            }
             file.update(bytes);
             if let Some(check) = content {
                 check.page(*offset, bytes).map_err(|_| Error::Integrity)?;
@@ -132,7 +151,11 @@ impl Preview {
             verdict,
             digest: None,
             failure: None,
+            #[cfg(feature = "stream-launch")]
+            observation: None,
             work: Some(Box::new(Work {
+                #[cfg(feature = "stream-launch")]
+                layout,
                 input: Input::Ranges(pages),
                 offset: 0,
                 file: Sha256::new(),

@@ -1,4 +1,4 @@
-//! Test image only. Run the linked factory and construct one Application.
+//! Run the linked factory and construct one Application in a restricted event.
 //! The same native process, opaque handles, trap sites and fuel accounting
 //! are used as for Activity events. A bound context verifies its own
 //! APK via a revocable view. Only an installation may expose its path names.
@@ -19,6 +19,32 @@ mod early;
 #[cfg(test)]
 pub(crate) fn startup_property(name: &str) -> Result<Option<&'static str>> {
     early::property(name)
+}
+
+/// The last verified boundary of a native Application event. None of
+/// these outcomes claims to have created an Activity or granted permissions.
+#[derive(Debug, PartialEq, Eq)]
+pub enum StreamStop {
+    /// The Application was attached. The next callback is not available.
+    Attached,
+    /// The verified code reached a method with no executable binding.
+    Dependency {
+        /// Method number in the primary DEX.
+        method: usize,
+        /// Declaring class from the authenticated DEX.
+        owner: String,
+        /// Method name from the authenticated DEX.
+        name: String,
+    },
+    /// An uncaught exception actually raised by the signed code.
+    Exception {
+        /// Method number in the primary DEX.
+        method: usize,
+        /// Position in 16-bit code units.
+        unit: u16,
+        /// Escaped, untrusted detail supplied by the application.
+        message: String,
+    },
 }
 
 const _: () = assert!(MAX_REGISTERS <= u64::BITS as usize);
@@ -125,7 +151,7 @@ impl<'a> Event<'a> {
         }
     }
 
-    fn run(mut self) -> Result<(u32, String)> {
+    fn run(mut self) -> Result<(u32, String, Option<StreamStop>)> {
         // Resolve the actual Application through the event's package
         // loader before exposing the opaque factory arguments to native code.
         if self.plan.attach.is_some() {
@@ -162,7 +188,28 @@ impl<'a> Event<'a> {
                 self.phase = Phase::Attached;
             }
         }
-        Ok((status, self.report()?))
+        let stop = match (&self.phase, self.plan.attach.as_ref()) {
+            (Phase::Attached, Some(_)) => Some(StreamStop::Attached),
+            (Phase::Blocked, Some(a)) => {
+                let p = a.pending.as_ref().ok_or(Bad)?;
+                Some(StreamStop::Dependency {
+                    method: p.id,
+                    owner: p.owner.clone(),
+                    name: p.name.clone(),
+                })
+            }
+            (Phase::Failed, Some(a)) => {
+                let (unit, message) = self.early.as_ref().ok_or(Bad)?.failure()?;
+                Some(StreamStop::Exception {
+                    method: a.pending.as_ref().ok_or(Bad)?.id,
+                    unit,
+                    message: message.escape_debug().to_string(),
+                })
+            }
+            (Phase::Returned, None) => None,
+            _ => return Err(Bad),
+        };
+        Ok((status, self.report()?, stop))
     }
 
     fn bind(&mut self) -> Result<()> {
@@ -697,8 +744,29 @@ impl<'a> Event<'a> {
     }
 }
 
-#[cfg(any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64")))]
+#[cfg(all(
+    feature = "startup-probe",
+    any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
+))]
 pub(crate) fn run(plan: &Bootstrap) -> Result<(u32, String)> {
+    execute(plan).map(|(status, report, _)| (status, report))
+}
+
+#[cfg(feature = "stream-launch")]
+pub(crate) fn open_source(plan: &Bootstrap) -> Result<StreamStop> {
+    execute(plan)?.2.ok_or(Bad)
+}
+
+#[cfg(feature = "stream-launch")]
+fn execute(plan: &Bootstrap) -> Result<(u32, String, Option<StreamStop>)> {
+    #[cfg(any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64")))]
+    use crate::native::begin;
+    // There is no guest executor on the host. Never enter generated code.
+    #[cfg(not(any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))))]
+    fn begin(_: &Image) -> Result<alloc::boxed::Box<dyn Executor>> {
+        Err(Error::Framework)
+    }
+
     // A real attached entry always requires its selected OrbitaFS version,
     // before compiling anything or invoking the native factory.
     #[cfg(feature = "storage")]
@@ -706,7 +774,7 @@ pub(crate) fn run(plan: &Bootstrap) -> Result<(u32, String)> {
         attachment.file.as_ref().ok_or(Error::Storage)?.check()?;
     }
     let image = Image::compile(&plan.methods)?;
-    let mut executor = crate::native::begin(&image)?;
+    let mut executor = begin(&image)?;
     Event::new(plan, &image, executor.as_mut()).run()
 }
 
@@ -751,7 +819,7 @@ mod tests {
             fail: None,
             calls: 0,
         };
-        let (status, out) = Event::new(&plan, &image, &mut executor).run().unwrap();
+        let (status, out, _) = Event::new(&plan, &image, &mut executor).run().unwrap();
         assert_eq!(status, 0);
         let count = executor.calls;
         assert_eq!(count, 11);
@@ -879,7 +947,7 @@ mod tests {
         // for the one bound to this factory and event.
         event.context.as_mut().unwrap().loader = &another;
         assert!(event.checked_context().is_err());
-        let (status, out) = Event::new(&plan, &image, &mut executor).run().unwrap();
+        let (status, out, _) = Event::new(&plan, &image, &mut executor).run().unwrap();
         assert_eq!(status, 0);
         assert_eq!(executor.calls, 11);
         assert!(out.contains("entered=4 completed=4 calls=11 steps=11"));

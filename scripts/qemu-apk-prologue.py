@@ -15,6 +15,7 @@ import tempfile
 import time
 
 import apk_foss_review
+import apk_foss_stream
 import arm_fixture
 import check_android_native
 import gui_fixture
@@ -330,6 +331,13 @@ def check(args, apk):
     def review(phone, key, command, read, disk):
         verifier = args.verifier.resolve()
         check_disk(verifier, disk)
+        if args.stream_launch:
+            report = apk_foss_stream.exercise(phone, read, android, APK, CERT, PACKAGE,
+                                              totals(args.arm, True), arm=args.arm)
+            check_disk(verifier, disk)
+            (phone.out / "stream.json").write_text(json.dumps(report, indent=2) + "\n")
+            print("APK_STREAM_PASS", report, flush=True)
+            return
         report = apk_foss_review.exercise(phone, key, command, read, android, APK, arm=args.arm)
         check_disk(verifier, disk)
         (phone.out / "review.json").write_text(json.dumps(report, indent=2) + "\n")
@@ -344,7 +352,7 @@ def check(args, apk):
                 guest.phone.settle()
                 if args.register:
                     return exercise_registration(guest.phone, guest.line, guest.disk, guest.verifier)
-                if args.review:
+                if args.review or args.stream_launch:
                     return review(guest.phone, guest.key, guest.line, guest.read, guest.disk)
                 exercise(guest.phone, guest.line, guest.disk, guest.verifier, True, args.attach,
                          frozen=args.frozen_home)
@@ -353,7 +361,7 @@ def check(args, apk):
     def run(qmp, out, root, verifier):
         phone = android["Phone"](qmp, out, root)
         key, command, _, _ = gui_fixture.actions(qmp, out, root, verifier, "prologue")
-        if args.review:
+        if args.review or args.stream_launch:
             disk = android["Disk"](root, verifier)
             return review(phone, key, command, disk.read, root / "disk.img")
         exercise(phone, command, root / "disk.img", verifier, False, args.attach)
@@ -368,11 +376,15 @@ def main():
                       help="register, open twice, remove and check revocation on --arm --frozen-home")
     mode.add_argument("--attach", action="store_true", help="verify the original exception during attachBaseContext")
     mode.add_argument("--review", action="store_true", help="review both hashes and inspect the APK without executing it")
+    mode.add_argument("--stream-launch", action="store_true",
+                      help="confirm installation by reference, open twice and unlink from the ordinary Phone card")
     parser.add_argument("--frozen-home", action="store_true",
                         help="use a fixed read-only ARM64 home and check sector counters")
     args = release["parse"](parser)
     if args.register and not (args.arm and args.frozen_home):
         parser.error("--register requires --arm --frozen-home")
+    if args.stream_launch and args.frozen_home:
+        parser.error("--stream-launch requires a writable home for the reference")
     if args.review and args.frozen_home:
         parser.error("--review requires a writable home for clipboard and metadata checks")
     if args.frozen_home and not args.arm:

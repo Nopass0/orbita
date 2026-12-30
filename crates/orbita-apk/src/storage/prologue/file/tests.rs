@@ -256,3 +256,93 @@ fn registered_foss_install_open_reopen_and_remove_keep_one_six_dex_source() {
         receipt.size_bytes
     );
 }
+
+#[cfg(all(feature = "stream-launch", target_os = "linux"))]
+#[test]
+#[ignore = "requires original ORBITA_TELEGRAM_FOSS_APK"]
+fn phone_stream_install_opens_original_without_a_second_v2_scan() {
+    use StreamAction::*;
+    const REF: &str = "/home/user/Android/org.telegram.messenger.beta.ref";
+    const APP: &str = "/home/user/Android/org.telegram.messenger.beta.apk";
+    let (mut fs, source) = volume();
+    let reads = || source.bytes.load(Ordering::Relaxed);
+    let original = fs.stat_path(PATH).unwrap();
+    let inspect = |fs: &mut MemoryVolume| {
+        let before = reads();
+        let revision = fs.revision();
+        let mut card = preview(fs, PATH).unwrap();
+        assert!(stream_review(fs, PATH, &mut card).unwrap().is_none());
+        while !card.advance() {
+            assert!(card.percent() < 100);
+        }
+        assert_eq!(card.info.id, "org.telegram.messenger.beta");
+        assert_eq!(card.info.long_version_code(), 49279);
+        assert_eq!(card.info.dex_files, 6);
+        assert_eq!(card.error(), None);
+        assert!(matches!(card.signature(), Some(Signature::V2(_))));
+        let hex: String = card
+            .file_sha256()
+            .unwrap()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(
+            hex,
+            "897c16a8dcadfbd20b2bc72a92096ecb61db1b26cadaa3c209315072bcbecbbd"
+        );
+        let checked = stream_review(fs, PATH, &mut card).unwrap().unwrap();
+        assert!(stream_review(fs, PATH, &mut card).unwrap().is_none());
+        assert_eq!(fs.revision(), revision);
+        assert!(checked.current(PATH) && !checked.current(APP));
+        let delta = reads() - before;
+        assert!((source.len..=source.len + 4 * 1024 * 1024).contains(&delta));
+        checked
+    };
+    assert_eq!(snapshot(&fs, PATH).err(), Some(Error::Limit));
+    assert_eq!(reads(), 0);
+    let mut checked = inspect(&mut fs);
+    let verified = reads();
+    assert!(!checked.registered());
+    for wrong in [Open, Remove] {
+        assert_eq!(checked.apply(&mut fs, wrong), Err(Error::Changed));
+    }
+    assert_eq!(fs.stat_path(REF), Err(FsError::NotFound));
+    assert_eq!(reads(), verified);
+    assert_eq!(checked.apply(&mut fs, Install), Ok(None));
+    assert!(checked.registered());
+    assert_eq!(checked.apply(&mut fs, Install), Err(Error::Changed));
+    assert_eq!(fs.stat_path(APP), Err(FsError::NotFound));
+    assert_eq!(fs.stat_path(PATH).unwrap(), original);
+    assert_eq!(fs.stat_path(REF).unwrap().size_bytes, 160);
+    assert_eq!(stream_catalog(&mut fs).unwrap(), [PATH]);
+    let indexed = reads() - verified;
+    assert!((1..=52 * 1024 * 1024).contains(&indexed));
+    let revision = fs.revision();
+    // A host has no Orbita process backend. The request reaches the real
+    // signed directory and native compiler, then stops before CPU entry.
+    for _ in 0..2 {
+        let before = reads();
+        assert_eq!(checked.apply(&mut fs, Open), Err(Error::Framework));
+        assert!((1..=65536).contains(&(reads() - before)));
+    }
+    assert_eq!(fs.revision(), revision);
+    fs.select_desktop_home(1000, [0; 16], false).unwrap();
+    assert!(!checked.current(PATH));
+    let before = reads();
+    assert_eq!(checked.apply(&mut fs, Open), Err(Error::Changed));
+    assert_eq!(checked.apply(&mut fs, Remove), Err(Error::Changed));
+    assert_eq!(reads(), before);
+    let mut fresh = inspect(&mut fs);
+    assert!(fresh.registered());
+    let before = reads();
+    assert_eq!(fresh.apply(&mut fs, Open), Err(Error::Framework));
+    assert_eq!(reads() - before, indexed + 65536);
+    assert_eq!(fresh.apply(&mut fs, Remove), Ok(None));
+    assert_eq!(fs.stat_path(PATH).unwrap(), original);
+    assert_eq!(fs.stat_path(REF), Err(FsError::NotFound));
+    assert!(!fresh.current(PATH));
+    assert_eq!(fresh.apply(&mut fs, Open), Err(Error::Changed));
+    std::println!(
+        "Phone v2 review={verified} B, 6 DEX link={indexed} B, registration=160 B, retained signed source, two warm directory reads and cold reopen, no host entry"
+    );
+}

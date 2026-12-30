@@ -223,6 +223,42 @@ pub(crate) struct PageSeal {
     layout: orbita_zip::Layout,
 }
 
+#[cfg(feature = "stream-launch")]
+pub(crate) struct CheckedPages {
+    verified: VerifiedSignature,
+    stats: SignedReads,
+    seal: PageSeal,
+}
+
+#[cfg(feature = "stream-launch")]
+impl CheckedPages {
+    pub(super) fn new(
+        size: usize,
+        layout: orbita_zip::Layout,
+        hashes: Vec<[u8; 32]>,
+        verified: VerifiedSignature,
+        mut stats: SignedReads,
+    ) -> crate::Result<Self> {
+        if size == 0
+            || size > orbita_zip::MAX_MANIFEST_REPORT
+            || hashes.len() != size.div_ceil(TRANSFER)
+        {
+            return Err(Error::Integrity);
+        }
+        stats.pages = hashes.len();
+        stats.digest_bytes = hashes.capacity() * core::mem::size_of::<[u8; 32]>();
+        Ok(Self {
+            verified,
+            stats,
+            seal: PageSeal {
+                size,
+                hashes,
+                layout,
+            },
+        })
+    }
+}
+
 impl PageSeal {
     fn check(
         &self,
@@ -243,13 +279,7 @@ impl PageSeal {
     }
 }
 
-#[cfg(any(
-    test,
-    all(
-        feature = "startup-probe",
-        any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
-    )
-))]
+#[cfg(any(test, feature = "stream-launch"))]
 #[cfg(feature = "storage")]
 impl PageSeal {
     pub(crate) fn size(&self) -> usize {
@@ -453,7 +483,39 @@ pub(crate) fn sealed_modules<T: ModuleReview>(
     read: impl FnMut(usize, &mut [u8]) -> Option<usize>,
     manifest_review: impl FnOnce(Info) -> crate::Result<T>,
 ) -> Result<(VerifiedSignature, SignedReads, T, PageSeal)> {
-    let (mut pages, verified) = Pages::verify(size, read)?;
+    let (pages, verified) = Pages::verify(size, read)?;
+    scan_modules(pages, verified, manifest_review)
+}
+
+#[cfg(feature = "stream-launch")]
+pub(crate) fn checked_modules<T: ModuleReview>(
+    checked: CheckedPages,
+    read: impl FnMut(usize, &mut [u8]) -> Option<usize>,
+    manifest_review: impl FnOnce(Info) -> crate::Result<T>,
+) -> Result<(VerifiedSignature, SignedReads, T, PageSeal)> {
+    let CheckedPages {
+        verified,
+        mut stats,
+        seal,
+    } = checked;
+    let cache = buffer(TRANSFER.min(seal.size))?;
+    stats.cache_bytes = cache.capacity();
+    let pages = Pages {
+        reader: read,
+        seal,
+        cache,
+        page: None,
+        stats,
+    };
+    scan_modules(pages, verified, manifest_review)
+}
+
+fn scan_modules<T: ModuleReview>(
+    mut pages: Pages<impl FnMut(usize, &mut [u8]) -> Option<usize>>,
+    verified: VerifiedSignature,
+    manifest_review: impl FnOnce(Info) -> crate::Result<T>,
+) -> Result<(VerifiedSignature, SignedReads, T, PageSeal)> {
+    let size = pages.seal.size;
     let layout = pages.seal.layout;
     let mut error = None;
     let result = (|| -> crate::Result<T> {

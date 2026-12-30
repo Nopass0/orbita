@@ -1,0 +1,309 @@
+//! A normal package card for a signed source larger than the snapshot
+//! limit. The only retained state is immutable, revocable review data.
+//! Never retain an execution, pending tap, dialog or exception across visits.
+use super::*;
+use orbita_apk::storage::{StreamAction, StreamReview, StreamStop};
+
+struct Cache {
+    source: String,
+    preview: Box<orbita_apk::Preview>,
+    logo: Option<icon_pack::Tile>,
+    review: Box<StreamReview>,
+}
+
+#[derive(Default)]
+pub(super) struct Card {
+    inspected: bool,
+    review: Option<Box<StreamReview>>,
+    cache: Option<Box<Cache>>,
+    deleting: bool,
+    stopped: Option<StreamStop>,
+}
+
+impl Card {
+    pub(super) fn leave(&mut self, old: Page) {
+        if let (
+            Page::Metadata {
+                source,
+                preview,
+                logo,
+            },
+            Some(review),
+        ) = (old, self.review.take())
+            && review.registered()
+            && review.current(&source)
+        {
+            self.cache = Some(Box::new(Cache {
+                source,
+                preview,
+                logo,
+                review,
+            }));
+        }
+        self.inspected = false;
+        self.deleting = false;
+        self.stopped = None;
+    }
+
+    pub(super) fn evict_stale(&mut self) {
+        if self
+            .cache
+            .as_ref()
+            .is_some_and(|v| !v.review.current(&v.source))
+        {
+            self.cache = None;
+        }
+    }
+
+    fn restore(&mut self, job: &Job) -> Option<Cache> {
+        if !matches!(job.work, Work::Read)
+            || job.remove
+            || job.candidate.is_some()
+            || job.sent_text.is_some()
+        {
+            return None;
+        }
+        // Starting a different inspection evicts the prior DEX index.
+        let cached = self.cache.take()?;
+        cached.review.current(&job.path).then_some(*cached)
+    }
+
+    pub(super) fn status(&self) -> Option<Status<'_>> {
+        Some(Status {
+            registered: self.review.as_ref()?.registered(),
+            deleting: self.deleting,
+            stopped: self.stopped.as_ref(),
+        })
+    }
+}
+
+impl Android {
+    pub(super) fn stream_catalog(
+        &mut self,
+        sys: &mut dyn SystemPort,
+        items: &mut Vec<Entry>,
+    ) -> Result<(), Error> {
+        for path in sys.android_stream_catalog()? {
+            let Some(name) = path.rsplit('/').next().filter(|_| user_apk(&path)) else {
+                return Err(Error::Storage);
+            };
+            items.push(Entry {
+                name: String::from(name),
+                path,
+                installed: true,
+            });
+        }
+        Ok(())
+    }
+
+    pub(super) fn restore_stream(&mut self, now: f64) -> bool {
+        let Page::Loading(job) = &self.page else {
+            return false;
+        };
+        let Some(Cache {
+            source,
+            preview,
+            logo,
+            review,
+        }) = self.stream.restore(job)
+        else {
+            return false;
+        };
+        self.set(Page::Metadata {
+            source,
+            preview,
+            logo,
+        });
+        self.stream.inspected = true;
+        self.stream.review = Some(review);
+        self.armed_at = now + 0.42;
+        true
+    }
+
+    pub(super) fn checked_stream(&mut self, cx: &mut AppCx) -> Result<(), Error> {
+        let Page::Metadata {
+            preview, source, ..
+        } = &mut self.page
+        else {
+            return Err(Error::State);
+        };
+        if !self.stream.inspected {
+            self.stream.inspected = true;
+            self.stream.review = cx.sys.android_stream_review(source, preview)?.map(Box::new);
+            if self.stream.review.is_some() {
+                self.sequence = self.sequence.wrapping_add(1);
+                self.armed_at = cx.ui.now + 0.42;
+            }
+        }
+        if self
+            .stream
+            .review
+            .as_ref()
+            .is_some_and(|r| !r.current(source))
+        {
+            return Err(Error::Changed);
+        }
+        Ok(())
+    }
+
+    pub(super) fn stream_event(&mut self, cx: &mut AppCx, event: &Event) -> bool {
+        let Page::Metadata { source, .. } = &self.page else {
+            return false;
+        };
+        let Some(review) = self.stream.review.as_mut() else {
+            return false;
+        };
+        if !matches!(event, Event::Confirm | Event::Remove)
+            && !(matches!(event, Event::Back) && self.stream.deleting)
+        {
+            return false;
+        }
+        if !cx.focused || self.visibility.is_some() || !(cx.ui.now >= self.armed_at) {
+            return true;
+        }
+        if !review.current(source) {
+            self.set(Page::Failed(Error::Changed));
+            return true;
+        }
+        self.sequence = self.sequence.wrapping_add(1);
+        self.armed_at = cx.ui.now + 0.55;
+        self.scroll = 0.;
+        match event {
+            Event::Back => self.stream.deleting = false,
+            Event::Remove if review.registered() => self.stream.deleting = true,
+            Event::Confirm => {
+                let action = if self.stream.deleting {
+                    StreamAction::Remove
+                } else if review.registered() {
+                    StreamAction::Open
+                } else {
+                    StreamAction::Install
+                };
+                match (action, cx.sys.android_stream_apply(review, action)) {
+                    (StreamAction::Install, Ok(None)) if review.registered() => (),
+                    (StreamAction::Open, Ok(Some(stop))) => self.stream.stopped = Some(stop),
+                    (StreamAction::Remove, Ok(None)) => {
+                        self.stream = Card::default();
+                        self.catalog(cx.sys);
+                    }
+                    (_, Err(e)) => self.set(Page::Failed(e)),
+                    _ => self.set(Page::Failed(Error::State)),
+                }
+            }
+            _ => (),
+        }
+        true
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Status<'a> {
+    pub registered: bool,
+    pub deleting: bool,
+    stopped: Option<&'a StreamStop>,
+}
+
+impl Status<'_> {
+    pub(super) fn heading(self, l: Language) -> &'static str {
+        match self.stopped {
+            Some(StreamStop::Attached) => l.text("Application подключена", "Application attached"),
+            Some(StreamStop::Dependency { .. }) => {
+                l.text("Нет реализации метода", "Method unavailable")
+            }
+            Some(StreamStop::Exception { .. }) => {
+                l.text("Исключение в приложении", "Application exception")
+            }
+            None if self.registered => l.text("Привязано к исходному APK", "Linked to source APK"),
+            None => l.text("Установка без копии APK", "Install without copying APK"),
+        }
+    }
+
+    pub(super) fn note(
+        self,
+        l: Language,
+        ink: Color,
+        danger: Color,
+    ) -> (&'static str, &'static str, Color) {
+        if self.deleting {
+            (
+                l.text("Убрать привязку?", "Unlink application?"),
+                l.text("Исходный APK останется", "The original APK will remain"),
+                danger,
+            )
+        } else if self.stopped.is_some() {
+            (
+                l.text("Запуск остановлен", "Startup stopped"),
+                l.text("До Activity не дошли", "Activity was not reached"),
+                danger,
+            )
+        } else if self.registered {
+            (
+                l.text("Запуск Application", "Start Application"),
+                l.text("Без разрешений и Activity", "No grants or Activity"),
+                ink,
+            )
+        } else {
+            (
+                l.text("Привязать к файлу", "Link to file"),
+                l.text("Оставьте APK на месте", "Keep the APK in place"),
+                ink,
+            )
+        }
+    }
+
+    pub(super) fn details(self, columns: usize) -> Vec<String> {
+        let Some(stop) = self.stopped else {
+            return Vec::new();
+        };
+        let mut rows = Vec::new();
+        let detail = match stop {
+            StreamStop::Attached => return rows,
+            StreamStop::Dependency {
+                method,
+                owner,
+                name,
+            } => {
+                rows.push(format!("DEX #{method}"));
+                format!("{owner} → {name}")
+            }
+            StreamStop::Exception {
+                method,
+                unit,
+                message,
+            } => {
+                rows.push(format!("DEX #{method} +{unit}"));
+                message.clone()
+            }
+        };
+        let mut text = detail.as_str();
+        while !text.is_empty() {
+            let at = text
+                .char_indices()
+                .nth(columns.max(1))
+                .map_or(text.len(), |(at, _)| at);
+            rows.push(String::from(&text[..at]));
+            text = &text[at..];
+        }
+        rows
+    }
+}
+
+// A 256 KiB step per frame would add 480 display intervals on a 120 MiB
+// source even with fast storage. Allow further steps only while the real
+// clock is within this frame's budget. No timer, timer reversal or slow
+// storage means one step. A stopped timer still cannot exceed 4 MiB.
+pub(super) fn advance(preview: &mut orbita_apk::Preview, sys: &dyn SystemPort) -> bool {
+    let start = sys.android_uptime_ms();
+    for _ in 0..16 {
+        if preview.advance() {
+            return true;
+        }
+        if !start
+            .zip(sys.android_uptime_ms())
+            .is_some_and(|(first, now)| now.checked_sub(first).is_some_and(|elapsed| elapsed < 4))
+        {
+            break;
+        }
+    }
+    false
+}

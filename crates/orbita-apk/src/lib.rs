@@ -17,6 +17,7 @@ mod headers;
 mod manifest;
 #[cfg(any(
     test,
+    feature = "stream-launch",
     target_os = "uefi",
     all(target_os = "none", target_arch = "aarch64")
 ))]

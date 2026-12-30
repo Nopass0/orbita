@@ -101,6 +101,13 @@ pub(crate) struct Bootstrap {
 }
 
 impl Bootstrap {
+    #[cfg(any(
+        test,
+        all(
+            feature = "startup-probe",
+            any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
+        )
+    ))]
     pub(crate) fn read_at(
         size: usize,
         read: impl FnMut(usize, &mut [u8]) -> Option<usize>,
@@ -117,14 +124,43 @@ impl Bootstrap {
         Self::read_attached_file(origin, read).map(|(plan, _)| plan)
     }
 
+    #[cfg(any(
+        test,
+        all(
+            feature = "startup-probe",
+            any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
+        )
+    ))]
     pub(crate) fn read_attached_file(
         origin: Origin,
         read: impl FnMut(usize, &mut [u8]) -> Option<usize>,
     ) -> core::result::Result<(Self, crate::signature::PageSeal), SignatureError> {
-        let (mut plan, loader, pages) =
+        let (plan, loader, pages) =
             SignedClassPath::prepare_application(origin.size, read, |report, index| {
                 Self::link_profile(report, index, Some(origin))
             })?;
+        plan.bind_loader(loader, pages)
+    }
+
+    #[cfg(feature = "stream-launch")]
+    pub(crate) fn from_review(
+        origin: Origin,
+        proof: crate::signature::CheckedPages,
+        read: impl FnMut(usize, &mut [u8]) -> Option<usize>,
+    ) -> core::result::Result<(Self, crate::signature::PageSeal), SignatureError> {
+        let (plan, loader, pages) =
+            SignedClassPath::reviewed_application(proof, read, |report, index| {
+                Self::link_profile(report, index, Some(origin))
+            })?;
+        plan.bind_loader(loader, pages)
+    }
+
+    fn bind_loader(
+        mut self,
+        loader: SignedClassPath,
+        pages: crate::signature::PageSeal,
+    ) -> core::result::Result<(Self, crate::signature::PageSeal), SignatureError> {
+        let plan = &mut self;
         // The catalog never expands the set of executable methods.
         // Every bound owner must resolve to that exact primary class.
         for binding in &plan.bindings {
@@ -135,7 +171,7 @@ impl Bootstrap {
         }
         plan.loader = Some(loader);
         plan.application_class()?;
-        Ok((plan, pages))
+        Ok((self, pages))
     }
 
     pub(crate) fn loader(&self) -> Result<&SignedClassPath> {
@@ -159,6 +195,13 @@ impl Bootstrap {
         self.loader()?.primary_class(&app.owner, ctor.owner_type)
     }
 
+    #[cfg(any(
+        test,
+        all(
+            feature = "startup-probe",
+            any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
+        )
+    ))]
     fn link(report: &SignedStartup, index: &DexIndex<'_>) -> Result<Self> {
         Self::link_profile(report, index, None)
     }

@@ -4,7 +4,16 @@ use super::*;
 use alloc::boxed::Box;
 
 mod record;
+#[cfg(feature = "stream-launch")]
+pub(super) mod stream;
 
+#[cfg(any(
+    test,
+    all(
+        feature = "startup-probe",
+        any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
+    )
+))]
 /// One immutable, verified application plan for a desktop. The source and
 /// registration both have revocable OrbitaFS versions. Each explicit open
 /// gets a fresh event, native process, fields, handles, fuel and permissions.
@@ -13,11 +22,25 @@ pub struct ProbeSession {
     slot: Option<Box<Slot>>,
 }
 
+#[cfg(any(
+    test,
+    all(
+        feature = "startup-probe",
+        any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
+    )
+))]
 struct Slot {
     epoch: (usize, u64),
     plan: Bootstrap,
 }
 
+#[cfg(any(
+    test,
+    all(
+        feature = "startup-probe",
+        any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
+    )
+))]
 impl ProbeSession {
     pub(super) fn dispatch(
         &mut self,

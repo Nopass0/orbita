@@ -9,6 +9,8 @@ mod phone;
 mod portable;
 mod power;
 mod shareout;
+#[cfg(all(feature = "stream-launch", unix))]
+mod stream_actions;
 mod visibility_tests;
 use crate::{FrameInput, apps::App, shell::Desktop, system::DemoSystem};
 

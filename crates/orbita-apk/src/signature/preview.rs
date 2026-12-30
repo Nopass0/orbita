@@ -7,6 +7,10 @@ use sha2::{Digest, Sha256};
 
 #[cfg(feature = "storage")]
 mod file;
+#[cfg(feature = "stream-launch")]
+mod stream;
+#[cfg(feature = "stream-launch")]
+pub(crate) use stream::Observation;
 
 enum Input {
     Resident(Arc<Vec<u8>>),
@@ -15,6 +19,8 @@ enum Input {
 }
 
 struct Work {
+    #[cfg(feature = "stream-launch")]
+    layout: orbita_zip::Layout,
     input: Input,
     offset: usize,
     file: Sha256,
@@ -31,6 +37,8 @@ pub struct Preview {
     digest: Option<[u8; 32]>,
     work: Option<Box<Work>>,
     failure: Option<crate::Error>,
+    #[cfg(feature = "stream-launch")]
+    observation: Option<Box<Observation>>,
 }
 
 impl Preview {
@@ -57,7 +65,11 @@ impl Preview {
             verdict,
             digest: None,
             failure: None,
+            #[cfg(feature = "stream-launch")]
+            observation: None,
             work: Some(Box::new(Work {
+                #[cfg(feature = "stream-launch")]
+                layout,
                 input: Input::Resident(bytes),
                 offset: 0,
                 file: Sha256::new(),
@@ -104,6 +116,19 @@ impl Preview {
     /// content. Returns true once complete or failed (see [Self::error]).
     /// Closing a card releases the source and all pending work.
     pub fn advance(&mut self) -> bool {
+        #[cfg(feature = "stream-launch")]
+        if self
+            .observation
+            .as_ref()
+            .is_some_and(|o| o.watch.check().is_err())
+        {
+            self.failure = Some(crate::Error::Changed);
+            self.work = None;
+            self.observation = None;
+            self.verdict = None;
+            self.digest = None;
+            return true;
+        }
         let Some(pending) = &mut self.work else {
             return true;
         };
@@ -111,7 +136,13 @@ impl Preview {
             Input::Resident(bytes) => bytes,
             #[cfg(feature = "storage")]
             Input::Ranges(pages) => {
-                match pages.advance(&mut pending.file, &mut pending.offset, &mut pending.content) {
+                match pages.advance(
+                    &mut pending.file,
+                    &mut pending.offset,
+                    &mut pending.content,
+                    #[cfg(feature = "stream-launch")]
+                    self.observation.as_deref_mut(),
+                ) {
                     Ok(false) => return false,
                     Ok(true) => {
                         self.digest = Some(core::mem::take(&mut pending.file).finalize().into());
@@ -132,6 +163,12 @@ impl Preview {
             }
         };
         let end = (pending.offset + 256 * 1024).min(self.length);
+        #[cfg(feature = "stream-launch")]
+        if let Some(o) = &mut self.observation {
+            for page in bytes[pending.offset..end].chunks(super::ranges::TRANSFER) {
+                o.hashes.push(Sha256::digest(page).into());
+            }
+        }
         pending.file.update(&bytes[pending.offset..end]);
         pending.offset = end;
         if let Some(content) = &mut pending.content

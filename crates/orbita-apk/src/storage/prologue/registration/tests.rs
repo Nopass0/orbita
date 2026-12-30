@@ -184,3 +184,75 @@ fn no_space_does_not_create_a_receipt_or_disturb_existing_data() {
     assert_eq!(fs.read_file_path(SOURCE).unwrap(), APP);
     assert!(session.slot.is_none());
 }
+
+#[cfg(feature = "stream-launch")]
+#[test]
+fn a_phone_signature_is_never_transferable_to_another_path_login_or_version() {
+    for case in 0..7 {
+        let mut fs = volume(64);
+        let mut preview = Preview::for_owner(&fs, SOURCE, APP.len()).unwrap();
+        while !preview.advance() {}
+        assert!(matches!(preview.signature(), Some(Signature::V2(_))));
+        let mut selected = SOURCE;
+        match case {
+            0 => fs.remove_path(SOURCE).unwrap(),
+            1 => fs.replace_file_path(SOURCE, APP).unwrap(),
+            2 => fs.set_owner_path(SOURCE, 1001, 1001).unwrap(),
+            3 => fs
+                .set_permissions_path("/home/user/Загрузки", InodePermissions(0))
+                .unwrap(),
+            4 => {
+                fs.select_desktop_home(1000, [0; 16], false).unwrap();
+            }
+            5 => preview.info.id = String::from("dev.orbita.other"),
+            _ => {
+                selected = "/home/user/Загрузки/Copy.apk";
+                fs.create_file_path(selected, APP).unwrap();
+            }
+        };
+        let rev = fs.revision();
+        assert_eq!(
+            preview.take_pages(&fs, selected).err(),
+            Some(Error::Changed)
+        );
+        assert_eq!(fs.revision(), rev);
+        assert_eq!(fs.stat_path(REF), Err(FsError::NotFound));
+    }
+}
+
+#[cfg(feature = "stream-launch")]
+#[test]
+fn a_phone_preview_cannot_cross_the_size_boundary_or_replace_a_reference() {
+    let mut fs = volume(128);
+    let pkg = crate::Package::inspect(APP.to_vec()).unwrap();
+    pkg.installable().unwrap();
+    let mut small = preview(&fs, SOURCE).unwrap();
+    while !small.advance() {}
+    assert!(matches!(small.signature(), Some(Signature::V2(_))));
+    assert!(
+        stream::stream_review(&mut fs, SOURCE, &mut small)
+            .unwrap()
+            .is_none()
+    );
+    let mut session = ProbeSession::default();
+    session
+        .dispatch(&mut fs, 1000, HOME, ADD, no_entry)
+        .unwrap();
+    assert!(stream::stream_catalog(&mut fs).unwrap().is_empty());
+    let rev = fs.revision();
+    assert_eq!(install(&mut fs, &pkg), Err(Error::Changed));
+    assert_eq!(
+        stream::room(&fs, "dev.orbita.another", MAX_INSTALLED - 1),
+        Err(Error::Limit)
+    );
+    assert_eq!(rev, fs.revision());
+    session
+        .dispatch(&mut fs, 1000, HOME, REMOVE, no_entry)
+        .unwrap();
+    install(&mut fs, &pkg).unwrap();
+    assert!(
+        session
+            .dispatch(&mut fs, 1000, HOME, ADD, no_entry)
+            .is_err()
+    );
+}

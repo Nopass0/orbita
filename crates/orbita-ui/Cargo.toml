@@ -32,6 +32,9 @@ source-desktop-disk = ["source-desktop", "orbita-compat/source-desktop-disk"]
 # (терминал и проводник работают с настоящим shell'ом ОС).
 system = ["orbita-apk/storage", "orbita-jvm/storage", "orbita-compat/storage", "dep:orbita-shell", "dep:orbita-fs"]
 
+# Explicit confirmation of an owner-bound large APK on Orbita Phone.
+stream-launch = ["system", "orbita-apk/stream-launch"]
+
 [dependencies]
 orbita-apk = { path = "../orbita-apk" }
 orbita-modules = { path = "../orbita-modules" }

@@ -1,4 +1,4 @@
-"""Check the stock 480x1040 phone's review-only Telegram FOSS card."""
+"""Check the stock 480x1040 phone's Telegram FOSS card without running code."""
 from hashlib import sha256
 import time
 
@@ -24,7 +24,12 @@ HEADER = (
 )
 
 
-def visible(frame, contrast, *, complete=False):
+# Inside the left Back button on split cards and the neutral button on
+# older review-only cards. The right side can now register a signed APK.
+BACK = (78, 944)
+
+
+def visible(frame, contrast, *, complete=False, split=False):
     """Only accept the metadata layout. The hash moves after v2 verification."""
     if len(frame) != 480 * 1040 * 3:
         return False
@@ -32,15 +37,17 @@ def visible(frame, contrast, *, complete=False):
     def ink(left, y, right):
         return contrast(frame, (left, y - 11, right, y + 11), 50)
 
-    # Name, package id, install limit, review-only footer, centered Back.
+    # Before validation the right button must be absent. A checked
+    # source may show two buttons. Digest rows are pinned separately.
+    divided = ink(42, 945, 139) > 75 and ink(282, 945, 412) > 85
     if not (ink(90, 151, 293) > 720 and ink(90, 176, 289) > 360
-            and ink(26, 240, 243) > 500 and ink(51, 873, 247) > 380
-            and ink(197, 945, 271) > 100):
+            and ink(26, 240, 243) > 250 and ink(51, 873, 247) > 250
+            and (divided or not split and ink(197, 945, 271) > 100)):
         return False
     if not complete:
         return True
     # A partially filled progress track must not count as either digest.
-    return (ink(26, 312, 252) > 700 and ink(51, 894, 334) > 630
+    return (ink(26, 312, 252) > 700 and ink(51, 894, 334) > (280 if divided else 630)
             and all(ink(26, y, 265) > 440 for y in (348, 384))
             and ink(401, 420, 433) > 25
             and all(ink(122, y, 250) > 290 for y in (456, 492)))
@@ -86,9 +93,8 @@ def saved(read, path):
     raise TimeoutError("missing guest output " + path)
 
 
-def exercise(phone, key, command, read, android, apk, *, arm):
-    require(read(HASH) is None and read(INFO) is None, "stale review outputs")
-    mobile, tap = android["mobile"], android["tap"]
+def inspect_card(phone, android, *, split=False):
+    tap = android["tap"]
     difference, area = android["fraction"], android["CARD"]
     home = phone.frame("home")
     tap(phone, 404, 477)
@@ -98,12 +104,23 @@ def exercise(phone, key, command, read, android, apk, *, arm):
     tap(phone, 155, 194, 2)
     phone.frame("card", lambda f: visible(f, android["contrast"])
                 and difference(f, index, area) > 0.07, timeout=120)
-    card = phone.frame("digest", lambda f: visible(f, android["contrast"], complete=True),
+    card = phone.frame("digest", lambda f: visible(f, android["contrast"], complete=True, split=split),
                        timeout=1200)
     check_rows(card)
+    # A completed signature changes both the action and its tap generation.
+    time.sleep(0.6)
+    phone.settle(2)
+    return home, index, card
+
+
+def exercise(phone, key, command, read, android, apk, *, arm):
+    require(read(HASH) is None and read(INFO) is None, "stale review outputs")
+    home, index, card = inspect_card(phone, android)
+    mobile, tap = android["mobile"], android["tap"]
+    difference, area = android["fraction"], android["CARD"]
     tap(phone, 414, 420, 2)
     phone.frame("copy")
-    tap(phone, 340, 944, 2)
+    tap(phone, *BACK, 2)
     phone.frame("back", lambda f: difference(card, f, area) > 0.07
                 and difference(index, f, area) < 0.02)
     phone.swipe(236, 1035, 237, 650)

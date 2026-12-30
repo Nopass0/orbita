@@ -18,13 +18,7 @@ pub use modules::{
     ArrayCall, ArrayLinks, ArrayMethod, ClassLocation, ModuleClass, ModuleLink, ProviderCode,
     SignedClassPath, SignedModules,
 };
-#[cfg(any(
-    test,
-    all(
-        feature = "startup-probe",
-        any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
-    )
-))]
+#[cfg(any(test, feature = "stream-launch"))]
 #[path = "bootstrap.rs"]
 pub(crate) mod bootstrap;
 

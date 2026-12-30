@@ -265,7 +265,7 @@ test-android-bootstrap = ["test-kit", "orbita-apk/startup-probe"]
 # Explicit x86-64 test image. The ordinary USB profiles never project APKs.
 test-android-source-usb = ["test-android-bootstrap", "desktop-usb-files", "orbita-apk/startup-probe-usb"]
 server = []
-phone = ["usb-debug"]
+phone = ["usb-debug", "orbita-ui/stream-launch"]
 usb-debug = ["xhci-firmware-probe"]
 # Private one-document V8 integration test, with a pinned local fixture.
 v8-probe = ["test-kit", "v8-runtime"]

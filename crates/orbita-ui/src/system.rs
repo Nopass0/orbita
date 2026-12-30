@@ -808,6 +808,26 @@ pub trait SystemPort {
     fn android_preview(&mut self, _path: &str) -> Result<orbita_apk::Preview, orbita_apk::Error> {
         Err(orbita_apk::Error::Limit)
     }
+    /// Candidate source paths for the active profile. Never launches or grants access.
+    #[cfg(feature = "stream-launch")]
+    fn android_stream_catalog(&mut self) -> Result<Vec<String>, orbita_apk::Error> {
+        Ok(Vec::new())
+    }
+    /// Bind a completed v2 review to the same file, owner and login without entering code.
+    #[cfg(feature = "stream-launch")]
+    fn android_stream_review(
+        &mut self, _path: &str, _preview: &mut orbita_apk::Preview,
+    ) -> Result<Option<orbita_apk::storage::StreamReview>, orbita_apk::Error> {
+        Ok(None)
+    }
+    /// Apply one explicit touch on that exact card. Installation and opening are separate.
+    #[cfg(feature = "stream-launch")]
+    fn android_stream_apply(
+        &mut self, _review: &mut orbita_apk::storage::StreamReview,
+        _action: orbita_apk::storage::StreamAction,
+    ) -> Result<Option<orbita_apk::storage::StreamStop>, orbita_apk::Error> {
+        Err(orbita_apk::Error::Storage)
+    }
     /// Capture a bounded, immutable source after checking every path component.
     fn android_snapshot(&mut self, _path: &str) -> Result<alloc::sync::Arc<Vec<u8>>, orbita_apk::Error> {
         Err(orbita_apk::Error::Storage)
@@ -1185,6 +1205,23 @@ mod shell_port {
         }
         fn android_preview(&mut self, path: &str) -> Result<orbita_apk::Preview, orbita_apk::Error> {
             orbita_apk::storage::preview(&self.fs, path)
+        }
+        #[cfg(feature = "stream-launch")]
+        fn android_stream_catalog(&mut self) -> Result<Vec<String>, orbita_apk::Error> {
+            orbita_apk::storage::stream_catalog(&mut self.fs)
+        }
+        #[cfg(feature = "stream-launch")]
+        fn android_stream_review(
+            &mut self, path: &str, preview: &mut orbita_apk::Preview,
+        ) -> Result<Option<orbita_apk::storage::StreamReview>, orbita_apk::Error> {
+            orbita_apk::storage::stream_review(&mut self.fs, path, preview)
+        }
+        #[cfg(feature = "stream-launch")]
+        fn android_stream_apply(
+            &mut self, review: &mut orbita_apk::storage::StreamReview,
+            action: orbita_apk::storage::StreamAction,
+        ) -> Result<Option<orbita_apk::storage::StreamStop>, orbita_apk::Error> {
+            review.apply(&mut self.fs, action)
         }
         fn android_snapshot(&mut self, path: &str) -> Result<alloc::sync::Arc<Vec<u8>>, orbita_apk::Error> {
             orbita_apk::storage::snapshot(&self.fs, path)
