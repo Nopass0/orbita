@@ -22,7 +22,10 @@ cargo run --release -p orbita-build -- pack-all
 [Paint](../apps/paint), `cc`, `hello`, `serde-smoke` и `sysinfo`.
 Отдельный файл `v8-engine.orbimg` содержит движок JavaScript.
 [Программы с Rust std](rust-std.md#прямой-образ-orbimg-для-rust-std)
-компонуются непосредственно в ORBIMG.
+и [программы классического SDK](native-compiler.md) компонуются
+непосредственно в ORBIMG. В образе V8 это одиннадцать пакетов с
+собственной кучей и три пакета с двумя областями. При упаковке
+проверяется тот же формат, который читает загрузчик.
 Примеры устаревших окон перенесены в [examples/sdk-demos](../examples/sdk-demos).
 Команды `bg monitor` и `bg about` открывают страницы действующих Настроек.
 Каждый экземпляр получает собственный PID.

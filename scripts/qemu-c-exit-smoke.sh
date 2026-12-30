@@ -42,7 +42,7 @@ assert not any(fault in log for fault in ("PANIC:", "Orbita OS panic", "Exceptio
 lines = after.splitlines()
 suites = (
     ("exit-c", 23, ("returning", "install", "newest", "oldest")),
-    ("exit-cpp", 27, ("calling exit", "reenter", "oldest")),
+    ("exit-cpp", 27, ("construct", "calling exit", "reenter", "oldest", "destroy")),
     ("exit-fast", 29, ("calling _Exit",)),
 )
 for package, status, messages in suites:

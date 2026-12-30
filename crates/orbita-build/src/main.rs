@@ -246,25 +246,17 @@ orbita_sdk::entry! {
     println!("created {} (build it with: dm alias pkgbuild)", dir.display());
 }
 
-fn linker_script() -> String {
-    format!(
-        "ENTRY(orb_main)\n\
-         SECTIONS {{\n\
-         \x20 . = 0x{APP_BASE:x};\n\
-         \x20 .text : {{ *(.text .text.*) }}\n\
-         \x20 .rodata : {{ *(.rodata .rodata.*) }}\n\
-         \x20 .data : {{ *(.data .data.*) }}\n\
-         \x20 .bss : {{ *(.bss .bss.*) *(COMMON) }}\n\
-         \x20 /DISCARD/ : {{ *(.eh_frame*) *(.note*) *(.comment*) }}\n\
-         }}\n"
-    )
-}
-
 fn build_app(dir: &Path) -> PathBuf {
+    use sha2::{Digest, Sha256};
+
     let root = workspace_root();
-    let script = root.join("target").join("orbita-build").join("app.ld");
+    // Cargo tracks link arguments, but not the contents of an external
+    // script. Include its digest in the path to trigger the required relink.
+    let layout = c_port::CLASSIC_LAYOUT.as_bytes();
+    let script = root.join("target").join("orbita-build")
+        .join(format!("app-{:x}.ld", Sha256::digest(layout)));
     fs::create_dir_all(script.parent().unwrap()).expect("mkdir target/orbita-build");
-    write_if_changed(&script, linker_script().as_bytes()).expect("write linker script");
+    write_if_changed(&script, layout).expect("write linker script");
 
     let name = app_name(dir);
     let mut cargo = Command::new("cargo");
@@ -295,6 +287,8 @@ fn build_app(dir: &Path) -> PathBuf {
             // is not necessarily orb_main.
             "-C",
             "link-arg=-eorb_main",
+            "-C",
+            "link-arg=--oformat=binary",
             "-C",
             "link-arg=-T",
         ])
@@ -357,8 +351,8 @@ fn pack_one_into(dir: &Path, output_subdir: Option<&str>, collected: &mut Vec<(S
         pack_std(dir, &name, wants_auto_run(dir), output_subdir, collected);
         return;
     }
-    let elf_path = build_app(dir);
-    pack_linked(&name, &elf_path, wants_auto_run(dir), false, output_subdir, collected);
+    let image_path = build_app(dir);
+    pack_linked(&name, &image_path, wants_auto_run(dir), false, output_subdir, collected);
 }
 
 /// Builds a validated declarative source port. `auto` must remain false for
@@ -391,14 +385,14 @@ fn pack_port_into(path: &Path, auto: bool, collected: &mut Vec<(String, Vec<u8>)
             pack_c_into(&manifest.name, &manifest.source, auto_run, collected, &identity)
         }
         port_manifest::Language::Cpp => {
-            let elf_path = c_port::build_cpp(&workspace_root(), &manifest.name, &manifest.source)
+            let image_path = c_port::build_cpp(&workspace_root(), &manifest.name, &manifest.source)
                 .unwrap_or_else(|err| {
                     eprintln!("pack-port (C++): {err}");
                     std::process::exit(1);
                 });
             pack_linked_extra(
                 &manifest.name,
-                &elf_path,
+                &image_path,
                 auto_run,
                 !auto_run,
                 (!auto_run).then_some("orbita-pkg"),
@@ -409,7 +403,7 @@ fn pack_port_into(path: &Path, auto: bool, collected: &mut Vec<(String, Vec<u8>)
     }
 }
 
-/// Build C source for Orbita, then pass its ELF to the common package writer.
+/// Build C source for Orbita and validate the direct image before packaging.
 /// Only the repository's explicit test fixture calls this with automatic boot.
 fn pack_c_into(
     name: &str,
@@ -418,43 +412,43 @@ fn pack_c_into(
     collected: &mut Vec<(String, Vec<u8>)>,
     extra: &str,
 ) {
-    let elf_path = c_port::build(&workspace_root(), name, source).unwrap_or_else(|err| {
+    let image_path = c_port::build(&workspace_root(), name, source).unwrap_or_else(|err| {
         eprintln!("pack-c: {err}");
         std::process::exit(1);
     });
     let output_subdir = (!auto).then_some("orbita-pkg");
-    pack_linked_extra(name, &elf_path, auto, !auto, output_subdir, collected, extra);
+    pack_linked_extra(name, &image_path, auto, !auto, output_subdir, collected, extra);
 }
 
-/// Convert the linker output to an Orbita image, bind package `name` and
+/// Validate the linked Orbita image, bind package `name` and
 /// `auto` mode and append the bundle to `collected`. If `output_subdir` is
 /// supplied, also write an individual bundle below that target subdirectory.
 fn pack_linked(
     name: &str,
-    elf_path: &Path,
+    image_path: &Path,
     auto: bool,
     ring3: bool,
     output_subdir: Option<&str>,
     collected: &mut Vec<(String, Vec<u8>)>,
 ) {
-    pack_linked_extra(name, elf_path, auto, ring3, output_subdir, collected, "");
+    pack_linked_extra(name, image_path, auto, ring3, output_subdir, collected, "");
 }
 
 fn pack_linked_extra(
     name: &str,
-    elf_path: &Path,
+    image_path: &Path,
     auto: bool,
     ring3: bool,
     output_subdir: Option<&str>,
     collected: &mut Vec<(String, Vec<u8>)>,
     extra: &str,
 ) {
-    let elf = fs::read(elf_path).unwrap_or_else(|err| {
-        eprintln!("pack: cannot read {elf_path:?}: {err}");
+    let image = fs::read(image_path).unwrap_or_else(|err| {
+        eprintln!("pack: cannot read {image_path:?}: {err}");
         std::process::exit(1);
     });
-    let image = orbita_sdk::package::linked_image(&elf).unwrap_or_else(|err| {
-        eprintln!("pack: {elf_path:?}: {err}");
+    orbita_sdk::package::check_classic_image(&image).unwrap_or_else(|err| {
+        eprintln!("pack: {image_path:?}: {err}");
         std::process::exit(1);
     });
     publish_image(name, auto, ring3, &image, extra, output_subdir, collected);
@@ -803,21 +797,21 @@ fn pack_all(smoke: Option<Smoke<'_>>, commands: Option<command_delivery::Images>
                 ("exit-fast", "fast.c", false),
             ] {
                 let path = dir.join(source);
-                let elf = if cpp { c_port::build_cpp(&root, name, &path) }
+                let image_path = if cpp { c_port::build_cpp(&root, name, &path) }
                     else { c_port::build(&root, name, &path) }
                     .unwrap_or_else(|err| {
                         eprintln!("exit fixture {name}: {err}");
                         std::process::exit(1);
                     });
                 // The pre-ring-3 legacy fixture path cannot terminate a process.
-                pack_linked(name, &elf, true, true, None, &mut packed_files);
+                pack_linked(name, &image_path, true, true, None, &mut packed_files);
                 packed += 1;
             }
             "orbita-exit-smoke-pkg.img"
         }
         Some(Smoke::Layout) => {
-            let elf = build_app(&root.join("tests/apps/layout-read-probe"));
-            pack_linked("layout-read-probe", &elf, false, true, None, &mut packed_files);
+            let image_path = build_app(&root.join("tests/apps/layout-read-probe"));
+            pack_linked("layout-read-probe", &image_path, false, true, None, &mut packed_files);
             packed += 1;
             "orbita-layout-smoke-pkg.img"
         }

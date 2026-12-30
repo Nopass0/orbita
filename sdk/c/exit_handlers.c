@@ -1,6 +1,6 @@
 #include <stdlib.h>
 
-/* One bounded LIFO stack per freestanding process: initialized with ELF BSS. */
+/* One bounded LIFO stack per freestanding process: initialized with zeroed BSS. */
 enum { ORB_EXIT_HANDLER_LIMIT = 32 };
 static void (*handlers[ORB_EXIT_HANDLER_LIMIT])(void);
 static size_t used;
@@ -11,12 +11,26 @@ static size_t quick_used;
  * Keeping this unchanged also preserves the Rust standard library exit path. */
 extern _Noreturn void orb_std_exit(int code);
 
-/* Internal C entry-point hook; not a link contract for applications. */
+/* Only the Orbita linker defines this pair. Stay independent of the host
+ * C runtime when this unit is linked into the portable handler tests. */
+extern void (*__orb_fini_start[])(void) __attribute__((weak));
+extern void (*__orb_fini_end[])(void) __attribute__((weak));
+static void (**finalizer)(void) = __orb_fini_end;
+
+/* Pop before invoking. A callback may register another handler or call
+ * exit again. Neither path may run a finalizer twice. _Exit skips both. */
 void orb_c_drain_exit_handlers(void) {
-    while (used != 0) {
-        void (*next)(void) = handlers[--used];
-        handlers[used] = NULL;
-        next();
+    for (;;) {
+        void (*next)(void);
+        if (used != 0) {
+            next = handlers[--used];
+            handlers[used] = NULL;
+        } else if (finalizer != NULL && finalizer != __orb_fini_start) {
+            next = *--finalizer;
+        } else {
+            return;
+        }
+        if (next != NULL) next();
     }
 }
 

@@ -1,4 +1,4 @@
-//! Freestanding C-family cross-build backend for x86-64 Orbita ELF applications.
+//! Freestanding C-family cross-build backend for x86-64 Orbita applications.
 
 use std::fs;
 use std::io;
@@ -21,13 +21,8 @@ fn c_units() -> impl Iterator<Item = &'static str> {
     SDK_UNITS.lines().chain(["exit_handlers.c"])
 }
 
-/// Produces separate page-aligned RX and RW load segments for C/C++.
-/// The C error slot needs writable BSS. Keep the shared Rust script unchanged;
-/// this describes ELF permissions only, not kernel mapping enforcement.
-fn linker_script() -> String {
-    // The in-guest driver links against this exact script as well.
-    include_str!("../../../sdk/c/app.ld").to_owned()
-}
+/// The guest linker, Rust no_std and both C-family drivers share this layout.
+pub(super) const CLASSIC_LAYOUT: &str = include_str!("../../../sdk/c/app.ld");
 
 /// Remove Windows' verbatim prefix so C/C++ drivers and their `#include`
 /// resolution see ordinary absolute paths.
@@ -50,7 +45,7 @@ pub(super) fn valid_name(name: &str) -> bool {
 }
 
 /// Compiles the application `source` and C SDK under `root` into a static
-/// x86-64 ELF named `name`. Returns its path; invalid names, missing
+/// x86-64 ORBIMG named `name`. Returns its path; invalid names, missing
 /// files, unavailable tools and compilation/link failures are propagated.
 pub(super) fn build(root: &Path, name: &str, source: &Path) -> io::Result<PathBuf> {
     if !valid_name(name) {
@@ -69,9 +64,9 @@ pub(super) fn build(root: &Path, name: &str, source: &Path) -> io::Result<PathBu
     let sdk = root.join("sdk/c");
     let out_dir = root.join("target/orbita-build/c");
     fs::create_dir_all(&out_dir)?;
-    let output = out_dir.join(format!("{name}.elf"));
+    let output = out_dir.join(format!("{name}.orbimg"));
     let link = out_dir.join("app.ld");
-    fs::write(&link, linker_script())?;
+    fs::write(&link, CLASSIC_LAYOUT)?;
 
     let status = Command::new(std::env::var_os("CC").unwrap_or_else(|| "cc".into()))
         .args(X86_64_BASELINE)
@@ -90,7 +85,7 @@ pub(super) fn build(root: &Path, name: &str, source: &Path) -> io::Result<PathBu
             "-Wall",
             "-Wextra",
             "-Werror",
-            "-Wl,--build-id=none",
+            "-Wl,--build-id=none", "-Wl,--oformat=binary",
             "-I",
         ])
         .arg(sdk.join("include"))
@@ -116,7 +111,7 @@ pub(super) fn build(root: &Path, name: &str, source: &Path) -> io::Result<PathBu
 /// `root` holds the trusted SDK, `name` is the artifact name and `source`
 /// is one regular .cc/.cpp/.cxx file. `CC` compiles the C shim and `CXX`
 /// compiles/links the C++ source, both without shell expansion. Returns a
-/// static SysV ELF, or an input, tool or compilation error. No host libc,
+/// native ORBIMG, or an input, tool or compilation error. No host libc,
 /// C++ standard library, exceptions, RTTI, or static-initialization runtime.
 pub(super) fn build_cpp(root: &Path, name: &str, source: &Path) -> io::Result<PathBuf> {
     let ext = source.extension().and_then(|s| s.to_str());
@@ -128,9 +123,9 @@ pub(super) fn build_cpp(root: &Path, name: &str, source: &Path) -> io::Result<Pa
     let cxx = root.join("sdk/cxx/include");
     let out_dir = root.join("target/orbita-build/cpp");
     fs::create_dir_all(&out_dir)?;
-    let output = out_dir.join(format!("{name}.elf"));
+    let output = out_dir.join(format!("{name}.orbimg"));
     let link = out_dir.join(format!("{name}.ld"));
-    fs::write(&link, linker_script())?;
+    fs::write(&link, CLASSIC_LAYOUT)?;
     let common = [
         "-O2", "-ffreestanding", "-fno-stack-protector",
         "-fno-asynchronous-unwind-tables", "-fno-pic", "-fno-pie", "-Wall", "-Wextra", "-Werror",
@@ -166,7 +161,7 @@ pub(super) fn build_cpp(root: &Path, name: &str, source: &Path) -> io::Result<Pa
         .args(X86_64_BASELINE)
         .args(common)
         .args(["-std=c++17", "-fno-exceptions", "-fno-rtti", "-fno-use-cxa-atexit",
-            "-fno-threadsafe-statics", "-nostdlib", "-static", "-no-pie", "-Wl,--build-id=none",
+            "-fno-threadsafe-statics", "-nostdlib", "-static", "-no-pie", "-Wl,--build-id=none", "-Wl,--oformat=binary",
             "-I"])
         .arg(&cxx)
         .arg("-I")

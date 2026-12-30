@@ -255,6 +255,7 @@ jobs:
         run: bash scripts/check-c-exit-handlers.sh
       - name: Cross-build and validate trusted C and C++ port fixtures
         run: |
+          python3 -B scripts/test_classic_app.py
           cargo run --release --locked -p orbita-build -- pack-port tests/ports/c/hello.orbport
           python3 scripts/check-c-port-smoke.py target/orbita-pkg/c-hello.orbpkg
           cargo run --release --locked -p orbita-build -- pack-port tests/ports/cpp/hello.orbport

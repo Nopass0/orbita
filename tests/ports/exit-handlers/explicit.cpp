@@ -3,6 +3,13 @@
 
 #define LOG(text) ((void)orb_stdout_ascii(text, sizeof(text) - 1u))
 
+struct Lifetime {
+    Lifetime() { LOG("exit-cpp: construct"); }
+    ~Lifetime() { LOG("exit-cpp: destroy"); }
+};
+
+static Lifetime lifetime;
+
 static void oldest() { LOG("exit-cpp: oldest"); }
 static void reenter() {
     LOG("exit-cpp: reenter");

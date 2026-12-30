@@ -1,6 +1,6 @@
 //! Build native Orbita packages. Code generators can emit machine code
-//! directly. External linker output is read only by host build tools.
-//! Orbita applications and firmware use the direct machine code writer.
+//! directly. Classic SDK linkers emit native ORBIMG files as well.
+//! Only host tools can import an older executable for offline conversion.
 
 use alloc::{format, vec::Vec};
 pub use orbita_abi::image::Image;
@@ -31,6 +31,38 @@ pub fn machine_code(name: &str, code: &[u8]) -> Result<Vec<u8>, &'static str> {
     }
     let payload = encode(APP_BASE, &[(APP_BASE, code, code.len() as u32, 5)])?;
     Ok(package(name, &payload))
+}
+
+/// Check the two-region layout shared by the classic Rust, C and C++ linkers.
+/// The native parser also verifies the entry, file length and BSS bounds.
+pub fn check_classic_image(bytes: &[u8]) -> Result<(), &'static str> {
+    let image = Image::parse(bytes).map_err(|_| "invalid classic ORBIMG")?;
+    let mut regions = image.regions();
+    let (Some(code), Some(data), None) = (regions.next(), regions.next(), regions.next()) else {
+        return Err("expected classic code and data");
+    };
+    if code.address != APP_BASE
+        || code.flags != 5
+        || code.data.len() != code.size
+        || code.size % 4096 != 0
+        || data.address != APP_BASE + code.size as u64
+        || data.flags != 6
+        || data.data.is_empty()
+        || data.heap
+        || data.address + data.size as u64 > APP_IMAGE_LIMIT
+    {
+        return Err("invalid classic memory layout");
+    }
+    Ok(())
+}
+
+/// Bind an existing classic ORBIMG to an unprivileged, non-autorun ORBEXEC.
+pub fn classic(name: &str, bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
+    if !valid_name(name) {
+        return Err("invalid application name");
+    }
+    check_classic_image(bytes)?;
+    Ok(package(name, bytes))
 }
 
 fn encode(entry: u64, regions: &[(u64, &[u8], u32, u32)]) -> Result<Vec<u8>, &'static str> {
@@ -88,6 +120,45 @@ mod tests {
 
     fn u32le(bytes: &[u8], at: usize) -> u32 {
         u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
+    }
+
+    #[test]
+    fn classic_preserves_the_native_payload_and_uninitialized_tail() {
+        let code = [0x90; 4096];
+        let payload = encode(
+            APP_BASE + 8,
+            &[(APP_BASE, &code, 4096, 5), (APP_BASE + 4096, &[7], 512, 6)],
+        )
+        .unwrap();
+        let data = classic("probe", &payload).unwrap();
+        let off = 24 + u32le(&data, 16) as usize;
+        let manifest = core::str::from_utf8(&data[24..off]).unwrap();
+        assert!(manifest.ends_with("auto=0\nrequires=ring3\n"));
+        assert_eq!(&data[off..], &payload);
+        assert_eq!(u32le(&data, 20) as usize, payload.len());
+        assert!(classic("../probe", &payload).is_err());
+        assert!(classic("probe", &tiny()).is_err());
+        assert!(classic("probe", &payload[..payload.len() - 1]).is_err());
+    }
+
+    #[test]
+    fn classic_rejects_otherwise_valid_non_sdk_layouts() {
+        let code = [0x90; 4096];
+        let rx = (APP_BASE, &code[..], 4096, 5);
+        let rw = (APP_BASE + 4096, &[0][..], 1, 6);
+        for payload in [
+            encode(APP_BASE, &[rx]),
+            encode(APP_BASE, &[(APP_BASE, &[0x90], 4096, 5), rw]),
+            encode(APP_BASE, &[(APP_BASE, &[0x90], 1, 5), rw]),
+            encode(APP_BASE, &[rx, (rw.0, &[], 1, 6)]),
+            encode(APP_BASE, &[rx, (rw.0, rw.1, 1, 4)]),
+            encode(APP_BASE, &[rx, (rw.0 + 4096, rw.1, 1, 6)]),
+            encode(APP_BASE, &[rx, rw, (APP_BASE + 0x300000, &[], 0x400000, 6)]),
+        ] {
+            let payload = payload.unwrap();
+            assert!(Image::parse(&payload).is_ok());
+            assert!(classic("probe", &payload).is_err());
+        }
     }
 
     fn tiny() -> Vec<u8> {

@@ -11,7 +11,7 @@ const GCC: &str = "/usr/bin/gcc";
 const CXX: &str = "/usr/bin/g++";
 const APP: &str = "/tmp/app.o";
 const BUNDLE: &str = "/home/output.orbexec";
-const IMAGE: &str = "/tmp/native.elf";
+const IMAGE: &str = "/tmp/native.orbimg";
 const SCRIPT: &str = "/sdk/app.ld";
 const USAGE: &str = "native [--full] FILE.c|cc|cpp|cxx|rs -o NAME.orbexec";
 
@@ -193,6 +193,7 @@ fn link(
         "-s",
         "--gc-sections",
         "--build-id=none",
+        "--oformat=binary",
         "-T",
         SCRIPT,
         "-o",
@@ -207,10 +208,10 @@ fn link(
     }
     ld.extend(objects.iter().map(String::as_str));
     command(tree, &ld, trace)?;
-    let elf = tree
+    let image = tree
         .file(IMAGE)
         .map_err(|_| "native: missing link output")?;
-    let bundle = package::freestanding(name, &elf)?;
+    let bundle = package::classic(name, &image)?;
     tree.insert(BUNDLE, bundle);
     Ok(())
 }
