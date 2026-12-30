@@ -1,7 +1,7 @@
 //! Resolve zero-argument Android clock calls only after a verified service
 //! trap. The time source belongs to this event's native OS backend.
 use super::*;
-use crate::native::Clock;
+use crate::dex::Clock;
 
 impl Budget {
     pub(super) fn time(&self, source: Clock, millis: bool, params: &[Value]) -> Result<Value> {

@@ -9,6 +9,19 @@ pub(crate) use catalog::{CatalogOp, Member};
 mod camera;
 pub(crate) use camera::CameraOp;
 mod code;
+
+/// Operating-system time sources. Keep the two boot clocks distinct for
+/// platforms with system suspend. Ordinary idle time counts on both.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Clock {
+    /// UTC since 1970-01-01. May jump if the user sets the clock.
+    Unix,
+    /// Time since boot including system suspend (Android BOOTTIME).
+    Elapsed,
+    /// Time since boot excluding system suspend (Android MONOTONIC).
+    Awake,
+}
+
 mod wide;
 pub(crate) use wide::Long;
 use wide::Widths;
@@ -275,8 +288,8 @@ pub(super) enum Call {
     TypedInit,
     Display(DisplayOp),
     Power(PowerOp),
-    Millis(crate::native::Clock),
-    Nanos(crate::native::Clock),
+    Millis(Clock),
+    Nanos(Clock),
     Network(NetworkOp),
     File(FileOp),
     Bytes(ByteOp),
@@ -748,7 +761,6 @@ struct Target {
 
 impl Target {
     fn framework(owner: &str, own: bool, name: &str, p: &Proto) -> Result<Self> {
-        use crate::native::Clock;
         use Call::*;
         if let Some(target) = read::fragment_import(owner, own, name, p) {
             return Ok(target);

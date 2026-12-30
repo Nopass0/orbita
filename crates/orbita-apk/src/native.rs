@@ -74,17 +74,7 @@ pub struct Trap {
     pub steps: u64,
 }
 
-/// Operating-system time sources. Keep the two boot clocks distinct for
-/// platforms with system suspend. Ordinary idle time counts on both.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Clock {
-    /// UTC since 1970-01-01. May jump if the user sets the clock.
-    Unix,
-    /// Time since boot including system suspend (Android BOOTTIME).
-    Elapsed,
-    /// Time since boot excluding system suspend (Android MONOTONIC).
-    Awake,
-}
+pub use crate::dex::Clock;
 
 /// Independent address space for one activity event. A backend must accept
 /// no other syscall ABI while these instructions own the CPU.
