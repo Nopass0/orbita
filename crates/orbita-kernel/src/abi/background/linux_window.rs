@@ -758,6 +758,10 @@ impl Session {
                 }
                 #[cfg(feature = "desktop-usb-outcome")]
                 self.profile_completed(result.is_err());
+                #[cfg(feature = "desktop-usb-tcp-proof")]
+                if self.tcp && matches!(self.source, Source::Window(..)) {
+                    network::usb_closed();
+                }
                 self.report("stop");
                 #[cfg(feature = "parallel-quantum")]
                 if self.telegram() {

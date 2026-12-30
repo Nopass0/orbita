@@ -140,7 +140,10 @@ def graphics_qemu_args(graphics, *, windows=None):
 def run(args, exercise, *, seed=None, devices=(), network=False, graphics=None, cpus=4,
         displays=0, reboot=None, portrait=False, offline_reboot=False, tls_peer_port=None,
         desktop_mode=None, pass_fds=(), memory_mib=768, private_medium=False, usb_boot=False,
-        record_usb=False, usb_tcp=False):
+        record_usb=False, usb_tcp=False, telegram_internet=False):
+    if telegram_internet and (telegram_internet is not True or not usb_boot or record_usb or usb_tcp
+                              or os.name != "posix" or args.cpu_accelerator != "kvm"):
+        raise ValueError("public Telegram requires a dedicated unrecorded KVM USB guest")
     if usb_tcp and (not usb_boot or record_usb or os.name != "posix"):
         raise ValueError("the local Ethernet peer requires a single POSIX USB boot")
     if record_usb and not usb_boot:
@@ -262,6 +265,10 @@ def run(args, exercise, *, seed=None, devices=(), network=False, graphics=None, 
             log = out / ("reboot.log" if index else "serial.log")
             net = (["-netdev", "user,id=net" + peer, "-device", "e1000,netdev=net"]
                    if network and not (index and offline_reboot) else ["-nic", "none"])
+            if telegram_internet:
+                # Only the explicit manual original-client test opts into egress.
+                # No host listeners, incoming forwards, other disks or recording.
+                net = ["-netdev", "user,id=tg,ipv6=off", "-device", "e1000,netdev=tg"]
             if usb_tcp:
                 # Arbitrary devices, user networking and inherited descriptors
                 # remain forbidden. Only the local ACK fixture owns this link.

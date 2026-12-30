@@ -31,6 +31,8 @@ desktop-usb-fast = [
 ]
 # Ordinary USB. Same verified files, no traces, preparation or speculative launch.
 desktop-usb-release = ["desktop-usb-fast", "desktop-r128-seq", "desktop-worker-series"]
+# Optional counts at close for a single verified Files network launch.
+desktop-usb-tcp-proof = ["desktop-usb-release"]
 # Candidate on the same production medium. No measurement hooks, test
 # resources, package conversion, speculative launch or input receipts.
 desktop-usb-combined = [

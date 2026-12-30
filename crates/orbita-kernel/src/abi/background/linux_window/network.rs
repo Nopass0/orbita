@@ -17,6 +17,21 @@ pub(in crate::abi::background) struct Grant {
     denied: u64,
 }
 
+// Separate from test-kit. Emit one per-owner total after the final slice.
+// A closed input queue is no longer accessible through port(). Read only
+// the grant on this task's installed bridge, then drop the lock before I/O.
+#[cfg(feature = "desktop-usb-tcp-proof")]
+pub(super) fn usb_closed() {
+    let snapshot = BRIDGE.lock().as_ref()
+        .and_then(|b| b.telegram_tcp.map(|g| (b.owner, g)));
+    if let Some((pid, t)) = snapshot {
+        super::log_line_fmt(format_args!(
+            "usb-tcp: closed pid={pid} started={} connected={} sent={} received={} denied={}",
+            t.started, t.connected, t.sent, t.received, t.denied
+        ));
+    }
+}
+
 impl Access for Network {
     fn apply<T>(op: impl FnOnce(&mut NetworkStack) -> Result<T, i32>) -> Result<T, i32> {
         if port(|b| b.telegram_tcp.is_some()) != Some(true) {
