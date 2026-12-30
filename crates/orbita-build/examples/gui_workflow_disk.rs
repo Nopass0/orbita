@@ -88,6 +88,25 @@ fn main() {
     }
     assert!(args.next().is_none(), "unexpected argument");
     match action.as_str() {
+        _ if action.starts_with("seed-sh=") => {
+            // Only an explicit private fixture, never a release payload.
+            // No script is interpreted by the verifier or made executable.
+            let script = std::path::Path::new(action.strip_prefix("seed-sh=").unwrap());
+            assert!(script.is_absolute() && script.is_file() && !script.is_symlink());
+            let mut bytes = Vec::new();
+            File::open(script).unwrap().take(65_537).read_to_end(&mut bytes).unwrap();
+            assert!(bytes.len() <= 65_536 && bytes.starts_with(b"#!/bin/sh\n"));
+            assert!(!bytes.contains(&0) && std::str::from_utf8(&bytes).is_ok());
+            let mut image = Image(
+                OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap()
+            );
+            image.0.set_len(u64::from(SECTORS) * SECTOR as u64).unwrap();
+            OrbitaDiskFs::format(&mut image, SECTORS).unwrap();
+            let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            assert!(fs.write_file(&mut image, "/home/user/setup", &bytes));
+            assert_eq!(fs.read_file(&mut image, "/home/user/setup").as_deref(), Some(bytes.as_slice()));
+            image.0.sync_all().unwrap();
+        }
         "seed-web-static" => {
             // This disk exists only for an opt-in static replay. Profile
             // version 6, 100% zoom, CSS on. No scripts, external resources,
