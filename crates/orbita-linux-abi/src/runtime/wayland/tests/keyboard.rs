@@ -140,10 +140,12 @@ fn shared_map_is_sealed_readable_after_close_and_independently_positioned() {
     assert!(m.fs.file("/memfd:orbita-xkb").is_err());
     let expected = keymap::build();
     let address = m.mmap([0, expected.len() as u64, 1, 2, a, 0]).unwrap();
+    let shared = m.mmap([0, expected.len() as u64, 1, 1, b, 0]).unwrap();
     for fd in [a, b] {
         assert_eq!(m.files(3, [fd, 0, 0, 0, 0, 0]), Ok(0));
     }
     assert_eq!(m.vm.read(address, expected.len()).unwrap(), expected);
+    assert_eq!(m.vm.read(shared, expected.len()).unwrap(), expected);
 }
 
 #[test]
