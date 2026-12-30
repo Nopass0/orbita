@@ -2351,6 +2351,9 @@ impl State {
                             frame.result = Some(network::query(p, op, params)?);
                             None
                         }
+                        Call::Looper(crate::dex::LooperOp::Run) => {
+                            Some(budget.direct_task(p, self, params)?)
+                        }
                         Call::Looper(op) => {
                             frame.result = self.looper_call(p, op, params, budget, frame)?;
                             None

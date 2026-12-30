@@ -4,10 +4,15 @@
 use super::*;
 use crate::dex::{CatalogOp, Clock, LooperOp, Member, StringOp, catalog, strings::BUILDER};
 
+#[path = "task_tests.rs"]
+mod tasks;
+
 const APP: &str = "Lorg/telegram/messenger/ApplicationLoader;";
 const UTIL: &str = "Lorg/telegram/messenger/AndroidUtilities;";
 const HANDLER: &str = "Landroid/os/Handler;";
 const LOOPER: &str = "Landroid/os/Looper;";
+const RUNNABLE: &str = "Ljava/lang/Runnable;";
+const ACTION: &str = "(Ljava/lang/Runnable;Landroid/view/View;)V";
 const CLOCK: &str = "Landroid/os/SystemClock;";
 const PM: &str = "Landroid/content/pm/PackageManager;";
 const TASK: &str = "(Ljava/lang/Runnable;)V";
@@ -26,6 +31,7 @@ pub(super) fn check(index: &DexIndex<'_>, unit: &Tables<'_>) {
         CONTEXT,
         PM,
         catalog::INFO,
+        RUNNABLE,
         LOOPER,
         HANDLER,
     ] {
@@ -64,6 +70,7 @@ pub(super) fn check(index: &DexIndex<'_>, unit: &Tables<'_>) {
         (331, HANDLER, "postDelayed", "(Ljava/lang/Runnable;J)Z"),
         (332, HANDLER, "removeCallbacks", TASK),
         (345, CLOCK, "elapsedRealtime", "()J"),
+        (1130, RUNNABLE, "run", "()V"),
         (1203, BUILDER, "<init>", "()V"),
         (1210, BUILDER, "append", "(I)Ljava/lang/StringBuilder;"),
         (1211, BUILDER, "append", "(J)Ljava/lang/StringBuilder;"),
@@ -78,6 +85,7 @@ pub(super) fn check(index: &DexIndex<'_>, unit: &Tables<'_>) {
         (9347, UTIL, "runOnUIThread", TASK),
         (9348, UTIL, "runOnUIThread", LATER),
         (9154, UTIL, "formatTimerDurationFast", FORMAT),
+        (9279, UTIL, "lambda$showProxyAlert$15", ACTION),
         (9306, UTIL, "normalizeTimePart", PART),
     ] {
         let m = &unit.methods[id];
@@ -358,6 +366,8 @@ pub(super) fn check(index: &DexIndex<'_>, unit: &Tables<'_>) {
     assert_eq!((part.id, format.id), (9306, 9154));
     let cancel = util.method("cancelRunOnUIThread", TASK).unwrap();
     let post = util.method("runOnUIThread", TASK).unwrap();
+    let direct = util.method("lambda$showProxyAlert$15", ACTION).unwrap();
+    assert_eq!((direct.id, direct.access), (9279, 0x1008));
     let later = util.method("runOnUIThread", LATER).unwrap();
     assert_eq!((cancel.id, post.id, later.id), (9095, 9347, 9348));
     for target in [&part, &later] {
@@ -372,11 +382,13 @@ pub(super) fn check(index: &DexIndex<'_>, unit: &Tables<'_>) {
     for (method, registers, params, outs, pairs, count) in [
         (part, 6, 3, 3, 0b10, 20),
         (format, 12, 3, 3, 1, 71),
+        (direct, 2, 2, 1, 0, 4),
         (cancel, 2, 1, 2, 0, 11),
         (post, 3, 1, 3, 0, 6),
         (later, 6, 3, 4, 0b10, 23),
     ] {
-        assert!(method.direct && method.access == 9);
+        assert!(method.direct);
+        assert_eq!(method.access, if method.id == 9279 { 0x1008 } else { 9 });
         let id = usize::from(method.id);
         let at = method.code_offset.unwrap();
         assert_eq!(method.code_units, count);
@@ -414,6 +426,19 @@ pub(super) fn check(index: &DexIndex<'_>, unit: &Tables<'_>) {
         .compile(None)
         .unwrap();
         assert!(guard.is_none());
+        if id == 9279 {
+            assert!(matches!(
+                ops.as_slice(),
+                [
+                    Op::Invoke {
+                        target: Call::Looper(LooperOp::Run),
+                        argc: 1,
+                        args: [0, ..]
+                    },
+                    Op::Return(None)
+                ]
+            ));
+        }
         if matches!(id, 9095 | 9347 | 9348) {
             check_task(id, &ops);
         }
@@ -471,6 +496,7 @@ pub(super) fn check(index: &DexIndex<'_>, unit: &Tables<'_>) {
         let (kind, expected) = match id {
             9154 => ("timer", (30, (1534, 1616))),
             9306 => ("timer", (10, (341, 392))),
+            9279 => ("task", (2, (43, 60))),
             9095 => ("task", (6, (138, 188))),
             9347 => ("task", (3, (99, 116))),
             9348 => ("task", (12, (409, 480))),

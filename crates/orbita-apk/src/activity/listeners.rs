@@ -249,6 +249,17 @@ impl Budget {
         Ok(Click::Bound(Arc::clone(handler)))
     }
 
+    // An explicit invoke-interface runs synchronously with the caller's
+    // budget. Keep the same receiver slot, including its identity when the
+    // task posts or cancels itself during run().
+    pub(super) fn direct_task(&self, p: &Program, state: &State, args: &[Value]) -> Result<Frame> {
+        let [Value::Listener(id)] = args else {
+            return Err(Bad);
+        };
+        let method = self.bound(*id)?.runnable(p, state)?;
+        Frame::new(p, method, args)
+    }
+
     pub(super) fn task(&self, p: &Program, state: &State, receiver: Value) -> Result<Arc<Bound>> {
         let Value::Listener(id) = receiver else {
             return Err(Bad);

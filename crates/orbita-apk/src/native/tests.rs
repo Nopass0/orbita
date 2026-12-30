@@ -2552,6 +2552,23 @@ fn main_queue_handler_and_runnable_compile_on_both_targets() {
     pkg.installable().unwrap();
     let p = pkg.program.as_ref().unwrap();
     let sites = inherited_services(p);
+    // The same successful paths as the phone recording. Include only the
+    // taken branches and count the service sites in both native tables.
+    let count = |id: usize, skipped: &[usize]| {
+        let path = sites[id]
+            .iter()
+            .enumerate()
+            .filter(|(ip, _)| !skipped.contains(ip));
+        (path.clone().filter(|(_, s)| **s).count(), path.count())
+    };
+    assert_eq!(count(15, &[]), (2, 2));
+    assert_eq!(count(18, &[]), (18, 19));
+    assert_eq!(
+        count(17, &[5, 18, 31, 32, 33, 45, 53, 54, 55, 56, 57, 58, 59]),
+        (36, 47)
+    );
+    assert_eq!(count(14, &[6, 7, 8, 9, 10, 11, 12, 13, 23]), (12, 17));
+    assert_eq!(count(14, &[6, 7, 8, 9, 10, 11, 12, 13, 21, 22]), (12, 16));
     let mut calls = Vec::new();
     for (slot, method) in p.methods.iter().enumerate() {
         let Some(body) = method else { continue };

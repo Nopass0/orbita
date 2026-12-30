@@ -1803,6 +1803,17 @@ mod tests {
             assert!(compile(init, &[op, 0, packed, 0x0c, 0x0e]).is_err());
         }
         assert!(compile(init, &[0x206e, 0, 0x10, 0x0e]).is_err());
+        let run = resolve(looper::RUNNABLE, "run", "()V", 0).unwrap();
+        for opcode in [0x1072, 0x0178] {
+            assert!(compile(run, &[opcode, 0, 0, 0x0e]).is_ok());
+            assert!(compile(run, &[opcode, 0, 0, 0x0a, 0x0e]).is_err());
+        }
+        for wrong in [0x106e, 0x1070, 0x1071, 0x1072 + 0x1000, 0x0174, 0x0176] {
+            assert!(compile(run, &[wrong, 0, 0, 0x0e]).is_err());
+        }
+        assert!(resolve(looper::RUNNABLE, "run", "()I", 0).is_err());
+        assert!(resolve(looper::RUNNABLE, "run", "(I)V", 1).is_err());
+        assert!(resolve("Lx/Runnable;", "run", "()V", 0).is_err());
         let signature = "(Ljava/lang/Runnable;)Z";
         let post = resolve(looper::HANDLER, "post", signature, 1).unwrap();
         for (op, packed) in [(0x206e, 0x10), (0x0274, 0)] {

@@ -83,9 +83,10 @@ impl State {
                 return Ok(None);
             }
             (Get, [Value::Handler(id)]) if self.main_queue.contains(*id) => Value::MainLooper,
-            (Post | Delayed | AtTime | Remove | Has, [Value::Handler(id), callback, tail @ ..])
-                if self.main_queue.contains(*id) =>
-            {
+            (
+                Post | Front | Delayed | AtTime | Remove | Has,
+                [Value::Handler(id), callback, tail @ ..],
+            ) if self.main_queue.contains(*id) => {
                 let task = budget.task(p, self, *callback)?;
                 let same = |m: &Message| m.handler == *id && Arc::ptr_eq(&m.task, &task);
                 if !op.timed() && !tail.is_empty() {
@@ -105,7 +106,7 @@ impl State {
                 } else {
                     0
                 };
-                let due = if op == AtTime {
+                let due = if matches!(op, AtTime | Front) {
                     when
                 } else {
                     let Value::Long(now) = budget.time(Clock::Awake, true, &[])? else {
@@ -121,7 +122,7 @@ impl State {
                     *id,
                     task,
                     due,
-                    op == AtTime && due == 0,
+                    matches!(op, AtTime | Front) && due == 0,
                 )))
             }
             _ => return Err(Bad),
@@ -303,6 +304,52 @@ mod tests {
         assert_eq!(call(Has, a), no);
         assert_eq!(call(Has, z), yes);
         assert_eq!(app.state.main_queue.messages.len(), 3);
+    }
+
+    #[test]
+    fn main_queue_direct_calls_use_the_same_receiver_and_front_posts_are_lifo() {
+        let mut app = activity();
+        tap(&mut app);
+        let first = app.state.main_queue.messages[0].clone();
+        let second = app.state.main_queue.messages[1].clone();
+        let mut b = Budget::new(&app.state).unwrap();
+        let mut frame = first
+            .task
+            .task_frame(&app.program, &app.state, &mut b)
+            .unwrap();
+        second
+            .task
+            .task_frame(&app.program, &app.state, &mut b)
+            .unwrap();
+        let a = Value::Listener(0);
+        let z = Value::Listener(1);
+        let direct = b.direct_task(&app.program, &app.state, &[a]).unwrap();
+        assert_eq!(direct.method, frame.method);
+        assert_eq!(direct.regs, frame.regs);
+        assert_eq!(b.handlers.len(), 2);
+        assert!(
+            b.direct_task(&app.program, &app.state, &[Value::This])
+                .is_err()
+        );
+        assert!(b.direct_task(&app.program, &app.state, &[a, z]).is_err());
+        let other = activity();
+        assert!(b.direct_task(&other.program, &other.state, &[a]).is_err());
+        for task in [a, z] {
+            let args = [Value::Handler(first.handler), task];
+            assert_eq!(
+                app.state
+                    .looper_call(&app.program, LooperOp::Front, &args, &b, &mut frame),
+                Ok(Some(Value::Int(1)))
+            );
+        }
+        let messages = &app.state.main_queue.messages;
+        assert_eq!(
+            messages.iter().map(|m| m.due).collect::<Vec<_>>(),
+            [0, 0, NOW, NOW + 1000]
+        );
+        assert!(Arc::ptr_eq(&messages[0].task, &second.task));
+        assert!(Arc::ptr_eq(&messages[1].task, &first.task));
+        assert_eq!(app.views()[0].text, "Queued");
     }
 
     #[test]
