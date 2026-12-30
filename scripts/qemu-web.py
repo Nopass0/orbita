@@ -690,7 +690,9 @@ def check_journal(tap, key, server, command, capture, persisted, serial, base):
         verify_errors(persisted("Загрузки/Orbita-Network-1.txt").decode("utf-8"), base)
         first += 1
     press("ctrl", "f")
-    command("type:fetch status:4xx")
+    # The tide request only starts after the document and the JSON
+    # response. Its offset must remain positive even in a one-row filter.
+    command("type:fetch status:4xx start:>0")
     gui["wait_for_gui_cycles"](serial, 2)
     press("down")
     press("ret")

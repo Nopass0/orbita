@@ -18,6 +18,7 @@ pub(crate) struct Design {
     pub(super) requests_radius: f32,
     pub(super) filter_height: f32,
     pub(super) network_height: f32,
+    pub(super) waterfall: bool,
     pub(super) inspect_position: usize,
     pub(super) inspect_width: f32,
     pub(super) inspect_height: f32,
@@ -170,6 +171,8 @@ impl Design {
             } else {
                 38.
             },
+            waterfall: s.has("--inspect-network-time")
+                && s.choice("--inspect-network-time", &["duration", "waterfall"])? == 1,
             network_height: if s.has("--inspect-network-height") {
                 s.px("--inspect-network-height", 66, 96)?
             } else {
@@ -432,6 +435,7 @@ mod tests {
                 "inspect-network-height: 70px",
                 "inspect-network-height: 1024px",
             ),
+            ("inspect-network-time: waterfall", "inspect-network-time: timer"),
             ("inspect-position: auto", "inspect-position: hidden"),
             ("inspect-height: 48%", "inspect-height: 100%"),
             ("overview-radius: 22px", "overview-radius: 34px"),
@@ -483,6 +487,11 @@ mod tests {
         assert_eq!(previous.requests.iter().len(), 0);
         let stock = Design::parse(HTML, CSS).unwrap();
         assert!(stock.requests.iter().eq(0..6));
+        assert!(stock.waterfall);
+        for time in ["", "--inspect-network-time: duration;"] {
+            let skin = CSS.replace("--inspect-network-time: waterfall;", time);
+            assert!(!Design::parse(HTML, &skin).unwrap().waterfall);
+        }
         let custom = alloc::format!(
             "{base}<nav id=\"browser-requests\"><button data-action=\"bytes\"></button>\
              <button data-action=\"errors\"></button></nav></main>"

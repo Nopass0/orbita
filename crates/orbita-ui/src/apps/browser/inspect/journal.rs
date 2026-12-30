@@ -56,6 +56,7 @@ pub(super) struct Journal {
     applied: String,
     signature: Option<(u64, usize)>,
     pub visible: Vec<usize>,
+    pub(super) timeline: Option<timeline::Scale>,
     choice: requests::Choice,
     counts: [usize; 4],
     selected: Option<u64>,
@@ -97,6 +98,7 @@ impl Journal {
             self.counts =
                 self.choice
                     .collect(&tab.resources.network, &self.applied, &mut self.visible);
+            self.timeline = timeline::Scale::visible(&tab.resources.network, &self.visible);
         } else if self.applied.trim().is_empty() {
             self.visible.extend(0..next.1);
         } else {

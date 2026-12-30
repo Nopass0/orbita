@@ -10,6 +10,7 @@ mod sources;
 mod storage;
 #[cfg(test)]
 mod toolbar_tests;
+mod timeline;
 mod transfers;
 use super::{Panel, Tab, document::Kind, forms::Forms, location};
 use crate::{

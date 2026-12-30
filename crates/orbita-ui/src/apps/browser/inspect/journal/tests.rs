@@ -279,14 +279,24 @@ fn desktop_and_phone_dispatch_filter_selection_drill_down_copy_and_explicit_file
         }
         down!(Key::Char('e'), true, true);
         assert_eq!(tab.inspector.as_ref().unwrap().panel, NETWORK);
+        let both = tab.inspector.as_ref().unwrap().logs[1].timeline.unwrap();
+        assert_eq!((both.bounds.start, both.bounds.end, both.peak), (0, 220, 2));
         down!(Key::F(6));
         assert_eq!(tab.inspector.as_ref().unwrap().logs[1].visible, [1]);
+        assert_eq!(
+            tab.inspector.as_ref().unwrap().logs[1]
+                .timeline
+                .unwrap()
+                .peak,
+            1
+        );
         down!(Key::Escape);
         assert_eq!(tab.inspector.as_ref().unwrap().logs[1].visible, [0, 1]);
         down!(Key::Down);
         down!(Key::F(8));
         let log = &tab.inspector.as_ref().unwrap().logs[1];
         assert_eq!(log.visible, [1, 0]);
+        assert_eq!(log.timeline, Some(both));
         assert_eq!(log.selection(), Some(0));
         down!(Key::Enter);
         down!(Key::Left);
@@ -311,7 +321,7 @@ fn desktop_and_phone_dispatch_filter_selection_drill_down_copy_and_explicit_file
             None,
             false,
             false,
-            "status:4xx type:fetch",
+            "status:4xx type:fetch at:100 is:overlap",
         );
         assert!(tab.find.is_none());
         assert_eq!(tab.inspector.as_ref().unwrap().logs[1].visible, [1]);

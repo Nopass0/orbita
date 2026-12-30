@@ -47,7 +47,7 @@ impl Choice {
         };
         let rows = &network.rows;
         for (index, row) in rows.iter().enumerate() {
-            if !filter.matches(row) {
+            if !filter.matches(row, network) {
                 continue;
             }
             let mut groups = [false; DURATION];

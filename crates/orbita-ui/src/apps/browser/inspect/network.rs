@@ -2,6 +2,7 @@
 //! errors, arbitrary headers, query strings, fragments or local paths.
 //! Rejected CORS responses are visible as failures only.
 use super::super::HttpProgress;
+use super::timeline::Span;
 use alloc::{collections::VecDeque, format, string::String};
 use core::fmt::Write;
 use orbita_web::ContentRange;
@@ -19,7 +20,10 @@ pub(in crate::apps::browser) struct Entry {
     pub verb: &'static str,
     pub status: u16,
     pub bytes: usize,
-    pub elapsed: Option<u32>,
+    // Raw frame clocks never leave this module. All visible offsets and
+    // searches use the same origin, even after the first row is evicted.
+    started: u64,
+    pub elapsed: Option<u64>,
     pub mime: String,
     pub length: Option<usize>,
     pub range: Option<ContentRange>,
@@ -61,6 +65,7 @@ impl Entry {
 pub(in crate::apps::browser) struct Network {
     pub rows: VecDeque<Entry>,
     pub revision: u64,
+    origin: u64,
 }
 
 fn address(url: &str) -> Option<String> {
@@ -98,10 +103,32 @@ impl Network {
             .rev()
             .find(|entry| entry.kind == "Doc")?
             .elapsed
+            .map(|ms| ms.min(u64::from(u32::MAX)) as u32)
+    }
+
+    pub(super) fn span(&self, row: &Entry) -> Option<Span> {
+        let start = row.started.checked_sub(self.origin)?;
+        Some(Span {
+            start,
+            end: start.checked_add(row.elapsed?)?,
+        })
+    }
+
+    /// Count distinct other requests that intersect this one, including
+    /// those outside the user's current filter. Shared endpoints don't count.
+    pub(super) fn overlaps(&self, row: &Entry) -> usize {
+        let Some(span) = self.span(row) else { return 0 };
+        self.rows
+            .iter()
+            .filter(|other| !core::ptr::eq(*other, row))
+            .filter_map(|other| self.span(other))
+            .filter(|other| span.start.max(other.start) < span.end.min(other.end))
+            .count()
     }
 
     pub fn clear(&mut self) {
         self.rows.clear();
+        self.origin = 0;
         self.revision = self.revision.wrapping_add(1);
     }
 
@@ -126,11 +153,11 @@ impl Network {
             range: None,
             target: None,
             failure: None,
+            started: start,
             elapsed: if start == 0 {
                 None
             } else {
                 now.checked_sub(start)
-                    .map(|ms| ms.min(u64::from(u32::MAX)) as u32)
             },
         };
         match reply {
@@ -154,6 +181,11 @@ impl Network {
                 entry.failure = Some(super::super::transport::category(reason))
             }
             Reply::Blocked => entry.failure = Some("BLOCKED"),
+        }
+        // A slow request can finish after one that started later. Only a
+        // completed, admitted entry with a known interval can move time zero.
+        if entry.elapsed.is_some() && (self.origin == 0 || start < self.origin) {
+            self.origin = start;
         }
         if self.rows.len() >= ROWS {
             self.rows.pop_front();
