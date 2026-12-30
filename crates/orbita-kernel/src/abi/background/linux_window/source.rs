@@ -1,6 +1,6 @@
 //! A private admission retains only its immutable input and the checked system.
 //! The authenticated reader has already exited when the job is queued.
-use super::{Arc, Box, DesktopGrant, MemoryVolume, String, Vec, file::Window, queue_window};
+use super::{Arc, Box, DesktopGrant, MemoryVolume, String, Vec, file::Window};
 use crate::abi::foreign::source::{Authority, launch};
 #[cfg(any(feature = "test-source-window", feature = "desktop-usb-profile"))]
 use crate::abi::foreign::source::micros;
@@ -88,6 +88,22 @@ pub(crate) fn start_mounted_tcp(
     let boot = crate::boot::packages::desktop::disk_source(fs, path)
         .map_err(|_| "mounted program unavailable")?;
     if !Arc::ptr_eq(&source, &boot) { return Err("mounted program changed".into()); }
+    #[cfg(feature = "desktop-usb-tools")]
+    if let Some((_, files)) = crate::boot::packages::desktop::tool_network_profile(
+        path, source.range_len().ok_or("mounted program unavailable")?,
+    ) {
+        use orbita_compat::native::image::source::CompactFile;
+        #[cfg(feature = "desktop-usb-profile")]
+        let began = micros();
+        let file = CompactFile::read(fs, uid, path, source, &boot)
+            .map_err(|_| "cannot read selected program")?;
+        return start_client(
+            path, file.bytes(), &[], uid, fs, super::Admission::ToolNetwork(files),
+            Authority::Usb(file),
+            #[cfg(feature = "desktop-usb-profile")]
+            Some((began, micros())),
+        );
+    }
     let check = super::SourceTcp::begin(path, source.clone())?;
     let program = crate::abi::foreign::source::desktop::open_file(
         fs, uid, path, source,
@@ -126,7 +142,9 @@ pub(crate) fn start_mounted(
         let file = CompactFile::read(fs, uid, path, source, &boot)
             .map_err(|_| "bg: cannot read selected program")?;
         return start_client(
-            path, file.bytes(), args, uid, fs, grant, Authority::Usb(file),
+            path, file.bytes(), args, uid, fs,
+            grant.map_or(super::Admission::Private, super::Admission::Folder),
+            Authority::Usb(file),
             #[cfg(feature = "desktop-usb-profile")]
             Some((began, micros())),
         );
@@ -180,7 +198,7 @@ fn queue_desktop(
         name: program.name().into(),
         pending: Some(Box::new(Pending { uid, path: path.into(), program, authority: None })),
     };
-    let pid = queue_window(window, args, uid, fs, grant)?;
+    let pid = super::queue_window(window, args, uid, fs, grant)?;
     #[cfg(feature = "test-source-window")]
     log_record_fmt(format_args!("desktop-source: queued pid={pid} time_us={}", micros()));
     Ok(pid)
@@ -211,7 +229,8 @@ pub(crate) fn start_source(
         path, version, args, uid, fs,
         #[cfg(not(feature = "desktop-source-window"))]
         (system, disk),
-        grant, Authority::Home,
+        grant.map_or(super::Admission::Private, super::Admission::Folder),
+        Authority::Home,
         #[cfg(feature = "desktop-usb-profile")]
         None,
     )
@@ -221,7 +240,7 @@ fn start_client(
     path: &str, version: Arc<Vec<u8>>, args: &[String], uid: u32, fs: &mut MemoryVolume,
     #[cfg(not(feature = "desktop-source-window"))]
     (system, disk): (&OrbitaDiskFs, &mut crate::disk::SystemDisk),
-    grant: Option<DesktopGrant>, authority: Authority,
+    access: super::Admission, authority: Authority,
     #[cfg(feature = "desktop-usb-profile")] compact: Option<(u64, u64)>,
 ) -> Result<u32, String> {
     // The clock and reader markers use the same clock as the first actual
@@ -253,6 +272,13 @@ fn start_client(
         let program = if matches!(&authority, Authority::Usb(_)) {
             crate::abi::foreign::source::desktop::attach_tool(fs, uid, path, program)?
         } else { program };
+        #[cfg(feature = "desktop-usb-tools")]
+        if matches!(&access, super::Admission::ToolNetwork(_))
+            && (!matches!(&authority, Authority::Usb(_))
+                || !program.has_source_tool() || !args.is_empty())
+        {
+            return Err("network launch requires its registered companion".into());
+        }
         #[cfg(feature = "test-source-window")]
         { counters = (opened, micros(), program.system_bytes()); }
         #[cfg(all(feature = "test-source-disk", not(feature = "desktop-source-window")))]
@@ -272,7 +298,7 @@ fn start_client(
                 uid, path: path.into(), program, authority: Some(authority),
             })),
         };
-        queue_window(window, args, uid, fs, grant)
+        super::enqueue(window, args, uid, fs, access)
     })?;
     #[cfg(feature = "test-source-window")]
     {

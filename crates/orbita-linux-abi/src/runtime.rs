@@ -68,7 +68,7 @@ mod process;
 mod reuse;
 #[cfg(all(test, not(feature = "tools")))]
 mod remap;
-#[cfg(feature = "tools")]
+#[cfg(any(feature = "tools", feature = "source-tool-network"))]
 mod resolver;
 #[cfg(not(feature = "tools"))]
 mod seccomp;
@@ -149,6 +149,8 @@ struct Machine<'a> {
     ip: ip::Policy,
     #[cfg(not(feature = "tools"))]
     dial: Option<crate::kernel::tcp::Connect>,
+    #[cfg(all(feature = "source-tool-network", not(feature = "tools")))]
+    resolver: Option<alloc::rc::Rc<resolver::Service>>,
     #[cfg(any(feature = "v8-worker", all(feature = "tools", test)))]
     script: Option<Box<v8::Channel>>,
     vm: Memory,
@@ -266,6 +268,8 @@ impl<'a> Machine<'a> {
             ip: ip::Policy::Offline,
             #[cfg(not(feature = "tools"))]
             dial: None,
+            #[cfg(all(feature = "source-tool-network", not(feature = "tools")))]
+            resolver: None,
             #[cfg(any(feature = "v8-worker", all(feature = "tools", test)))]
             script: None,
             output: Vec::new(),

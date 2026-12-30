@@ -10,7 +10,7 @@ mod v6;
 mod http;
 mod fetch;
 mod tunnel;
-pub use fetch::{ConnectError, FetchProgress, PrivateTcp};
+pub use fetch::{ConnectError, DnsAnswer, DnsFamily, FetchProgress, PrivateDns, PrivateTcp};
 #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
 pub use fetch::TlsStream;
 pub use http::{HttpStatus, MAX_HTTP_DOCUMENT};

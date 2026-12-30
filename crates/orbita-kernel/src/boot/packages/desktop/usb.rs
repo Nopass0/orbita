@@ -43,7 +43,7 @@ pub(crate) use resources::program_data;
 #[cfg(any(feature = "desktop-usb-tools", feature = "desktop-usb-crashpad"))]
 mod tools;
 #[cfg(feature = "desktop-usb-tools")]
-pub(crate) use tools::program_tool;
+pub(crate) use tools::{program_tool, tool_network_profile};
 #[cfg(feature = "desktop-usb-crashpad")]
 pub(crate) use tools::program_crashpad;
 

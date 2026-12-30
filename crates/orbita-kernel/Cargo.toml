@@ -58,7 +58,7 @@ desktop-usb-resource-stats = [
 # Hold a full, already requested private data object within one admitted job.
 desktop-usb-resource-reuse = ["desktop-usb-resources", "orbita-linux-abi/source-resource-reuse"]
 # One explicitly pinned, independently verified subordinate program.
-desktop-usb-tools = ["desktop-usb-resources", "orbita-linux-abi/source-tools"]
+desktop-usb-tools = ["desktop-usb-resources", "orbita-linux-abi/source-tool-network"]
 # Independently pinned, range-verified browser and its sole crash reporter.
 desktop-usb-crashpad = [
     "desktop-usb-extra", "desktop-usb-resources", "orbita-linux-abi/source-crashpad",

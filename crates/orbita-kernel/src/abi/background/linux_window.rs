@@ -305,6 +305,8 @@ enum Admission {
     Folder(DesktopGrant),
     #[cfg(feature = "desktop-usb-files")]
     Tcp(Box<SourceTcp>),
+    #[cfg(feature = "desktop-usb-tools")]
+    ToolNetwork(&'static [(&'static str, [u8; 32])]),
     Started,
 }
 
@@ -926,6 +928,26 @@ impl Session {
                                 .ok_or("window closed")?;
                             self.tcp = true;
                             ParkedDesktop::isolated(app)
+                        }
+                        #[cfg(feature = "desktop-usb-tools")]
+                        Admission::ToolNetwork(files) => {
+                            let file::Window::Source { pending, .. } = window else {
+                                return Err("network launch requires an original file".into());
+                            };
+                            #[cfg(feature = "desktop-usb-profile")]
+                            let checking = crate::abi::foreign::source::micros();
+                            let launch = pending.take().ok_or("source window already started")?;
+                            let program = launch.admit(volume)?;
+                            #[cfg(feature = "desktop-usb-profile")]
+                            window.profile_checked(checking);
+                            let profile = crate::hosts::fetch_dns(volume);
+                            let app = ParkedDesktop::open_tool_with_network::<network::Network>(
+                                program, volume, profile, files,
+                            )?;
+                            port(|b| b.telegram_tcp = Some(network::Grant::default()))
+                                .ok_or("window closed")?;
+                            self.tcp = true;
+                            app
                         }
                         Admission::Started => return Err("window admission consumed".into()),
                     };

@@ -124,6 +124,8 @@ enum Endpoint {
     Local(super::unix::Local),
     #[cfg(not(feature = "tools"))]
     Tcp(client::Client),
+    #[cfg(all(feature = "source-tool-network", not(feature = "tools")))]
+    Resolver(Box<super::resolver::Endpoint>),
     #[cfg(feature = "tools")]
     Control(super::driver::Listener),
     #[cfg(feature = "tools")]
@@ -161,6 +163,8 @@ impl Socket {
     pub(super) fn ready(&mut self) -> u32 {
         match &mut self.connected {
             Endpoint::Tcp(client) => client.ready(),
+            #[cfg(feature = "source-tool-network")]
+            Endpoint::Resolver(socket) => socket.ready(),
             Endpoint::New => self.named.as_ref().map_or(0, Named::ready),
             Endpoint::Local(pair) => pair.ready(),
         }
@@ -171,6 +175,10 @@ impl Socket {
     }
 
     pub(super) fn is_private_stream(&self) -> bool {
+        #[cfg(feature = "source-tool-network")]
+        if matches!(self.connected, Endpoint::Resolver(_)) {
+            return true;
+        }
         self.named.is_some() || self.connecting()
     }
 
@@ -182,10 +190,18 @@ impl Socket {
         if let Endpoint::Tcp(stream) = &mut self.connected {
             return stream.read(dst, peek, &mut self.stalled.0);
         }
+        #[cfg(feature = "source-tool-network")]
+        if let Endpoint::Resolver(socket) = &mut self.connected {
+            return socket.read(dst, peek, &mut self.stalled.0);
+        }
         self.pair().ok_or(107)?.recv(dst, peek)
     }
 
     pub(super) fn write(&mut self, data: &[u8], addr: Option<SocketAddr>, pid: impl Into<Actor>) -> Result<u64> {
+        #[cfg(feature = "source-tool-network")]
+        if let Endpoint::Resolver(socket) = &mut self.connected {
+            return socket.write(data, addr);
+        }
         if addr.is_some() {
             return Err(97);
         }
@@ -481,6 +497,14 @@ impl Socket {
                 }
                 pair.recv(&mut buf, peek)?
             }
+            #[cfg(all(feature = "source-tool-network", not(feature = "tools")))]
+            Endpoint::Resolver(socket) => {
+                let count = socket.read(&mut buf, peek, &mut self.stalled.0)?;
+                if let Some((at, len)) = peer {
+                    output(vm, at, len, super::resolver::ADDRESS)?;
+                }
+                count
+            }
             #[cfg(not(feature = "tools"))]
             Endpoint::Tcp(stream) => {
                 if let Some((at, len)) = peer {
@@ -684,6 +708,25 @@ impl Machine<'_> {
             return Ok(0);
         }
         if n == 41 {
+            // The optional private DNS descriptor is scoped to this
+            // admitted client. It cannot bind or send a raw UDP packet.
+            #[cfg(all(feature = "source-tool-network", not(feature = "tools")))]
+            if self.ip == super::ip::Policy::Client
+                && a == 2 && b & !0x80800 == 2 && matches!(c, 0 | 17)
+                && let Some(owner) = &self.resolver
+            {
+                let socket = Socket {
+                    stalled: (0, 0),
+                    local: (Ipv4Addr::UNSPECIFIED, 0).into(),
+                    named: None,
+                    udp: true,
+                    connected: Endpoint::Resolver(super::resolver::Endpoint::open(owner)?),
+                    reuse: false,
+                    receive_errors: false,
+                    options: options::Options::default(),
+                };
+                return self.add_socket(socket, b);
+            }
             if !self.ip.socket(a, b, c) {
                 return Err(97);
             }
@@ -701,6 +744,10 @@ impl Machine<'_> {
             #[cfg(not(feature = "tools"))]
             42 => {
                 let address = parse(&self.vm, b, c)?;
+                #[cfg(feature = "source-tool-network")]
+                if let Endpoint::Resolver(socket) = &mut s.connected {
+                    return socket.connect(address);
+                }
                 let destination = s.destination(address)?;
                 if !self.ip.destination(destination) { return Err(13); }
                 let nonblocking = self.fds.get(&fd).is_some_and(|d| d.status() & 0x800 != 0);
@@ -852,10 +899,13 @@ impl Machine<'_> {
             51 | 52 => {
                 let addr = if n == 51 {
                     s.local
-                } else if let Endpoint::Tcp(stream) = &mut s.connected {
-                    stream.peer()?
                 } else {
-                    return Err(107);
+                    match &mut s.connected {
+                        Endpoint::Tcp(stream) => stream.peer()?,
+                        #[cfg(feature = "source-tool-network")]
+                        Endpoint::Resolver(socket) => socket.peer()?,
+                        _ => return Err(107),
+                    }
                 };
                 output(&mut self.vm, b, c, addr).map(|_| 0)
             }

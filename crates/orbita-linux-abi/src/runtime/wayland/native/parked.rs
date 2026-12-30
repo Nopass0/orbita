@@ -69,6 +69,48 @@ impl ParkedDesktop {
         Self::with_grant(grant, fs, |files| Desktop::command(program, args, Some(files)))
     }
 
+    /// Consume one confirmed source launch with its independently checked
+    /// executable. The Files caller must authenticate the compact main and
+    /// companion, bind only their registered data, and check the login epoch.
+    /// No home directory, argv additions or network service survive this job.
+    #[cfg(all(feature = "source-tool-network", not(target_os = "orbita")))]
+    pub fn open_tool_with_network<A: crate::kernel::tcp::stack::Access>(
+        program: crate::runtime::console::linked::SourceWindow,
+        fs: &MemoryVolume,
+        profile: orbita_net::resolver::FetchDns,
+        expected: &[(&str, [u8; 32])],
+    ) -> Result<Self, String> {
+        program.resident_version()?;
+        let mut window = Self::isolated(Desktop::open_source(program, &[])?);
+        window.enable_network::<A>(fs, profile, expected)?;
+        Ok(window)
+    }
+
+    #[cfg(all(feature = "source-tool-network", not(target_os = "orbita")))]
+    fn enable_network<A: crate::kernel::tcp::stack::Access>(
+        &mut self,
+        fs: &MemoryVolume,
+        profile: orbita_net::resolver::FetchDns,
+        expected: &[(&str, [u8; 32])],
+    ) -> Result<(), String> {
+        use crate::runtime::{ip::Policy, resolver};
+        if !matches!(self.access, Access::Isolated)
+            || self.machine.ip != Policy::Offline
+            || !self.machine.fs.resources.as_ref().is_some_and(|data| {
+                data.network_grant(fs, expected).is_ok()
+            })
+        {
+            return Err("network tool authorization lost".into());
+        }
+        let machine = &mut self.state().machine;
+        machine.fs.mkdir_all("/etc");
+        machine.fs.insert("/etc/resolv.conf", resolver::CONFIG.to_vec());
+        machine.dial = Some(crate::kernel::tcp::stack::connect::<A>);
+        machine.resolver = Some(resolver::Service::new::<A>(profile));
+        machine.ip = Policy::Client;
+        Ok(())
+    }
+
     /// Start an unconverted offline client in one explicitly granted folder.
     /// Only the identity-bound grant survives between scheduled turns.
     #[cfg(all(feature = "source-window", not(target_os = "orbita")))]
@@ -140,7 +182,15 @@ impl ParkedDesktop {
             #[cfg(all(feature = "source-resources", not(target_os = "orbita")))]
             Access::Isolated if self.machine.fs.resources.is_some() => {
                 #[cfg(feature = "source-tools")]
-                if self.machine.fs.resources.as_ref().is_some_and(|data| data.has_tool() && data.tool_grant(fs).is_err()) {
+                if self.machine.fs.resources.as_ref().is_some_and(|data| {
+                    #[cfg(feature = "source-tool-network")]
+                    if self.machine.resolver.is_some() {
+                        // Also revoke on a changed data companion. An admitted
+                        // process must not read a replacement on a later turn.
+                        return !data.has_tool() || data.grant(fs).is_err();
+                    }
+                    data.has_tool() && data.tool_grant(fs).is_err()
+                }) {
                     self.access = Access::Revoked;
                     return Err(WindowFailure::Revoked);
                 }

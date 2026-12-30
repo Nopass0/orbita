@@ -140,12 +140,15 @@ def graphics_qemu_args(graphics, *, windows=None):
 def run(args, exercise, *, seed=None, devices=(), network=False, graphics=None, cpus=4,
         displays=0, reboot=None, portrait=False, offline_reboot=False, tls_peer_port=None,
         desktop_mode=None, pass_fds=(), memory_mib=768, private_medium=False, usb_boot=False,
-        record_usb=False, usb_tcp=False, telegram_internet=False, usb_read_proof=False):
-    if usb_read_proof and (usb_read_proof is not True or not usb_boot or usb_tcp or telegram_internet or record_usb):
+        record_usb=False, usb_tcp=False, telegram_internet=False, usb_read_proof=False,
+        tool_internet=False):
+    if type(tool_internet) is not bool or type(telegram_internet) is not bool or (tool_internet and telegram_internet):
+        raise ValueError("choose at most one explicit USB internet exercise")
+    public = tool_internet or telegram_internet
+    if usb_read_proof and (usb_read_proof is not True or not usb_boot or usb_tcp or public or record_usb):
         raise ValueError("read proof requires one isolated offline USB boot")
-    if telegram_internet and (telegram_internet is not True or not usb_boot or record_usb or usb_tcp
-                              or os.name != "posix" or args.cpu_accelerator != "kvm"):
-        raise ValueError("public Telegram requires a dedicated unrecorded KVM USB guest")
+    if public and (not usb_boot or record_usb or usb_tcp or os.name != "posix" or args.cpu_accelerator != "kvm"):
+        raise ValueError("public client requires a dedicated unrecorded KVM USB guest")
     if usb_tcp and (not usb_boot or record_usb or os.name != "posix"):
         raise ValueError("the local Ethernet peer requires a single POSIX USB boot")
     if record_usb and not usb_boot:
@@ -271,8 +274,8 @@ def run(args, exercise, *, seed=None, devices=(), network=False, graphics=None, 
             log = out / ("reboot.log" if index else "serial.log")
             net = (["-netdev", "user,id=net" + peer, "-device", "e1000,netdev=net"]
                    if network and not (index and offline_reboot) else ["-nic", "none"])
-            if telegram_internet:
-                # Only the explicit manual original-client test opts into egress.
+            if public:
+                # Only explicit manual original-client tests opt into egress.
                 # No host listeners, incoming forwards, other disks or recording.
                 net = ["-netdev", "user,id=tg,ipv6=off", "-device", "e1000,netdev=tg"]
             if usb_tcp:

@@ -126,6 +126,35 @@ impl Bound {
         self.plan.tool.as_ref().is_some_and(|tool| tool.input.guest == path)
     }
 
+    // Only the compact launch profile can consume this grant. Authenticate
+    // exactly the selected data set before any network callbacks are installed.
+    // Only data that fits in the immutable first page can be sealed this way.
+    #[cfg(all(feature = "source-tool-network", not(any(feature = "tools", target_os = "orbita"))))]
+    pub(crate) fn network_grant(
+        &self, fs: &MemoryVolume, expected: &[(&str, [u8; 32])],
+    ) -> Result<()> {
+        use sha2::{Digest, Sha256};
+        self.grant(fs)?;
+        if !self.has_tool() || self.plan.files.len() != expected.len()
+            || self.readers.len() != expected.len()
+        {
+            return Err(DENIED);
+        }
+        let root = parent(self.plan.path());
+        for (input, data) in self.plan.files.iter().zip(&self.readers) {
+            let name = input.guest.strip_prefix(root)
+                .and_then(|s| s.strip_prefix('/')).ok_or(DENIED)?;
+            let (_, digest) = expected.iter().find(|(n, _)| *n == name).ok_or(DENIED)?;
+            if !(1..=4096).contains(&input.len) { return Err(DENIED); }
+            data.open()?;
+            let bytes = data.header.get().ok_or(DENIED)?;
+            if bytes.len() != input.len || Sha256::digest(bytes)[..] != digest[..] {
+                return Err(DENIED);
+            }
+        }
+        self.grant(fs)
+    }
+
     pub(crate) fn tool_grant(&self, fs: &MemoryVolume) -> Result<()> {
         self.check_main(fs)?;
         if let Some(tool) = self.plan.tool.as_ref() {

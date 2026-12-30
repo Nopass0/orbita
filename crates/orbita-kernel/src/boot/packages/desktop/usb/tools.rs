@@ -142,6 +142,22 @@ impl Registered {
     }
 }
 
+/// The menu may identify an eligible pair by size and catalog registration.
+/// This grants nothing. The selected source, hidden helper and all data are
+/// verified again before the kernel installs the per-job network grant.
+#[cfg(feature = "desktop-usb-tools")]
+pub(crate) fn tool_network_profile(
+    path: &str, size: usize,
+) -> Option<(&'static str, &'static [(&'static str, [u8; 32])])> {
+    const FILES: &[(&str, [u8; 32])] = &[("launcher.conf", [
+        0xea, 0x91, 0x34, 0xc9, 0x0b, 0x67, 0x88, 0xa6, 0xf2, 0x31, 0x8a, 0x31, 0xc6, 0x7d, 0xe3, 0x49,
+        0xcb, 0x67, 0xa2, 0x7d, 0xa7, 0xc3, 0x18, 0xd1, 0x8b, 0x1b, 0x83, 0x86, 0x83, 0x40, 0x01, 0xa1,
+    ])];
+    CATALOG.get()?.tool.as_ref()?;
+    (path.strip_prefix("/programs/") == Some(OWNER) && size == OWNER_BYTES)
+        .then_some(("Discord · updater_bootstrap", FILES))
+}
+
 #[cfg(feature = "desktop-usb-tools")]
 pub(crate) fn program_tool(
     fs: &mut MemoryVolume, uid: u32, path: &str, bytes: &[u8],

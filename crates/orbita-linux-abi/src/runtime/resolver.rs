@@ -2,10 +2,15 @@
 //! Only UDP questions to the private resolver address reach this adapter.
 //! Orbita performs the actual lookup using its configured network stack.
 use super::Result;
-use std::{
-    collections::VecDeque,
-    net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, ToSocketAddrs},
-};
+#[cfg(not(feature = "tools"))]
+use crate::prelude::*;
+use core::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
+#[cfg(feature = "tools")]
+use std::{collections::VecDeque, net::ToSocketAddrs};
+#[cfg(not(feature = "tools"))]
+mod native;
+#[cfg(not(feature = "tools"))]
+pub(super) use native::{Endpoint, Service};
 
 pub(super) const ADDRESS: SocketAddr =
     SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::new(127, 0, 0, 53), 53));
@@ -14,6 +19,7 @@ pub(super) const CONFIG: &[u8] =
 const MAX_REPLIES: usize = 8;
 const MAX_WIRE_SIZE: usize = 512;
 
+#[cfg(feature = "tools")]
 #[derive(Default)]
 pub(super) struct Resolver {
     pub(super) connected: bool,
@@ -21,6 +27,7 @@ pub(super) struct Resolver {
     replies: VecDeque<Vec<u8>>,
 }
 
+#[cfg(feature = "tools")]
 impl Resolver {
     pub(super) fn readable(&self) -> bool {
         !self.replies.is_empty()
@@ -64,7 +71,9 @@ impl Resolver {
     }
 }
 
-fn resolve(q: &[u8], lookup: impl FnOnce(&str) -> Option<Vec<IpAddr>>) -> Result<Vec<u8>> {
+// Keep the validated question for the reply. Never pass through a
+// caller-supplied OPT record, resolver address or transaction ID upstream.
+fn question(q: &[u8]) -> Result<(String, u16, Vec<u8>)> {
     if !(17..=4096).contains(&q.len()) || q[2] & 0xf8 != 0 || q[4..10] != [0, 1, 0, 0, 0, 0] {
         return Err(22);
     }
@@ -89,7 +98,7 @@ fn resolve(q: &[u8], lookup: impl FnOnce(&str) -> Option<Vec<IpAddr>>) -> Result
         if !name.is_empty() {
             name.push('.');
         }
-        name.push_str(std::str::from_utf8(label).map_err(|_| 22)?);
+        name.push_str(core::str::from_utf8(label).map_err(|_| 22)?);
         pos += len;
     }
     if name.is_empty() || pos + 4 > q.len() {
@@ -103,6 +112,14 @@ fn resolve(q: &[u8], lookup: impl FnOnce(&str) -> Option<Vec<IpAddr>>) -> Result
     answer[6..12].fill(0);
     if class != 1 || !matches!(kind, 1 | 28) {
         answer[3] |= 4;
+    }
+    Ok((name, kind, answer))
+}
+
+#[cfg(any(feature = "tools", test))]
+fn resolve(q: &[u8], lookup: impl FnOnce(&str) -> Option<Vec<IpAddr>>) -> Result<Vec<u8>> {
+    let (name, kind, mut answer) = question(q)?;
+    if answer[3] & 15 != 0 {
         return Ok(answer);
     }
     let Some(records) = lookup(&name) else {
@@ -111,6 +128,11 @@ fn resolve(q: &[u8], lookup: impl FnOnce(&str) -> Option<Vec<IpAddr>>) -> Result
         answer[3] |= 2;
         return Ok(answer);
     };
+    add_records(&mut answer, kind, records);
+    Ok(answer)
+}
+
+fn add_records(answer: &mut Vec<u8>, kind: u16, records: impl IntoIterator<Item = IpAddr>) {
     let mut seen = Vec::new();
     for record in records {
         if record.is_ipv4() != (kind == 1) || seen.contains(&record) {
@@ -124,7 +146,7 @@ fn resolve(q: &[u8], lookup: impl FnOnce(&str) -> Option<Vec<IpAddr>>) -> Result
         // Refer to the one validated question. Report a zero TTL because the
         // kernel owns cache lifetime and does not export the remaining TTL.
         answer.extend_from_slice(&[0xc0, 12]);
-        answer.extend_from_slice(&q[pos..pos + 4]);
+        answer.extend_from_slice(&[0, kind as u8, 0, 1]);
         answer.extend_from_slice(&[0, 0, 0, 0, 0, length as u8]);
         match record {
             IpAddr::V4(v4) => answer.extend_from_slice(&v4.octets()),
@@ -132,7 +154,6 @@ fn resolve(q: &[u8], lookup: impl FnOnce(&str) -> Option<Vec<IpAddr>>) -> Result
         }
     }
     answer[7] = seen.len() as u8;
-    Ok(answer)
 }
 
 #[cfg(test)]
@@ -176,11 +197,14 @@ mod tests {
         assert_eq!(resolve(&q, |_| panic!()), Err(22));
         let failed = resolve(REQUEST, |_| None).unwrap();
         assert_eq!(failed[3], 0x82);
-        let mut resolver = Resolver::default();
-        resolver.replies.push_back(failed);
-        let mut buf = [0; 4];
-        assert_eq!(resolver.read(&mut buf, true), Ok(4));
-        assert_eq!(resolver.read(&mut buf, false), Ok(4));
-        assert_eq!(resolver.read(&mut buf, false), Err(11));
+        #[cfg(feature = "tools")]
+        {
+            let mut resolver = Resolver::default();
+            resolver.replies.push_back(failed);
+            let mut buf = [0; 4];
+            assert_eq!(resolver.read(&mut buf, true), Ok(4));
+            assert_eq!(resolver.read(&mut buf, false), Ok(4));
+            assert_eq!(resolver.read(&mut buf, false), Err(11));
+        }
     }
 }

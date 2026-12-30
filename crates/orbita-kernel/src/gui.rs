@@ -453,6 +453,12 @@ impl SystemPort for KernelPort {
         // SAFETY: same BSP metadata borrow as desktop_program. The catalog
         // compares the mounted handle without opening an application.
         let file = crate::boot::packages::desktop::disk_source(unsafe { &*self.k.fs }, path).ok()?;
+        #[cfg(feature = "desktop-usb-tools")]
+        if let Some((title, _)) = crate::boot::packages::desktop::tool_network_profile(
+            path, file.range_len()?,
+        ) {
+            return Some(title);
+        }
         orbita_linux_abi::runtime::wayland::SourceTcp::candidate(path, file.range_len()?)
     }
 

@@ -37,6 +37,7 @@ pub(super) struct Lookup {
     name: String,
     aliases: usize,
     qtype: u16,
+    fallback: bool,
     pub(super) valid_until: u64,
     id: u16,
     plain: bool,
@@ -109,13 +110,26 @@ impl NetworkStack {
         host: &str,
         profile: FetchDns,
     ) -> Result<Endpoint, &'static str> {
+        self.start_lookup(host, profile, QTYPE_A, true).map(Endpoint::Dns)
+    }
+
+    // HTTP tries AAAA after an empty A result. A caller which requested
+    // a specific address family must instead receive the empty answer.
+    pub(super) fn start_lookup(
+        &mut self,
+        host: &str,
+        profile: FetchDns,
+        qtype: u16,
+        fallback: bool,
+    ) -> Result<Box<Lookup>, &'static str> {
         let mut lookup = Box::new(Lookup {
             stage: Stage::Closed,
             servers: Vec::new(),
             index: 0,
             name: String::from(host),
             aliases: 0,
-            qtype: QTYPE_A,
+            qtype,
+            fallback,
             valid_until: u64::MAX,
             id: 0,
             plain: false,
@@ -129,7 +143,7 @@ impl NetworkStack {
             lookup.configure(profile);
             lookup.start(self)?;
         }
-        Ok(Endpoint::Dns(lookup))
+        Ok(lookup)
     }
 }
 
@@ -317,7 +331,7 @@ impl Lookup {
         match answer {
             Answer::Address(address, _, _) => return Ok(Some(address)),
             Answer::Alias(alias, _, _) => self.name = alias,
-            Answer::Empty(_) if self.qtype == QTYPE_A => self.qtype = QTYPE_AAAA,
+            Answer::Empty(_) if self.fallback && self.qtype == QTYPE_A => self.qtype = QTYPE_AAAA,
             Answer::Empty(_) => return Err(NO_ADDRESS),
             Answer::Missing(_) => return Err(NAME_MISSING),
             _ => return self.next_server(net, BAD_ANSWER),

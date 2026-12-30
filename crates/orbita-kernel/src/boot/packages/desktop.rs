@@ -18,7 +18,7 @@ pub(crate) use usb::collect_archive;
 #[cfg(feature = "desktop-usb-resources")]
 pub(crate) use usb::program_data;
 #[cfg(feature = "desktop-usb-tools")]
-pub(crate) use usb::program_tool;
+pub(crate) use usb::{program_tool, tool_network_profile};
 #[cfg(feature = "desktop-usb-crashpad")]
 pub(crate) use usb::program_crashpad;
 #[cfg(feature = "desktop-usb-work")]

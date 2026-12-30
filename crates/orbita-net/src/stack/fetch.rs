@@ -17,6 +17,8 @@ mod persistent;
 mod parallel_dns;
 mod scope;
 mod measure;
+mod private_dns;
+pub use private_dns::{DnsAnswer, DnsFamily, PrivateDns};
 mod private_tcp;
 pub use private_tcp::{ConnectError, PrivateTcp};
 #[cfg(any(test, all(target_os = "uefi", feature = "https-egress-probe")))]
@@ -100,6 +102,7 @@ pub(super) struct Fetches {
     shell: Option<(u64, Result<FetchProgress, &'static str>)>,
     tcp: Vec<usize>,
     streams: Vec<private_tcp::Slot>,
+    queries: Vec<private_dns::Slot>,
     pub(super) udp: Vec<usize>,
     udp6: Vec<usize>,
     dns_id: u16,
@@ -807,6 +810,7 @@ impl NetworkStack {
     /// already downloaded and local services independent of the link.
     pub(super) fn reset_fetch_link(&mut self) {
         self.reap_private_tcp(true);
+        self.reap_private_dns(true);
         #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
         self.reap_sockets(true);
         self.fetch.addresses = address_cache::Cache::default();
@@ -935,6 +939,7 @@ impl NetworkStack {
 
     pub(super) fn reap_fetches(&mut self) {
         self.reap_private_tcp(false);
+        self.reap_private_dns(false);
         self.reap_idle();
         #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
         self.reap_sockets(false);

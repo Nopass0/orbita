@@ -182,3 +182,92 @@ fn source_identity_and_owner_are_checked_again_before_publication() {
     fs.set_permissions_path(TOOL, InodePermissions(0o555)).unwrap();
     assert!(Plan::with_tool(&mut fs, 1000, PROGRAM, Vec::new(), stale).is_err());
 }
+
+#[cfg(feature = "source-tool-network")]
+#[test]
+fn online_uses_the_same_grants_for_main_tool_and_full_resource_set_on_every_turn() {
+    use crate::kernel::tcp::stack::Access;
+    struct Owner;
+    impl Access for Owner {
+        fn apply<T>(_: impl FnOnce(&mut orbita_net::NetworkStack) -> Result<T, i32>) -> Result<T, i32> {
+            panic!("no network operation before a selected program asks")
+        }
+        fn allow(_: &orbita_net::NetworkStack, _: core::net::SocketAddr) -> bool {
+            panic!("no dial on admission")
+        }
+    }
+    use sha2::{Digest, Sha256};
+    let expected = [("launcher.conf", Sha256::digest(b"channel=stable\n").into())];
+    let (fs, mut folder, _) = ready(true, true);
+    assert!(folder.enable_network::<Owner>(&fs, Default::default(), &expected).is_err());
+    let (fs, mut isolated, _) = ready(false, true);
+    for pins in [&[][..], &[("launcher.conf", [0; 32])], &[("other.conf", expected[0].1)]] {
+        assert!(isolated.enable_network::<Owner>(&fs, Default::default(), pins).is_err());
+        assert!(isolated.machine.resolver.is_none() && isolated.machine.dial.is_none());
+    }
+    for kind in 0..5 {
+        let (mut fs, mut w, file) = ready(false, true);
+        w.enable_network::<Owner>(&fs, Default::default(), &expected).unwrap();
+        assert!(w.enable_network::<Owner>(&fs, Default::default(), &expected).is_err());
+        w.enter(&mut fs, |app| {
+            assert!(app.machine.dial.is_some());
+            assert!(app.machine.resolver.is_some());
+            assert!(app.machine.fs.file("/etc/resolv.conf").is_ok());
+        }).unwrap();
+        match kind {
+            0 => file.bad.store(true, Ordering::Relaxed),
+            1 => fs.set_permissions_path(TOOL, InodePermissions(0o444)).unwrap(),
+            2 => fs.set_permissions_path(CONFIG, InodePermissions(0o000)).unwrap(),
+            3 => fs.select_desktop_home(1001, [1; 16], false).unwrap(),
+            _ => fs.set_permissions_path(PROGRAM, InodePermissions(0o444)).unwrap(),
+        }
+        assert!(matches!(w.enter(&mut fs, |_| panic!("revoked")), Err(WindowFailure::Revoked)));
+        if kind == 2 {
+            fs.set_permissions_path(CONFIG, InodePermissions(0o444)).unwrap();
+        }
+        assert!(matches!(w.enter(&mut fs, |_| panic!("revived")), Err(WindowFailure::Revoked)));
+    }
+}
+
+#[cfg(feature = "source-tool-network")]
+#[test]
+fn the_checked_companion_inherits_only_the_active_jobs_dns_and_tcp() {
+    use crate::kernel::tcp::stack::Access;
+    use sha2::{Digest, Sha256};
+    struct Owner;
+    impl Access for Owner {
+        fn apply<T>(op: impl FnOnce(&mut orbita_net::NetworkStack) -> Result<T, i32>) -> Result<T, i32> {
+            op(&mut orbita_net::NetworkStack::new())
+        }
+        fn allow(_: &orbita_net::NetworkStack, _: core::net::SocketAddr) -> bool {
+            panic!("opening a descriptor does not dial")
+        }
+    }
+    let pins = [("launcher.conf", Sha256::digest(b"channel=stable\n").into())];
+    for granted in [false, true, false] {
+        let (mut fs, mut w, _) = ready(false, true);
+        if granted {
+            w.enable_network::<Owner>(&fs, Default::default(), &pins).unwrap();
+        }
+        w.enter(&mut fs, |app| {
+            let m = &mut app.machine;
+            let p = m.vm.allocate(4096, 4096, 3).unwrap();
+            let mut regs = Registers { rax: 57, ..Default::default() };
+            let pid = m.syscall(&mut regs, [0; 6]).unwrap();
+            regs.rax = pid;
+            m.rotate(&mut regs, false).unwrap();
+            assert_eq!(m.family.pid(), pid);
+            put(m, p, "./worker");
+            assert_eq!(m.execve(&mut regs, p, 0, 0), Ok(0));
+            assert_eq!(m.fs.resolve("/proc/self/exe").unwrap(), GUEST);
+            assert_eq!(m.fs.file("/etc/resolv.conf").is_ok(), granted);
+            assert_eq!(m.dial.is_some(), granted);
+            for (kind, protocol) in [(0x80802, 17), (0x80801, 6)] {
+                let fd = m.network(41, [2, kind, protocol, 0, 0, 0]);
+                assert_eq!(fd.is_ok(), granted, "kind={kind} fd={fd:?}");
+            }
+        }).unwrap();
+        fs.set_permissions_path(TOOL, InodePermissions(0o444)).unwrap();
+        assert!(matches!(w.enter(&mut fs, |_| panic!("revoked child")), Err(WindowFailure::Revoked)));
+    }
+}

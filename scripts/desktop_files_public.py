@@ -35,6 +35,11 @@ def receipt(before, opened, closed, pid):
             or tail.index(TAG) > tail.index(files.EXIT)):
         raise ValueError("missing or displaced network receipt")
     line = next(s for s in tail.splitlines() if TAG in s)
+    return counters(line, pid)
+
+
+def counters(line, pid):
+    """Accept only the kernel's complete, bounded per-owner close receipt."""
     match = FINAL.fullmatch(line)
     if not match or int(match[1]) != pid:
         raise ValueError("unexpected network receipt")

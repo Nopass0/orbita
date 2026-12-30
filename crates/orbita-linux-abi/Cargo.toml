@@ -100,6 +100,8 @@ thread-stacks = ["demand-stack", "worker-pages"]
 # Count the real initial mappings in both arms of a cold desktop comparison.
 stack-profile = ["launch-profile"]
 desktop-network = ["dep:orbita-net"]
+# An explicit Files grant for an already verified main and private executable.
+source-tool-network = ["source-tools", "desktop-network"]
 # Opt-in aligned, verified program source for a stopped BSP launch.
 pinned-rx = ["desktop-profile"]
 # Bounded, opt-in measurements on kernel-owned desktop processes.
