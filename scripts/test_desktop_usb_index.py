@@ -239,6 +239,49 @@ class Summary(unittest.TestCase):
             for name, opts in ((single, {flag}), (trial, {other}), (FULL, {other, flag})):
                 self.assertFalse(cases.valid_sample(name, opts, run=True, full=True, profile=False))
 
+    def test_combined_worker_and_sequential_reads_reuse_both_kernels_on_two_cpus(self):
+        trial = cases.FAST_SEQ_WORKER
+        self.assertEqual(cases.fields(cases.SEQ_WORKER_AP), (*cases.fields(trial)[:-1], "2"))
+        with self.assertRaises(ValueError):
+            cases.fields(cases.FAST_SERIES + "-smp")
+        efi = self.root / trial
+        efi.write_bytes(trial.encode())
+        for rank in API["RANKS"]:
+            for name in (FULL, trial):
+                sample = self.root / f"{rank}-{name}-smp"
+                sample.mkdir()
+                data = json.loads((self.root / f"{rank}-{FULL}/results.json").read_text())
+                data.update(sample=sample.name, efi_sha256=sha256((self.root / name).read_bytes()).hexdigest(),
+                            topology=cases.topology(2))
+                target = sample / "results.json"
+                target.write_text(json.dumps(data))
+        args = self.root, trial, self.root / FULL, efi
+        report = self.compare(*args, run_button=True, full_system=True, cpus=2)
+        self.assertEqual(report["topology"], cases.topology(2))
+        self.assertEqual(report["system_index_by_policy"], {FULL: False, trial: False})
+        target.write_text(json.dumps(dict(data, topology=cases.topology(1))))
+        with self.assertRaises(ValueError):
+            self.compare(*args, run_button=True, full_system=True, cpus=2)
+        with self.assertRaises(ValueError):
+            self.compare(*self.args, **self.options, cpus=2)
+
+    def test_both_full_archive_boot_trials_require_the_additional_processor(self):
+        trial = API["boot_trial"]
+        for name in (FULL, cases.FAST_SEQ_WORKER):
+            args = SimpleNamespace(efi=1, system=2, index=None, program=4, fast_seq_worker=True,
+                                   sample="first-" + name, run_button=True, check_ap=True)
+            files = {BUILD["LOADER"]: dict(sha256="a"*64)}
+            for key, source in (("LIBRARIES", "SYSTEM"), ("MAIN", "PROGRAM")):
+                files[CLIENT[key]] = dict(zip(("bytes", "sha256"), CLIENT[source], strict=True))
+            with patch.dict(BUILD, build=Mock(return_value={"files": files})), patch.dict(
+                    trial.__globals__, exercise=Mock()) as env:
+                invoke = trial(args)
+                args.pkg(0)
+                invoke(5, 6, 7, 8)
+                env["exercise"].assert_called_once_with(
+                    5, 6, 7, 8, sample=("first-" + name, "a"*64), full_system=True,
+                    run_button=True, usb_pair=True, check_cpus=2)
+
     def check_full_pair(self, trial, flag, feature):
         self.assertEqual(cases.fields(trial),
                          (trial, FULL, cases.FAST, feature, flag, "-", "1"))

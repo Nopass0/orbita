@@ -37,6 +37,8 @@ FAST_FORK_SCALAR = "fast-fork-scalar"
 FAST_ARCHIVE_LINKS = "fast-archive-links"
 FAST_R128_SEQ = "fast-r128-seq"
 FAST_SEQ_WORKER = "fast-seq-worker"
+SEQ_WORKER_AP = FAST_SEQ_WORKER + "-smp"
+SMP_PAIRS = {WITH_AP: COMBINED, SEQ_WORKER_AP: FAST_SEQ_WORKER}
 FULL_TRIALS = (FAST_PORT, FAST_WORKER, FAST_SERIES, FAST_ARCHIVE_PAIR, FAST_ARCHIVE_QUAD,
                FAST_FORK_SCALAR, FAST_ARCHIVE_LINKS, FAST_R128_SEQ, FAST_SEQ_WORKER)
 
@@ -86,9 +88,8 @@ def lookup(name):
 def fields(name):
     """Emit literal fields for Bash read. The optional second series
     uses the same two EFI images, with separate labels and receipts."""
-    series = 2 if name == WITH_AP else 1
-    if name == WITH_AP:
-        name = COMBINED
+    series = 2 if name in SMP_PAIRS else 1
+    name = SMP_PAIRS.get(name, name)
     pair = lookup(name)
     scope = "both" if pair.control in MEASURED else "trial" if pair.profile else "-"
     return (name, pair.control, pair.common or "-", pair.extra, pair.switch or "-", scope, str(series))

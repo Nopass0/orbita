@@ -313,8 +313,8 @@ def control_policy(variant):
 def compare(out, variant, control_efi, trial_efi, *, run_button=False, full_system=False, cpus=1):
     """Only compare three fresh, matched pairs from these two kernel builds."""
     topology = cases.topology(cpus)
-    if cpus == 2 and variant != cases.COMBINED:
-        raise ValueError("the AP check requires the ordinary combined pair")
+    if cpus == 2 and variant not in cases.SMP_PAIRS.values():
+        raise ValueError("the AP check requires a matched SMP pair")
     control = control_policy(variant)
     hashes = {p: BUILD["identify"](efi, BUILD["file_size"](efi))[1]
               for p, efi in ((control, control_efi), (variant, trial_efi))}
@@ -657,7 +657,7 @@ def boot_trial(args):
         digest = loaded[BUILD["LOADER"]]["sha256"]
         paired = {key: True for key in ("local_pair", "group_pair", "csw_pair", "r128_pair") if getattr(args, key, False)}
         if fixed:
-            paired["check_cpus"] = 1
+            paired["check_cpus"] = 2 if getattr(args, "check_ap", False) else 1
             if shared_index:
                 paired["shared_index"] = True
         elif getattr(args, "base_media_pair", False):
@@ -712,8 +712,8 @@ def main():
     parser.add_argument("--sample", choices=[f"{r}-{p}" for r in RANKS for p in POLICIES],
                         help="time one matched release boot on KVM from the host")
     args = parser.parse_args()
-    if args.check_ap and not args.base_media_pair:
-        parser.error("--check-ap requires --base-media-pair")
+    if args.check_ap and not (args.base_media_pair or args.fast_seq_worker):
+        parser.error("--check-ap requires --base-media-pair or --fast-seq-worker")
     suffix = "-smp" if args.check_ap else ""
     if args.sample and (args.cpu_accelerator != "kvm" or args.out.name != args.sample + suffix):
         parser.error("--sample requires KVM and a matching fresh output directory")
