@@ -71,10 +71,13 @@ class NotebookTests(unittest.TestCase):
     def test_distinguish_the_error_messages_and_detect_changed_digits(self):
         visible = case["visible"]
         home = case["HOME"]
-        normal = strokes([(490, 130), (544, 160)])
+        # The 480 × 1040 ARM64 guest measures 127 px for the home
+        # title. "Settings unavailable" spans about 148 px in Onest.
+        normal = strokes([(490, 127), (544, 155)])
         self.assertIsNotNone(visible(normal, "home", home, {}))
-        error = strokes([(490, 172), (544, 160)])
-        self.assertIsNone(visible(error, "home", home, {}))
+        for width in (137, 148, 172):
+            error = strokes([(490, width), (544, 155)])
+            self.assertIsNone(visible(error, "home", home, {}))
         rows = [(468, 77), (512, 20), (566, 42)]
         first = visible(strokes(rows), "detail", "42", {})
         self.assertEqual(set(first), {"42", "Page limit", "Done"})

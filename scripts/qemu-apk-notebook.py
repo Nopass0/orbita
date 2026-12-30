@@ -32,7 +32,7 @@ STEPS = (
     ("reopened-settings", 544, "detail", "42", DETAIL),
 )
 ROWS = {"home": (490, ("Notebook settings",)), "title": (468, ()), "button": (566, ())}
-WIDTHS = {HOME: (118, 151), "Notebook settings": (143, 184), "Page limit": (64, 89), "Done": (36, 51)}
+WIDTHS = {HOME: (118, 136), "Notebook settings": (143, 184), "Page limit": (64, 89), "Done": (36, 51)}
 
 
 def limit_mask(frame):
