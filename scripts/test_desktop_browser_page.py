@@ -73,6 +73,32 @@ def frame(stage="blank", *, word="ORBITA", alice=True, title=True, edge=False,
 
 
 class OfflinePage(unittest.TestCase):
+    def test_proportional_capitals_with_overlapping_t_and_a(self):
+        # First O wider than an average cell and a single-stem I.
+        origins = (3, 49, 84, 117, 135, 167)
+        widths = (8, 6, 6, 5, 7, 6)
+
+        def word(text):
+            ink = []
+            for char, left, dx in zip(text, origins, widths):
+                rows = [4]*7 if char == "I" else LETTERS[char]
+                if char == "A":
+                    rows = [14, 14, *rows[2:]]
+                for y, bits in enumerate(rows):
+                    for x in range(5):
+                        if bits & (16 >> x):
+                            for u in range(dx):
+                                for v in range(5):
+                                    ink.append((left+dx*x+u, 9+y*5+v))
+            return ink
+
+        ink = word("ORBITA")
+        self.assertTrue(page._word(ink, 56))
+        self.assertFalse(page._word(word("ORBETA"), 56))
+        self.assertFalse(page._word(word("ORBIAT"), 56))
+        self.assertFalse(page._word(ink+[(219, 19)], 56))
+        self.assertFalse(page._word(ink+[(x, 14) for x in range(43, 49)], 56))
+
     def test_long_selection_needs_margins_and_text_across_the_field(self):
         selected = frame("long")
         self.assertEqual(page._address_after_click(selected), "selected")

@@ -278,6 +278,29 @@ def _holes(points, width, height):
     return holes
 
 
+def _glyphs(ink):
+    # The browser may use a proportional fallback font. Neighbouring
+    # capitals such as T and A can overlap in x without touching.
+    remaining = set(ink)
+    glyphs = []
+    while remaining:
+        if len(glyphs) == 6:
+            return []
+        glyph = {remaining.pop()}
+        todo = list(glyph)
+        while todo:
+            x, y = todo.pop()
+            for i in range(x-1, x+2):
+                for j in range(y-1, y+2):
+                    cell = i, j
+                    if cell in remaining:
+                        remaining.remove(cell)
+                        glyph.add(cell)
+                        todo.append(cell)
+        glyphs.append(glyph)
+    return sorted(glyphs, key=min)
+
+
 def _word(ink, em):
     if not ink or len(ink) < em*em*.32 or len(ink) > em*em*1.8:
         return False
@@ -286,15 +309,16 @@ def _word(ink, em):
         return False
     # O, R, B, I, T, A have distinct closed areas. Reject a generic line,
     # a blank rectangle and arbitrary character counts.
+    glyphs = _glyphs(ink)
+    if len(glyphs) != 6:
+        return False
     heights = []
     for i, expected in enumerate((1, 1, 2, 0, 0, 1)):
-        glyph = [(x, y) for x, y in ink if i*advance <= x < (i+1)*advance]
-        if not glyph:
-            return False
+        glyph = glyphs[i]
         xs, ys = zip(*glyph)
         x0, y0 = min(xs), min(ys)
         w, h = max(xs)-x0+1, max(ys)-y0+1
-        if not (.06*em <= w <= .68*em and .49*em <= h <= .87*em and y0 < .5*em):
+        if not (.06*em <= w <= .78*em and .49*em <= h <= .87*em and y0 < .5*em):
             return False
         points = {(x-x0, y-y0) for x, y in glyph}
         if _holes(points, w, h) != expected:
