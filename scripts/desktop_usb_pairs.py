@@ -42,7 +42,8 @@ FAST_ARCHIVE_LINKS = "fast-archive-links"
 FAST_R128_SEQ = "fast-r128-seq"
 FAST_SEQ_WORKER = "fast-seq-worker"
 SEQ_WORKER_AP = FAST_SEQ_WORKER + "-smp"
-SMP_PAIRS = {WITH_AP: COMBINED, SEQ_WORKER_AP: FAST_SEQ_WORKER}
+ARCHIVE_BOTH_AP = ARCHIVE_BOTH + "-smp"
+SMP_PAIRS = {WITH_AP: COMBINED, SEQ_WORKER_AP: FAST_SEQ_WORKER, ARCHIVE_BOTH_AP: ARCHIVE_BOTH}
 FULL_TRIALS = (FAST_PORT, FAST_WORKER, FAST_SERIES, FAST_ARCHIVE_PAIR, FAST_ARCHIVE_QUAD,
                FAST_FORK_SCALAR, FAST_ARCHIVE_LINKS, FAST_R128_SEQ, FAST_SEQ_WORKER, INITIAL_PAINT,
                ARCHIVE_BOTH)
@@ -85,6 +86,11 @@ FULL_CONTROLS = tuple(dict.fromkeys(PAIRS[trial].control for trial in FULL_TRIAL
 MEASURED = tuple(name for name, pair in PAIRS.items() if pair.profile)
 MEDIA_POLICIES = tuple(name for name, pair in PAIRS.items()
                        if name in FULL_TRIALS or pair.extra == FAST or MEDIA in pair.extra.split(","))
+
+
+def ap_supported(flags):
+    """A second series requires one measured full-image switch, on both sides."""
+    return any(flags == {PAIRS[name].switch} for name in SMP_PAIRS.values())
 
 
 def lookup(name):

@@ -282,6 +282,19 @@ class Summary(unittest.TestCase):
                     5, 6, 7, 8, sample=("first-" + name, "a"*64), full_system=True,
                     run_button=True, usb_pair=True, check_cpus=2)
 
+    def test_archive_series_reuses_the_release_builds_and_rejects_mixed_switches(self):
+        fields = cases.fields(cases.ARCHIVE_BOTH)
+        self.assertEqual(cases.fields(cases.ARCHIVE_BOTH_AP), (*fields[:-1], "2"))
+        self.assertEqual(fields[1:3], (cases.RELEASE_FULL, cases.RELEASE))
+        args = SimpleNamespace(release_archive_both=True)
+        self.assertTrue(cases.ap_supported(API["switches"](args)))
+        for name in (cases.COMBINED, cases.FAST_SEQ_WORKER):
+            self.assertTrue(cases.ap_supported({cases.PAIRS[name].switch}))
+        args.fast_seq_worker = True
+        self.assertFalse(cases.ap_supported(API["switches"](args)))
+        self.assertFalse(cases.ap_supported(set()))
+        self.assertFalse(cases.ap_supported({"--release-initial-paint"}))
+
     def test_archive_pair_and_links_change_only_the_release_archive(self):
         trial, control = cases.ARCHIVE_BOTH, cases.RELEASE_FULL
         flag, feature = "--release-archive-both", "desktop-usb-archive-both"

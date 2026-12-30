@@ -712,8 +712,8 @@ def main():
     parser.add_argument("--sample", choices=[f"{r}-{p}" for r in RANKS for p in POLICIES],
                         help="time one matched release boot on KVM from the host")
     args = parser.parse_args()
-    if args.check_ap and not (args.base_media_pair or args.fast_seq_worker):
-        parser.error("--check-ap requires --base-media-pair or --fast-seq-worker")
+    if args.check_ap and not cases.ap_supported(switches(args)):
+        parser.error("--check-ap requires a single matched pair with a second-CPU series")
     suffix = "-smp" if args.check_ap else ""
     if args.sample and (args.cpu_accelerator != "kvm" or args.out.name != args.sample + suffix):
         parser.error("--sample requires KVM and a matching fresh output directory")
