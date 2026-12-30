@@ -224,13 +224,37 @@ def add_child(line, job):
 WAIT_FIELDS = ("pid", "error", "children", "protocol", "exit_call", "reaped", "api", "copied", "exec", "status")
 
 
+def child_io(raw):
+    """Decode fixed syscall counters for the last reaped, exec'd child only."""
+    fields = ("stream", "datagram", "resolver", "trust", "statfs")
+    failures = ("enospc", "edquot", "erofs", "enomem")
+    columns = raw.split("/")
+    if len(columns) != 2 * len(fields) + len(failures):
+        raise ValueError("unknown child I/O layout")
+    row = {}
+    for index, name in enumerate(fields):
+        calls = number(columns[2 * index], 65535)
+        first = number(columns[2 * index + 1], 255)
+        if (not calls and first) or 133 < first < 255:
+            raise ValueError("inconsistent child I/O failure")
+        row[name] = dict(calls=calls, first_errno=first)
+    for key, value in zip(failures, columns[2 * len(fields):], strict=True):
+        row[key] = number(value, 65535)
+    if not any(number(item) for item in columns):
+        raise ValueError("empty child I/O report")
+    return row
+
+
 def consume_wait(line, job):
     """Preserve the raw exit status. A return to Files says nothing about installation."""
     if ("mount_ms" not in job or "wait" in job or "exit" in job or "failure" in job
-            or not line.startswith("usb-wait: ") or len(line) > 220):
+            or not line.startswith("usb-wait: ") or len(line) > 308):
         raise ValueError("unexpected post-window report")
+    base, marker, io = line.partition(" io=")
+    if len(base) > 220:
+        raise ValueError("oversized wait report")
     row = {}
-    for field, value in zip(WAIT_FIELDS, line[10:].split(" "), strict=True):
+    for field, value in zip(WAIT_FIELDS, base[10:].split(" "), strict=True):
         key, raw = value.split("=")
         if key != field:
             raise ValueError("unknown post-window field")
@@ -249,6 +273,10 @@ def consume_wait(line, job):
             row["child_signal"] = raw
         else:
             row["child_exit"] = raw >> 8
+    if marker:
+        if not row["exec"] or "child_io" in job:
+            raise ValueError("I/O without a matching child exec")
+        job["child_io"] = child_io(io)
     job["wait"] = row
 
 

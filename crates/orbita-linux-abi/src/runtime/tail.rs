@@ -12,6 +12,8 @@ pub(super) use activity::Activity;
 pub(super) use activity::{Ended, Request};
 mod files;
 mod policy;
+#[cfg(all(feature = "source-outcome", feature = "source-tools", not(feature = "tools")))]
+pub(super) mod tool_io;
 pub(super) use files::{History, Operation, Pressure};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

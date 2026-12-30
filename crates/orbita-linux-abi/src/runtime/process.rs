@@ -115,6 +115,8 @@ impl ProcFiles {
 }
 
 struct Identity {
+    #[cfg(all(feature = "source-outcome", feature = "source-tools", not(feature = "tools")))]
+    io: super::tail::tool_io::ToolIo,
     #[cfg(not(feature = "tools"))]
     usage: usage::Group,
     // Equality is by pointer. A PID may outlive or detach from its old
@@ -165,6 +167,8 @@ struct Branch {
 
 #[derive(Clone, Copy)]
 struct Zombie {
+    #[cfg(all(feature = "source-outcome", feature = "source-tools", not(feature = "tools")))]
+    io: super::tail::tool_io::ToolIo,
     #[cfg(all(feature = "source-outcome", not(feature = "tools")))]
     end: super::tail::Ended,
     #[cfg(all(feature = "source-outcome", not(feature = "tools")))]
@@ -195,6 +199,8 @@ impl Default for Family {
     fn default() -> Self {
         Self {
             active: Identity {
+                #[cfg(all(feature = "source-outcome", feature = "source-tools", not(feature = "tools")))]
+                io: super::tail::tool_io::ToolIo::default(),
                 #[cfg(not(feature = "tools"))]
                 usage: usage::Group::default(),
                 space: Rc::new(()),
@@ -243,6 +249,10 @@ impl Family {
     // starts a fresh one. Recording the primary cannot replace child data.
     #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
     pub(super) fn probe_file(&mut self, op: super::tail::Operation, path: &str) {
+        #[cfg(all(feature = "source-outcome", feature = "source-tools"))]
+        if self.pid() != 1 && self.active.execed && matches!(op, super::tail::Operation::Open) {
+            self.active.io.opening(path);
+        }
         self.active.diagnostics.observe(op, path);
     }
 
@@ -721,6 +731,8 @@ impl Machine<'_> {
         let fs_group = self.family.fork_fs(flags, id);
         self.family.queue.push_front(Branch {
             identity: Identity {
+                #[cfg(all(feature = "source-outcome", feature = "source-tools", not(feature = "tools")))]
+                io: super::tail::tool_io::ToolIo::default(),
                 #[cfg(not(feature = "tools"))]
                 usage: usage::Group::default(),
                 space,
@@ -872,6 +884,8 @@ impl Machine<'_> {
             }
             if keep {
                 self.family.zombies.insert(id, Zombie {
+                    #[cfg(all(feature = "source-outcome", feature = "source-tools", not(feature = "tools")))]
+                    io: b.identity.io,
                     #[cfg(all(feature = "source-outcome", not(feature = "tools")))]
                     execed: b.identity.execed,
                     #[cfg(all(feature = "source-outcome", not(feature = "tools")))]

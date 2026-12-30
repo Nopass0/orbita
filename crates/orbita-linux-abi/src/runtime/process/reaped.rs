@@ -6,6 +6,8 @@ use core::fmt;
 
 #[derive(Default)]
 pub(super) struct Receipt {
+    #[cfg(feature = "source-tools")]
+    io: crate::runtime::tail::tool_io::ToolIo,
     exit: u8,
     reaped: u32,
     api: u8,
@@ -15,6 +17,13 @@ pub(super) struct Receipt {
 }
 
 impl Family {
+    #[cfg(feature = "source-tools")]
+    pub(in crate::runtime) fn record_tool_io(&mut self, nr: u64, a: u64, b: u64, error: Option<i32>) {
+        if self.pid() != 1 && self.active.execed {
+            self.active.io.record(nr, a, b, error);
+        }
+    }
+
     pub(in crate::runtime) fn primary_exit(&mut self, syscall: u8) {
         if self.pid() == 1 {
             self.receipt.exit = syscall;
@@ -37,6 +46,10 @@ impl Family {
         r.copied = copied;
         r.exec = child.execed;
         r.status = child.status;
+        #[cfg(feature = "source-tools")]
+        {
+            r.io = child.io;
+        }
     }
 
     pub(in crate::runtime) fn wait_outcome(&self) -> impl fmt::Display + '_ {
@@ -47,7 +60,12 @@ impl Family {
 impl fmt::Display for Receipt {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "exit_call={} reaped={} api={} copied={} exec={} status={}",
-            self.exit, self.reaped, self.api, u8::from(self.copied), u8::from(self.exec), self.status)
+            self.exit, self.reaped, self.api, u8::from(self.copied), u8::from(self.exec), self.status)?;
+        #[cfg(feature = "source-tools")]
+        if self.exec {
+            write!(f, "{}", self.io)?;
+        }
+        Ok(())
     }
 }
 
@@ -82,6 +100,42 @@ mod tests {
         assert_eq!(m.exit, Some(3));
         assert_eq!(m.family.wait_outcome().to_string(),
             "exit_call=60 reaped=1 api=1 copied=1 exec=1 status=512");
+    }
+
+    #[cfg(feature = "source-tools")]
+    #[test]
+    fn only_the_consumed_child_contributes_observations_after_exec() {
+        let mut fs = Store::new();
+        let mut m = Machine::new(&mut fs, false);
+        let mut r = Registers::default();
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        m.vm.write(p, b"/etc/resolv.conf\0").unwrap();
+        for attempt in 0..2 {
+            let child = m.fork_process(&r, [17, 0, 0, 0, 0, 0]).unwrap();
+            m.rotate(&mut r, false).unwrap();
+            r.rax = 41;
+            assert_eq!(m.dispatch(&mut r, [2, 1, 0, 0, 0, 0]), Some(Err(97)));
+            m.family.active.execed = true;
+            if attempt == 0 {
+                r.rax = 41;
+                assert_eq!(m.dispatch(&mut r, [10, 0x802, 17, 0, 0, 0]), Some(Err(97)));
+                r.rax = 257;
+                assert_eq!(m.dispatch(&mut r, [(-100i64) as u64, p, 0, 0, 0, 0]), Some(Err(2)));
+            }
+            r.rax = 231;
+            assert_eq!(m.syscall(&mut r, [130, 0, 0, 0, 0, 0]), Ok(0));
+            m.rotate(&mut r, false).unwrap();
+            let before = m.family.wait_outcome().to_string();
+            assert_eq!(m.wait4([child, 1, 0, 0, 0, 0]), Err(14));
+            assert_eq!(m.family.wait_outcome().to_string(), before);
+            assert_eq!(m.wait4([child, p, 0, 0, 0, 0]), Ok(child));
+            let after = m.family.wait_outcome().to_string();
+            if attempt == 0 {
+                assert!(after.ends_with("status=33280 io=0/0/1/97/1/2/0/0/0/0/0/0/0/0"), "{after}");
+            } else {
+                assert!(after.ends_with("status=33280"), "{after}");
+            }
+        }
     }
 
     #[test]

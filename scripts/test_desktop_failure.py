@@ -110,6 +110,30 @@ class LaunchStop(unittest.TestCase):
             with self.assertRaises(ValueError):
                 observe("", log)
 
+    def test_child_io_counts_preserve_the_original_wait_and_never_replace_it(self):
+        wait = ("usb-wait: pid=2 error=0 children=0 protocol=0 exit_call=231 reaped=1 "
+                "api=1 copied=1 exec=1 status=33280")
+        io = " io=1/0/2/97/1/2/1/0/2/9/2/1/1/1"
+        observe = TRIAL["observe"]
+        before = LOAD + WINDOW + wait
+        legacy = observe("", before + "\n" + EXIT)
+        job = observe("", before + io + "\r\n" + EXIT)
+        self.assertEqual(job["wait"], legacy["wait"])
+        self.assertEqual(job["wait"]["child_exit"], 130)
+        self.assertEqual(job["child_io"]["datagram"], dict(calls=2, first_errno=97))
+        self.assertEqual(job["child_io"]["resolver"], dict(calls=1, first_errno=2))
+        self.assertEqual(job["child_io"]["enospc"], 2)
+        self.assertNotIn("child_io", legacy)
+        saturated = observe("", before + " io=65535/255" + "/0" * 12 + "\n")
+        self.assertEqual(saturated["child_io"]["stream"]["calls"], 65535)
+        for malformed in (io + io, io[:-2], io + "/0", io + " private", io.replace("97", "254"),
+                          io.replace("2/97", "0/97"), io.replace("2/97", "65536/97"),
+                          io.replace("2/97", "02/97"), " io=0" + "/0" * 13):
+            with self.assertRaises(ValueError):
+                observe("", before + malformed + "\n")
+        with self.assertRaises(ValueError):
+            observe("", before.replace("exec=1", "exec=0") + io + "\n")
+
     def test_nested_wait_preserves_a_failed_exec_and_an_independent_exit(self):
         observe = TRIAL["observe"]
         base = LOAD + ROW + DETAILS + "\n"
