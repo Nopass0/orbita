@@ -362,6 +362,16 @@ pub(crate) fn modules<T: ModuleReview>(
     size: usize,
     read: impl FnMut(usize, &mut [u8]) -> Option<usize>,
 ) -> Result<(VerifiedSignature, SignedReads, T)> {
+    modules_with(size, read, T::manifest)
+}
+
+// Supply bounded selection criteria to one review, only after the complete
+// APK and the manifest page have passed the same checks as modules().
+pub(crate) fn modules_with<T: ModuleReview>(
+    size: usize,
+    read: impl FnMut(usize, &mut [u8]) -> Option<usize>,
+    manifest_review: impl FnOnce(Info) -> crate::Result<T>,
+) -> Result<(VerifiedSignature, SignedReads, T)> {
     let (mut pages, verified, layout) = Pages::verify(size, read)?;
     let mut error = None;
     let result = (|| -> crate::Result<T> {
@@ -380,7 +390,7 @@ pub(crate) fn modules<T: ModuleReview>(
         if current != layout {
             return Err(Error::Changed);
         }
-        let mut review = T::manifest(Info::manifest(&manifest)?)?;
+        let mut review = manifest_review(Info::manifest(&manifest)?)?;
         drop(manifest);
         let mut reader = members.scan(|file, body, capacity| review.index(file, body, capacity))?;
         let mut selected = review.select()?;

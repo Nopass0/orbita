@@ -57,9 +57,9 @@ pub(crate) use read::SECTIONS;
 ))]
 pub(crate) use read::bootstrap;
 pub use read::{
-    ActivityLinks, ClassLocation, ConstructorLink, DexClass, DexIndex, DexMethod, InitialField,
-    ModuleClass, ModuleLink, ProviderCode, SignedClassPath, SignedModules, SignedStartup,
-    StartupClass,
+    ActivityLinks, ArrayCall, ArrayLinks, ArrayMethod, ClassLocation, ConstructorLink, DexClass,
+    DexIndex, DexMethod, InitialField, ModuleClass, ModuleLink, ProviderCode, SignedClassPath,
+    SignedModules, SignedStartup, StartupClass,
 };
 pub(crate) use read::{Component, Fragment, FragmentOp, Startup};
 mod web;

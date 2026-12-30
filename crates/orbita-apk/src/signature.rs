@@ -92,7 +92,7 @@ mod preview;
 mod ranges;
 mod rolling;
 pub use preview::Preview;
-pub(crate) use ranges::{ModuleReview, modules, primary};
+pub(crate) use ranges::{ModuleReview, modules, modules_with, primary};
 pub use ranges::{SignatureError, SignedReads, VerifiedSignature};
 
 pub(super) fn verify(bytes: &[u8], zip: Layout) -> Signature {

@@ -1,6 +1,9 @@
 //! APK-local class_def resolution over one authenticated snapshot.
 //! No DEX bytes, reader, host path or executable entry point survive.
 use super::*;
+#[path = "arrays.rs"]
+mod arrays;
+pub use arrays::{ArrayCall, ArrayLinks, ArrayMethod};
 
 /// Location of an exact APK definition. Type IDs are local to their DEX.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,13 +76,17 @@ impl SignedClassPath {
         read: impl FnMut(usize, &mut [u8]) -> Option<usize>,
     ) -> core::result::Result<Self, SignatureError> {
         let (verified, reads, index) = crate::signature::modules::<Index>(size, read)?;
-        Ok(Self {
+        Ok(Self::from_index(verified, reads, index))
+    }
+
+    fn from_index(verified: VerifiedSignature, reads: SignedReads, index: Index) -> Self {
+        Self {
             verified,
             reads,
             package: index.package,
             files: index.files,
             directory: index.directory,
-        })
+        }
     }
 
     /// Number of unique APK class definitions.
@@ -92,6 +99,12 @@ impl SignedClassPath {
     /// Missing local definitions return None. A terminal external superclass
     /// is reported by name only, without implying a platform implementation.
     pub fn lookup(&self, name: &str) -> Result<Option<ClassLocation<'_>>> {
+        self.directory.lookup(name)
+    }
+}
+
+impl Directory {
+    fn lookup(&self, name: &str) -> Result<Option<ClassLocation<'_>>> {
         // Apply the same identifier grammar as class_name, including
         // generated D8 names such as j$.lang.Iterable$-CC. Descriptor
         // limits include the leading L and trailing semicolon.
@@ -107,7 +120,7 @@ impl SignedClassPath {
         let key = core::iter::once(b'L')
             .chain(name.bytes().map(|c| if c == b'.' { b'/' } else { c }))
             .chain(core::iter::once(b';'));
-        let directory = &self.directory;
+        let directory = self;
         let Ok(position) = directory
             .rows
             .binary_search_by(|item| item.owner.get(&directory.text).bytes().cmp(key.clone()))

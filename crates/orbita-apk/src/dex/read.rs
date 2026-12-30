@@ -12,9 +12,9 @@ mod arrays;
 #[cfg(any(unix, windows))]
 pub use api::AndroidApi;
 pub use api::{
-    ActivityLinks, ClassLocation, ConstructorLink, DexClass, DexIndex, DexMethod, InitialField,
-    ModuleClass, ModuleLink, ProviderCode, SignedClassPath, SignedModules, SignedStartup,
-    StartupClass,
+    ActivityLinks, ArrayCall, ArrayLinks, ArrayMethod, ClassLocation, ConstructorLink, DexClass,
+    DexIndex, DexMethod, InitialField, ModuleClass, ModuleLink, ProviderCode, SignedClassPath,
+    SignedModules, SignedStartup, StartupClass,
 };
 pub(crate) use application::Application;
 mod fragments;
