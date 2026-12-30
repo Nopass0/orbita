@@ -64,6 +64,37 @@ fn resumed_zip_reads_only_manifest_and_selected_dex_and_keeps_provider_locations
 }
 
 #[test]
+fn borrowed_index_has_identical_headers_and_an_independent_module_scan() {
+    let bytes = apk("classes2.dex");
+    let (ordinary, expected) = crate::Index::open_with_layout(&bytes).unwrap();
+    let (index, layout, plan) = AndroidModulePlan::index(&bytes).unwrap();
+    assert_eq!(layout, expected);
+    assert!(index.names().eq(ordinary.names()));
+    for name in index.names() {
+        let before = ordinary.header(name).unwrap();
+        let after = index.header(name).unwrap();
+        assert_eq!(before.declared, after.declared);
+        assert_eq!(before.prefix, after.prefix);
+    }
+    let (manifest, mut files, _) = plan
+        .unwrap()
+        .resume(bytes.len(), layout, input(&bytes))
+        .unwrap();
+    assert_eq!(manifest, b"manifest");
+    assert_eq!(
+        files
+            .take_provider_files()
+            .unwrap()
+            .table(input(&bytes))
+            .unwrap(),
+        b"table"
+    );
+    let reader = files.scan::<Error>(|_, _, _| Ok(())).unwrap();
+    assert_eq!(reader.files(), 2);
+    assert_eq!(index.metadata("classes.dex").unwrap().unwrap(), b"one");
+}
+
+#[test]
 fn unsupported_dex_names_or_holes_keep_the_read_only_report_but_never_a_plan() {
     for name in [
         "classes01.dex",
@@ -78,6 +109,12 @@ fn unsupported_dex_names_or_holes_keep_the_read_only_report_but_never_a_plan() {
                 .unwrap();
         assert_eq!(report, b"manifest");
         assert!(plan.is_none());
+        let (index, _, borrowed) = AndroidModulePlan::index(&bytes).unwrap();
+        assert!(borrowed.is_none());
+        assert_eq!(
+            index.metadata("AndroidManifest.xml").unwrap().unwrap(),
+            b"manifest"
+        );
         assert!(AndroidModules::open(bytes.len(), input(&bytes)).is_err());
     }
 }
@@ -119,5 +156,6 @@ fn a_stale_layout_or_size_is_rejected_before_reading_and_crc_is_still_required()
 fn broken_local_header_cannot_issue_a_plan() {
     let mut bytes = apk("classes2.dex");
     bytes[0] ^= 1;
+    assert!(AndroidModulePlan::index(&bytes).is_err());
     assert!(AndroidModulePlan::report(bytes.len(), input(&bytes), |_, _| panic!()).is_err());
 }

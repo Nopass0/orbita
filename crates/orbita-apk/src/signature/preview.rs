@@ -27,6 +27,19 @@ struct Report {
 }
 
 impl Report {
+    fn index<'a>(
+        &mut self,
+        bytes: &'a [u8],
+    ) -> core::result::Result<(orbita_zip::Index<'a>, orbita_zip::Layout), orbita_zip::Error> {
+        #[cfg(feature = "stream-launch")]
+        if self.capture {
+            let (index, layout, modules) = orbita_zip::AndroidModulePlan::index(bytes)?;
+            self.modules = modules.map(Box::new);
+            return Ok((index, layout));
+        }
+        orbita_zip::Index::open_with_layout(bytes)
+    }
+
     fn read(
         &mut self,
         size: usize,
@@ -84,7 +97,7 @@ impl Preview {
     }
 
     fn from_snapshot(bytes: Arc<Vec<u8>>, report: &mut Report) -> Result<Self> {
-        let (info, layout) = match orbita_zip::Index::open_with_layout(&bytes) {
+        let (info, layout) = match report.index(&bytes) {
             Ok((index, layout)) => (Info::from_index(&index, true)?, layout),
             // The ordinary index retains visuals and diagnostic headers.
             // Larger resident snapshots share the metadata-only ZIP rules

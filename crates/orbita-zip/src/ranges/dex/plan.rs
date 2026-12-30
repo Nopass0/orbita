@@ -35,7 +35,51 @@ pub struct AndroidModulePlan {
     provider: Option<alloc::boxed::Box<provider::AndroidProviderFiles>>,
 }
 
+impl<F: FnMut(usize, &mut [u8]) -> Option<usize>> Candidate<F> {
+    fn new(size: usize, reader: F) -> Self {
+        Self {
+            archive: AndroidDex::empty(size, reader, true),
+            eligible: true,
+        }
+    }
+
+    fn finish(self, size: usize, layout: crate::Layout) -> Option<AndroidModulePlan> {
+        let archive = self.archive;
+        if !self.eligible || archive.check_members(REPORT).is_err() {
+            return None;
+        }
+        Some(AndroidModulePlan {
+            size,
+            layout,
+            manifest: archive.source.manifest?,
+            count: archive.count,
+            members: archive.members,
+            provider: archive.provider,
+        })
+    }
+}
+
 impl AndroidModulePlan {
+    /// Keep the ordinary borrowed index, including icons and diagnostic
+    /// headers. During its one validation, also collect the same bounded
+    /// module locations as [Self::report]. No payload is extracted here.
+    pub fn index(bytes: &[u8]) -> Result<(crate::Index<'_>, crate::Layout, Option<Self>)> {
+        let (archive, layout, candidate) = crate::Archive::checked_with(
+            bytes,
+            MAX_INDEX,
+            INDEX_EXPANDED,
+            MAX_INDEX_ENTRIES,
+            |prefix| {
+                Candidate::new(prefix.len(), move |at, out| {
+                    out.copy_from_slice(prefix.get(at..at.checked_add(out.len())?)?);
+                    Some(out.len())
+                })
+            },
+        )?;
+        let plan = candidate.finish(bytes.len(), layout);
+        Ok((crate::Index { archive }, layout, plan))
+    }
+
     /// As [crate::android_manifest_layout_at], also collecting the offsets
     /// required by [AndroidModules::with_provider_files] during the same
     /// header walk. If DEX names or size limits fail, a manifest report is
@@ -48,31 +92,21 @@ impl AndroidModulePlan {
         if size > REPORT.size {
             return Err(Error::Limit);
         }
-        let mut candidate = Candidate {
-            archive: AndroidDex::empty(size, read_at, true),
-            eligible: true,
-        };
+        let mut candidate = Candidate::new(size, read_at);
         let (dir, data) = candidate
             .archive
             .source
             .directory(REPORT.entries, REPORT.directory)?;
         let (records, layout) = dir.validate(&data, REPORT.expanded, &mut candidate)?;
-        let mut archive = candidate.archive;
-        let Some(manifest) = archive.source.manifest.clone() else {
+        let source = &mut candidate.archive.source;
+        let Some(manifest) = source.manifest.clone() else {
             return Ok(None);
         };
-        let raw = archive.source.payload()?.ok_or(Bad)?;
+        let raw = source.payload()?.ok_or(Bad)?;
+        source.manifest = Some(manifest);
         let mut names = records.iter().map(|r| r.name);
         let result = report(&raw, &mut names);
-        let eligible = candidate.eligible && archive.check_members(REPORT).is_ok();
-        let plan = eligible.then_some(Self {
-            size,
-            layout,
-            manifest,
-            count: archive.count,
-            members: archive.members,
-            provider: archive.provider,
-        });
+        let plan = candidate.finish(size, layout);
         Ok(Some((result, layout, plan)))
     }
 

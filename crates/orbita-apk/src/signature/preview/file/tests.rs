@@ -40,6 +40,43 @@ impl FileSource for Version {
     }
 }
 
+#[cfg(feature = "stream-launch")]
+#[test]
+fn resident_index_keeps_visuals_and_drops_the_exact_reviewed_snapshot() {
+    use super::super::Report;
+
+    let bytes = Arc::new(LINKS.to_vec());
+    let mut plain = Report::default();
+    let ordinary = Preview::from_snapshot(bytes.clone(), &mut plain).unwrap();
+    assert!(plain.modules.is_none());
+    let mut captured = Report {
+        capture: true,
+        modules: None,
+    };
+    let mut card = Preview::from_snapshot(bytes.clone(), &mut captured).unwrap();
+    assert_eq!(card.info.id, ordinary.info.id);
+    assert_eq!(card.info.label, ordinary.info.label);
+    assert_eq!(card.info.dex_files, ordinary.info.dex_files);
+    assert_eq!(card.info.diagnostics.len(), ordinary.info.diagnostics.len());
+    drop(ordinary);
+    assert_eq!(Arc::strong_count(&bytes), 2);
+    let layout = card.work.as_ref().unwrap().layout;
+    while !card.advance() {}
+    assert!(matches!(card.signature(), Some(Signature::V2(_))));
+    assert_eq!(card.file_sha256(), Some(Sha256::digest(&*bytes).into()));
+    assert_eq!(Arc::strong_count(&bytes), 1);
+    let (_, modules, _) = captured
+        .modules
+        .unwrap()
+        .resume(bytes.len(), layout, |at, out| {
+            out.copy_from_slice(bytes.get(at..at + out.len())?);
+            Some(out.len())
+        })
+        .unwrap();
+    let reader = modules.scan::<orbita_zip::Error>(|_, _, _| Ok(())).unwrap();
+    assert_eq!(reader.files(), card.info.dex_files);
+}
+
 #[test]
 fn one_page_is_rechecked_and_released_on_completion_or_cancel() {
     let source = Arc::new(Version::default());

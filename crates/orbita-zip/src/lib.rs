@@ -223,14 +223,28 @@ impl<'a> Archive<'a> {
         total_limit: usize,
         entry_limit: usize,
     ) -> Result<(Self, Layout)> {
+        let (archive, layout, _) =
+            Self::checked_with(bytes, file_limit, total_limit, entry_limit, |prefix| prefix)?;
+        Ok((archive, layout))
+    }
+
+    // A caller can observe entries while the same validator checks the
+    // archive. Keep the original directory boundary for every prefix.
+    fn checked_with<P: ranges::Prefix>(
+        bytes: &'a [u8],
+        file_limit: usize,
+        total_limit: usize,
+        entry_limit: usize,
+        make: impl FnOnce(&'a [u8]) -> P,
+    ) -> Result<(Self, Layout, P)> {
         if bytes.len() > file_limit {
             return Err(Error::Limit);
         }
         let dir = Directory::find(bytes, bytes.len(), entry_limit)?;
         let bytes_in_directory = bytes.get(dir.central..dir.end).ok_or(Bad)?;
-        let mut prefix = &bytes[..dir.central];
+        let mut prefix = make(&bytes[..dir.central]);
         let (records, layout) = dir.validate(bytes_in_directory, total_limit, &mut prefix)?;
-        Ok((Self { bytes, records }, layout))
+        Ok((Self { bytes, records }, layout, prefix))
     }
 }
 
