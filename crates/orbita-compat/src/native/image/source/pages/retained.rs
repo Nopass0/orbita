@@ -142,19 +142,34 @@ impl File {
         if low || cache.expired(now) {
             let discarded = core::mem::take(&mut *cache);
             drop(cache);
+            #[cfg(feature = "source-verified-meter")]
+            if let Some(meter) = self.source.meter {
+                meter.released(discarded.used, low);
+            }
             drop(discarded);
         }
     }
 
     fn remember(&self, at: usize, bytes: &[u8]) {
-        if bytes.len() < PAGE
-            || (self.free)() < HEADROOM + LIMIT * core::mem::size_of::<Span>() + bytes.len()
-        {
+        if bytes.len() < PAGE {
+            return;
+        }
+        if (self.free)() < HEADROOM + LIMIT * core::mem::size_of::<Span>() + bytes.len() {
+            #[cfg(feature = "source-verified-meter")]
+            if let Some(meter) = self.source.meter {
+                meter.refused(bytes.len());
+            }
             return;
         }
         let mut cache = self.cache.lock();
         if !self.source.failed.load(Ordering::Acquire) {
+            #[cfg(feature = "source-verified-meter")]
+            let previous = cache.used;
             cache.insert(at, bytes);
+            #[cfg(feature = "source-verified-meter")]
+            if let Some(meter) = self.source.meter {
+                meter.stored(cache.used - previous);
+            }
         }
     }
 
@@ -202,6 +217,10 @@ impl FileSource for File {
         }
         if !out.is_empty() && self.cache.lock().copy(at, out) {
             self.live(out)?;
+            #[cfg(feature = "source-verified-meter")]
+            if let Some(meter) = self.source.meter {
+                meter.served(out.len());
+            }
             return Ok(out.len());
         }
         let result = self.source.read_at(at, out);

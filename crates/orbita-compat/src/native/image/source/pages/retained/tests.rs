@@ -150,6 +150,33 @@ fn revocation_before_or_during_a_hit_is_permanent_even_if_the_source_recovers() 
     }
 }
 
+#[cfg(feature = "source-verified-meter")]
+#[test]
+fn pressure_and_expiry_between_launches_survive_the_device_timer_reset() {
+    let (_, mut file) = fixture();
+    let meter = Box::leak(Box::new(super::super::Meter::new(|| 100)));
+    file.source = file.source.metered(meter);
+    let mut data = vec![0; PAGE];
+    let bytes = PAGE as u64;
+    file.free = || HEADROOM;
+    assert_eq!(file.read_at(0, &mut data), Ok(PAGE));
+    file.free = || usize::MAX;
+    assert_eq!(file.read_at(0, &mut data), Ok(PAGE));
+    assert_eq!(file.read_at(0, &mut data[..13]), Ok(13));
+    assert_eq!(meter.drain_retained(), [13, bytes, bytes, 0, 0]);
+    file.collect(1);
+    file.collect(GRACE_MS + 1);
+    // Idle release precedes creation of the next process.
+    assert_eq!(meter.drain(), [2, 2 * bytes, 0, 0]);
+    assert_eq!(file.read_at(0, &mut data), Ok(PAGE));
+    assert_eq!(meter.drain_retained(), [0, bytes, 0, 0, bytes]);
+    file.free = || HEADROOM - 1;
+    file.collect(GRACE_MS + 2);
+    file.collect(GRACE_MS + 3);
+    assert_eq!(meter.drain_retained(), [0, 0, 0, bytes, 0]);
+    assert_eq!(meter.drain_retained(), [0; 5]);
+}
+
 #[test]
 fn expiry_pressure_and_reversed_time_release_bytes_but_do_not_revoke_the_source() {
     let (disk, mut file) = fixture();

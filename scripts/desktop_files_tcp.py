@@ -55,19 +55,28 @@ def check_boot(log, previous):
 
 
 PAGE_FIELDS = ("batches", "bytes", "read_us", "digest_us")
+HELD_FIELDS = ("hit", "stored", "refused", "pressure", "expired")
 
 
-def page_row(serial, owner):
+def measurement(serial, owner, tag, fields):
     """Only closed numerical counters from this accepted window."""
-    rows = [s for s in serial.splitlines() if s.startswith("usb-pages:")]
+    rows = [s for s in serial.splitlines() if s.startswith(tag + ":")]
     if not rows:
         return None
-    pattern = rf"usb-pages: pid={owner}" + "".join(
-        rf" {name}=(0|[1-9][0-9]{{0,18}})" for name in PAGE_FIELDS)
+    pattern = rf"{tag}: pid={owner}" + "".join(
+        rf" {name}=(0|[1-9][0-9]{{0,18}})" for name in fields)
     match = re.fullmatch(pattern, rows[0]) if len(rows) == 1 else None
     if not match:
         raise ValueError("malformed page measurement")
-    return dict(zip(PAGE_FIELDS, map(int, match.groups()), strict=True))
+    return dict(zip(fields, map(int, match.groups()), strict=True))
+
+
+def page_row(serial, owner):
+    return measurement(serial, owner, "usb-pages", PAGE_FIELDS)
+
+
+def retained_row(serial, owner):
+    return measurement(serial, owner, "usb-held", HELD_FIELDS)
 
 
 def owner(before, after, previous):
@@ -179,8 +188,12 @@ def launch(qmp, serial, out, key, capture, target, counters, *, online, previous
                action="allow_once" if online else "double_click",
                host_observed_ns={key: event["upper_ns"] for key, event in events.items()})
     meter = page_row(finished[len(before):], pid)
+    held = retained_row(finished[len(before):], pid)
+    if (meter is None) != (held is None):
+        raise ValueError("incomplete page measurement")
     if meter is not None:
         row["page_meter"] = meter
+        row["retention"] = held
     frame_timing.add(row, events)
     frame_timing.checked(row, events)
     return row

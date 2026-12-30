@@ -135,6 +135,53 @@ class Pairs(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "measurement"):
                 series.summary(self.root, self.hashes, policies)
 
+    def test_retention_measurements_are_closed_and_balance_across_owners(self):
+        raw = "usb-held: pid=2 hit=0 stored=8192 refused=0 pressure=0 expired=0"
+        self.assertIsNone(series.tcp.retained_row("unrelated", 2))
+        for invalid in (raw + "\n" + raw, raw + " /tmp", raw.replace("8192", "-1"),
+                        raw.replace("pid=2", "pid=27"), raw.replace("hit=0", "hit=00")):
+            with self.assertRaisesRegex(ValueError, "measurement"):
+                series.tcp.retained_row(invalid, 2)
+
+        policies = series.RETAIN
+        paths = {p: self.root / p for p in policies}
+        for policy, path in paths.items():
+            path.write_text(policy)
+        self.hashes = series.images(paths, policies)
+        cold = series.tcp.retained_row(raw, 2)
+        empty = dict.fromkeys(series.tcp.HELD_FIELDS, 0)
+        warm = dict(empty, hit=4096, refused=4096, expired=4096, pressure=4096)
+        for sample, policy, online in series.schedule(policies):
+            directory = self.root / sample
+            directory.mkdir()
+            record = self.record(sample, policy, online)
+            record["verification"] = "on_read"
+            for i, run in enumerate(record["runs"]):
+                run["page_meter"] = dict(batches=1, bytes=8192, read_us=8, digest_us=15)
+                run["retention"] = (warm if i else cold) if policy == "retain" else empty
+            (directory / "results.json").write_text(json.dumps(record))
+        result = series.summary(self.root, self.hashes, policies)
+        medians = result["paired_median"]
+        self.assertEqual(medians["held_resident"], 8192)
+        self.assertEqual(medians["reopen_held_resident"], 0)
+        for key, value in warm.items():
+            self.assertEqual(medians["reopen_held_" + key], value)
+        path = self.root / "first-retain/results.json"
+        report = json.loads(path.read_text())
+        row = report["runs"][1]
+        for bad in (None, dict(warm, stored=True), dict(warm, path=0), dict(warm, hit=1 << 63),
+                    dict(warm, expired=4097), dict(warm, stored=(128 << 20) + 1)):
+            row["retention"] = bad
+            path.write_text(json.dumps(report))
+            with self.assertRaisesRegex(ValueError, "retention measurement"):
+                series.summary(self.root, self.hashes, policies)
+        del row["retention"]
+        path.write_text(json.dumps(report))
+        with self.assertRaisesRegex(ValueError, "missing retention measurement"):
+            series.summary(self.root, self.hashes, policies)
+        with self.assertRaisesRegex(ValueError, "retention measurement"):
+            series.retained_counters({"retention": cold}, "pages", 0)
+
     def test_page_identity_compares_both_the_cold_owner_and_the_reopen(self):
         policies = series.PAGES
         paths = {p: self.root / p for p in policies}

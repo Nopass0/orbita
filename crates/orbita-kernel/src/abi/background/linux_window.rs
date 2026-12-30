@@ -1248,6 +1248,11 @@ impl Session {
                         orbita_platform::log_record_fmt(format_args!(
                             "usb-pages: pid={pid} batches={batches} bytes={bytes} read_us={read} digest_us={digest}"
                         ));
+                        let [hit, stored, refused, pressure, expired] =
+                            crate::boot::packages::desktop::PAGE_METER.drain_retained();
+                        orbita_platform::log_record_fmt(format_args!(
+                            "usb-held: pid={pid} hit={hit} stored={stored} refused={refused} pressure={pressure} expired={expired}"
+                        ));
                     }
                     #[cfg(feature = "test-source-window")]
                     if let Source::Window(file::Window::Source { name: _name, .. }, ..) = &self.source {

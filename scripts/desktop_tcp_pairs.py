@@ -129,21 +129,46 @@ def page_counters(row, *, cold):
     return {"page_" + key: counts[key] for key in tcp.PAGE_FIELDS}
 
 
+def retained_counters(row, policy, previous):
+    # A release after the first frame and before the next launch must
+    # account for bytes held across the two process lifetimes.
+    held = row.get("retention")
+    if (type(held) is not dict or set(held) != set(tcp.HELD_FIELDS)
+            or any(type(n) is not int or not 0 <= n < 1 << 63 for n in held.values())
+            or policy == "pages" and any(held.values())):
+        raise ValueError("invalid retention measurement")
+    remaining = previous + held["stored"] - held["pressure"] - held["expired"]
+    if not 0 <= remaining <= 128 << 20:
+        raise ValueError("unbalanced retention measurement")
+    return {"held_" + k: held[k] for k in tcp.HELD_FIELDS} | {"held_resident": remaining}
+
+
 def summary(root, hashes, policies=POLICIES):
     if len(set(hashes.values())) != 2 or set(hashes) != set(policies):
         raise ValueError("missing distinct kernel pair")
     samples, fat = {}, None
+    has_retention = None
     for sample, policy, online in schedule(policies):
         report = json.loads((root / sample / "results.json").read_text())
         actual, values = checked(report, hashes[policy], sample, online, paged=policy in RETAIN)
         first = report["runs"][0]
         if policies == RETAIN:
             cold = page_counters(first, cold=True)
+            # Old runs predate these counters. Do not combine measurements
+            # of different versions in the same series.
+            if has_retention is None:
+                has_retention = "retention" in first
+            if any(("retention" in r) != has_retention for r in report["runs"]):
+                raise ValueError("missing retention measurement")
+            if has_retention:
+                cold.update(retained_counters(first, policy, 0))
             if online:
                 warm = page_counters(report["runs"][1], cold=policy == "pages")
+                if has_retention:
+                    warm.update(retained_counters(report["runs"][1], policy, cold["held_resident"]))
                 values.update(cold)
                 values.update({"reopen_" + k: v for k, v in warm.items()})
-        elif any("page_meter" in run for run in report["runs"]):
+        elif any("page_meter" in run or "retention" in run for run in report["runs"]):
             raise ValueError("unexpected page measurement")
         if fat is not None and fat != actual:
             raise ValueError("different USB allocation")
