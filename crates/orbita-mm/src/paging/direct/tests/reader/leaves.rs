@@ -1,7 +1,9 @@
 use super::*;
 
 const WORDS: usize = DirectRoot::READER_FRAMES;
-const TEXT: [u8; 4133] = [0xab; 4133];
+// The authenticated command file is 4133 bytes. Only its initialized
+// region, excluding the 32-byte header and 16-byte descriptor, is RX.
+const TEXT: [u8; 4133 - 48] = [0xab; 4133 - 48];
 const ARGS: [u8; 240] = [0x57; 240];
 
 struct Check {
@@ -155,6 +157,8 @@ fn rejects_short_budget_fault_on_every_store_and_last_moment_revocation() {
                 .reader_with(&pool, &mut state, &mut [0; WORDS], &TEXT, &ARGS, || live)
                 .is_none()
         );
+        let attempts = if budget != WORDS { 0 } else if live { fail } else { 6 };
+        assert_eq!(state.attempt, attempts);
         assert_eq!(state.root_edits, 0);
         assert!(state.mem.0[..3] == before);
         assert_eq!(count(&pool), 3);
@@ -216,6 +220,7 @@ fn shape_errors_stop_before_allocation() {
     for (text, args, scratch) in [
         (&[][..], &ARGS[..], WORDS),
         (&[1; PAGE_SIZE + 1][..], &ARGS, WORDS),
+        (&[1; TEXT.len() + 48][..], &ARGS, WORDS),
         (&TEXT, &[], WORDS),
         (&TEXT, &[1; 3073], WORDS),
         (&TEXT, &[1; 3088], WORDS),

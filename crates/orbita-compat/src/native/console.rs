@@ -241,6 +241,7 @@ fn sparse_reader_borrows_one_immutable_page_and_keeps_both_guards() {
             bytes.push(u8::from_str_radix(core::str::from_utf8(pair).unwrap(), 16).unwrap());
         }
     }
+    assert_eq!(bytes.len(), image::source::READER_BYTES);
     let low = || image::read(&bytes).unwrap();
     let high = low().into_sparse_reader().unwrap();
     assert_eq!(low().entry(), 0x400000);
@@ -248,6 +249,7 @@ fn sparse_reader_borrows_one_immutable_page_and_keeps_both_guards() {
     let [text] = high.regions() else { panic!() };
     assert_eq!((text.address(), text.length(), text.rights()), (BASE, PAGE, 5));
     assert_eq!(text.initial(), (0, &bytes[48..]));
+    assert_eq!(text.initial().1.len(), 4085);
     assert_eq!(text.data().as_ptr(), bytes[48..].as_ptr());
     let stack = high.stack(b"/sys/source-reader.orbimg\0", b"", 1000, 1000, None).unwrap();
     let (space, len) = high.reader_address_space(&stack).unwrap();

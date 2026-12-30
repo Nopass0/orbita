@@ -1,3 +1,7 @@
+/// Length of the authenticated command reader, including the ORBIMG header
+/// and one region descriptor. Only its payload occupies a user code page.
+pub const READER_BYTES: usize = 4133;
+
 /// SHA-256 of the complete ORBIMG v2 emitted by scripts/build-source-plan.py.
 pub const READER_DIGEST: [u8; 32] = [
     0x9f, 0xb6, 0x41, 0xbd, 0x52, 0x41, 0x6f, 0xb8,

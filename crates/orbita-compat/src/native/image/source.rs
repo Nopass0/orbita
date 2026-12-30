@@ -16,7 +16,7 @@ const MAX_REGIONS: usize = 48;
 const MAX_REPLY: usize = HEADER + MAX_REGIONS * RECORD;
 
 mod pin;
-pub use pin::READER_DIGEST;
+pub use pin::{READER_BYTES, READER_DIGEST};
 
 #[cfg(feature = "source-desktop")]
 mod desktop;

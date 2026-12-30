@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 // The embedded reader is part of the verified kernel. It remains data
 // until the ordinary v2 loader copies its text into a private user RX page.
 #[cfg(any(feature = "test-source-embedded", feature = "desktop-source-window"))]
-static EMBEDDED: &[u8; 4133] = include_bytes!(concat!(env!("OUT_DIR"), "/source-reader.orbimg"));
+static EMBEDDED: &[u8; source::READER_BYTES] = include_bytes!(concat!(env!("OUT_DIR"), "/source-reader.orbimg"));
 #[cfg(any(feature = "test-source-embedded", feature = "desktop-source-window"))]
 const READER: &str = "/sys/source-reader.orbimg";
 #[cfg(not(any(feature = "test-source-embedded", feature = "desktop-source-window")))]
@@ -74,11 +74,13 @@ pub(crate) fn launch<T>(
     let checked = micros();
     #[cfg(not(any(feature = "test-source-embedded", feature = "desktop-source-window")))]
     let external = {
-        if fs.stat_path(READER).map_err(|_| DENIED)?.size_bytes > 4096 {
+        // Like EMBEDDED, check the complete container. image::read and
+        // reader_address_space separately constrain the single RX page.
+        if fs.stat_path(READER).map_err(|_| DENIED)?.size_bytes != source::READER_BYTES as u64 {
             return Err(DENIED.into());
         }
         let bytes = fs.file_version(READER).map_err(|_| DENIED)?;
-        if Sha256::digest(&**bytes)[..] != source::READER_DIGEST {
+        if bytes.len() != source::READER_BYTES || Sha256::digest(&**bytes)[..] != source::READER_DIGEST {
             return Err(DENIED.into());
         }
         bytes
