@@ -102,6 +102,17 @@ impl<'a> File<'a> {
         if units > 1024 {
             return Err(Error::Limit);
         }
+        // Every modified UTF-8 code unit consumes at least one byte. If
+        // the terminator is already there, only nonzero ASCII is valid.
+        // The encoded NUL and surrogate pairs take the general path.
+        let prefix = self.at(p, units + 1)?;
+        if prefix[units] == 0 {
+            let raw = &prefix[..units];
+            if !raw.is_ascii() || raw.contains(&0) {
+                return Err(Bad);
+            }
+            return Ok(core::str::from_utf8(raw).map_err(|_| Bad)?.into());
+        }
         // Dalvik modified UTF-8 stores UTF-16 surrogate units separately.
         let mut chars = Vec::with_capacity(units);
         for _ in 0..units {
@@ -1314,5 +1325,53 @@ impl<'a> Tables<'a> {
         out.fields.extend(fields);
         out.methods.extend(compiled);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod string_tests {
+    use super::*;
+
+    fn decode(item: &[u8]) -> Result<String> {
+        let mut dex = [0; 112].to_vec();
+        dex[108..112].copy_from_slice(&112u32.to_le_bytes());
+        dex.extend_from_slice(item);
+        File(&dex).string(112)
+    }
+
+    #[test]
+    fn ascii_symbols_keep_mutf8_length_and_terminator_rules() {
+        assert_eq!(decode(&[0, 0]).unwrap(), "");
+        assert_eq!(
+            decode(&[3, 1, 65, 127, 0, 66]).unwrap().as_bytes(),
+            &[1, 65, 127]
+        );
+        let mut full = [0x80, 8].to_vec();
+        full.resize(1026, b'x');
+        full.push(0);
+        assert_eq!(decode(&full).unwrap(), "x".repeat(1024));
+        full[0] = 0x81;
+        assert!(matches!(decode(&full), Err(Error::Limit)));
+        // Encoded U+0000, a Cyrillic character and a surrogate pair.
+        assert_eq!(decode(&[1, 0xc0, 0x80, 0]).unwrap().as_bytes(), &[0]);
+        assert_eq!(decode(&[1, 0xd0, 0x96, 0]).unwrap(), "Ж");
+        assert_eq!(
+            decode(&[2, 0xed, 0xa0, 0xbd, 0xed, 0xb8, 0x80, 0]).unwrap(),
+            "😀"
+        );
+        for bad in [
+            &[0, 1, 0][..],
+            &[1],
+            &[1, b'a'],
+            &[1, b'a', b'b', 0],
+            &[2, b'a', 0, 0],
+            &[2, 0xd0, 0x96, 0],
+            &[1, 0, 0],
+            &[1, 0xc0, 0x81, 0],
+            &[1, 0xed, 0xa0, 0xbd, 0],
+            &[2, 0xf0, 0x9f, 0x98, 0x80, 0],
+        ] {
+            assert!(matches!(decode(bad), Err(Bad)), "{bad:?}");
+        }
     }
 }
