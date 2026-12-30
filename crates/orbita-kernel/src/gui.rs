@@ -704,9 +704,18 @@ impl SystemPort for KernelPort {
         orbita_apk::storage::stream_review(unsafe { &mut *self.k.fs }, path, preview)
     }
     #[cfg(feature = "phone")]
+    fn android_stream_verify(
+        &mut self, review: &mut Option<alloc::boxed::Box<orbita_apk::storage::StreamReview>>,
+    ) -> orbita_ui::system::ThumbnailRequest<Result<alloc::boxed::Box<orbita_apk::storage::StreamReview>, orbita_apk::Error>> {
+        // A worker receives only revocable read access to the selected
+        // version. The GUI checks ownership again before publication.
+        thumbnails::schedule_owned("APK DEX", review, |mut r| Some(r.verify_dex().map(|()| r)))
+    }
+
+    #[cfg(feature = "phone")]
     fn android_stream_apply(
         &mut self, review: &mut orbita_apk::storage::StreamReview,
-        action: orbita_apk::storage::StreamAction,
+        action: orbita_apk::storage::StreamAction, _started_ms: Option<u64>,
     ) -> Result<Option<orbita_apk::storage::StreamStop>, orbita_apk::Error> {
         // SAFETY: keep the ordinary installation policy even on a cached card.
         if cfg!(feature = "live-usb") || unsafe { (*self.k.disk).is_none() } {
@@ -714,12 +723,10 @@ impl SystemPort for KernelPort {
         }
         // SAFETY: source code receives no filesystem reference. The GUI
         // exclusively owns the volume throughout this synchronous action.
-        #[cfg(feature = "test-android-bootstrap")]
-        let start = self.android_uptime_ms();
         let result = review.apply(unsafe { &mut *self.k.fs }, action);
         #[cfg(feature = "test-android-bootstrap")]
         {
-            let elapsed = start.zip(self.android_uptime_ms()).and_then(|(a, b)| b.checked_sub(a));
+            let elapsed = _started_ms.zip(self.android_uptime_ms()).and_then(|(a, b)| b.checked_sub(a));
             println!("APK stream {action:?} elapsed_ms={elapsed:?} result={result:?}");
         }
         result

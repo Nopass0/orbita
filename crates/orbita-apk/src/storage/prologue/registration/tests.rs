@@ -260,3 +260,41 @@ fn a_phone_preview_cannot_cross_the_size_boundary_or_replace_a_reference() {
 #[cfg(feature = "stream-launch")]
 #[path = "receipt_tests.rs"]
 mod installed;
+
+#[cfg(feature = "stream-launch")]
+#[test]
+fn resident_card_pages_reuse_the_existing_allocation_and_revoke_it_on_replacement() {
+    let mut fs = volume(64);
+    let rev = fs.revision();
+    let bytes = fs.file_version(SOURCE).unwrap();
+    let mut preview = Preview::for_owner(&fs, SOURCE, bytes.len()).unwrap();
+    while !preview.advance() {}
+    assert!(matches!(preview.signature(), Some(Signature::V2(_))));
+    let pages = preview.take_pages(&fs, SOURCE).unwrap().unwrap();
+    let entry = fs.desktop_owned(SOURCE, AccessRequest::READ).unwrap();
+    let source = Origin {
+        uid: entry.uid,
+        inode: entry.inode.0,
+        path: SOURCE.into(),
+        size: bytes.len(),
+    };
+    let input = Selection::Resident(
+        fs.watch_file_version(SOURCE, &bytes)
+            .unwrap()
+            .open()
+            .unwrap(),
+    );
+    let (plan, seal) =
+        Bootstrap::from_review(source, pages, |at, out| input.read(at, out)).unwrap();
+    assert_eq!(preview.info.id, plan.package);
+    assert_eq!(preview.info.dex_files, plan.loader().unwrap().files);
+    assert_eq!(preview.file_sha256().unwrap(), plan.verified.file_sha256);
+    let file = ProbeFile::new(input, seal, None).unwrap();
+    file.confirm().unwrap();
+    assert!(!file.registered());
+    assert!(Arc::ptr_eq(&bytes, &fs.file_version(SOURCE).unwrap()));
+    assert_eq!(fs.revision(), rev);
+    fs.replace_file_path(SOURCE, APP).unwrap();
+    assert_eq!(file.check(), Err(Error::Changed));
+    assert_eq!(fs.stat_path(REF), Err(FsError::NotFound));
+}

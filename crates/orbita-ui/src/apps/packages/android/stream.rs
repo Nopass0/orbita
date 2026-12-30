@@ -4,6 +4,39 @@
 use super::*;
 use orbita_apk::storage::{StreamAction, StreamReview, StreamStop};
 
+type Verified = Result<Box<StreamReview>, Error>;
+
+struct Pending {
+    action: StreamAction,
+    started_ms: Option<u64>,
+    card: Option<Box<StreamReview>>,
+    ticket: Option<Box<dyn ThumbnailTicket<Verified>>>,
+    shown: bool,
+}
+
+impl Pending {
+    fn poll(&mut self, sys: &mut dyn SystemPort) -> Poll<Verified> {
+        // Also present one busy frame before a single-core backend runs.
+        if !self.shown {
+            self.shown = true;
+            return Poll::Pending;
+        }
+        if let Some(ticket) = self.ticket.as_mut() {
+            return ticket
+                .poll()
+                .map(|result| result.unwrap_or(Err(Error::Storage)));
+        }
+        match sys.android_stream_verify(&mut self.card) {
+            ThumbnailRequest::Busy => Poll::Pending,
+            ThumbnailRequest::Pending(ticket) => {
+                self.ticket = Some(ticket);
+                Poll::Pending
+            }
+            ThumbnailRequest::Ready(result) => Poll::Ready(result.unwrap_or(Err(Error::Storage))),
+        }
+    }
+}
+
 struct Cache {
     source: String,
     preview: Box<orbita_apk::Preview>,
@@ -14,6 +47,8 @@ struct Cache {
 #[derive(Default)]
 pub(super) struct Card {
     inspected: bool,
+    pending: Option<Pending>,
+    rearm: bool,
     review: Option<Box<StreamReview>>,
     cache: Option<Box<Cache>>,
     deleting: bool,
@@ -40,6 +75,10 @@ impl Card {
                 review,
             }));
         }
+        // A worker owns neither the confirmation nor the right to
+        // publish a result after this page disappears.
+        self.pending = None;
+        self.rearm = false;
         self.inspected = false;
         self.deleting = false;
         self.stopped = None;
@@ -66,6 +105,10 @@ impl Card {
         // Starting a different inspection evicts the prior DEX index.
         let cached = self.cache.take()?;
         cached.review.current(&job.path).then_some(*cached)
+    }
+
+    pub(super) fn linking(&self) -> bool {
+        self.pending.is_some()
     }
 
     pub(super) fn status(&self) -> Option<Status<'_>> {
@@ -127,6 +170,28 @@ impl Android {
         else {
             return Err(Error::State);
         };
+        if core::mem::take(&mut self.stream.rearm) {
+            self.sequence = self.sequence.wrapping_add(1);
+            self.armed_at = cx.ui.now + 0.55;
+        }
+        if let Some(job) = &mut self.stream.pending {
+            if !cx.focused || self.visibility.is_some() {
+                return Err(Error::Changed);
+            }
+            let Poll::Ready(result) = job.poll(cx.sys) else {
+                cx.ui.anims.mark_active();
+                return Ok(());
+            };
+            let review = result?;
+            if !review.current(source) || review.needs_dex() {
+                return Err(Error::Changed);
+            }
+            let action = job.action;
+            let start = job.started_ms;
+            self.stream.pending = None;
+            self.stream.review = Some(review);
+            return self.apply_stream(cx, action, start);
+        }
         if !self.stream.inspected {
             self.stream.inspected = true;
             self.stream.review = cx.sys.android_stream_review(source, preview)?.map(Box::new);
@@ -179,20 +244,52 @@ impl Android {
                 } else {
                     StreamAction::Install
                 };
-                match (action, cx.sys.android_stream_apply(review, action)) {
-                    (StreamAction::Install, Ok(None)) if review.registered() => (),
-                    (StreamAction::Open, Ok(Some(stop))) => self.stream.stopped = Some(stop),
-                    (StreamAction::Remove, Ok(None)) => {
-                        self.stream = Card::default();
-                        self.catalog(cx.sys);
-                    }
-                    (_, Err(e)) => self.set(Page::Failed(e)),
-                    _ => self.set(Page::Failed(Error::State)),
+                let started_ms = cx.sys.android_uptime_ms();
+                if action != StreamAction::Remove && review.needs_dex() {
+                    self.stream.pending = Some(Pending {
+                        action,
+                        started_ms,
+                        card: self.stream.review.take(),
+                        ticket: None,
+                        shown: false,
+                    });
+                    cx.ui.anims.mark_active();
+                } else if let Err(e) = self.apply_stream(cx, action, started_ms) {
+                    self.set(Page::Failed(e));
                 }
             }
             _ => (),
         }
         true
+    }
+
+    fn apply_stream(
+        &mut self,
+        cx: &mut AppCx,
+        action: StreamAction,
+        started_ms: Option<u64>,
+    ) -> Result<(), Error> {
+        let review = self.stream.review.as_mut().ok_or(Error::Changed)?;
+        match (
+            action,
+            cx.sys.android_stream_apply(review, action, started_ms)?,
+        ) {
+            (StreamAction::Install, None) if review.registered() => (),
+            (StreamAction::Open, Some(stop)) => self.stream.stopped = Some(stop),
+            (StreamAction::Remove, None) => {
+                self.stream = Card::default();
+                self.catalog(cx.sys);
+                return Ok(());
+            }
+            _ => return Err(Error::State),
+        }
+        // A synchronous verifier or native process may outlast the entire
+        // tap guard. Start a new interval from the next presented frame.
+        self.sequence = self.sequence.wrapping_add(1);
+        self.armed_at = f64::INFINITY;
+        self.stream.rearm = true;
+        cx.ui.anims.mark_active();
+        Ok(())
     }
 }
 
@@ -306,4 +403,35 @@ pub(super) fn advance(preview: &mut orbita_apk::Preview, sys: &dyn SystemPort) -
         }
     }
     false
+}
+
+#[cfg(test)]
+#[test]
+fn switching_focus_and_returning_before_the_next_poll_cancels_a_pending_confirmation() {
+    use core::sync::atomic::{AtomicBool, Ordering};
+
+    struct Waiting(Arc<AtomicBool>);
+    impl ThumbnailTicket<Verified> for Waiting {
+        fn poll(&mut self) -> Poll<Option<Verified>> {
+            panic!("a revoked ticket cannot be polled")
+        }
+    }
+    impl Drop for Waiting {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+    let dropped = Arc::new(AtomicBool::new(false));
+    let mut window = Packages::default();
+    window.android.stream.pending = Some(Pending {
+        action: StreamAction::Install,
+        started_ms: Some(7),
+        card: None,
+        ticket: Some(Box::new(Waiting(dropped.clone()))),
+        shown: true,
+    });
+    window.revoke_drop();
+    assert!(!window.android.stream.linking());
+    assert!(dropped.load(Ordering::Relaxed));
+    assert!(matches!(window.android.page, Page::Failed(Error::Changed)));
 }

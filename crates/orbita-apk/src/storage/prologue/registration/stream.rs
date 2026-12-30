@@ -2,7 +2,7 @@
 //! checked every signed byte. Only a separate user decision may expand DEX,
 //! publish a record, remove it or enter the native Application event.
 use super::*;
-use crate::signature::CheckedPages;
+use crate::signature::{CheckedPages, PageSeal};
 use orbita_fs::FileAccessWatch;
 use record::Kind;
 
@@ -19,6 +19,13 @@ pub enum StreamAction {
     Remove,
 }
 
+// Both states are safe to move to another core. Neither state holds a
+// volume reference, access to another file, or permission to publish.
+enum Pending {
+    Pages(Selection, CheckedPages),
+    Verified(Selection, Box<Bootstrap>, PageSeal),
+}
+
 /// One immutable APK identity and its revocable verification state. A
 /// cached plan contains no event objects, open streams or grants.
 pub struct StreamReview {
@@ -30,7 +37,7 @@ pub struct StreamReview {
     files: usize,
     verified: VerifiedSignature,
     receipt: Option<Receipt>,
-    pending: Option<CheckedPages>,
+    pending: Option<Pending>,
     linked: Option<Box<Bootstrap>>,
 }
 
@@ -74,6 +81,21 @@ pub fn stream_review(
     };
     let version = preview.info.long_version_code();
     let receipt = record::reviewed(fs, &source, id, version, files, &verified)?;
+    let input = match fs.file_source(path) {
+        Ok(handle) => Selection::Deferred(
+            fs.watch_file_source(path, &handle)
+                .map_err(|_| Error::Changed)?,
+        ),
+        Err(FsError::Unsupported) => {
+            let bytes = crate::storage::version(fs, path, size as u64)?;
+            Selection::Resident(
+                fs.watch_file_version(path, &bytes)
+                    .and_then(|v| v.open())
+                    .map_err(|_| Error::Changed)?,
+            )
+        }
+        Err(_) => return Err(Error::Storage),
+    };
     Ok(Some(StreamReview {
         source,
         epoch: fs.desktop_epoch(),
@@ -83,7 +105,7 @@ pub fn stream_review(
         files,
         verified,
         receipt,
-        pending: Some(pages),
+        pending: Some(Pending::Pages(input, pages)),
         linked: None,
     }))
 }
@@ -141,44 +163,55 @@ impl StreamReview {
         Ok(())
     }
 
-    fn link(&mut self, fs: &MemoryVolume) -> Result<&mut Bootstrap> {
-        if let Some(proof) = self.pending.take() {
-            let path = &self.source.path;
-            let input = match fs.file_source(path) {
-                Ok(handle) => Selection::Deferred(
-                    fs.watch_file_source(path, &handle)
-                        .map_err(|_| Error::Changed)?,
-                ),
-                Err(FsError::Unsupported) => {
-                    let bytes = version(fs, path, self.source.size as u64)?;
-                    Selection::Resident(
-                        fs.watch_file_version(path, &bytes)
-                            .and_then(|v| v.open())
-                            .map_err(|_| Error::Changed)?,
-                    )
-                }
-                Err(_) => return Err(Error::Storage),
-            };
-            let origin = Origin {
-                uid: self.source.uid,
-                inode: self.source.inode,
-                path: path.clone(),
-                size: self.source.size,
-            };
-            let (mut plan, seal) =
-                Bootstrap::from_review(origin, proof, |at, out| input.read(at, out)).map_err(
-                    |error| match error {
-                        SignatureError::Input(error) => error,
-                        SignatureError::Rejected(_) => Error::Integrity,
-                    },
-                )?;
-            if plan.package != self.id
-                || plan.version_code != self.version
-                || plan.loader()?.files != self.files
-                || plan.verified != self.verified
-            {
-                return Err(Error::Changed);
-            }
+    /// Whether an explicit install or cold open needs to verify DEX first.
+    pub fn needs_dex(&self) -> bool {
+        matches!(self.pending, Some(Pending::Pages(..)))
+    }
+
+    /// Verify a confirmed source on a worker. The operation never enters a
+    /// process, grants file access, or publishes anything to the desktop.
+    /// Only a subsequent apply on the owning thread may do that.
+    pub fn verify_dex(&mut self) -> Result<()> {
+        if !self.current(&self.source.path) {
+            return Err(Error::Changed);
+        }
+        if !self.needs_dex() {
+            return Ok(());
+        }
+        let Some(Pending::Pages(input, proof)) = self.pending.take() else {
+            return Err(Error::Changed);
+        };
+        let path = &self.source.path;
+        let origin = Origin {
+            uid: self.source.uid,
+            inode: self.source.inode,
+            path: path.clone(),
+            size: self.source.size,
+        };
+        let (plan, seal) = Bootstrap::from_review(origin, proof, |at, out| input.read(at, out))
+            .map_err(|error| match error {
+                SignatureError::Input(error) => error,
+                SignatureError::Rejected(_) => Error::Integrity,
+            })?;
+        if plan.package != self.id
+            || plan.version_code != self.version
+            || plan.loader()?.files != self.files
+            || plan.verified != self.verified
+        {
+            return Err(Error::Changed);
+        }
+        self.pending = Some(Pending::Verified(input, Box::new(plan), seal));
+        if !self.current(&self.source.path) {
+            return Err(Error::Changed);
+        }
+        Ok(())
+    }
+
+    fn link(&mut self) -> Result<&mut Bootstrap> {
+        if self.needs_dex() {
+            self.verify_dex()?;
+        }
+        if let Some(Pending::Verified(input, mut plan, seal)) = self.pending.take() {
             let mut file = ProbeFile::new(input, seal, None)?;
             if let Some(receipt) = &self.receipt {
                 file.register(receipt.clone())?;
@@ -186,7 +219,7 @@ impl StreamReview {
             plan.attach.as_mut().ok_or(Error::Storage)?.file = Some(file);
             #[cfg(all(feature = "startup-probe-usb", target_os = "uefi"))]
             usb::require_pinned(&plan).map_err(|_| Error::Changed)?;
-            self.linked = Some(Box::new(plan));
+            self.linked = Some(plan);
         }
         self.linked.as_deref_mut().ok_or(Error::Changed)
     }
@@ -204,12 +237,12 @@ impl StreamReview {
         match (action, self.registered()) {
             (StreamAction::Install, false) => {
                 room(fs, &self.id, entries(fs)?.0.len())?;
-                let plan = self.link(fs)?;
+                let plan = self.link()?;
                 record::publish(fs, uid, plan, Kind::Installation)?;
                 Ok(None)
             }
             (StreamAction::Open, true) => {
-                let plan = self.link(fs)?;
+                let plan = self.link()?;
                 record::current(fs, uid, plan)?;
                 crate::activity::prologue::open_source(plan).map(Some)
             }

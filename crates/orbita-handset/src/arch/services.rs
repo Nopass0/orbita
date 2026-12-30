@@ -387,14 +387,12 @@ impl SystemPort for Services {
     }
     fn android_stream_apply(
         &mut self, review: &mut orbita_apk::storage::StreamReview,
-        action: orbita_apk::storage::StreamAction,
+        action: orbita_apk::storage::StreamAction, started_ms: Option<u64>,
     ) -> Result<Option<orbita_apk::storage::StreamStop>, orbita_apk::Error> {
-        #[cfg(feature = "test-android-bootstrap")]
-        let start = self.android_uptime_ms();
-        let result = self.local.android_stream_apply(review, action);
+        let result = self.local.android_stream_apply(review, action, started_ms);
         #[cfg(feature = "test-android-bootstrap")]
         {
-            let elapsed = start.zip(self.android_uptime_ms()).and_then(|(a, b)| b.checked_sub(a));
+            let elapsed = started_ms.zip(self.android_uptime_ms()).and_then(|(a, b)| b.checked_sub(a));
             log!("APK stream {action:?} elapsed_ms={elapsed:?} result={result:?}");
         }
         result

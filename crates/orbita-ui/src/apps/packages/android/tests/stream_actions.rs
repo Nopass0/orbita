@@ -56,12 +56,24 @@ fn phone_stream_only_a_foreground_confirmation_installs_or_opens_a_large_apk() {
     assert_eq!(reads(), before);
     cx.focused = true;
     app.event(&mut cx, Event::Confirm);
+    assert!(app.stream.linking());
+    app.poll(&mut cx);
+    assert!(app.stream.linking());
+    assert_eq!(reads(), before);
+    assert!(cx.sys.android_stream_catalog().unwrap().is_empty());
+    app.poll(&mut cx);
     assert!(app.stream.status().unwrap().registered);
     assert_eq!(cx.sys.android_stream_catalog().unwrap(), [PATH]);
     assert!(cx.sys.android_catalog().unwrap().is_empty());
     let indexed = reads();
     assert!(indexed > before);
+    // Simulate a long synchronous scan. Neither queued input nor the
+    // first frame that actually displayed Open can confirm it.
+    cx.ui.now += 60.;
     app.event(&mut cx, Event::Confirm);
+    app.poll(&mut cx);
+    app.event(&mut cx, Event::Confirm);
+    assert!(app.stream.status().unwrap().registered);
     assert_eq!(reads(), indexed);
     app.event(&mut cx, Event::Back);
     let Page::Catalog(entries) = &app.page else {

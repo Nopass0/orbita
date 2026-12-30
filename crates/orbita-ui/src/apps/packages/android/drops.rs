@@ -113,6 +113,12 @@ pub(super) fn mime_type(path: &str) -> Option<&'static str> {
 impl Packages {
     /// Revoke an outstanding consent dialog before hiding the user session.
     pub(crate) fn revoke_drop(&mut self) {
+        // Focus can move away and back without an intervening installer
+        // frame. Do not keep a confirmed but unfinished DEX operation.
+        #[cfg(feature = "stream-launch")]
+        if self.android.stream.linking() {
+            self.android.set(Page::Failed(Error::Changed));
+        }
         self.android.revoke_console_input();
         self.android.approved_download = None;
         self.android.approved_visit = None;

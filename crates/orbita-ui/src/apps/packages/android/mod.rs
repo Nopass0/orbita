@@ -1066,6 +1066,11 @@ impl Android {
             Vec2::new(0., design.distance * (1. - progress)),
         );
         let inner = match &mut self.page {
+            #[cfg(feature = "stream-launch")]
+            Page::Metadata { .. } if self.stream.linking() => {
+                view::loading(cx, main);
+                None
+            }
             Page::Metadata {
                 preview,
                 source,

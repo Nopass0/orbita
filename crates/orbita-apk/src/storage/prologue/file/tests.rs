@@ -5,12 +5,20 @@ use core::sync::atomic::AtomicUsize;
 use orbita_fs::{BlockSize, FsCapabilities, VolumeId};
 use std::{fs::File, os::unix::fs::FileExt};
 
+#[cfg(feature = "stream-launch")]
+type Pause = (
+    std::sync::mpsc::SyncSender<()>,
+    std::sync::mpsc::Receiver<()>,
+);
+
 struct Disk {
     file: File,
     len: usize,
     calls: AtomicUsize,
     bytes: AtomicUsize,
     fault: AtomicUsize,
+    #[cfg(feature = "stream-launch")]
+    pause: std::sync::Mutex<Option<Pause>>,
 }
 
 impl FileSource for Disk {
@@ -21,6 +29,16 @@ impl FileSource for Disk {
         Some(self.len)
     }
     fn read_at(&self, at: usize, out: &mut [u8]) -> core::result::Result<usize, FsError> {
+        #[cfg(feature = "stream-launch")]
+        {
+            let gate = self.pause.lock().unwrap().take();
+            if let Some((began, resume)) = gate {
+                began.send(()).map_err(|_| FsError::InvalidHandle)?;
+                resume
+                    .recv_timeout(std::time::Duration::from_secs(45))
+                    .map_err(|_| FsError::InvalidHandle)?;
+            }
+        }
         self.file
             .read_exact_at(out, at as u64)
             .map_err(|_| FsError::InvalidHandle)?;
@@ -45,6 +63,8 @@ fn volume() -> (MemoryVolume, Arc<Disk>) {
         calls: AtomicUsize::new(0),
         bytes: AtomicUsize::new(0),
         fault: AtomicUsize::new(usize::MAX),
+        #[cfg(feature = "stream-launch")]
+        pause: std::sync::Mutex::new(None),
     });
     let block = BlockSize(4096);
     let mut fs = MemoryVolume::new(
@@ -308,7 +328,22 @@ fn phone_stream_install_opens_original_without_a_second_v2_scan() {
     }
     assert_eq!(fs.stat_path(REF), Err(FsError::NotFound));
     assert_eq!(reads(), verified);
+    assert!(checked.needs_dex());
+    let before = fs.revision();
+    let mut checked = std::thread::spawn(move || {
+        checked.verify_dex().unwrap();
+        checked
+    })
+    .join()
+    .unwrap();
+    assert!(!checked.needs_dex() && !checked.registered());
+    assert_eq!(fs.stat_path(REF), Err(FsError::NotFound));
+    assert_eq!(fs.revision(), before);
+    let linked = reads();
+    assert!(linked > verified);
+    checked.verify_dex().unwrap();
     assert_eq!(checked.apply(&mut fs, Install), Ok(None));
+    assert_eq!(reads(), linked);
     assert!(checked.registered());
     assert_eq!(checked.apply(&mut fs, Install), Err(Error::Changed));
     assert_eq!(fs.stat_path(APP), Err(FsError::NotFound));
@@ -372,4 +407,38 @@ fn phone_stream_install_opens_original_without_a_second_v2_scan() {
     std::println!(
         "Phone v2 review={verified} B, 6 DEX link={indexed} B, registration=160 B, retained signed source, two warm directory reads and cold reopen, no host entry"
     );
+}
+
+#[cfg(feature = "stream-launch")]
+#[test]
+#[ignore = "requires original ORBITA_TELEGRAM_FOSS_APK"]
+fn phone_stream_login_change_during_the_first_worker_read_revokes_publication() {
+    use std::{sync::mpsc::sync_channel, time::Duration};
+    let (mut fs, source) = volume();
+    let mut preview = preview(&fs, PATH).unwrap();
+    while !preview.advance() {}
+    let mut review = stream_review(&mut fs, PATH, &mut preview).unwrap().unwrap();
+    let (began, wait) = sync_channel(1);
+    let (resume, paused) = sync_channel(1);
+    *source.pause.lock().unwrap() = Some((began, paused));
+    let thread = std::thread::spawn(move || {
+        let result = review.verify_dex();
+        (review, result)
+    });
+    wait.recv_timeout(Duration::from_secs(45)).unwrap();
+    // Re-enter the same home with exactly the same path and source. Even
+    // an in-flight read must fail and the old confirmation must expire.
+    fs.select_desktop_home(1000, [0; 16], false).unwrap();
+    let rev = fs.revision();
+    resume.send(()).unwrap();
+    let (mut review, result) = thread.join().unwrap();
+    assert!(result.is_err());
+    assert!(!review.current(PATH));
+    assert_eq!(
+        review.apply(&mut fs, StreamAction::Install),
+        Err(Error::Changed)
+    );
+    assert!(stream_catalog(&mut fs).unwrap().is_empty());
+    assert_eq!(fs.revision(), rev);
+    assert_eq!(snapshot(&fs, PATH).err(), Some(Error::Limit));
 }

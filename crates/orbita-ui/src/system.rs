@@ -820,11 +820,19 @@ pub trait SystemPort {
     ) -> Result<Option<orbita_apk::storage::StreamReview>, orbita_apk::Error> {
         Ok(None)
     }
+    /// Verify only DEX from one confirmed source. Dropping a pending
+    /// ticket must never edit storage or enter a native process.
+    #[cfg(feature = "stream-launch")]
+    fn android_stream_verify(&mut self, review: &mut Option<Box<orbita_apk::storage::StreamReview>>)
+        -> ThumbnailRequest<Result<Box<orbita_apk::storage::StreamReview>, orbita_apk::Error>>
+    {
+        ThumbnailRequest::Ready(review.take().map(|mut r| r.verify_dex().map(|()| r)))
+    }
     /// Apply one explicit touch on that exact card. Installation and opening are separate.
     #[cfg(feature = "stream-launch")]
     fn android_stream_apply(
         &mut self, _review: &mut orbita_apk::storage::StreamReview,
-        _action: orbita_apk::storage::StreamAction,
+        _action: orbita_apk::storage::StreamAction, _started_ms: Option<u64>,
     ) -> Result<Option<orbita_apk::storage::StreamStop>, orbita_apk::Error> {
         Err(orbita_apk::Error::Storage)
     }
@@ -1219,7 +1227,7 @@ mod shell_port {
         #[cfg(feature = "stream-launch")]
         fn android_stream_apply(
             &mut self, review: &mut orbita_apk::storage::StreamReview,
-            action: orbita_apk::storage::StreamAction,
+            action: orbita_apk::storage::StreamAction, _started_ms: Option<u64>,
         ) -> Result<Option<orbita_apk::storage::StreamStop>, orbita_apk::Error> {
             review.apply(&mut self.fs, action)
         }
