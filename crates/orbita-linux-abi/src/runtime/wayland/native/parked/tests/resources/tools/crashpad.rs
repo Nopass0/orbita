@@ -95,3 +95,6 @@ fn helper_requires_the_same_live_browser_image_and_inherits_no_authority_from_ar
     assert!(bytes > 0 && bytes < 65536);
     assert_eq!(m.fs.code_file(REPORTER, false).err(), Some(13));
 }
+
+#[cfg(feature = "source-widget")]
+mod widget;

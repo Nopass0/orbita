@@ -236,7 +236,10 @@ impl SourceWindow {
             return Err(INVALID);
         }
         let main = Main::from_disk(image)?;
-        self.tool = Some(Box::new(Queued::new(fs, uid, OWNER, HANDLER, main).map_err(|_| INVALID)?));
+        let tool = Queued::new(fs, uid, OWNER, HANDLER, main).map_err(|_| INVALID)?;
+        #[cfg(feature = "source-widget")]
+        let tool = tool.with_widget(fs).map_err(|_| INVALID)?;
+        self.tool = Some(Box::new(tool));
         Ok(self)
     }
 

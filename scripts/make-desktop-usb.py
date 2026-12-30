@@ -111,7 +111,7 @@ def resource_files(programs, resources):
     return result
 
 
-def plan(loader, system, index, programs, *, extra=None, resources=(), tools=()):
+def plan(loader, system, index, programs, *, extra=None, resources=(), tools=(), widget=None):
     if not programs:
         raise ValueError("at least one executable is required")
     locks = {}
@@ -150,6 +150,12 @@ def plan(loader, system, index, programs, *, extra=None, resources=(), tools=())
         item, pins = desktop_tool.binding([source for source, _ in executables], tools)
         entries.append(item)
         locks.update(pins)
+    if widget is not None:
+        if not resources:
+            raise ValueError("private module requires browser data")
+        item = desktop_tool.widget_binding([source for source, _ in executables], tools, widget)
+        entries.append(item)
+        locks[item[1]] = desktop_tool.WIDGET_PIN
     sizes = {target: file_size(source) for source, target in entries}
     if any(sizes[name] != pin[0] for name, pin in locks.items()):
         raise ValueError("system file size does not match this Orbita build")
@@ -159,7 +165,8 @@ def plan(loader, system, index, programs, *, extra=None, resources=(), tools=())
         raise ValueError("programs of 1 MiB or more require a system archive")
     # Reject impossible sets before formatting anything. mkfs/mcopy still
     # enforce the true allocation limits including both FATs and directories.
-    if sum(sizes.values()) > desktop_usb.SECTORS * 512:
+    sectors = desktop_usb.LARGE_SECTORS if widget is not None else desktop_usb.SECTORS
+    if sum(sizes.values()) > sectors * 512:
         raise ValueError("inputs exceed the desktop partition")
     expected = {}
     for source, target in entries:
@@ -187,7 +194,7 @@ def require_archive_only(volume, *, embedded=False):
         raise ValueError("unexpected system directory contents")
 
 
-def build(output, loader, system, index, programs, *, compact_fat=False, extra=None, resources=(), tools=(), first=()):
+def build(output, loader, system, index, programs, *, compact_fat=False, extra=None, resources=(), tools=(), first=(), widget=None):
     # Resolve only the parent. Never follow a link or open a device at output.
     parent = output.parent.resolve(strict=True)
     if not output.name or output.name in (".", "..") or "@@" in str(parent):
@@ -195,15 +202,18 @@ def build(output, loader, system, index, programs, *, compact_fat=False, extra=N
     output = parent / output.name
     if output.is_symlink() or output.exists():
         raise FileExistsError(f"destination already exists: {output}")
-    files, expected = plan(loader, system, index, programs, extra=extra, resources=resources, tools=tools)
+    files, expected = plan(loader, system, index, programs, extra=extra, resources=resources, tools=tools, widget=widget)
     with tempfile.TemporaryDirectory(dir=parent, prefix=".orbita-") as temp:
         image = Path(temp) / "desktop.img"
         report = {}
         capacity = desktop_usb.CAPACITY
+        if widget is not None and (compact_fat or first):
+            raise ValueError("private browser module requires its full-size layout")
         if first and compact_fat:
             raise ValueError("fixed payload order requires the full-size comparison medium")
-        if compact_fat:
-            sectors = desktop_usb.compact_sectors({name: size for name, (size, _) in expected.items()})
+        if compact_fat or widget is not None:
+            sectors = (desktop_usb.LARGE_SECTORS if widget is not None else
+                       desktop_usb.compact_sectors({name: size for name, (size, _) in expected.items()}))
             report["fat32"] = desktop_usb.create(image, loader, files, sectors=sectors)
             capacity = report["fat32"]["capacity"]
         elif first:

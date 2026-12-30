@@ -6,17 +6,24 @@ use crate::runtime::console::linked::SourceMain;
 use alloc::{boxed::Box, format, rc::Rc, string::String, sync::Arc, vec::Vec};
 use orbita_fs::{FileSource, InodeId, MemoryVolume};
 
+#[cfg(feature = "source-widget")]
+mod widget;
+
 pub(crate) struct Queued {
     uid: u32,
     epoch: (usize, u64),
     folder: InodeId,
     input: Input,
     main: SourceMain,
+    #[cfg(feature = "source-widget")]
+    widget: Option<Input>,
 }
 
 pub(super) struct Installed {
     file: Rc<DesktopFile>,
     member: Rc<Member>,
+    #[cfg(feature = "source-widget")]
+    widget: Option<Rc<widget::Module>>,
 }
 
 impl Queued {
@@ -43,7 +50,11 @@ impl Queued {
         }
         let input = Input::bind(fs, uid, disk, guest, source, true)?;
         let folder = fs.stat_path_nofollow(parent(&input.disk)).map_err(|_| DENIED)?.inode;
-        Ok(Self { uid, epoch: fs.desktop_epoch(), folder, input, main })
+        Ok(Self {
+            uid, epoch: fs.desktop_epoch(), folder, input, main,
+            #[cfg(feature = "source-widget")]
+            widget: None,
+        })
     }
 
     fn check(&self, fs: &MemoryVolume) -> Result<()> {
@@ -52,6 +63,8 @@ impl Queued {
         {
             return Err(DENIED);
         }
+        #[cfg(feature = "source-widget")]
+        if let Some(input) = &self.widget { input.check(fs, self.uid, false)?; }
         self.input.check(fs, self.uid, true)
     }
 
@@ -67,7 +80,11 @@ impl Queued {
         let member = Rc::new(Member::new(path.clone(), self.input.len, file.clone()));
         store.pending.files.insert(path.clone(), member.clone());
         store.modes.insert(path.clone(), 0o555);
-        Ok(Installed { file, member })
+        Ok(Installed {
+            file, member,
+            #[cfg(feature = "source-widget")]
+            widget: self.widget.as_ref().map(|input| widget::Module::install(input, store)).transpose()?,
+        })
     }
 }
 
@@ -108,6 +125,13 @@ impl Bound {
     }
 
     pub(super) fn tool_open(&self, key: &str, access: &Access<'_>) -> Result<()> {
+        #[cfg(feature = "source-widget")]
+        if let Some(tool) = self.plan.tool.as_ref().filter(|t| t.widget.as_ref().is_some_and(|w| w.guest == key)) {
+            if let Access::Volume(fs) = access { tool.check(fs)?; }
+            if !self.tool.as_ref().and_then(|t| t.widget.as_ref()).is_some_and(|m| m.authorized()) {
+                return Err(DENIED);
+            }
+        }
         if let Some(tool) = self.plan.tool.as_ref().filter(|t| t.input.guest == key) {
             if let Access::Volume(fs) = access {
                 tool.check(fs)?;

@@ -33,6 +33,10 @@ pub(crate) trait Reader {
     // Cumulative device wait nanoseconds and successful 512-byte reads.
     // In-memory snapshots never wait for storage.
     fn io_usage(&self) -> Option<(u64, u64)> { Some((0, 0)) }
+    // A sealed standalone library with one whole-file pin cannot expose
+    // even its first byte until the complete input has been authenticated.
+    #[cfg(all(feature = "source-widget", not(target_os = "orbita")))]
+    fn whole_on_read(&self) -> bool { false }
     fn failed(&self) -> bool;
     #[cfg(all(feature = "source-rx32", not(target_os = "orbita")))]
     fn original_rx(&self, _offset: usize) -> bool { false }
@@ -166,6 +170,11 @@ impl Member {
     pub(crate) fn read(&self, start: usize, size: usize) -> Result<Vec<u8>> {
         let start = start.min(self.len);
         let end = start + size.min(self.len - start);
+        #[cfg(all(feature = "source-widget", not(target_os = "orbita")))]
+        if self.reader.whole_on_read() {
+            if start == end { return Ok(Vec::new()); }
+            if self.ready.get().is_none() { self.full()?; }
+        }
         if let Some(file) = self.ready.get() {
             if !self.reader.authorized() {
                 return Err(5);

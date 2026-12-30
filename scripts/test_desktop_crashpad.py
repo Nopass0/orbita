@@ -54,6 +54,9 @@ class BrowserPair(unittest.TestCase):
         }))
         self.scan = stack.enter_context(patch.object(release.deb, "archive_members", side_effect=self.archive))
         self.mode, self.count, self.kind = 0o755, 1, tarfile.REGTYPE
+        self.widget = b"private library" * 371
+        self.widget_mode, self.widget_count, self.widget_kind = 0o644, 1, tarfile.REGTYPE
+        stack.enter_context(patch.object(private, "WIDGET_PIN", pin(self.widget)))
 
     def archive(self, _, visit):
         def item(name, data, mode=0o755, kind=tarfile.REGTYPE):
@@ -67,9 +70,12 @@ class BrowserPair(unittest.TestCase):
             item(root + self.pair.name, self.second, self.mode, self.kind)
         item(root + "resources.pak", b"!" * 42, 0o644)
         item(root + self.pair.owner, self.first)
+        item("elsewhere/widgets/common.so", self.widget, 0o644)
+        for _ in range(self.widget_count):
+            item(root + "widgets/common.so", self.widget, self.widget_mode, self.widget_kind)
 
-    def stage(self):
-        program = release.download("yandex", self.folder, resources=True, crashpad=True)
+    def stage(self, *, widget=False):
+        program = release.download("yandex", self.folder, resources=True, crashpad=True, widget=widget)
         return program, release.resources_for("yandex", program), release.tools_for("yandex", program)
 
     def test_one_pass_tables_cover_last_pages_and_never_reach_media(self):
@@ -137,3 +143,49 @@ class BrowserPair(unittest.TestCase):
         TRIAL["verify_inputs"](pins, "yandex", program, data, tools)
         key = "/programs/yandex_browser.tools/chrome_crashpad_handler"
         self.assertEqual(USB["readback"](disk, key), pin(self.second))
+
+    def test_widget_requires_the_exact_private_library_without_relaxing_data_checks(self):
+        with self.assertRaises(ValueError):
+            release.download("yandex", self.folder, resources=True, widget=True)
+        for field, value in [("widget_count", 0), ("widget_count", 2), ("widget_mode", 0o755),
+                             ("widget_mode", 0o4644), ("widget_kind", tarfile.SYMTYPE),
+                             ("widget_kind", tarfile.LNKTYPE), ("widget", self.widget[:-1]),
+                             ("widget", self.widget[:-1] + b"?")]:
+            with self.subTest(field=field), patch.object(self, field, value):
+                with self.assertRaises(ValueError):
+                    self.stage(widget=True)
+                self.assertEqual(list(self.folder.iterdir()), [self.loader])
+        program, data, tools = self.stage(widget=True)
+        module = tools[0][2].with_name(private.WIDGET)
+        self.assertEqual(module.read_bytes(), self.widget)
+        entries, pins = USB["plan"](self.loader, None, None, [program], resources=data, tools=tools, widget=module)
+        self.assertIn((module, private.WIDGET_PATH), entries)
+        TRIAL["verify_inputs"](pins, "yandex", program, data, tools, widget=module)
+        with self.assertRaises(ValueError):
+            TRIAL["verify_inputs"](pins, "yandex", program, data, tools)
+        with self.assertRaises(ValueError):
+            USB["resource_files"]([program], [(program.name, "widgets/common.so", module)])
+        for libraries, source in [([], module), (tools, tools[0][2]), (tools, self.folder / private.WIDGET)]:
+            with self.assertRaises(ValueError):
+                USB["plan"](self.loader, None, None, [program], resources=data, tools=libraries, widget=source)
+        module.write_bytes(self.widget[:-1] + b"?")
+        with self.assertRaises(ValueError):
+            USB["plan"](self.loader, None, None, [program], resources=data, tools=tools, widget=module)
+        module.unlink()
+        module.symlink_to(tools[0][2])
+        with self.assertRaises(ValueError):
+            private.widget_binding([program], tools, module)
+
+    @unittest.skipUnless(all(shutil.which(cmd) for cmd in ("mcopy", "mdir", "mmd", "mkfs.fat")),
+                         "requires FAT utilities")
+    def test_widget_uses_the_larger_verified_layout_and_the_original_module_bytes(self):
+        sample = runpy.run_path(str(Path(__file__).with_name("test_make_live_usb.py")))["sample_efi"]
+        self.loader.write_bytes(sample() + b"usb: protected BOT capacity=")
+        program, data, tools = self.stage(widget=True)
+        disk = self.folder / "desktop.img"
+        module = tools[0][2].with_name(private.WIDGET)
+        result = USB["build"](disk, self.loader, None, None, [program],
+                              resources=data, tools=tools, widget=module)
+        self.assertEqual(result["fat32"]["sectors"], 480 * 2048)
+        self.assertEqual(USB["readback"](disk, private.WIDGET_PATH), pin(self.widget))
+        self.assertEqual(USB["readback"](disk, "/programs/yandex_browser"), pin(self.first))

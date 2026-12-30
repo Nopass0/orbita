@@ -34,6 +34,24 @@ def jitless(before, after, job, requested):
     return requested
 
 
+def widget(before, after, job, requested):
+    """Verify a single payload receipt. Absence does not imply a module load."""
+    tag = "usb-widget:"
+    if (tag in before or not after.startswith(before) or type(requested) is not bool):
+        raise ValueError("invalid browser module session")
+    rows = [line for line in after[len(before):].splitlines(keepends=True) if tag in line]
+    if not rows:
+        return None
+    if (not requested or len(rows) != 1 or "mount_ms" not in job
+            or type(job.get("pid")) is not int or not 0 < job["pid"] < 1 << 32):
+        raise ValueError("unknown browser module owner")
+    for result in (0, 1):
+        expected = f"{tag} pid={job['pid']} verified={result}"
+        if rows[0] in (expected+"\n", expected+"\r\n"):
+            return bool(result)
+    raise ValueError("bad browser module receipt")
+
+
 def _fault(line, job):
     """A presented window has already connected and committed a buffer."""
     parts = line.split(" ")

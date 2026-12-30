@@ -14,6 +14,14 @@ use orbita_compat::native::image::source::crashpad::{
 };
 
 mod pages;
+#[cfg(feature = "desktop-usb-widget")]
+mod widget;
+
+pub(super) struct Entries {
+    handler: FatDirEntry,
+    #[cfg(feature = "desktop-usb-widget")]
+    widget: FatDirEntry,
+}
 
 // Only the compact Discord parent is authenticated as a complete buffer.
 #[cfg(feature = "desktop-usb-tools")]
@@ -35,13 +43,15 @@ pub(super) struct Registered {
     file: Program,
     inode: InodeId,
     folder: InodeId,
+    #[cfg(feature = "desktop-usb-widget")]
+    widget: widget::Library,
 }
 
 fn root() -> String { format!("/programs/.{OWNER}.tools") }
 
 pub(super) fn discover(
     fat: &mut FatVolume<'_>, folder: FatDirEntry, programs: &[(String, FatDirEntry)],
-) -> Result<FatDirEntry, FsError> {
+) -> Result<Entries, FsError> {
     let owner = format!("/programs/{OWNER}");
     let origin = format!("{owner}.tools");
     if !folder.is_dir || folder.size != 0 || folder.name != format!("{OWNER}.tools")
@@ -51,6 +61,8 @@ pub(super) fn discover(
         return Err(FsError::Corrupted);
     }
     let mut entries = fat.list_dir(&origin).map_err(|_| FsError::Corrupted)?;
+    #[cfg(feature = "desktop-usb-widget")]
+    let widget = widget::take(&mut entries, folder.first_cluster, programs)?;
     let entry = entries.pop().ok_or(FsError::Corrupted)?;
     if !entries.is_empty() || entry.is_dir || entry.size as usize != SIZE || entry.name != NAME
         || entry.first_cluster < 2 || entry.first_cluster == folder.first_cluster
@@ -58,12 +70,17 @@ pub(super) fn discover(
     {
         return Err(FsError::Corrupted);
     }
-    Ok(entry)
+    Ok(Entries {
+        handler: entry,
+        #[cfg(feature = "desktop-usb-widget")]
+        widget,
+    })
 }
 
 pub(super) fn register(
-    fs: &mut MemoryVolume, mount: &Mount, entry: FatDirEntry,
+    fs: &mut MemoryVolume, mount: &Mount, entries: Entries,
 ) -> Result<Registered, FsError> {
+    let entry = entries.handler;
     let root = root();
     if !matches!(fs.stat_path_nofollow(&root), Err(FsError::NotFound)) {
         return Err(FsError::AlreadyExists);
@@ -79,7 +96,13 @@ pub(super) fn register(
         let folder = fs.stat_path_nofollow(&root)?.inode;
         let checked = install(fs, &path, SIZE, 0o555, source)?;
         let inode = fs.metadata_literal_file(&path)?.inode;
-        Ok(Registered { file: Program { path: path.clone(), checked, file }, inode, folder })
+        #[cfg(feature = "desktop-usb-widget")]
+        let widget = widget::Library::register(fs, mount, &entries.widget)?;
+        Ok(Registered {
+            file: Program { path: path.clone(), checked, file }, inode, folder,
+            #[cfg(feature = "desktop-usb-widget")]
+            widget,
+        })
     })();
     if result.is_err() {
         let _ = fs.remove_path(&path);
@@ -90,6 +113,8 @@ pub(super) fn register(
 
 impl Registered {
     pub(super) fn rollback(self, fs: &mut MemoryVolume) {
+        #[cfg(feature = "desktop-usb-widget")]
+        self.widget.rollback(fs);
         let _ = fs.remove_path(&self.file.path);
         let _ = fs.remove_path(&root());
     }
@@ -111,6 +136,8 @@ impl Registered {
             return Err(FsError::PermissionDenied);
         }
         fs.check_access_path(path, uid, uid, AccessRequest { execute: true, ..AccessRequest::READ })?;
+        #[cfg(feature = "desktop-usb-widget")]
+        self.widget.check(fs, uid)?;
         Ok(source)
     }
 }

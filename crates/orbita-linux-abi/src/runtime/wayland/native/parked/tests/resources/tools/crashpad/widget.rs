@@ -1,0 +1,124 @@
+use super::*;
+use crate::store::Store;
+
+const DISK: &str = "/programs/.yandex_browser.tools/yandex-widget.so";
+const MODULE: &str = "/opt/yandex_browser/widgets/common.so";
+const BYTES: usize = 9_585_568;
+
+fn queued_widget(volume: &mut MemoryVolume) -> Queued {
+    let image = checked(volume.file_source(CHILD).unwrap());
+    Queued::new(volume, 1000, OWNER, HANDLER, image).unwrap()
+}
+
+fn installed(data: Vec<u8>) -> (MemoryVolume, Store, Arc<Source>) {
+    let mut volume = browser();
+    install(&mut volume, CHILD, HANDLER_BYTES);
+    let input = source(&mut volume, DISK, 0o444, data);
+    let child = queued_widget(&mut volume).with_widget(&volume).unwrap();
+    let plan = Plan::with_tool(&mut volume, 1000, MAIN, Vec::new(), Box::new(child)).unwrap();
+    let mut fs = mounted(BROWSER, volume.file_source(MAIN).unwrap());
+    fs.pending.system = Some(Rc::new(DesktopFile::open(Synthetic::new(1 << 20)).unwrap()));
+    plan.install(&mut fs).unwrap();
+    (volume, fs, input)
+}
+
+#[test]
+fn widget_is_read_only_and_never_a_command_or_data_file() {
+    let (volume, mut fs, data) = installed(vec![0xaa; BYTES]);
+    let mut m = Machine::new(&mut fs, false);
+    m.resource_access = Some(Access::Volume(&volume));
+    let at = m.vm.allocate(4096, 4096, 3).unwrap();
+    put(&mut m, at, MODULE);
+    for access in [0, 4] {
+        assert_eq!(m.files(21, [at, access, 0, 0, 0, 0]), Ok(0));
+    }
+    for access in [1, 2] {
+        assert_eq!(m.files(21, [at, access, 0, 0, 0, 0]), Err(13));
+    }
+    assert!(!m.fs.data_file(MODULE));
+    assert_eq!(m.fs.code_file(MODULE, false).err(), Some(13));
+    assert_eq!(m.fs.code_file(MODULE, true).err(), Some(13));
+    assert!(open(&mut m, at, MODULE, 1).is_err());
+    m.fs.links.insert("/tmp/alias".into(), MODULE.into());
+    for key in [
+        "/tmp/alias",
+        "/usr/lib/common.so",
+        "/opt/yandex_browser/common.so",
+        DISK,
+    ] {
+        assert!(open(&mut m, at, key, 0).is_err());
+    }
+    let fd = open(&mut m, at, MODULE, 0).unwrap();
+    assert_eq!(data.reads.load(Ordering::Relaxed), 0);
+    #[cfg(feature = "source-child-proof")]
+    assert_eq!(m.fs.resources.as_ref().unwrap().take_widget_result(), None);
+    // The input length is correct but the contents do not match the pin.
+    assert_eq!(m.files(0, [fd, at, 1, 0, 0, 0]), Err(5));
+    assert_eq!(data.reads.load(Ordering::Relaxed), BYTES);
+    assert!(m.mmap([0, 4096, 5, 2, fd, 3_178_496]).is_err());
+    assert_eq!(data.reads.load(Ordering::Relaxed), BYTES);
+    #[cfg(feature = "source-child-proof")]
+    {
+        let proof = m.fs.resources.as_ref().unwrap();
+        assert_eq!(proof.take_widget_result(), Some(false));
+        assert_eq!(proof.take_widget_result(), None);
+    }
+}
+
+#[test]
+fn widget_binding_requires_the_same_sibling_and_parent_at_dispatch() {
+    let mut volume = browser();
+    install(&mut volume, CHILD, HANDLER_BYTES);
+    assert!(queued_widget(&mut volume).with_widget(&volume).is_err());
+    let data = install(&mut volume, DISK, BYTES);
+    assert!(queued_widget(&mut volume).with_widget(&volume).is_err());
+    volume
+        .set_permissions_path(DISK, InodePermissions(0o444))
+        .unwrap();
+    let child = queued_widget(&mut volume).with_widget(&volume).unwrap();
+    volume
+        .set_permissions_path(DISK, InodePermissions(0o644))
+        .unwrap();
+    assert!(Plan::with_tool(&mut volume, 1000, MAIN, Vec::new(), Box::new(child)).is_err());
+    volume
+        .set_permissions_path(DISK, InodePermissions(0o444))
+        .unwrap();
+    let child = queued_widget(&mut volume).with_widget(&volume).unwrap();
+    volume.remove_path(DISK).unwrap();
+    install(&mut volume, DISK, BYTES);
+    volume
+        .set_permissions_path(DISK, InodePermissions(0o444))
+        .unwrap();
+    assert!(Plan::with_tool(&mut volume, 1000, MAIN, Vec::new(), Box::new(child)).is_err());
+    assert_eq!(data.totals(), (0, 0));
+}
+
+#[test]
+#[ignore = "requires the reviewed release's original widgets/common.so"]
+fn verified_private_widget_supports_the_native_linker_without_running_the_code() {
+    let path = std::env::var_os("ORBITA_WIDGET_FILE").expect("missing module from verified DEB");
+    let raw = std::fs::read(path).unwrap();
+    let mut native = raw.clone();
+    crate::image::import_library(&mut native).unwrap();
+    let (volume, mut fs, data) = installed(raw);
+    let mut m = Machine::new(&mut fs, false);
+    m.resource_access = Some(Access::Volume(&volume));
+    let at = m.vm.allocate(4096, 4096, 3).unwrap();
+    let fd = open(&mut m, at, MODULE, 0).unwrap();
+    assert_eq!(data.reads.load(Ordering::Relaxed), 0);
+    assert_eq!(m.files(0, [fd, at, 8, 0, 0, 0]), Ok(8));
+    assert_eq!(m.vm.read(at, 8).unwrap(), b"ORBIMG\x04\x01");
+    assert_eq!(data.reads.load(Ordering::Relaxed), BYTES);
+    assert_eq!(m.mmap([0, 4096, 7, 2, fd, 3_178_496]), Err(13));
+    let rx = m.mmap([0, 4096, 5, 2, fd, 3_178_496]).unwrap();
+    assert_eq!(m.vm.read(rx, 4096).unwrap(), &native[3_178_496..3_182_592]);
+    assert!(m.vm.executable_at(rx));
+    assert_eq!(data.reads.load(Ordering::Relaxed), BYTES);
+    assert_eq!(m.fs.code_file(MODULE, false).err(), Some(13));
+    #[cfg(feature = "source-child-proof")]
+    {
+        let proof = m.fs.resources.as_ref().unwrap();
+        assert_eq!(proof.take_widget_result(), Some(true));
+        assert_eq!(proof.take_widget_result(), None);
+    }
+}

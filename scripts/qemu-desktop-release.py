@@ -122,9 +122,11 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
 
     # The Files filter needs only a prefix. No fake window or fallback app.
     query = program.name.split("_", 1)[0]
-    before, target = USB["select"](qmp, serial, key, remember, name=query, run_button=True)
+    widget = release.private.WIDGET_PATH in pins
+    sectors = desktop_usb.LARGE_SECTORS if widget else desktop_usb.SECTORS
+    before, target = USB["select"](qmp, serial, key, remember, name=query, run_button=True, sectors=sectors)
     baseline = DISK["media_stats"](qmp, operations=True)
-    start, released = USB["press_run"](qmp, target, serial, before)
+    start, released = USB["press_run"](qmp, target, serial, before, sectors=sectors)
     dialog = reuse.Dialog(arm, start, released) if arm else None
     frames, samples = [], []
     deadline = start + (65 if offline_page else 45) * 1_000_000_000
@@ -210,7 +212,7 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
         time.sleep(.25 if i < 16 or active else 1)
     (out / "release-last.ppm").hardlink_to(out / f"release-{len(frames)-1:02}.ppm")
     after = serial.read_text(errors="replace")
-    desktop_usb.require_protected(after)
+    desktop_usb.require_protected(after, sectors=sectors)
     job = observe(before, after)
     reads, requests = (b-a for a, b in zip(baseline, DISK["media_stats"](qmp, operations=True), strict=True))
     if min(reads, requests) < 0 or reads % 512:
@@ -227,6 +229,9 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
                   vendor_sha256=release.PROGRAMS[app][0],
                   private_executable=any(".tools/" in key for key in pins),
                   entry_only=not any(".files/" in key or ".tools/" in key for key in pins))
+    verified = desktop_child_report.widget(before, after, job, widget)
+    if widget:
+        report["private_widget"] = {"staged": True, "payload_verified": verified}
     if setup is not None:
         report["setup"] = setup.report
         report["interaction_confirmed"] = result in ("installer_cancelled", "installer_cancel_observed")
@@ -266,11 +271,13 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
         confirmed = report["navigation_confirmed"] and report["interaction_confirmed"]
     if dialog is not None:
         confirmed = result == "dialog_confirmed"
+    if widget and verified is not True:
+        raise ValueError("private browser payload not verified in the guest")
     if not confirmed or reads == 0 or requests == 0:
         raise ValueError("upstream desktop interaction not confirmed")
 
 
-def verify_inputs(pins, app, program, resources, tools=()):
+def verify_inputs(pins, app, program, resources, tools=(), *, widget=None):
     """Check the one selected program and the complete, fixed set of required data."""
     key = BUILD["program_path"](program)
     expected = {key: (release.PROGRAMS[app][3], release.deb.digest(program))}
@@ -290,6 +297,11 @@ def verify_inputs(pins, app, program, resources, tools=()):
                 or release.deb.digest(source) != locks[path][1]):
             raise ValueError("incorrect executable pair")
         expected[path] = locks[path]
+    if widget is not None:
+        source, path = release.private.widget_binding([program], tools, widget)
+        if (source.stat().st_size, release.deb.digest(source)) != release.private.WIDGET_PIN:
+            raise ValueError("incorrect browser library")
+        expected[path] = release.private.WIDGET_PIN
     if expected != {name: pin for name, pin in pins.items() if name.startswith("/programs/")}:
         raise ValueError("unexpected program or data on USB")
 
@@ -299,14 +311,16 @@ def boot(args, program, *, arm=None):
     resources = release.resources_for(args.app, program) if args.resources else []
     tools = release.tools_for(args.app, program) if args.updater_root or args.crashpad_root else []
 
+    widget = tools[0][2].with_name(release.private.WIDGET) if args.widget else None
+
     def media(image):
         if pins:
             raise ValueError("require one fresh boot")
         report = BUILD["build"](image, args.efi, args.system, args.index, [program],
-                                extra=args.extra, resources=resources, tools=tools,
+                                extra=args.extra, resources=resources, tools=tools, widget=widget,
                                 first=tuple(reuse.COMMON) if arm else ())
         pins.update({name: (row["bytes"], row["sha256"]) for name, row in report["files"].items()})
-        verify_inputs(pins, args.app, program, resources, tools)
+        verify_inputs(pins, args.app, program, resources, tools, widget=widget)
 
     args.pkg = media
     run(args, lambda *a: trial(*a, app=args.app, program=program, pins=pins, first_run=args.first_run,
@@ -328,6 +342,8 @@ if __name__ == "__main__":
                         help="compare repeated data mappings while both kernels share executable pages")
     parser.add_argument("--paired-efi", type=Path,
                         help="compare --efi control to this shared-page EFI in six fresh offline boots")
+    parser.add_argument("--widget", action="store_true",
+                        help="include the reviewed browser module with --crashpad-root and --jitless")
     parser.add_argument("--jitless", action="store_true",
                         help="require the pinned browser's --js-flags=--jitless launch receipt")
     parser.add_argument("--offline-page", action="store_true",
@@ -340,6 +356,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if any(bool(path) != (args.app == "yandex") for path in (args.system, args.index, args.extra)):
         parser.error("only Yandex needs the two complete indexed volumes")
+    if args.widget and (not args.crashpad_root or not args.jitless):
+        parser.error("--widget requires --crashpad-root and --jitless")
     if args.jitless and not args.offline_page:
         parser.error("--jitless requires --offline-page")
     if args.offline_page and not args.first_run:

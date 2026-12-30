@@ -76,7 +76,7 @@ def _transfer(stream, item, size, output):
             raise ValueError("oversized release member")
 
 
-def copy_member(package, entry, size, output, *, data=None, directory=None, pair=None):
+def copy_member(package, entry, size, output, *, data=None, directory=None, pair=None, widget=False):
     """Stream one executable and an optional fixed manifest without extracting archive paths."""
     key = PurePosixPath(entry.removeprefix("/"))
     pending = {key: size}
@@ -84,6 +84,11 @@ def copy_member(package, entry, size, output, *, data=None, directory=None, pair
         if pair.owner != key.name or pair.parent_pin[0] != size:
             raise ValueError("unexpected parent program")
         pending[key.with_name(pair.name)] = pair.tool_pin[0]
+    module = key.parent / "widgets/common.so" if widget else None
+    if widget:
+        if pair != private.BROWSER:
+            raise ValueError("browser module requires both verified executables")
+        pending[module] = private.WIDGET_PIN[0]
     # Paths come from the compiled-in inventory only. A flat temporary
     # filename also avoids traversal and user-supplied ancestor directories.
     expected = {key.parent / name: (i, length)
@@ -91,6 +96,17 @@ def copy_member(package, entry, size, output, *, data=None, directory=None, pair
     seen = set()
 
     def visit(path, item, stream):
+        if path == module:
+            length = pending.pop(path, None)
+            if (length is None or item.size != length or not item.isreg()
+                    or item.issparse() or item.mode != 0o644):
+                raise ValueError("unexpected browser library member")
+            staged = directory / private.WIDGET
+            with staged.open("xb") as dest:
+                _transfer(stream, item, length, dest)
+            if deb.digest(staged) != private.WIDGET_PIN[1]:
+                raise ValueError("changed browser library")
+            return
         if path in expected:
             i, length = expected[path]
             if (path in seen or not item.isreg() or item.issparse() or item.mode & 0o6111
@@ -158,7 +174,9 @@ def tools_for(app, program):
     return [(pair.owner, pair.name, child)]
 
 
-def download(app, folder, *, resources=False, tools=False, crashpad=False):
+def download(app, folder, *, resources=False, tools=False, crashpad=False, widget=False):
+    if widget and not crashpad:
+        raise ValueError("browser module requires the reviewed browser with crash handler")
     if tools and (app != private.PARENT or not resources):
         raise ValueError("private executable requires the reviewed Discord launch with data")
     if crashpad and (app != "yandex" or not resources):
@@ -187,9 +205,12 @@ def download(app, folder, *, resources=False, tools=False, crashpad=False):
         manifest = DATA[app] if resources else {}
         pair = private.for_owner(path.name) if tools or crashpad else None
         with (root / "program").open("xb") as out:
-            copy_member(package, entry, length, out, data=manifest, directory=root, pair=pair)
+            copy_member(package, entry, length, out, data=manifest, directory=root, pair=pair, widget=widget)
         if pair:
             publish_pair(pair, root, folder)
+            if widget:
+                target = folder / (pair.owner + ".tools") / private.WIDGET
+                target.hardlink_to(root / private.WIDGET)
         # The optional target is a fresh directory in this test's temporary
         # root. A failed or partial copy must never produce an executable.
         if manifest:
@@ -223,12 +244,16 @@ if __name__ == "__main__":
     parser.add_argument("--cache", type=Path)
     parser.add_argument("--tool", type=Path)
     parser.add_argument("--fetch", action="store_true")
+    parser.add_argument("--with-widget", action="store_true",
+                        help="include the unmodified browser library with --with-crashpad")
     options = parser.add_mutually_exclusive_group()
     options.add_argument("--with-crashpad", action="store_true",
                          help="include the reviewed Yandex data, crash handler and both build-only tables")
     options.add_argument("--with-updater", action="store_true",
                         help="include the reviewed Discord launcher data, executable and build-only digests")
     args = parser.parse_args()
+    if args.with_widget and not args.with_crashpad:
+        parser.error("--with-widget requires --with-crashpad")
     if args.with_crashpad and args.profile != "yandex":
         parser.error("--with-crashpad is restricted to the reviewed Yandex release")
     if args.with_updater and args.profile != private.PARENT:
@@ -242,5 +267,5 @@ if __name__ == "__main__":
             parser.error("supply only the release name and new output directory")
         args.out.mkdir()
         program = download(args.profile, args.out, resources=args.with_updater or args.with_crashpad,
-                           tools=args.with_updater, crashpad=args.with_crashpad)
+                           tools=args.with_updater, crashpad=args.with_crashpad, widget=args.with_widget)
         print(program.name, program.stat().st_size, deb.digest(program))

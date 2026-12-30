@@ -1024,6 +1024,15 @@ impl Session {
         }
         #[cfg(feature = "test-owner-profile")]
         drop(owner_turn);
+        #[cfg(all(feature = "desktop-usb-widget", feature = "desktop-usb-child-proof"))]
+        if let Some(pid) = self.presented_owner
+            && pid != 0 && proof_owner == Some(pid)
+            && let Some(verified) = app.take_widget_result()
+        {
+            orbita_platform::log_record_fmt(format_args!(
+                "usb-widget: pid={pid} verified={}", u8::from(verified)
+            ));
+        }
         let step = match step {
             Ok(step) => step,
             Err(WindowFailure::Revoked) => return self.revoke(),

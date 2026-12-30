@@ -452,6 +452,13 @@ impl<'a> Desktop<'a> {
         Some(self.machine.fs.resources.as_ref()?.stats())
     }
 
+    /// One-shot result of the first real widget payload request. A valid
+    /// directory alone does not prove that the browser called library code.
+    #[cfg(all(feature = "source-widget", feature = "source-child-proof", not(target_os = "orbita")))]
+    pub fn take_widget_result(&self) -> Option<bool> {
+        self.machine.fs.resources.as_ref()?.take_widget_result()
+    }
+
     /// Numeric categories and recent dispatches for a failed USB launch.
     /// The returned view borrows this stopped process and reads no new user data.
     #[cfg(feature = "source-outcome")]

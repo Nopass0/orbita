@@ -262,6 +262,8 @@ impl Store {
         if self.data_file(&resolved) { return Err(13); }
         #[cfg(all(feature = "source-tools", not(any(feature = "tools", target_os = "orbita"))))]
         if self.resources.as_ref().is_some_and(|r| r.is_tool(&resolved)) { return Err(13); }
+        #[cfg(all(feature = "source-widget", not(any(feature = "tools", target_os = "orbita"))))]
+        if self.resources.as_ref().is_some_and(|r| r.is_widget(&resolved)) { return Err(13); }
         if is_kernel_tree(&resolved) {
             return Err(13);
         }

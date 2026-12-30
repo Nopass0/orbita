@@ -8,6 +8,19 @@ TOTAL = "usb-child-summary: pid=3 children=1 threads=3 overflow=0\n"
 
 
 class ChildReport(unittest.TestCase):
+    def test_widget_distinguishes_no_payload_from_rejected_and_verified_payloads(self):
+        row = "usb-widget: pid=3 verified=1\r\n"
+        self.assertIsNone(report.widget("", ROW, JOB, True))
+        self.assertIs(report.widget("", row, JOB, True), True)
+        self.assertIs(report.widget("", row.replace("=1", "=0"), JOB, True), False)
+        for before, after, job, requested in [
+                ("", row, JOB, False), (row, row, JOB, True), ("", row * 2, JOB, True),
+                ("", row.rstrip(), JOB, True), ("", row, {"pid": 3}, True),
+                ("", row, dict(JOB, pid=9), True), ("", "extra " + row, JOB, True),
+                ("", row.replace("=1", "=2"), JOB, True), ("", row, JOB, 1)]:
+            with self.assertRaises(ValueError):
+                report.widget(before, after, job, requested)
+
     def test_explicit_browser_request_requires_its_own_launch_receipt(self):
         marker = "usb-jitless: pid=3\r\n"
         self.assertTrue(report.jitless("before\n", "before\n"+marker, JOB, True))

@@ -12,11 +12,12 @@ import uuid
 
 START = 2048
 SECTORS = 448 * 2048
+LARGE_SECTORS = 480 * 2048
 CAPACITY = START + SECTORS + 2048
 # Require ordinary mirrored FAT32 even for the smallest boot medium.
 # Each step keeps at least 65,525 *data* clusters after the reserved
 # area and both tables. The existing 448 MiB geometry stays the default.
-LAYOUTS = {66 * 2048: 2, 132 * 2048: 4, 264 * 2048: 8, SECTORS: 8}
+LAYOUTS = {66 * 2048: 2, 132 * 2048: 4, 264 * 2048: 8, SECTORS: 8, LARGE_SECTORS: 8}
 
 
 def cluster_sectors(sectors):
@@ -50,6 +51,8 @@ def compact_sectors(sizes):
             parent, leaf = name.rsplit("/", 1)
             slots[parent] += 1 + blocks(len(leaf), 13)
     for sectors, spc in LAYOUTS.items():
+        if sectors > SECTORS:
+            continue
         # Upper bound the aligned FAT stride before formatting, then
         # verify the actual BPB, both tables and file bytes after copying.
         stride = blocks((sectors // spc + 2) * 4, spc * 512) * spc

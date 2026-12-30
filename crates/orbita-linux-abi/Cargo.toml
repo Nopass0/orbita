@@ -45,6 +45,8 @@ source-resource-reuse = ["source-resources"]
 source-tools = ["source-resources", "source-system", "orbita-compat/source-desktop-tool"]
 # An explicitly paired disk-backed browser and one verified reporting helper.
 source-crashpad = ["source-tools", "source-desktop-extra", "orbita-compat/source-desktop-crashpad"]
+# One separately verified, private module for the checked browser pair.
+source-widget = ["source-crashpad"]
 source-desktop-disk = ["source-desktop-pages", "orbita-compat/source-desktop-disk"]
 # Retain the selected file plan only for direct exec by its active image.
 source-reexec = ["source-desktop-disk"]

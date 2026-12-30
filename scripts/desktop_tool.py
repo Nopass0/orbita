@@ -37,6 +37,24 @@ BROWSER = Pair(
 )
 
 
+# A separate code identity. Neither a resource, command, nor Crashpad's helper.
+WIDGET = "yandex-widget.so"
+WIDGET_PATH = "/programs/" + BROWSER.owner + ".tools/" + WIDGET
+WIDGET_PIN = (9_585_568, "4d77d624cd606e265a1ff5b88e0f9c7f5e0fd56b99fe46f8b0fd19458a411883")
+
+
+def widget_binding(programs, tools, source):
+    """Accept one reviewed module only in the verified browser pair."""
+    binding(programs, tools)
+    if (programs[0].name != BROWSER.owner or not isinstance(source, Path)
+            or source.name != WIDGET or source.parent != tools[0][2].parent
+            or source.parent != programs[0].parent / (BROWSER.owner + ".tools")
+            or ".." in source.parts or source.is_symlink()
+            or any(p.is_symlink() for p in source.parents)):
+        raise ValueError("unexpected private browser module")
+    return source, WIDGET_PATH
+
+
 def for_owner(owner):
     """Resolve reviewed pairs by the exact on-media executable name."""
     if owner == PARENT:

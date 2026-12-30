@@ -325,7 +325,7 @@ struct Inventory {
     #[cfg(feature = "desktop-usb-resources")]
     data: Vec<resources::Item>,
     #[cfg(any(feature = "desktop-usb-tools", feature = "desktop-usb-crashpad"))]
-    tool: Option<FatDirEntry>,
+    tool: Option<tools::Entries>,
 }
 
 fn inventory(fat: &mut FatVolume<'_>) -> Result<Inventory, FsError> {
