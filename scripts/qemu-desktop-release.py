@@ -46,8 +46,17 @@ def observe(before, after):
                                      "desktop: builtin terminal", "desktop: files source ", "compat offloaded")):
         raise ValueError("unexpected launch path")
     result = {}
+    mode = False
     for line in data.splitlines(keepends=True):
         if not line.endswith("\n"):
+            continue
+        if desktop_child_report.MODE_TAG in line:
+            # Check ordering against the same parsed lifecycle. The final
+            # mode check also validates the request and rejects partial rows.
+            if (mode or set(result) != {"pid", "mapping_ms"}
+                    or line.rstrip("\r\n") != f"{desktop_child_report.MODE_TAG} pid={result['pid']}"):
+                raise ValueError("browser mode outside queue admission")
+            mode = True
             continue
         if line.startswith("usb-window-stop:"):
             desktop_failure.after_window(line.rstrip("\r\n"), result)
@@ -97,6 +106,8 @@ def timeline(frames, *, navigation=False):
 
 
 def status(job, samples):
+    if "failure" in job and "exit" not in job:
+        return "failed_before_window"
     if "exit" in job:
         return "exited"
     if "pid" not in job:
@@ -213,6 +224,8 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
         active = browser and saw_window and (page or len(browser.report["presses"]) < 3)
         time.sleep(.25 if i < 16 or active else 1)
     (out / "release-last.ppm").hardlink_to(out / f"release-{len(frames)-1:02}.ppm")
+    # The public recording remains useful even if a later receipt is rejected.
+    (out / "capture.ffconcat").write_text(timeline(frames, navigation=offline_page), encoding="ascii")
     after = serial.read_text(errors="replace")
     desktop_usb.require_protected(after, sectors=sectors)
     job = observe(before, after)
@@ -265,7 +278,10 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
     if dialog is not None:
         dialog.finish(report, before, after, root / "packages.img", resource_pair=resource_pair)
         result = report["result"]
-    (out / "capture.ffconcat").write_text(timeline(frames, navigation=offline_page), encoding="ascii")
+    if browser is not None and "mount_ms" not in job:
+        # Report the earlier failure, not an address-field error. No mouse
+        # gesture or page evidence is admissible without a mounted owner.
+        result = report["result"] = status(job, samples)
     (out / "results.json").write_text(json.dumps(report, indent=2)+"\n")
     print("upstream desktop result", app, result, job, flush=True)
     # The Discord probe tests two visible gestures on a disconnected installer.
@@ -277,6 +293,8 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
         confirmed = report["navigation_confirmed"] and report["interaction_confirmed"]
     if dialog is not None:
         confirmed = result == "dialog_confirmed"
+    if browser is not None and "mount_ms" not in job:
+        raise ValueError(f"upstream browser launch unconfirmed ({result})")
     if widget and verified is not True:
         raise ValueError("private browser payload not verified in the guest")
     if not confirmed or reads == 0 or requests == 0:

@@ -4,6 +4,7 @@ import re
 import desktop_failure as detail
 
 TAG = "usb-child-"
+MODE_TAG = "usb-jitless:"
 
 
 def _pattern(name, fields):
@@ -20,11 +21,18 @@ PROTECTION = (None, "writable_code", "no_exec", "shared_ceiling", "read_only", "
 
 def jitless(before, after, job, requested):
     """Confirm what the launcher passed, without assuming which flags the browser honored."""
-    tag = "usb-jitless:"
-    if (tag in before or not after.startswith(before) or type(requested) is not bool
-            or type(job.get("pid")) is not int or not 0 < job["pid"] < 1 << 32 or "mount_ms" not in job):
-        raise ValueError("invalid browser mode owner")
+    tag = MODE_TAG
+    if tag in before or not after.startswith(before) or type(requested) is not bool:
+        raise ValueError("invalid browser mode session")
     lines = [line for line in after[len(before):].splitlines(keepends=True) if tag in line]
+    # start_mounted emits the flag after queueing, before the first window.
+    # Without a job there is no process to which a request could be attributed.
+    if job == {} and not lines:
+        return None
+    queued = type(job.get("mapping_ms")) is int and 0 <= job["mapping_ms"] < 1 << 64
+    if (type(job.get("pid")) is not int or not 0 < job["pid"] < 1 << 32
+            or not queued and "mount_ms" not in job):
+        raise ValueError("invalid browser mode owner")
     if requested:
         expected = f"{tag} pid={job['pid']}"
         if len(lines) != 1 or lines[0] not in (expected+"\n", expected+"\r\n"):

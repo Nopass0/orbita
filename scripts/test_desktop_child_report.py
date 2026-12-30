@@ -122,6 +122,26 @@ class ChildReport(unittest.TestCase):
             with self.assertRaises(ValueError):
                 report.jitless(before, after, job, requested)
 
+    def test_queue_receipt_is_not_window_evidence(self):
+        marker = "usb-jitless: pid=3\n"
+        admitted = {"pid": 3, "mapping_ms": 0}
+        self.assertIsNone(report.jitless("", "", {}, True))
+        self.assertIsNone(report.jitless("", "", {}, False))
+        self.assertTrue(report.jitless("", marker, admitted, True))
+        self.assertFalse(report.jitless("", "", admitted, False))
+        for job, log, requested in [
+                ({}, marker, True), ({}, marker, False),
+                (admitted, marker, False), (admitted, "", True),
+                (admitted, marker[:-1], True), (admitted, marker*2, True),
+                (dict(admitted, pid=4), marker, True),
+                (dict(admitted, mapping_ms=True), marker, True),
+                (dict(admitted, mapping_ms=-1), marker, True),
+                (dict(admitted, mapping_ms=1 << 64), marker, True)]:
+            with self.subTest(job=job, log=log, requested=requested), self.assertRaises(ValueError):
+                report.jitless("", log, job, requested)
+        with self.assertRaises(ValueError):
+            report.widget("", "usb-widget: pid=3 verified=1\n", admitted, True)
+
     def test_latest_protection_denial_is_tied_to_the_frozen_child_errors(self):
         line = ("usb-child-fault: pid=3 fault=3/1/2/0/0/5/1/19/1/1 ce=3/10/13/1,4/10/13/1 cf=- "
                 "cp=1 recent=3/10/0/1,3/1/0/1 proc=-\r\n")

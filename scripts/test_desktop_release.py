@@ -1,11 +1,12 @@
 import hashlib
 import io
+import json
 from pathlib import Path
 import runpy
 import tarfile
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import desktop_release as release
 
@@ -126,6 +127,65 @@ class Lifecycle(unittest.TestCase):
                      ("read=60", "read=0"), ("opened=2", "opened=33")):
             with self.subTest(field=b), self.assertRaises(ValueError):
                 observe("", LOAD + receipt.replace(a, b) + fault)
+
+    def test_browser_mode_must_follow_queueing_before_any_frame_or_stop(self):
+        observe = TRIAL["observe"]
+        mode = "usb-jitless: pid=2\r\n"
+        for end in ("", WINDOW, EXIT):
+            self.assertEqual(observe("", LOAD+mode+end), observe("", LOAD+end))
+        for bad in (mode, mode+LOAD, LOAD+mode+mode, LOAD+WINDOW+mode, LOAD+EXIT+mode,
+                    LOAD+mode.replace("pid=2", "pid=3"), LOAD+"extra "+mode):
+            with self.subTest(row=bad), self.assertRaises(ValueError):
+                observe("", bad)
+
+    def test_missing_browser_window_saves_public_evidence_and_fails(self):
+        trial = TRIAL["trial"]
+        ns = trial.__globals__
+        mode = "usb-jitless: pid=2\n"
+        failure = ("usb-failure: pid=2 error=1 calls=2 unsupported=0 children=0 clients=0 "
+                   "protocol=0 commits=0 opened=0 used=0 opens=0 read=0 mapped=0 "
+                   "terminal=2 recent=- errors=- files=-\n")
+        for rows, result in (("", "not_admitted"), (LOAD+mode, "no_window"),
+                             (LOAD+mode+failure, "failed_before_window"),
+                             (LOAD+mode+failure+EXIT.replace("exit=1 ", "exit=139 "), "exited")):
+            with self.subTest(result=result), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                (root / "serial.log").write_text("boot\n"+rows+"private details\n")
+                program = Path("yandex_browser")
+                pin = (1, "a"*64)
+                pins = {release.private.WIDGET_PATH: pin}
+                qmp = Mock()
+
+                def capture(label, **kw):
+                    (root / f"release-{label}.ppm").touch()
+                    return None, Mock(start=198, finish=200)
+
+                def select(*args, **kwargs):
+                    args[3]("selected")
+                    return "boot\n", (1, 1)
+
+                with (patch.dict(ns, actions=Mock(return_value=(None, None, capture, None))),
+                      patch.dict(ns["USB"], select=select, press_run=Mock(return_value=(100, 180))),
+                      patch.dict(ns["DISK"], media_stats=Mock(side_effect=[(0, 0), (512, 1)])),
+                      patch.dict(ns["BUILD"], readback=Mock(return_value=pin)),
+                      patch.object(ns["desktop_usb"], "require_protected"),
+                      patch.object(ns["time"], "monotonic_ns", return_value=66_000_000_000),
+                      patch("builtins.print"),
+                      self.assertRaisesRegex(ValueError, "upstream browser launch unconfirmed")):
+                    trial(qmp, root, root, None, app="yandex", program=program, pins=pins,
+                          first_run=True, offline_page=True, jitless=True, widget_file=True, widget_map=True)
+                report = json.loads((root / "results.json").read_text())
+                self.assertEqual(report["result"], result)
+                self.assertIs(report["jitless_requested"], True if rows else None)
+                self.assertIsNone(report["private_widget"]["payload_verified"])
+                self.assertIsNone(report["window_log_ns"])
+                self.assertFalse(report["navigation_confirmed"])
+                self.assertFalse(report["interaction_confirmed"])
+                self.assertEqual(report["first_run"]["presses"], [])
+                self.assertEqual(report["page"]["presses"], [])
+                self.assertNotIn("private details", str(report))
+                self.assertEqual((root / "capture.ffconcat").read_text(), TRIAL["timeline"]([100]))
+                qmp.call.assert_not_called()
 
     def test_reject_replays_foreign_owners_and_other_launch_paths(self):
         for row in (LOAD+LOAD, WINDOW, LOAD+EXIT+WINDOW, LOAD+WINDOW+WINDOW,
