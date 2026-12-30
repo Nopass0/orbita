@@ -1,7 +1,8 @@
-"""Host-only read accounting for a single fixed offline browser medium.
+"""Host-only read accounting for one fixed offline desktop medium.
 
-Only aggregate counts and the last twelve file-relative requests leave the
-temporary boot directory. A SCSI read is a request. It cannot establish
+The browser report retains aggregates and the last twelve requests. The
+installer comparison also counts bounded file-relative command ranges.
+A SCSI read is a request. It cannot establish
 consumption by one client or confirm a visible window.
 """
 from collections import deque
@@ -75,7 +76,8 @@ class Trace:
     def finish(self):
         self.size = self.position() - self.begin
 
-    def result(self, pins, sectors, reads):
+    def snapshot(self):
+        """Return the exact bounded host trace only to local accounting code."""
         if not 0 <= self.size <= MAX_BYTES:
             raise ValueError("invalid USB trace size")
         if not self.path.is_file():
@@ -85,6 +87,10 @@ class Trace:
             data = stream.read(self.size)
         if len(data) != self.size:
             raise ValueError("truncated USB read trace")
+        return data
+
+    def result(self, pins, sectors, reads):
+        data = self.snapshot()
         # Run only after capture and readback. Do not access the program
         # or filesystem during launch, or add per-sample QMP commands.
         files = {name: (name, pin[0]) for name, pin in pins.items()}

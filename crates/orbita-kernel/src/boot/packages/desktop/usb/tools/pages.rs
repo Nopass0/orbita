@@ -34,6 +34,10 @@ impl Verified {
         {
             return Err(FsError::InvalidHandle);
         }
+        self.verify(base, bytes)
+    }
+
+    fn verify(&self, base: usize, bytes: &[u8]) -> Result<(), FsError> {
         for (i, page) in bytes.chunks(PAGE).enumerate() {
             let pos = (base / PAGE + i) * 32;
             if self.pages.get(pos..pos + 32) != Some(&Sha256::digest(page)[..]) {
@@ -80,6 +84,35 @@ impl FileSource for Verified {
     fn range_failed(&self) -> bool {
         self.failed.load(Ordering::Acquire) || self.source.range_len() != Some(self.size)
             || self.source.range_failed()
+    }
+
+    // Forward only an existing request from the immutable mapping path.
+    // No read-ahead. None is legal only before a device command. A partial
+    // transfer, revocation or one bad page retires both views of this file.
+    #[cfg(feature = "desktop-tool-pair")]
+    fn try_read_pair_at(&self, offset: usize, out: &mut [u8]) -> Result<Option<usize>, FsError> {
+        if offset.checked_add(out.len()).is_none_or(|end| end > self.size) {
+            out.fill(0);
+            return Err(FsError::Corrupted);
+        }
+        let result = (|| {
+            if self.range_failed() { return Err(FsError::InvalidHandle); }
+            if !offset.is_multiple_of(PAGE) || out.len() != 2 * GROUP {
+                return Ok(None);
+            }
+            let count = self.source.try_read_pair_at(offset, out)?;
+            if let Some(n) = count {
+                if n != out.len() { return Err(FsError::Corrupted); }
+                self.verify(offset, out)?;
+            }
+            if self.range_failed() { return Err(FsError::InvalidHandle); }
+            Ok(count)
+        })();
+        if result.is_err() {
+            self.failed.store(true, Ordering::Release);
+            out.fill(0);
+        }
+        result
     }
 
     fn read_at(&self, offset: usize, out: &mut [u8]) -> Result<usize, FsError> {

@@ -26,12 +26,12 @@ CONFIG = (60, "ea9134c90b6788a6f2318a31c67de349cb67a27da7c318d18b1b8386834001a1"
 FRAMES = ("release-selected.ppm", "release-consent.ppm")
 
 
-def media(image, *, efi, program, pins):
+def media(image, *, efi, program, pins, first=()):
     """Use the same immutable image and pair validation as the offline test."""
     if pins:
         raise ValueError("expected a single fresh image")
     data, tools = release.resources_for(APP, program), release.tools_for(APP, program)
-    report = files.BUILD["build"](image, efi, None, None, [program], resources=data, tools=tools)
+    report = files.BUILD["build"](image, efi, None, None, [program], resources=data, tools=tools, first=first)
     pins.update({key: (row["bytes"], row["sha256"]) for key, row in report["files"].items()})
     OFFLINE["verify_inputs"](pins, APP, program, data, tools)
     if pins.get(f"/programs/{APP}.files/launcher.conf") != CONFIG:

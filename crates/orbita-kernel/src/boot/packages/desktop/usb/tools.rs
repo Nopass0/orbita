@@ -86,7 +86,10 @@ pub(super) fn register(
         return Err(FsError::AlreadyExists);
     }
     let path = format!("{root}/{NAME}");
-    let raw = Arc::new(mount.deferred(&format!("/programs/{OWNER}.tools/{NAME}"), &entry)?);
+    let raw = mount.deferred(&format!("/programs/{OWNER}.tools/{NAME}"), &entry)?;
+    #[cfg(feature = "desktop-tool-pair")]
+    let raw = raw.with_program_pairs();
+    let raw = Arc::new(raw);
     let file = Arc::downgrade(&raw);
     let source = Arc::new(pages::Verified::new(raw, PAGES, SIZE)?);
     fs.create_dir_all(&root)?;

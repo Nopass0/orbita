@@ -62,6 +62,8 @@ desktop-usb-resource-stats = [
 desktop-usb-resource-reuse = ["desktop-usb-resources", "orbita-linux-abi/source-resource-reuse"]
 # One explicitly pinned, independently verified subordinate program.
 desktop-usb-tools = ["desktop-usb-resources", "orbita-linux-abi/source-tool-network"]
+# Paired experiment only. Verify all 32 pages before publishing any byte.
+desktop-tool-pair = ["desktop-usb-tools", "desktop-r128-seq"]
 # Independently pinned, range-verified browser and its sole crash reporter.
 desktop-usb-crashpad = [
     "desktop-usb-extra", "desktop-usb-resources", "orbita-linux-abi/source-crashpad",

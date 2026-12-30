@@ -153,7 +153,8 @@ def status(job, samples):
 
 
 def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=None, offline_page=False,
-          resource_pair=False, jitless=False, retain_resources=False, widget_file=False, widget_map=False):
+          resource_pair=False, jitless=False, retain_resources=False, widget_file=False, widget_map=False,
+          tool_trace=None):
     serial = root / "serial.log"
     key, _, capture, _ = actions(qmp, out, root, verifier, "release")
     initial = {}
@@ -170,6 +171,10 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
     sectors = desktop_usb.LARGE_SECTORS if widget else desktop_usb.SECTORS
     before, target = USB["select"](qmp, serial, key, remember, name=query, run_button=True, sectors=sectors)
     trace = desktop_usb_reads.Trace(root) if offline_page else None
+    if tool_trace is not None:
+        if trace is not None or app != release.private.PARENT or not any(".tools/" in key for key in pins):
+            raise ValueError("read comparison requires one offline installer")
+        trace = tool_trace(root)
     baseline = DISK["media_stats"](qmp, operations=True)
     start, released = USB["press_run"](qmp, target, serial, before, sectors=sectors)
     dialog = reuse.Dialog(arm, start, released) if arm else None

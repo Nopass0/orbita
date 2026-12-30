@@ -15,6 +15,10 @@ on:
         type: boolean
         description: Also bind the exact Discord updater executable (requires resources)
         default: false
+      tool_reads:
+        type: boolean
+        description: Compare six offline cold boots of the pinned updater with SCSI read accounting.
+        default: false
       tool_network:
         type: boolean
         description: Allow the pinned Discord launcher and updater online once in Files. No login or online recording.
@@ -88,6 +92,9 @@ jobs:
           if [[ "${{ inputs.tool_network }}" == true ]]; then
             [[ "${{ inputs.tools }}" == true && "$RETAIN_RESOURCES" == true ]]
           fi
+          if [[ "${{ inputs.tool_reads }}" == true ]]; then
+            [[ "${{ inputs.tools }}" == true && "$RETAIN_RESOURCES" == true && "${{ inputs.tool_network }}" == false ]]
+          fi
           if [[ "${{ inputs.resource_table }}" == true ]]; then
             [[ "${{ inputs.resources }}" == true ]]
           fi
@@ -98,7 +105,8 @@ jobs:
           PYTHONPATH=scripts python3 -B -m unittest test_desktop_release test_desktop_release_data test_make_desktop_usb \
             test_desktop_tool test_source_desktop_tool test_desktop_setup test_desktop_failure test_desktop_crashpad test_desktop_browser \
             test_desktop_usb_index test_desktop_usb_profile test_desktop_reuse test_desktop_browser_page test_desktop_child_report test_desktop_resource_counts \
-            test_desktop_vcpu test_desktop_kernel_site test_desktop_tool_public test_desktop_files_public
+            test_desktop_vcpu test_desktop_kernel_site test_desktop_tool_public test_desktop_files_public \
+            test_desktop_usb_reads test_desktop_tool_reads
       - name: Check DNS and revocation for the verified tool
         if: inputs.tool_network
         run: |
@@ -232,6 +240,11 @@ jobs:
             *) exit 2 ;;
           esac
           export RUSTFLAGS="-D warnings"
+          if [[ "${{ inputs.tool_reads }}" == true ]]; then
+            cargo kernel --locked --no-default-features --features "$features"
+            cp target/x86_64-orbita-uefi/release/orbita-kernel.efi "$RUNNER_TEMP/tool-control.efi"
+            features+=,desktop-tool-pair
+          fi
           if [[ "${{ inputs.reuse_pair }}" == true || "${{ inputs.resource_pair }}" == true ]]; then
             features+=,desktop-usb-reuse-stats
             efi=target/x86_64-orbita-uefi/release/orbita-kernel.efi
@@ -260,6 +273,11 @@ jobs:
           bash scripts/qemu-ci-cpu.sh kvm
           if [[ "${{ inputs.tool_network }}" == true ]]; then
             python3 -B scripts/desktop_tool_public.py --confirm-tool-network --cpu-accelerator kvm \
+              --updater-root "$RUNNER_TEMP/discord-release" --out target/proof
+            exit 0
+          fi
+          if [[ "${{ inputs.tool_reads }}" == true ]]; then
+            python3 -B scripts/desktop_tool_reads.py --cpu-accelerator kvm --control-efi "$RUNNER_TEMP/tool-control.efi" \
               --updater-root "$RUNNER_TEMP/discord-release" --out target/proof
             exit 0
           fi

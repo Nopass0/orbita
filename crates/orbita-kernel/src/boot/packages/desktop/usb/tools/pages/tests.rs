@@ -34,9 +34,9 @@ impl FileSource for Disk {
     }
 }
 
-fn table() -> &'static [u8] {
+fn table_for(len: usize) -> &'static [u8] {
     let mut pages = Vec::new();
-    for source in (0..SIZE).map(value).collect::<Vec<_>>().chunks(PAGE) {
+    for source in (0..len).map(value).collect::<Vec<_>>().chunks(PAGE) {
         pages.extend_from_slice(&Sha256::digest(source));
     }
     Box::leak(pages.into_boxed_slice())
@@ -44,7 +44,7 @@ fn table() -> &'static [u8] {
 
 fn fixture() -> (Arc<Disk>, Verified) {
     let disk = Arc::new(Disk::default());
-    let input = Verified::new(disk.clone(), table(), SIZE).unwrap();
+    let input = Verified::new(disk.clone(), table_for(SIZE), SIZE).unwrap();
     assert_eq!(disk.calls.load(Ordering::SeqCst), 0);
     (disk, input)
 }
@@ -89,17 +89,101 @@ fn damaged_unrequested_prefix_short_reads_and_replacements_expose_no_bytes() {
 #[test]
 fn bad_geometry_is_rejected_without_reads_and_pages_do_not_alias() {
     let (disk, file) = fixture();
-    assert!(Verified::new(disk.clone(), table(), SIZE + 1).is_err());
-    assert!(Verified::new(disk.clone(), &table()[32..], SIZE).is_err());
+    assert!(Verified::new(disk.clone(), table_for(SIZE), SIZE + 1).is_err());
+    assert!(Verified::new(disk.clone(), &table_for(SIZE)[32..], SIZE).is_err());
     for (offset, count) in [(0, GROUP + 1), (SIZE - 1, 2), (usize::MAX, 2)] {
         let mut dst = vec![0xdd; count];
         assert!(file.read_at(offset, &mut dst).is_err());
         assert!(dst.iter().all(|b| *b == 0));
     }
     assert_eq!(disk.calls.load(Ordering::SeqCst), 0);
-    let mut pages = table().to_vec();
+    let mut pages = table_for(SIZE).to_vec();
     for i in 0..32 { pages.swap(i, i + 32); }
     let source = Verified::new(disk, Box::leak(pages.into_boxed_slice()), SIZE).unwrap();
     assert!(source.read_at(0, &mut [0xaa; 4]).is_err());
     assert!(source.range_failed());
+}
+
+#[cfg(feature = "desktop-tool-pair")]
+mod paired {
+    use super::*;
+
+    const WIDE: usize = 2 * GROUP;
+    const LEN: usize = PAGE + WIDE;
+
+    #[derive(Clone, Copy)]
+    enum Mode { Complete, Decline, Corrupt(usize), Short, Swap, Fault }
+
+    struct Pair {
+        mode: Mode,
+        calls: AtomicUsize,
+        retired: AtomicBool,
+    }
+
+    impl FileSource for Pair {
+        fn load(&self) -> Result<Arc<Vec<u8>>, FsError> { panic!("unexpected full read") }
+        fn range_len(&self) -> Option<usize> { Some(LEN) }
+        fn range_failed(&self) -> bool { self.retired.load(Ordering::Acquire) }
+        fn read_at(&self, at: usize, dst: &mut [u8]) -> Result<usize, FsError> {
+            assert!(dst.len() <= GROUP);
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            for (i, byte) in dst.iter_mut().enumerate() { *byte = value(at + i); }
+            Ok(dst.len())
+        }
+        fn try_read_pair_at(&self, at: usize, dst: &mut [u8]) -> Result<Option<usize>, FsError> {
+            assert_eq!((at, dst.len()), (PAGE, WIDE));
+            if matches!(self.mode, Mode::Decline) { return Ok(None); }
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            for (i, byte) in dst.iter_mut().enumerate() { *byte = value(at + i); }
+            match self.mode {
+                Mode::Corrupt(index) => dst[index] ^= 1,
+                Mode::Short => return Ok(Some(WIDE - 1)),
+                Mode::Swap => self.retired.store(true, Ordering::Release),
+                Mode::Fault => return Err(FsError::InvalidHandle),
+                _ => {}
+            }
+            Ok(Some(WIDE))
+        }
+    }
+
+    fn fixture(mode: Mode) -> (Arc<Pair>, Verified) {
+        let disk = Arc::new(Pair { mode, calls: AtomicUsize::new(0), retired: AtomicBool::new(false) });
+        let file = Verified::new(disk.clone(), table_for(LEN), LEN).unwrap();
+        (disk, file)
+    }
+
+    #[test]
+    fn one_command_returns_the_exact_same_verified_pages_as_two_reads() {
+        let (disk, file) = fixture(Mode::Complete);
+        let mut pair = vec![0; WIDE];
+        assert_eq!(file.try_read_pair_at(PAGE, &mut pair), Ok(Some(WIDE)));
+        assert_eq!(disk.calls.load(Ordering::Relaxed), 1);
+        let (disk, file) = fixture(Mode::Decline);
+        let mut ordinary = vec![0; WIDE];
+        assert_eq!(file.try_read_pair_at(PAGE, &mut ordinary), Ok(None));
+        assert_eq!(file.try_read_pair_at(512, &mut ordinary), Ok(None));
+        assert_eq!(file.try_read_pair_at(PAGE, &mut ordinary[..GROUP]), Ok(None));
+        assert!(file.try_read_pair_at(usize::MAX, &mut ordinary).is_err());
+        assert_eq!(disk.calls.load(Ordering::Relaxed), 0);
+        for (i, chunk) in ordinary.chunks_mut(GROUP).enumerate() {
+            assert_eq!(file.read_at(PAGE + i * GROUP, chunk), Ok(GROUP));
+        }
+        assert_eq!(disk.calls.load(Ordering::Relaxed), 2);
+        assert_eq!(pair, ordinary);
+    }
+
+    #[test]
+    fn any_unverified_page_or_failed_command_retires_both_paths_and_clears_output() {
+        for mode in [Mode::Corrupt(0), Mode::Corrupt(GROUP), Mode::Corrupt(WIDE - 1),
+                     Mode::Short, Mode::Swap, Mode::Fault] {
+            let (disk, file) = fixture(mode);
+            let mut out = vec![0xaa; WIDE];
+            assert!(file.try_read_pair_at(PAGE, &mut out).is_err());
+            assert!(out.iter().all(|b| *b == 0));
+            assert!(file.range_failed());
+            assert!(file.try_read_pair_at(PAGE, &mut out).is_err());
+            assert!(file.read_at(PAGE, &mut out[..4]).is_err());
+            assert_eq!(disk.calls.load(Ordering::Relaxed), 1);
+        }
+    }
 }
