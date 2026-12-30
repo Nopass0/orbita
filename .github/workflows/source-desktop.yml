@@ -254,7 +254,13 @@ jobs:
             wayland::native::online:: sockets::client:: profile::tests::public_tcp
           export ORBITA_SOURCE_SYSTEM="$PWD/target/desktop.tar"
           if [[ "$RELEASE_PAIR" != files-tcp-work ]]; then
-            RUSTFLAGS="-D warnings" cargo desktop-usb
+            if [[ "$RELEASE_PAIR" == files-tcp-pair ]]; then
+              # Keep the original 64 KiB reader as the control on this same revision.
+              control=v8-browser,v8-inline-url,desktop-screenshots,package-pipeline,desktop-usb-fast,desktop-r128-seq,desktop-worker-series
+              RUSTFLAGS="-D warnings" cargo kernel --locked --no-default-features --features "$control"
+            else
+              RUSTFLAGS="-D warnings" cargo desktop-usb
+            fi
             cp target/x86_64-orbita-uefi/release/orbita-kernel.efi target/desktop-files-tcp.efi
           fi
           if [[ "$RELEASE_PAIR" == files-tcp-pair || "$RELEASE_PAIR" == files-tcp-work ]]; then
@@ -265,7 +271,7 @@ jobs:
             cargo test --locked -p orbita-hw --lib --features protected-read-pair -- usb_storage::
             cargo test --locked -p orbita-linux-abi --lib --features "desktop-profile,source-desktop-volume,source-system,private-fork,source-r128-seq,worker-series,source-tcp-$feature" -- \
               wayland::native::online:: sockets::client:: profile::tests::public_tcp
-            RUSTFLAGS="-D warnings" cargo desktop-usb --features desktop-tcp-pair
+            RUSTFLAGS="-D warnings" cargo desktop-usb
             cp target/x86_64-orbita-uefi/release/orbita-kernel.efi target/desktop-files-tcp-pair.efi
             if [[ "$RELEASE_PAIR" == files-tcp-work ]]; then
               RUSTFLAGS="-D warnings" cargo desktop-usb --features desktop-tcp-work

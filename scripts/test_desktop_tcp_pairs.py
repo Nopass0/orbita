@@ -155,12 +155,12 @@ class Pairs(unittest.TestCase):
             exercise.assert_called_once_with(1, 2, 3, 4, online=True, efi="a"*64, counters=5,
                                              sample="first-pair")
 
-    def test_opt_in_scan_does_not_change_release_or_publish_guest_data(self):
+    def test_default_scan_preserves_the_same_revision_control_and_private_data(self):
         root = Path(__file__).resolve().parents[1]
         kernel = tomllib.loads((root / "crates/orbita-kernel/Cargo.toml").read_text())["features"]
         abi = tomllib.loads((root / "crates/orbita-linux-abi/Cargo.toml").read_text())["features"]
         flag = "desktop-tcp-pair"
-        self.assertNotIn(flag, kernel["desktop-usb-release"])
+        self.assertIn(flag, kernel["desktop-usb-release"])
         self.assertEqual(kernel[flag], ["desktop-r128", "orbita-linux-abi/source-tcp-pair"])
         self.assertEqual(abi["source-tcp-pair"], ["source-desktop-disk", "orbita-fs/protected-file-pair"])
         flow = (root / ".github/workflows/source-desktop.yml").read_text().split("      - name: ")
@@ -171,7 +171,15 @@ class Pairs(unittest.TestCase):
         self.assertEqual(kernel["desktop-tcp-work"], [flag, "orbita-linux-abi/source-tcp-work"])
         self.assertEqual(abi["source-tcp-work"], ["source-tcp-pair", "orbita-fs/protected-file-work"])
         self.assertIn("cargo desktop-usb --features desktop-tcp-work", build)
-        self.assertIn("cargo desktop-usb --features desktop-tcp-pair", build)
+        aliases = tomllib.loads((root / ".cargo/config.toml").read_text())["alias"]
+        common = aliases["desktop-usb"].split()[-1].split(",")
+        self.assertEqual(common.pop(), "desktop-usb-release")
+        expected = common + [f for f in kernel["desktop-usb-release"] if f != flag]
+        self.assertIn('if [[ "$RELEASE_PAIR" == files-tcp-pair ]]; then', build)
+        self.assertIn("control=" + ",".join(expected) + "\n", build)
+        self.assertIn('cargo kernel --locked --no-default-features --features "$control"', build)
+        self.assertIn("cargo desktop-usb\n            cp target/x86_64-orbita-uefi/release/"
+                      "orbita-kernel.efi target/desktop-files-tcp-pair.efi", build)
         self.assertIn("--efi target/desktop-files-tcp-pair.efi --work-efi target/desktop-files-tcp-work.efi", trial)
         self.assertIn("policies=(pair work)", trial)
         self.assertIn("name: telegram-${{ inputs.release_pair }}", save)

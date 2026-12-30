@@ -372,7 +372,8 @@ class Summary(unittest.TestCase):
             self.assertFalse(cases.valid_sample(name, {"--fast-seq-worker"}, run=True, full=True, profile=False))
         crates = Path(__file__).resolve().parents[1] / "crates"
         kernel = tomllib.loads((crates / "orbita-kernel/Cargo.toml").read_text())["features"]
-        self.assertEqual(kernel[cases.RELEASE], [cases.FAST, "desktop-r128-seq", "desktop-worker-series"])
+        self.assertEqual(kernel[cases.RELEASE], [
+            cases.FAST, "desktop-r128-seq", "desktop-worker-series", "desktop-tcp-pair"])
         self.assertEqual(kernel["desktop-initial-paint"],
                          ["desktop-source-window", "orbita-linux-abi/initial-paint"])
         self.assertNotIn("desktop-initial-paint", kernel[cases.FAST])
