@@ -6,14 +6,16 @@ use Error::Dex as Bad;
 #[derive(Clone, Copy, Default)]
 pub(super) struct Widths {
     low: u8,
+    bytes: u8,
+    ints: u8,
     pub result: bool,
 }
 
 impl Widths {
     pub fn new(result: &str) -> Self {
         Self {
-            low: 0,
             result: result == "J",
+            ..Self::default()
         }
     }
 
@@ -29,10 +31,18 @@ impl Widths {
             // The DEX linker additionally restricts it to record constructors.
             .filter(|n| *n <= 5 || (slot == 4 && self.low == 0b0101 && ty == "J" && !self.result))
             .ok_or(Error::Version)?;
-        if words == 2 {
-            self.low |= 1 << slot;
+        match ty {
+            "J" => self.low |= 1 << slot,
+            "[B" => self.bytes |= 1 << slot,
+            "[I" => self.ints |= 1 << slot,
+            _ => {}
         }
         Ok(end)
+    }
+
+    pub fn arrays(self, is_static: bool) -> (u8, u8) {
+        let receiver = u8::from(!is_static);
+        (self.bytes << receiver, self.ints << receiver)
     }
 
     pub fn pairs(self, is_static: bool) -> u8 {
@@ -96,6 +106,17 @@ impl Long {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn primitive_array_slots_follow_wide_words_and_receiver() {
+        let mut w = Widths::new("V");
+        assert_eq!(w.argument(0, "[B"), Ok(1));
+        assert_eq!(w.argument(1, "J"), Ok(3));
+        assert_eq!(w.argument(3, "[I"), Ok(4));
+        assert_eq!(w.argument(4, "[[I"), Ok(5));
+        assert_eq!(w.arrays(true), (1, 8));
+        assert_eq!(w.arrays(false), (2, 16));
+    }
 
     #[test]
     fn only_three_adjacent_longs_may_exceed_five_words() {

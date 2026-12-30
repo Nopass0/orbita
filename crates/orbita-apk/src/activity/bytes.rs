@@ -31,7 +31,7 @@ fn range(size: usize, args: &[Value]) -> Result<Range<usize>> {
 
 impl Budget {
     fn byte_slot(&mut self, len: usize) -> Result<u8> {
-        if self.bytes.len() >= SLOTS || len > MAX_LEN {
+        if self.bytes.len() + self.int_arrays.len() >= SLOTS || len > MAX_LEN {
             return Err(Error::Budget);
         }
         self.charge(len)?;
@@ -43,6 +43,60 @@ impl Budget {
         let slot = self.byte_slot(n)?;
         self.bytes.push(vec![0; n]);
         Ok(Value::Bytes(slot))
+    }
+
+    // Charge the complete allocation before retaining an event-local
+    // array. An instance-owned int[] has a distinct handle and lifetime.
+    pub(super) fn new_int_array(&mut self, size: Value) -> Result<Value> {
+        let n = index(size)?;
+        self.byte_slot(
+            n.checked_mul(core::mem::size_of::<i32>())
+                .ok_or(Error::Budget)?,
+        )?;
+        let slot = self.int_arrays.len() as u8;
+        self.int_arrays.push(vec![0; n]);
+        Ok(Value::IntArray(slot))
+    }
+
+    pub(super) fn int_array(&self, id: u8) -> Result<&[i32]> {
+        self.int_arrays
+            .get(usize::from(id))
+            .map(Vec::as_slice)
+            .ok_or(Bad)
+    }
+
+    pub(super) fn put_array_int(&mut self, array: Value, at: Value, value: Value) -> Result<()> {
+        let Value::IntArray(id) = array else {
+            return Err(Bad);
+        };
+        let buf = self.int_arrays.get_mut(usize::from(id)).ok_or(Bad)?;
+        *buf.get_mut(index(at)?).ok_or(Bad)? = value.int()?;
+        Ok(())
+    }
+
+    // Use the callee's declaration, not the caller's idea of a buffer.
+    // A null reference is legal until a method dereferences it.
+    pub(super) fn array_arguments(&self, (bytes, ints): (u8, u8), args: &[Value]) -> Result<()> {
+        if bytes & ints != 0 {
+            return Err(Bad);
+        }
+        let mut remaining = bytes | ints;
+        while remaining != 0 {
+            let i = remaining.trailing_zeros() as usize;
+            let bit = 1 << i;
+            match *args.get(i).ok_or(Bad)? {
+                Value::Int(0) => (),
+                Value::Bytes(id) if bytes & bit != 0 => {
+                    self.bytes(id)?;
+                }
+                Value::IntArray(id) if ints & bit != 0 => {
+                    self.int_array(id)?;
+                }
+                _ => return Err(Bad),
+            }
+            remaining &= !bit;
+        }
+        Ok(())
     }
 
     pub(super) fn new_string(&mut self) -> Result<Value> {

@@ -473,6 +473,7 @@ enum Value {
     // or a handle to the package's immutable resource table.
     ResourceArray(u8),
     Bytes(u8),
+    IntArray(u8),
     NewString(u8),
     Buffer(u8),
     Utf8,
@@ -684,6 +685,7 @@ struct Budget {
     text_bytes: usize,
     arrays: Vec<Vec<Value>>,
     bytes: Vec<Vec<u8>>,
+    int_arrays: Vec<Vec<i32>>,
     buffers: Vec<Option<Vec<u8>>>,
     strings: u8,
     handlers: Vec<listeners::Pending>,
@@ -730,6 +732,7 @@ impl Budget {
             text_bytes: 64 * 1024,
             arrays: Vec::new(),
             bytes: Vec::new(),
+            int_arrays: Vec::new(),
             buffers: Vec::new(),
             strings: 0,
             handlers: Vec::new(),
@@ -1609,6 +1612,7 @@ impl State {
                     let len = match frame.get(array)? {
                         Value::PermissionNames | Value::GrantResults(_) => 1,
                         Value::Bytes(i) => budget.bytes(i)?.len(),
+                        Value::IntArray(i) => budget.int_array(i)?.len(),
                         Value::Ints(i) => self.ints(frame, i)?.len(),
                         Value::Array(i) | Value::Directory(i) | Value::ResourceArray(i) => {
                             budget.arrays.get(usize::from(i)).ok_or(Bad)?.len()
@@ -1626,6 +1630,10 @@ impl State {
                                 -1
                             }
                         }
+                        (Value::IntArray(slot), Value::Int(i)) => *budget
+                            .int_array(slot)?
+                            .get(usize::try_from(i).map_err(|_| Bad)?)
+                            .ok_or(Bad)?,
                         (Value::Ints(slot), Value::Int(i)) => *self
                             .ints(frame, slot)?
                             .get(usize::try_from(i).map_err(|_| Bad)?)
@@ -1780,6 +1788,12 @@ impl State {
                 }
                 Op::PutByte(value, array, index) => {
                     budget.put_byte(frame.get(array)?, frame.get(index)?, frame.get(value)?)?;
+                }
+                Op::NewIntArray(dst, count) => {
+                    frame.put(dst, budget.new_int_array(frame.get(count)?)?);
+                }
+                Op::PutArrayInt(value, array, index) => {
+                    budget.put_array_int(frame.get(array)?, frame.get(index)?, frame.get(value)?)?
                 }
                 Op::NewInts(dst, count) => {
                     let handle = self.new_ints(frame, frame.get(count)?.int()?, &[])?;
@@ -2122,7 +2136,12 @@ impl State {
                                 budget,
                             )?)
                         }
-                        Call::Local(method) => Some(Frame::new(p, method, params)?),
+                        Call::Local(method) => {
+                            if let Some(&masks) = p.array_inputs.get(&method) {
+                                budget.array_arguments(masks, params)?;
+                            }
+                            Some(Frame::new(p, method, params)?)
+                        }
                         Call::Instance(class, slot, result) => {
                             let mut next = self.instance_frame(p, class, slot, result, params)?;
                             if let Some(caller) = &frame.member {

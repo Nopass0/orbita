@@ -583,6 +583,9 @@ pub(super) enum Op {
     NewProjection(u8, u8),
     // ContentResolver.query is an exact six-word invoke-virtual/range.
     Query(u8),
+    // Event-local arrays are disjoint from private instance storage.
+    NewIntArray(u8, u8),
+    PutArrayInt(u8, u8, u8),
     NewInts(u8, u8),
     PutInt(u8, u8, u8),
     NewGroup(u8, GroupKind),
@@ -762,6 +765,8 @@ pub(super) struct Program {
     pub resources: crate::resources::Resources,
     pub fields: Vec<Field>,
     pub methods: Vec<Option<Method>>,
+    // Per-method argument words that require a byte[] or int[] handle.
+    pub array_inputs: alloc::collections::BTreeMap<usize, (u8, u8)>,
     pub entry: usize,
     pub factory: Option<read::Factory>,
     pub provider: Option<read::Provider>,

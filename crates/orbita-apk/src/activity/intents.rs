@@ -15,6 +15,8 @@ pub(super) use external::WebScope;
 #[cfg(all(test, feature = "storage"))]
 mod apkpaths_tests;
 #[cfg(test)]
+mod class_links_tests;
+#[cfg(test)]
 mod defaults_tests;
 #[cfg(test)]
 mod detached_tests;

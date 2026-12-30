@@ -102,6 +102,22 @@ impl<'a> Registry<'a> {
         self.types.insert(owner, key.0);
         Ok(site)
     }
+    // The owner of a literal must be the very class that declares the
+    // method. A local type number has meaning only in the source module.
+    pub fn owner(&self, module: Module, ty: usize, descriptor: &str) -> Result<(usize, usize)> {
+        let site = *self.owners.get(descriptor).ok_or(Error::Framework)?;
+        let source = (module.file, ty);
+        if self.modules.get(module.file.checked_sub(1).ok_or(Bad)?) != Some(&module)
+            || ty >= module.types
+            || self.types.get(&site) != Some(&descriptor)
+            || (site.0 == module.file && source != site)
+            || (source != site && self.types.contains_key(&source))
+        {
+            return Err(Bad);
+        }
+        Ok(site)
+    }
+
     pub fn get(&self, key: Key<'_>) -> Option<Definition> {
         self.by_name.get(&key).copied()
     }
@@ -149,9 +165,9 @@ impl Imports<'_, '_> {
         let Some(target) = self.registry.get(key) else {
             return Ok(None);
         };
-        let owner = (target.site.file, target.site.class);
+        let owner = self.registry.owner(self.module, class, key.0)?;
         if source.file == target.site.file
-            || self.registry.types.contains_key(&(source.file, class))
+            || owner != (target.site.file, target.site.class)
             || self
                 .references
                 .get(&owner)

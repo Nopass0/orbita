@@ -49,21 +49,25 @@ impl Compiler<'_> {
         guard: Option<read::io::Pending>,
         _startup: bool,
     ) -> Result<(Vec<Op>, Option<Guard>)> {
-        self.decode(guard, _startup, None, false)
+        self.decode(guard, _startup, None, false, None)
     }
 
-    pub(super) fn synchronized(
+    pub(super) fn linked(
         mut self,
-        scope: read::monitor::Pending,
+        guard: Option<read::io::Pending>,
+        scope: Option<read::monitor::Pending>,
+        literal: &dyn Fn(usize) -> Result<ClassId>,
     ) -> Result<(Vec<Op>, Option<Guard>)> {
-        // Remove only the proven monitor cleanup. Shortening the code
-        // extent before decoding also rejects all jumps into the handler.
-        self.words = self.words.get(..scope.handler * 2).ok_or(Bad)?;
-        self.decode(None, false, Some(scope), false)
+        if let Some(region) = &scope {
+            // Remove only the proven monitor cleanup. Shortening the code
+            // extent also rejects all jumps into the handler.
+            self.words = self.words.get(..region.handler * 2).ok_or(Bad)?;
+        }
+        self.decode(guard, false, scope, false, Some(literal))
     }
 
     pub(super) fn selector(self) -> Result<(Vec<Op>, Option<Guard>)> {
-        self.decode(None, false, None, true)
+        self.decode(None, false, None, true, None)
     }
 
     fn decode(
@@ -72,6 +76,7 @@ impl Compiler<'_> {
         _startup: bool,
         scope: Option<read::monitor::Pending>,
         selector: bool,
+        linked: Option<&dyn Fn(usize) -> Result<ClassId>>,
     ) -> Result<(Vec<Op>, Option<Guard>)> {
         let relocated = self.listeners.get(&self.owner).filter(|h| h.relocated);
         let count = self.words.len() / 2;
@@ -270,9 +275,10 @@ impl Compiler<'_> {
                             "Ljava/lang/Integer;" => ClassId::Integer,
                             APPLICATION => ClassId::FrameworkApplication,
                             name if Some(name) == self.application => ClassId::Application,
-                            _ => ClassId::Activity(
-                                *self.screens.get(&target).ok_or(Error::Framework)?,
-                            ),
+                            _ => match self.screens.get(&target) {
+                                Some(&screen) => ClassId::Activity(screen),
+                                None => linked.ok_or(Error::Framework)?(target)?,
+                            },
                         };
                         Op::Class(a()?, class)
                     }
@@ -575,6 +581,7 @@ impl Compiler<'_> {
                     match ty {
                         Some("[B") => Op::NewBytes(x()?, y()?),
                         Some("[I") if member.is_some() => Op::NewInts(x()?, y()?),
+                        Some("[I") if linked.is_some() => Op::NewIntArray(x()?, y()?),
                         Some(STRING_ARRAY) => Op::NewProjection(x()?, y()?),
                         Some("[Ljava/lang/Object;") => Op::NewArray(x()?, y()?),
                         Some("[Landroid/net/Uri;") if self.file_callback => {
@@ -604,6 +611,10 @@ impl Compiler<'_> {
                 0x4b if member.is_some() => {
                     let pair = take()?;
                     Op::PutInt(a()?, self.reg(pair & 255)?, self.reg(pair >> 8)?)
+                }
+                0x4b if linked.is_some() => {
+                    let pair = take()?;
+                    Op::PutArrayInt(a()?, self.reg(pair & 255)?, self.reg(pair >> 8)?)
                 }
                 0x4d => {
                     let pair = take()?;

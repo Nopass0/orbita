@@ -397,6 +397,63 @@ python3 scripts/qemu-apk-classpath.py --efi "$EFI" --verifier "$VERIFY" --out "$
 python3 scripts/qemu-apk-classpath.py --arm --image "$IMAGE" --verifier "$VERIFY" --out "$OUT/classes-arm"
 ```
 
+### Один класс в литерале и в вызове между DEX
+
+Новый [пример ClassLinks](../crates/orbita-apk/tests/classlinks)
+связывает три способа обращения к одному классу. Первая Activity
+сравнивает ответ `loadClass` с литералом `Helper.class`. Лишь при их
+совпадении она вызывает перегрузку `Helper.empty` из второго DEX.
+Класс для литерала должен быть в том же пространстве имён и иметь
+объявление в [реестре методов](../crates/orbita-apk/src/dex/read/registry.rs).
+Локальный номер типа сам по себе класс не задаёт. Компоновщик сохраняет
+общую отсортированную таблицу имён по первому запросу литерала
+вспомогательного класса или `loadClass`. Повторный поиск использует
+запись той же таблицы без чтения файла и без инициализации класса.
+
+```mermaid
+flowchart LR
+    A["DEX 1 · loadClass по имени Helper"] --> I["Идентификатор Helper в пакете"]
+    B["DEX 1 · const-class типа 9"] --> I
+    I --> C{"Обе ссылки равны?"}
+    C -->|Нет| X["Wrong class"]
+    C -->|Да| D["Ссылка 3 · byte[]"]
+    C -->|Да| E["Ссылка 4 · int[]"]
+    D --> F["DEX 2 · метод 1 · слот 18"]
+    E --> G["DEX 2 · метод 2 · слот 19"]
+```
+
+Для временных `int[]` доступны создание, чтение длины, чтение и запись
+элемента. Отрицательная длина и индексы вне массива отклоняются.
+Массивы `byte[]` и `int[]` делят 16 мест события и его бюджет памяти.
+Размер одного массива ограничен 16 КиБ. При локальном вызове
+тип аргумента проверяется по сигнатуре метода назначения. Массивы
+в полях объектов по-прежнему доступны только через своего владельца.
+
+В первой проверке пустой массив байтов даёт надпись «No bytes».
+Во второй обработчик кладёт 42 в массив из трёх целых чисел, проверяет
+ответ второго метода и сам читает значение. При успехе видна надпись
+«Three integers». Для обеих архитектур тест компиляции ожидает 15
+обращений и 24 шага при первой проверке, 17 и 28 при второй.
+[Гостевой сценарий](../scripts/qemu-apk-classlinks.py) проверяет обе
+надписи и порядок четырёх нажатий. Указанные команды требуют
+собранного гостя и инструмента создания диска с новым примером.
+
+```sh
+cargo test --locked -p orbita-apk --lib --features storage signed_class_links
+python3 scripts/test_qemu_apk_classlinks.py
+python3 scripts/qemu-apk-classlinks.py --out target/classlinks-x86
+python3 scripts/qemu-apk-classlinks.py --arm --out target/classlinks-arm
+```
+
+Для самостоятельной сборки в отдельный файл нужны JDK, `keytool`
+и каталог с `aapt2`, `android.jar`, `r8.jar` и `apksig.jar`.
+[Сборщик](../scripts/build-android-example.py) создаёт новый тестовый
+ключ. Сценарий сверяет хеш исходного примера из репозитория.
+
+```sh
+python3 scripts/build-android-example.py --tools "$SDK" --class-links --out target/ClassLinks-local.apk
+```
+
 ## Множество и синхронизация в обработчике Activity
 
 В [примере Guest list](../crates/orbita-apk/tests/members/MemberActivity.java)

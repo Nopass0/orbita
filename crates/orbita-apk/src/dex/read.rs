@@ -275,6 +275,7 @@ impl Program {
             let module = links.declare(unit, &syms)?;
             symbols.push((module, syms));
         }
+        links.definitions = hierarchy.definitions;
         let mut app = hierarchy.application;
         let mut out = Self {
             #[cfg(any(
@@ -317,6 +318,7 @@ impl Program {
             strings: Vec::new(),
             fields: Vec::new(),
             methods: Vec::new(),
+            array_inputs: BTreeMap::new(),
             resources: Default::default(),
         };
         let mut string_base = 0;
@@ -324,18 +326,8 @@ impl Program {
             unit.compile(syms, &links, &mut out, string_base, &mut budget, &mut app)?;
             string_base += unit.strings.len();
         }
-        if let Some(names) = &mut out.loader_names {
-            // Never use type references, string literals or the manifest as
-            // proof of an actual definition. All linked modules passed the
-            // same declaration, instruction and owner checks above.
-            for owner in hierarchy.definitions.keys() {
-                if inheritance::valid_base(owner) {
-                    names.push(owner[1..owner.len() - 1].replace('/', "."));
-                }
-            }
-            names.sort_unstable();
-        }
-        drop(hierarchy.definitions);
+        // Share the literal's checked binary-name slot with the live loader.
+        out.loader_names = links.finish_names(out.loader_names.is_some());
         instances::chains(links.members.values().map(|t| t.call), &out.methods)?;
         out.application = app.finish(&mut out.methods, &links)?;
         if application != out.application.as_ref().map(|app| app.name.as_str()) {
@@ -1080,6 +1072,7 @@ impl<'a> Tables<'a> {
                 .get(&methods[i].class)
                 .filter(|h| h.kind != ListenerKind::Activity && h.click == Some(method_base + i));
             let preference = callback.is_some_and(|h| h.kind == ListenerKind::Preference);
+            let literal = |ty| links.literal(module, &types, class(methods[i].class)?, ty);
             let (mut ops, guard) =
                 if preference || fragment.as_ref().is_some_and(|f| f.is_selection(i)) {
                     if synchronized || guard.is_some() {
@@ -1088,9 +1081,9 @@ impl<'a> Tables<'a> {
                     compiler.selector()?
                 } else if synchronized {
                     let region = monitor::parse(d, p + 16, count, registers)?;
-                    compiler.synchronized(region)?
+                    compiler.linked(None, Some(region), &literal)?
                 } else {
-                    compiler.compile(guard)?
+                    compiler.linked(guard, None, &literal)?
                 };
             if outs == 6 && !ops.iter().any(|op| matches!(op, Op::Query(_))) {
                 return Err(Error::Version);
@@ -1209,6 +1202,10 @@ impl<'a> Tables<'a> {
                     return Err(Bad);
                 }
                 continue;
+            }
+            let inputs = widths[methods[i].signature].arrays(targets[i].is_static);
+            if inputs != (0, 0) && matches!(targets[i].call, Call::Local(_)) {
+                out.array_inputs.insert(method_base + i, inputs);
             }
             compiled[i] = Some(Method {
                 guard,

@@ -2337,3 +2337,55 @@ fn signed_origin_attachment_has_matching_services_before_creation() {
     }
     assert_eq!(failures, 2);
 }
+
+#[test]
+fn signed_class_links_cross_dex_array_overloads_on_both_targets() {
+    use crate::dex::{Call, ClassId};
+    let bytes = include_bytes!("../../tests/classlinks/ClassLinks.apk");
+    let package = crate::Package::inspect(bytes.to_vec()).unwrap();
+    package.installable().unwrap();
+    let p = package.program.as_ref().unwrap();
+    let sites = inherited_services(p);
+    let count = event_counter(p, &sites);
+    let activity = &p.screens[&p.entry];
+    let clicks = &p.xml_clicks[&activity.init];
+    assert_eq!(count(activity.init, &[]), (2, 2));
+    assert_eq!(count(activity.create, &[]), (10, 12));
+    let mut targets = vec![];
+    for key in ["checkBytes", "checkInts"] {
+        let ops = &p.methods[clicks[key]].as_ref().unwrap().ops;
+        assert!(
+            ops.iter()
+                .any(|op| matches!(op, Op::Class(_, ClassId::Defined(_))))
+        );
+        let ids: Vec<_> = ops
+            .iter()
+            .filter_map(|op| match op {
+                Op::Invoke {
+                    target: Call::Local(slot),
+                    argc: 1,
+                    ..
+                } => Some(*slot),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ids.len(), 1);
+        targets.push(ids[0]);
+        let method = p.methods[ids[0]].as_ref().unwrap();
+        assert!(matches!(method.ops[0], Op::ArrayLength(..)));
+        assert_eq!(sites[ids[0]], [true, false, false, false, false, true]);
+    }
+    // Method IDs 3 and 4 refer into the second DEX, which starts at 17.
+    assert_eq!(targets, [18, 19]);
+    assert!(p.methods[3].is_none() && p.methods[4].is_none());
+    assert_eq!(
+        count(clicks["checkBytes"], &[false, false, false, false]),
+        (15, 24)
+    );
+    assert_eq!(count(clicks["checkBytes"], &[true, true]), (10, 13));
+    assert_eq!(
+        count(clicks["checkInts"], &[false, true, false, false, false]),
+        (17, 28)
+    );
+    assert_eq!(count(clicks["checkInts"], &[true, true]), (12, 18));
+}

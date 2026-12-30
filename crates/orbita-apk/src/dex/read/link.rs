@@ -35,6 +35,10 @@ impl Budget {
 pub(super) struct Links<'a> {
     pub screens: BTreeMap<&'a str, usize>,
     pub registry: registry::Registry<'a>,
+    // Shared ordering for a helper's const-class and loader lookup. Only
+    // descriptors from class_def declarations enter this table.
+    pub definitions: BTreeMap<&'a str, &'a str>,
+    names: core::cell::OnceCell<Vec<String>>,
     pub instances: BTreeMap<&'a str, u8>,
     pub members: BTreeMap<(&'a str, &'a str, &'a str), Target>,
     pub bootstrap: BTreeMap<usize, (&'a str, application::Scope)>,
@@ -47,6 +51,61 @@ pub(super) struct Links<'a> {
 }
 
 impl<'a> Links<'a> {
+    // Most APKs ask for neither loadClass nor a helper literal. Reuse
+    // the hierarchy's declarations and do no sorting for those packages.
+    fn names(&self) -> &[String] {
+        self.names.get_or_init(|| {
+            let mut names: Vec<_> = self
+                .definitions
+                .keys()
+                .filter(|s| inheritance::valid_base(s))
+                .map(|s| s[1..s.len() - 1].replace('/', "."))
+                .collect();
+            names.sort_unstable();
+            names
+        })
+    }
+
+    pub fn finish_names(&mut self, requested: bool) -> Option<Vec<String>> {
+        if requested {
+            self.names();
+        }
+        self.definitions.clear();
+        self.names.take()
+    }
+
+    pub fn literal(
+        &self,
+        module: registry::Module,
+        types: &[&str],
+        caller: &str,
+        ty: usize,
+    ) -> Result<ClassId> {
+        let owner = *types.get(ty).ok_or(Bad)?;
+        self.registry.owner(module, ty, owner)?;
+        // Keep the existing Activity and Application paths separate. Only
+        // an APK-local helper in the same package is eligible here.
+        if inheritance::namespace(owner) != inheritance::namespace(caller)
+            || self.base((owner, "<init>", "()V")).is_some()
+            || types
+                .iter()
+                .enumerate()
+                .any(|(other, &s)| other != ty && s == owner)
+        {
+            return Err(Error::Framework);
+        }
+        let path = owner
+            .strip_prefix('L')
+            .and_then(|s| s.strip_suffix(';'))
+            .ok_or(Bad)?;
+        let binary = path.bytes().map(|c| if c == b'/' { b'.' } else { c });
+        let slot = self
+            .names()
+            .binary_search_by(|name| name.bytes().cmp(binary.clone()))
+            .map_err(|_| Error::Framework)?;
+        Ok(ClassId::Defined(u8::try_from(slot).map_err(|_| Bad)?))
+    }
+
     pub fn resolve_fields<'b>(
         &'b self,
         unit: &'b Tables<'_>,
@@ -238,6 +297,51 @@ impl Bases {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn helper_literals_require_a_unique_declared_owner_on_both_sides() {
+        let mut links = Links::default();
+        let a = links.registry.module(3, 3).unwrap();
+        let b = links.registry.module(4, 3).unwrap();
+        let mut idle = Links::default();
+        idle.definitions.insert("Lorg/A;", "Ljava/lang/Object;");
+        assert_eq!(idle.finish_names(false), None);
+        let helper = "Lorg/Type;";
+        let mut declarations = [
+            helper,
+            "Lorg/Type$More;",
+            "Lorg/Caller;",
+            "Ljava/lang/Math;",
+        ];
+        for name in declarations {
+            links.definitions.insert(name, "Ljava/lang/Object;");
+        }
+        let key = (helper, "empty", "([I)Z");
+        links
+            .registry
+            .declare(b, 2, 1, key, registry::Kind::Helper)
+            .unwrap();
+        let ty = ["Lorg/Caller;", helper, "I"];
+        assert_eq!(links.literal(a, &ty, ty[0], 1), Ok(ClassId::Defined(1)));
+        assert_eq!(links.registry.owner(a, 1, helper), Ok((2, 2)));
+        assert_eq!(links.registry.owner(b, 2, helper), Ok((2, 2)));
+        assert!(links.registry.owner(b, 1, helper).is_err());
+        assert!(links.registry.owner(a, 3, helper).is_err());
+        assert!(links.literal(a, &ty, "Lother/Caller;", 1).is_err());
+        assert!(links.literal(a, &ty, ty[0], 0).is_err());
+        declarations[1] = helper;
+        assert!(links.literal(a, &declarations, ty[0], 1).is_err());
+        let mut imports = links.registry.imports(a, 0, 3, 3).unwrap();
+        let target = imports.resolve(1, 2, key).unwrap().unwrap();
+        assert_eq!(
+            (target.site.file, target.site.class, target.site.slot),
+            (2, 2, 4)
+        );
+        assert_eq!(
+            links.finish_names(false).unwrap(),
+            ["org.Caller", "org.Type", "org.Type$More"]
+        );
+    }
 
     #[test]
     fn section_limits_do_not_grow_with_the_number_of_files() {
