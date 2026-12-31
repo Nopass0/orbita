@@ -35,7 +35,7 @@ pub(crate) trait Reader {
     fn io_usage(&self) -> Option<(u64, u64)> { Some((0, 0)) }
     // A sealed standalone library with one whole-file pin cannot expose
     // even its first byte until the complete input has been authenticated.
-    #[cfg(all(feature = "source-widget", not(target_os = "orbita")))]
+    #[cfg(all(any(feature = "source-widget", feature = "source-origin"), not(target_os = "orbita")))]
     fn whole_on_read(&self) -> bool { false }
     fn failed(&self) -> bool;
     #[cfg(all(feature = "source-rx32", not(target_os = "orbita")))]
@@ -175,7 +175,7 @@ impl Member {
     pub(crate) fn read(&self, start: usize, size: usize) -> Result<Vec<u8>> {
         let start = start.min(self.len);
         let end = start + size.min(self.len - start);
-        #[cfg(all(feature = "source-widget", not(target_os = "orbita")))]
+        #[cfg(all(any(feature = "source-widget", feature = "source-origin"), not(target_os = "orbita")))]
         if self.reader.whole_on_read() {
             if start == end { return Ok(Vec::new()); }
             if self.ready.get().is_none() { self.full()?; }
@@ -255,6 +255,8 @@ pub(crate) struct Pending {
     // Keep the health check independent of namespace operations and of
     // the lifetime of any one file descriptor in a forked process.
     pub(crate) owner: Option<Rc<dyn Reader>>,
+    #[cfg(all(feature = "source-origin", not(target_os = "orbita")))]
+    pub(crate) origin: Option<Rc<dyn Reader>>,
     #[cfg(all(feature = "source-desktop-index", not(target_os = "orbita")))]
     pub(crate) system: Option<Rc<dyn Reader>>,
 }
@@ -263,6 +265,10 @@ impl Pending {
     pub(crate) fn failed(&self) -> bool {
         #[cfg(all(feature = "source-desktop-index", not(target_os = "orbita")))]
         if self.system.as_ref().is_some_and(|r| r.failed()) {
+            return true;
+        }
+        #[cfg(all(feature = "source-origin", not(target_os = "orbita")))]
+        if self.origin.as_ref().is_some_and(|r| r.failed()) {
             return true;
         }
         self.owner.as_ref().is_some_and(|r| r.failed())

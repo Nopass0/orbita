@@ -111,7 +111,7 @@ def resource_files(programs, resources):
     return result
 
 
-def plan(loader, system, index, programs, *, extra=None, resources=(), tools=(), widget=None):
+def plan(loader, system, index, programs, *, extra=None, resources=(), tools=(), widget=None, origin=None):
     if not programs:
         raise ValueError("at least one executable is required")
     locks = {}
@@ -156,6 +156,12 @@ def plan(loader, system, index, programs, *, extra=None, resources=(), tools=(),
         item = desktop_tool.widget_binding([source for source, _ in executables], tools, widget)
         entries.append(item)
         locks[item[1]] = desktop_tool.WIDGET_PIN
+    if origin is not None:
+        import discord_client_release as bundle
+        if not resources or tools or widget is not None or extra is None:
+            raise ValueError("the standalone client requires both indexes, all data and no helper")
+        entries.append(bundle.binding([source for source, _ in executables], origin))
+        locks[bundle.LIBRARY_PATH] = bundle.LIBRARY_PIN
     sizes = {target: file_size(source) for source, target in entries}
     if any(sizes[name] != pin[0] for name, pin in locks.items()):
         raise ValueError("system file size does not match this Orbita build")
@@ -174,6 +180,9 @@ def plan(loader, system, index, programs, *, extra=None, resources=(), tools=(),
         if target in locks and value != locks[target]:
             raise ValueError(f"wrong pinned content for {target}")
         expected[target] = value
+    if origin is not None:
+        bundle.check_medium({k: v for k, v in expected.items() if k.startswith("/programs/")},
+                            resources, origin=True)
     return entries[1:], expected
 
 
@@ -194,7 +203,7 @@ def require_archive_only(volume, *, embedded=False):
         raise ValueError("unexpected system directory contents")
 
 
-def build(output, loader, system, index, programs, *, compact_fat=False, extra=None, resources=(), tools=(), first=(), widget=None):
+def build(output, loader, system, index, programs, *, compact_fat=False, extra=None, resources=(), tools=(), first=(), widget=None, origin=None):
     # Resolve only the parent. Never follow a link or open a device at output.
     parent = output.parent.resolve(strict=True)
     if not output.name or output.name in (".", "..") or "@@" in str(parent):
@@ -202,7 +211,8 @@ def build(output, loader, system, index, programs, *, compact_fat=False, extra=N
     output = parent / output.name
     if output.is_symlink() or output.exists():
         raise FileExistsError(f"destination already exists: {output}")
-    files, expected = plan(loader, system, index, programs, extra=extra, resources=resources, tools=tools, widget=widget)
+    files, expected = plan(loader, system, index, programs, extra=extra,
+                           resources=resources, tools=tools, widget=widget, origin=origin)
     with tempfile.TemporaryDirectory(dir=parent, prefix=".orbita-") as temp:
         image = Path(temp) / "desktop.img"
         report = {}

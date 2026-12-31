@@ -128,7 +128,7 @@ impl Gate {
 }
 
 impl DiskImage {
-    fn seal(
+    pub(super) fn seal(
         source: Arc<dyn FileSource>, plan: Plan,
         #[cfg(feature = "source-desktop-extra")] supplement: Option<DesktopSupplement>,
     ) -> Result<Self> {

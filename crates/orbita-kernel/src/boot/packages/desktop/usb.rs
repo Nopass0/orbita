@@ -40,6 +40,10 @@ pub(crate) fn collect_archive(now_ms: u64) {
 mod resources;
 #[cfg(feature = "desktop-usb-resources")]
 pub(crate) use resources::program_data;
+#[cfg(feature = "desktop-usb-origin")]
+mod origin;
+#[cfg(feature = "desktop-usb-origin")]
+pub(crate) use origin::program_origin;
 #[cfg(any(feature = "desktop-usb-tools", feature = "desktop-usb-crashpad"))]
 mod tools;
 #[cfg(feature = "desktop-usb-tools")]
@@ -190,6 +194,8 @@ pub(crate) fn collect_client_pages(now_ms: u64) {
 }
 
 struct Catalog {
+    #[cfg(feature = "desktop-usb-origin")]
+    origin: Option<origin::Registered>,
     #[cfg(feature = "desktop-tcp-pages")]
     receipt: Option<Installed>,
     system: Option<System>,
@@ -376,6 +382,8 @@ fn system_selection_consumes_exactly_the_required_files() {
 }
 
 struct Inventory {
+    #[cfg(feature = "desktop-usb-origin")]
+    origin: Option<FatDirEntry>,
     system: Option<SystemFiles>,
     entries: Vec<(String, FatDirEntry)>,
     #[cfg(feature = "desktop-usb-resources")]
@@ -397,7 +405,14 @@ fn inventory(fat: &mut FatVolume<'_>) -> Result<Inventory, FsError> {
     let mut folders = Vec::new();
     #[cfg(any(feature = "desktop-usb-tools", feature = "desktop-usb-crashpad"))]
     let mut tool = None;
+    #[cfg(feature = "desktop-usb-origin")]
+    let mut private = None;
     for entry in fat.list_dir("/programs").map_err(|_| FsError::NotFound)? {
+        #[cfg(feature = "desktop-usb-origin")]
+        if entry.name.eq_ignore_ascii_case("Discord.tools") {
+            if private.replace(entry).is_some() { return Err(FsError::Corrupted); }
+            continue;
+        }
         #[cfg(any(feature = "desktop-usb-tools", feature = "desktop-usb-crashpad"))]
         if entry.is_dir && entry.name.to_ascii_lowercase().ends_with(".tools") {
             if tool.replace(entry).is_some() { return Err(FsError::Corrupted); }
@@ -445,6 +460,8 @@ fn inventory(fat: &mut FatVolume<'_>) -> Result<Inventory, FsError> {
     #[cfg(any(feature = "desktop-usb-tools", feature = "desktop-usb-crashpad"))]
     let tool = tool.map(|dir| tools::discover(fat, dir, &entries)).transpose()?;
     Ok(Inventory {
+        #[cfg(feature = "desktop-usb-origin")]
+        origin: origin::discover(fat, private, &entries)?,
         system, entries,
         #[cfg(any(feature = "desktop-usb-tools", feature = "desktop-usb-crashpad"))]
         tool,
@@ -489,7 +506,11 @@ fn register(fs: &mut MemoryVolume, mount: &Mount) -> Result<usize, FsError> {
     }
     #[cfg(feature = "desktop-tcp-pages")]
     let mut receipt = None;
+    #[cfg(feature = "desktop-usb-origin")]
+    let mut origin = None;
     let Inventory {
+        #[cfg(feature = "desktop-usb-origin")]
+        origin: private,
         system: entry, entries: programs,
         #[cfg(any(feature = "desktop-usb-tools", feature = "desktop-usb-crashpad"))]
         tool: child,
@@ -538,6 +559,18 @@ fn register(fs: &mut MemoryVolume, mount: &Mount) -> Result<usize, FsError> {
             let source = file.clone();
             #[cfg(feature = "desktop-usb-crashpad")]
             let source = tools::owner_source(&path, child.is_some(), file.clone())?;
+            #[cfg(feature = "desktop-usb-origin")]
+            if path == origin::APP {
+                let entry = private.as_ref().ok_or(FsError::Corrupted)?;
+                let bound = origin::register(fs, mount, source, entry)?;
+                entries.push(Program {
+                    path,
+                    checked: Arc::downgrade(bound.pair.owner()),
+                    file: Arc::downgrade(&file),
+                });
+                origin = Some(bound);
+                continue;
+            }
             #[cfg(feature = "desktop-tcp-pages")]
             let checked = if path == CLIENT_PATH && item.size as usize == CLIENT_BYTES {
                 let pages = Verified::new(source, CLIENT_PAGES, CLIENT_BYTES)?;
@@ -576,6 +609,8 @@ fn register(fs: &mut MemoryVolume, mount: &Mount) -> Result<usize, FsError> {
         if let Some(tool) = tool { tool.rollback(fs); }
         #[cfg(feature = "desktop-usb-resources")]
         data.rollback(fs);
+        #[cfg(feature = "desktop-usb-origin")]
+        if let Some(registered) = origin { registered.rollback(fs); }
         for file in entries {
             let _ = fs.remove_path(&file.path);
         }
@@ -593,6 +628,8 @@ fn register(fs: &mut MemoryVolume, mount: &Mount) -> Result<usize, FsError> {
     let count = entries.len();
     // Only the boot processor, before handing the volume to the desktop.
     CATALOG.call_once(|| Catalog {
+        #[cfg(feature = "desktop-usb-origin")]
+        origin,
         #[cfg(feature = "desktop-tcp-pages")]
         receipt,
         system,

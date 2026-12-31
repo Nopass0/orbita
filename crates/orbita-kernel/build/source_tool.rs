@@ -6,10 +6,25 @@ use std::{env, fs, io::Read, path::{Path, PathBuf}};
 #[cfg(all(feature = "desktop-usb-tools", feature = "desktop-usb-crashpad"))]
 compile_error!("select one desktop USB helper profile per build");
 
+#[cfg(all(feature = "desktop-usb-origin", any(feature = "desktop-usb-tools", feature = "desktop-usb-crashpad")))]
+compile_error!("select the private library or the helper profile separately");
+
+// Discord 1.0.177 x64. Two independent page tables, no executable bytes.
+#[cfg(feature = "desktop-usb-origin")]
+const ORIGIN_OWNER: Table = Table {
+    bytes: 219_729_224,
+    pin: "a1443b414d0a170d37f2d429bf45ad0d131055618c38def8a7aa9ba59bc9af70",
+};
+#[cfg(feature = "desktop-usb-origin")]
+const ORIGIN_LIBRARY: Table = Table {
+    bytes: 2_219_880,
+    pin: "9e5151178190794ec38598a85da6d172fa293810234f45b266635b75ab66f363",
+};
+
 // Discord 1.0.177 amd64, /usr/share/discord/updater_bootstrap.
 // Source SHA-256 1fa17fe714efff36cf0d1c5334d2c4c897a73408c19df0eeb2f1164689ad740a.
 #[cfg(all(not(feature = "desktop-usb-crashpad"),
-          any(test, feature = "desktop-usb-tools", not(feature = "desktop-tcp-pages"))))]
+          any(test, feature = "desktop-usb-tools", not(any(feature = "desktop-tcp-pages", feature = "desktop-usb-origin")))))]
 const TOOL: Table = Table {
     bytes: 9_678_384,
     pin: "d7cdf777f8d45fea45c2f08c4375bb982fbdbc6cfe207cb709f2a5585fd225e3",
@@ -76,10 +91,15 @@ fn input(path: &Path, size: usize) -> Option<Vec<u8>> {
 }
 
 pub(super) fn stage(out: &Path) {
+    #[cfg(feature = "desktop-usb-origin")]
+    {
+        ORIGIN_OWNER.stage(out, "ORBITA_ORIGIN_OWNER_PAGES", "origin-owner-pages");
+        ORIGIN_LIBRARY.stage(out, "ORBITA_ORIGIN_LIBRARY_PAGES", "origin-library-pages");
+    }
     #[cfg(feature = "desktop-tcp-pages")]
     CLIENT.stage(out, "ORBITA_DESKTOP_CLIENT_PAGES", "desktop-client-pages");
     #[cfg(any(feature = "desktop-usb-tools", feature = "desktop-usb-crashpad",
-              not(feature = "desktop-tcp-pages")))]
+              not(any(feature = "desktop-tcp-pages", feature = "desktop-usb-origin"))))]
     TOOL.stage(out, "ORBITA_DESKTOP_TOOL_PAGES", "desktop-tool-pages");
     #[cfg(feature = "desktop-usb-crashpad")]
     OWNER.stage(out, "ORBITA_DESKTOP_OWNER_PAGES", "desktop-owner-pages");
@@ -88,6 +108,18 @@ pub(super) fn stage(out: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "desktop-usb-origin")]
+    #[test]
+    fn an_origin_library_never_reuses_parent_or_helper_pages() {
+        assert_eq!((ORIGIN_OWNER.len(), ORIGIN_LIBRARY.len()), (1_716_640, 17_344));
+        assert_ne!(ORIGIN_OWNER.pin, ORIGIN_LIBRARY.pin);
+        for table in [ORIGIN_OWNER, ORIGIN_LIBRARY] {
+            assert_ne!(table.pin, TOOL.pin);
+            assert_eq!(table.pin.len(), 64);
+            assert!(!verified(&vec![0; table.len()], table.len(), table.pin));
+        }
+    }
 
     const PAGES: usize = TOOL.len();
 

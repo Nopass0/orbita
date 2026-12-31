@@ -1,4 +1,5 @@
 """Original Discord desktop client, independent of its small Debian installer."""
+from contextlib import nullcontext
 from pathlib import PurePosixPath
 import tempfile
 
@@ -15,6 +16,12 @@ PACKED = 94231794
 NAME = "Discord"
 PROGRAM = (219729224, "b23ae1d15bd24670784ece5db29f3dbea333af236ac9fae83b3de344e7cf06e9")
 PAGE_TABLE_SHA256 = "a1443b414d0a170d37f2d429bf45ad0d131055618c38def8a7aa9ba59bc9af70"
+LIBRARY = "libffmpeg.so"
+LIBRARY_PATH = "/programs/Discord.tools/" + LIBRARY
+LIBRARY_PIN = (2219880, "9cb646df7e0bb1a1b7cf20e9acf55bfd273c95dd2ed71222ffd0f7d5fb3e3b1c")
+LIBRARY_TABLE_SHA256 = "9e5151178190794ec38598a85da6d172fa293810234f45b266635b75ab66f363"
+OWNER_TABLE = "owner.pages"
+LIBRARY_TABLE = "library.pages"
 ASSETS = {
     "chrome_100_percent.pak": (719609, "e3139b2946b1259efd6043a08e89b5320e8435b9f094ddc5959a588c94de43d7"),
     "icudtl.dat": (10824576, "e1ed8f674bb8449731b79cae956042da59f9ecbd37c8d3f86586a22b4836e5b2"),
@@ -34,9 +41,11 @@ def fetch(root):
     return package
 
 
-def members(package, visit):
+def members(package, visit, *, origin=False):
     """Permit a flat archive or one common wrapper, never a filesystem path."""
     allowed = {NAME, *ASSETS}
+    if origin:
+        allowed.add(LIBRARY)
     parent = None
 
     def selected(key, item, stream):
@@ -57,24 +66,60 @@ def members(package, visit):
         client.archive_members(raw, selected)
 
 
-def verify(root, manifest):
+def origin_members(package, visit):
+    members(package, visit, origin=True)
+
+
+def verify(root, manifest, *, origin=False):
     """A rejected archive or changed staged file must never be published."""
-    program = root / "program"
-    with program.open("rb") as source:
-        identity = upstream.program_pages(source, source.read(20), PROGRAM[0])
-    if identity["sha256"] != PROGRAM[1] or identity["page_table_sha256"] != PAGE_TABLE_SHA256:
-        raise ValueError("unreviewed desktop client or page table")
+    selected = [("program", PROGRAM, OWNER_TABLE, PAGE_TABLE_SHA256)]
+    if origin:
+        if set(manifest) != ASSETS.keys():
+            raise ValueError("private library requires all reviewed client data")
+        selected.append((LIBRARY, LIBRARY_PIN, LIBRARY_TABLE, LIBRARY_TABLE_SHA256))
+    for name, pin, table, table_pin in selected:
+        sink = (root / table).open("xb") if origin else nullcontext()
+        with sink as target, (root / name).open("rb") as source:
+            identity = upstream.program_pages(source, source.read(20), pin[0], target)
+        if identity["sha256"] != pin[1] or identity["page_table_sha256"] != table_pin:
+            raise ValueError("unreviewed desktop client, library or page table")
     for i, name in enumerate(manifest):
         source = root / f"data-{i}"
         if (source.stat().st_size, deb.digest(source)) != ASSETS[name]:
             raise ValueError("unreviewed desktop resource")
 
 
-def check_medium(expected, resources):
+def publish(root, folder):
+    """Publish the raw sibling, never its native metadata or build-only tables on USB."""
+    private = folder / (NAME + ".tools")
+    private.mkdir()
+    (private / LIBRARY).hardlink_to(root / LIBRARY)
+    for table in (OWNER_TABLE, LIBRARY_TABLE):
+        (folder / table).hardlink_to(root / table)
+
+
+def binding(programs, module):
+    """Allow exactly one original, non-executable module next to its staged owner."""
+    if len(programs) != 1 or programs[0].name != NAME:
+        raise ValueError("incorrect private library owner")
+    owner = programs[0]
+    folder = owner.parent / (NAME + ".tools")
+    if (module != folder / LIBRARY or folder.is_symlink() or not folder.is_dir()
+            or owner.is_symlink() or not owner.is_file() or module.is_symlink()
+            or not module.is_file() or module.stat().st_mode & 0o6111):
+        raise ValueError("incorrect private library path or mode")
+    return module, LIBRARY_PATH
+
+
+def check_medium(expected, resources, *, origin=False):
     """Exclude any other program, installer, native module or extra file."""
     path = "/programs/" + NAME
     approved = {path: PROGRAM}
     if resources:
         approved.update({path + ".files/" + name: pin for name, pin in ASSETS.items()})
+    if origin:
+        if not resources:
+            raise ValueError("private library requires client data")
+        approved[LIBRARY_PATH] = LIBRARY_PIN
     if expected != approved:
         raise ValueError("incorrect desktop client medium")

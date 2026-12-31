@@ -39,6 +39,8 @@ pub use access::{authorize_desktop, desktop_file, mounted_program};
 pub use desktop::DiskImage;
 #[cfg(feature = "source-desktop-crashpad")]
 pub use desktop::crashpad;
+#[cfg(feature = "source-desktop-origin")]
+pub use desktop::origin;
 #[cfg(feature = "source-desktop-extra")]
 pub use desktop::extra::{DesktopSupplement, EXTRA_BYTES, EXTRA_INDEX_BYTES};
 #[cfg(feature = "source-desktop-disk")]

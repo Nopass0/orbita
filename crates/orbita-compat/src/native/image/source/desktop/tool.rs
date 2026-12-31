@@ -80,7 +80,7 @@ impl Gate {
                 return Err(Error::Layout);
             }
         }
-        validate(size, used, reply, TABLE, [hash, rows], Some(names), Some(literal))
+        validate(size, used, reply, TABLE, [hash, rows], Some(names), super::GENERAL, Some(literal))
     }
 }
 

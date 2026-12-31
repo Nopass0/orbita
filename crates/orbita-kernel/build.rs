@@ -4,7 +4,7 @@ mod source_reader;
 #[cfg(feature = "desktop-source-window")]
 #[path = "build/source_system.rs"]
 mod source_system;
-#[cfg(any(feature = "desktop-tcp-pages", feature = "desktop-usb-tools", feature = "desktop-usb-crashpad"))]
+#[cfg(any(feature = "desktop-tcp-pages", feature = "desktop-usb-tools", feature = "desktop-usb-crashpad", feature = "desktop-usb-origin"))]
 #[path = "build/source_tool.rs"]
 mod source_tool;
 
@@ -112,7 +112,7 @@ fn main() {
     source_reader::stage(&out);
     #[cfg(feature = "desktop-source-window")]
     source_system::stage(&out);
-    #[cfg(any(feature = "desktop-tcp-pages", feature = "desktop-usb-tools", feature = "desktop-usb-crashpad"))]
+    #[cfg(any(feature = "desktop-tcp-pages", feature = "desktop-usb-tools", feature = "desktop-usb-crashpad", feature = "desktop-usb-origin"))]
     source_tool::stage(&out);
     compile_compositor(&out, "../orbita-sdk/src/compose.wgsl", "compose.spv");
     compile_compositor(&out, "../orbita-virgl/src/renderer/desktop.wgsl", "desktop.spv");

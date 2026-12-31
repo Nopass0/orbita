@@ -23,6 +23,8 @@ pub(crate) use usb::collect_client_pages;
 pub(crate) use usb::collect_archive;
 #[cfg(feature = "desktop-usb-resources")]
 pub(crate) use usb::program_data;
+#[cfg(feature = "desktop-usb-origin")]
+pub(crate) use usb::program_origin;
 #[cfg(feature = "desktop-usb-tools")]
 pub(crate) use usb::{program_tool, tool_network_profile};
 #[cfg(feature = "desktop-usb-crashpad")]

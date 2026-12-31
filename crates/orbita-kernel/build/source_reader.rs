@@ -12,6 +12,16 @@ mod desktop_pin;
 #[cfg(any(feature = "test-source-desktop", feature = "desktop-usb-files"))]
 const LARGE: &str = include_str!("../../../scripts/fixtures/source-command/desktop-reader.orbimg.hex");
 
+#[cfg(feature = "desktop-usb-origin")]
+const ORIGIN: &str = include_str!("../../../scripts/fixtures/source-command/origin-reader.orbimg.hex");
+#[cfg(feature = "desktop-usb-origin")]
+const ORIGIN_DIGEST: [u8; 32] = [
+    0x73, 0x15, 0x8f, 0x59, 0x18, 0xc3, 0xb7, 0x26,
+    0x73, 0x32, 0x57, 0x5e, 0x45, 0x9c, 0x5d, 0xea,
+    0xde, 0x6c, 0xfc, 0x7a, 0x22, 0xf8, 0x18, 0xca,
+    0xf1, 0x6f, 0xbc, 0xb1, 0x10, 0x65, 0x0f, 0x1a,
+];
+
 const SOURCE: &str = include_str!("../../../scripts/fixtures/source-command/reader.S");
 const HEX: &str = include_str!("../../../scripts/fixtures/source-command/reader.orbimg.hex");
 const SOURCE_SHA256: &str = "bf7179643e162dbe3b960a306ab66bdb5f4c04bf459a8f78fd2a2634a026532f";
@@ -61,6 +71,12 @@ pub(super) fn stage(out: &Path) {
             .expect("desktop reader or assembly source changed");
         std::fs::write(out.join("desktop-reader.orbimg"), desktop).expect("stage pinned desktop reader");
     }
+    #[cfg(feature = "desktop-usb-origin")]
+    {
+        println!("cargo:rerun-if-changed=../../scripts/fixtures/source-command/origin-reader.orbimg.hex");
+        let image = check::<3921>(SOURCE, ORIGIN, ORIGIN_DIGEST).expect("private library reader changed");
+        std::fs::write(out.join("origin-reader.orbimg"), image).expect("stage pinned origin reader");
+    }
     let bytes = verified(SOURCE, HEX).expect("pinned reader or assembly source changed");
     std::fs::write(out.join("source-reader.orbimg"), bytes).expect("stage pinned reader");
 }
@@ -78,6 +94,15 @@ mod tests {
         assert!(check::<4116>(SOURCE, LARGE, pin::READER_DIGEST).is_none());
         assert!(check::<{ pin::READER_BYTES }>(SOURCE, HEX, id).is_none());
         assert!(verified(SOURCE, LARGE).is_none());
+    }
+
+    #[cfg(feature = "desktop-usb-origin")]
+    #[test]
+    fn origin_reader_has_an_independent_code_pin() {
+        assert!(check::<3921>(SOURCE, ORIGIN, ORIGIN_DIGEST).is_some());
+        assert!(check::<3921>(SOURCE, ORIGIN, pin::READER_DIGEST).is_none());
+        assert!(check::<4116>(SOURCE, LARGE, ORIGIN_DIGEST).is_none());
+        assert!(check::<3921>(SOURCE, ORIGIN, desktop_pin::DESKTOP_READER_DIGEST).is_none());
     }
 
     #[test]

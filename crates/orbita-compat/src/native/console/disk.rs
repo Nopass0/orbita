@@ -96,6 +96,18 @@ impl Console {
         gate.finish_crashpad(input.source, input.size, input.used, &reply, extra)
     }
 
+    /// Accept the private origin profile only for its immutable registered pair.
+    /// The result cannot be used as an ordinary desktop or executable helper.
+    #[cfg(feature = "source-desktop-origin")]
+    pub fn desktop_origin_launch(
+        self, status: i32, files: &crate::native::image::source::origin::Pair,
+        extra: DesktopSupplement,
+    ) -> Result<(crate::native::image::source::origin::Program, usize)> {
+        let (gate, input, reply) = self.disk_reply(status)?;
+        let program = gate.finish_origin(input.source, input.size, input.used, &reply, files, extra)?;
+        Ok((program, input.used))
+    }
+
     fn disk_plan(
         self, status: i32,
         #[cfg(feature = "source-desktop-extra")] open: impl FnOnce() -> Option<DesktopSupplement>,

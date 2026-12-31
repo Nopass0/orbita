@@ -47,6 +47,7 @@ source-tools = ["source-resources", "source-system", "orbita-compat/source-deskt
 source-crashpad = ["source-tools", "source-desktop-extra", "orbita-compat/source-desktop-crashpad"]
 # One separately verified, private module for the checked browser pair.
 source-widget = ["source-crashpad"]
+source-origin = ["source-desktop-extra", "source-resources", "orbita-compat/source-desktop-origin"]
 # Compare immutable vendor file reads with the canonical module under mmap.
 source-widget-file = ["source-widget"]
 # Expose the authenticated file view to read-only, permanently NX mappings.

@@ -19,6 +19,11 @@ const SPLIT_PROFILE: u32 = 5;
 const SPLIT_SPANS: usize = 4;
 const SPLIT_REPLY: usize = HEADER + SPLIT_SPANS * RECORD + 8;
 const SPLIT_CATALOG: u64 = (1 << 37) - 1;
+
+// The caller selects the permitted protocol and catalog independently of
+// the reader's result. A private reply is never an ordinary split profile.
+struct Catalog(u32, u64);
+const GENERAL: Catalog = Catalog(SPLIT_PROFILE, SPLIT_CATALOG);
 // IDs present in the pinned source-desktop.lock archive, including exact
 // aliases. A known ID alone does not authorize an absent system library.
 const INSTALLED: u64 = 0x18_0ddf_ffff;
@@ -167,7 +172,7 @@ impl Gate {
         let [Some(interpreter), Some(names), suffix] = metadata.0 else {
             return Err(Error::Format);
         };
-        validate(size, used, reply, table, [interpreter, names], suffix,
+        validate(size, used, reply, table, [interpreter, names], suffix, GENERAL,
             #[cfg(feature = "source-desktop-tool")] None)
     }
 }
@@ -198,13 +203,14 @@ fn validate(
     table: Range<usize>,
     names: [Range<usize>; 2],
     suffix: Option<Range<usize>>,
+    catalog: Catalog,
     #[cfg(feature = "source-desktop-tool")] relocated: Option<Range<usize>>,
 ) -> Result<Plan> {
     // Never infer the protocol solely from the caller's profile byte.
     // The exact number and order of metadata reads bind the reply shape.
     let split = suffix.is_some();
     let (records, expected, wide_profile) = if split {
-        (SPLIT_SPANS, SPLIT_REPLY, SPLIT_PROFILE)
+        (SPLIT_SPANS, SPLIT_REPLY, catalog.0)
     } else {
         (SPANS, REPLY, 0)
     };
@@ -225,7 +231,7 @@ fn validate(
         if profile != wide_profile {
             return Err(Error::Format);
         }
-        (u64::from_le_bytes(tail.try_into().map_err(|_| Error::Format)?), SPLIT_CATALOG)
+        (u64::from_le_bytes(tail.try_into().map_err(|_| Error::Format)?), catalog.1)
     } else {
         if profile & 0xff != PROFILE {
             return Err(Error::Format);
@@ -321,6 +327,8 @@ fn validate(
 mod tool;
 #[cfg(feature = "source-desktop-crashpad")]
 pub mod crashpad;
+#[cfg(feature = "source-desktop-origin")]
+pub mod origin;
 #[cfg(feature = "source-desktop-disk")]
 mod disk;
 #[cfg(feature = "source-desktop-extra")]

@@ -66,6 +66,8 @@ impl DesktopArchive {
             archive: Some(source),
             #[cfg(feature = "source-desktop-extra")]
             supplement: None,
+            #[cfg(feature = "source-origin")]
+            origin: None,
         }))
     }
 }

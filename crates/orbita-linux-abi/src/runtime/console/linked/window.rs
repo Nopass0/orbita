@@ -326,6 +326,41 @@ impl SourceWindow {
         })
     }
 
+    /// Accept only a sealed owner and private dependency from the same launch.
+    /// The actual module is bound to the frozen directory at dispatch.
+    #[cfg(feature = "source-origin")]
+    pub fn application_origin(
+        program: orbita_compat::native::image::source::origin::Program,
+        path: &str, system: impl Into<crate::DesktopSystem>,
+    ) -> Result<Self, &'static str> {
+        use orbita_compat::native::image::source::origin::{OWNER, LIBRARY_BYTES};
+        let image = program.image();
+        if path.strip_prefix("/programs/") != Some(OWNER) || image.supplement().is_none()
+            || image.source().range_failed() || program.library().range_failed()
+            || program.library().range_len() != Some(LIBRARY_BYTES)
+        {
+            return Err(INVALID);
+        }
+        let mut system = system.into().for_disk(image)?;
+        if system.origin.is_some() { return Err(INVALID); }
+        system.origin = Some(program.library().clone());
+        Ok(Self {
+            name: OWNER.into(), main: Main::from_disk(image)?, system: Libraries::Desktop(system),
+            resources: None,
+            #[cfg(feature = "source-tools")]
+            tool: None,
+        })
+    }
+
+    /// The original private handle is reauthorized with the main before mounting.
+    #[cfg(feature = "source-origin")]
+    pub fn origin_library(&self) -> Option<&Arc<dyn orbita_fs::FileSource>> {
+        match &self.system {
+            Libraries::Desktop(system) => system.origin.as_ref(),
+            Libraries::Client(_) => None,
+        }
+    }
+
     /// Consume a checked reader reply tied to an immutable disk handle.
     /// Only the initialized offsets, handle and system volume cross the queue.
     #[cfg(feature = "source-desktop-disk")]
@@ -427,7 +462,12 @@ impl SourceWindow {
         } else { Plan::new(fs, uid, path, data) };
         #[cfg(not(feature = "source-tools"))]
         let plan = Plan::new(fs, uid, path, data);
-        self.resources = Some(Box::new(plan.map_err(|_| INVALID)?));
+        let plan = plan.map_err(|_| INVALID)?;
+        #[cfg(feature = "source-origin")]
+        let plan = if let Some(module) = self.origin_library() {
+            plan.with_origin(fs, module.clone()).map_err(|_| INVALID)?
+        } else { plan };
+        self.resources = Some(Box::new(plan));
         Ok(self)
     }
 
@@ -476,6 +516,8 @@ impl SourceWindow {
         let path = format!("/usr/bin/{}", self.name);
         #[cfg(feature = "source-tools")]
         if self.tool.is_some() { return Err(INVALID); }
+        #[cfg(feature = "source-origin")]
+        if self.origin_library().is_some() && self.resources.is_none() { return Err(INVALID); }
         let fs = match self.system {
             Libraries::Client(system) => system.mount(&path, self.main.version.resident()?.clone()),
             #[cfg(feature = "source-desktop")]

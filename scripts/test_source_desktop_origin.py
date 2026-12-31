@@ -1,6 +1,7 @@
 """Independent profile for a four-load main and one literal private-library origin."""
 from pathlib import Path
 import platform
+import runpy
 import shutil
 import struct
 import tempfile
@@ -39,6 +40,12 @@ class Origin(unittest.TestCase):
         self.path.write_bytes(data)
         layout = source_layout.summarize(self.path)
         return probe.probe(self.path, layout, origin=origin)
+
+    def test_checked_in_reader_matches_exact_reassembly(self):
+        build = runpy.run_path(str(Path(__file__).with_name("build-source-plan.py")))
+        binary = build["reader"](self.path.parent, desktop=True, origin=True)
+        locked = Path(__file__).parent / "fixtures/source-command/origin-reader.orbimg.hex"
+        self.assertEqual(locked.read_text("ascii").encode(), build["encode_hex"](binary))
 
     def test_standard_reader_and_private_profile_are_disjoint(self):
         for offset in (LENGTH - 8, PREFIX - 8, LENGTH - (3584 - (GNU - VERSIONS))):

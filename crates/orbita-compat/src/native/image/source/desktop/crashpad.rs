@@ -120,7 +120,7 @@ mod tests {
     fn validate(reply: &[u8]) -> Result<super::super::Plan> {
         super::super::validate(
             HANDLER_BYTES, USED, reply, 1_648_608..1_649_120,
-            [736..764, 12_384..12_816], Some(22_935..23_179),
+            [736..764, 12_384..12_816], Some(22_935..23_179), super::super::GENERAL,
             #[cfg(feature = "source-desktop-tool")] None,
         )
     }

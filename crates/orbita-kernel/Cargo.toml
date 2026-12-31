@@ -182,6 +182,11 @@ desktop-usb-quad = [
 desktop-usb-index = ["desktop-usb-files", "orbita-linux-abi/source-desktop-index"]
 # Count verified archive page overlap only until the first application frame.
 desktop-usb-index-reads = ["desktop-usb-index", "orbita-linux-abi/source-index-reads"]
+# Single offline desktop release with one authenticated private dependency.
+desktop-usb-origin = [
+    "desktop-usb-extra", "desktop-usb-resources", "orbita-linux-abi/source-origin",
+    "orbita-compat/source-desktop-origin",
+]
 # Independent supplemental tar and index for checked four-span USB sources.
 desktop-usb-extra = [
     "desktop-usb-index", "orbita-linux-abi/source-desktop-extra",

@@ -40,7 +40,14 @@ class ClientDelivery(unittest.TestCase):
                                          PAGE_TABLE_SHA256=table.hexdigest(), ASSETS=self.assets))
         self.enterContext(patch.dict(release.DATA, {PROFILE: {"locales/en-US.pak": len(self.asset)}}))
 
-    def stage(self, *entries, resources=True, extra=0):
+    def pair(self):
+        library = b"example private library".ljust(4096 + 9, b"s")
+        table = b"".join(sha256(library[i:i+4096]).digest() for i in range(0, len(library), 4096))
+        self.enterContext(patch.multiple(bundle, LIBRARY_PIN=pin(library),
+                                         LIBRARY_TABLE_SHA256=sha256(table).hexdigest()))
+        return ("files/" + bundle.LIBRARY, library, 0o644), table
+
+    def stage(self, *entries, resources=True, extra=0, origin=False):
         import brotli
         raw = io.BytesIO()
         with tarfile.open(fileobj=raw, mode="w") as archive:
@@ -64,7 +71,68 @@ class ClientDelivery(unittest.TestCase):
         spec = (digest, size, bundle.NAME, len(self.app))
         with patch.object(client.upstream, "download", download), patch.object(client, "SHA256", digest), \
                 patch.object(bundle, "PACKED", size + extra), patch.dict(release.PROGRAMS, {PROFILE: spec}):
-            return release.download(PROFILE, self.root, resources=resources)
+            return release.download(PROFILE, self.root, resources=resources, origin=origin)
+
+    def test_one_private_library_with_two_distinct_build_only_page_tables(self):
+        sibling, table = self.pair()
+        program = self.stage(self.main, self.data, sibling, ("files/other.so", b"ignored", 0o644),
+                             ("files/resources/app.asar", b"ignored", 0o644), origin=True)
+        self.assertEqual((self.root / bundle.LIBRARY_TABLE).read_bytes(), table)
+        self.assertEqual(pin((self.root / bundle.OWNER_TABLE).read_bytes()),
+                         (257 * 32, bundle.PAGE_TABLE_SHA256))
+        library = self.root / (bundle.NAME + ".tools") / bundle.LIBRARY
+        self.assertEqual(library.read_bytes(), sibling[1])
+        self.assertFalse(library.stat().st_mode & 0o111)
+        rows = release.resources_for(PROFILE, program)
+        key = "/programs/" + bundle.NAME
+        pins = {key: pin(self.app), key + ".files/locales/en-US.pak": pin(self.asset),
+                bundle.LIBRARY_PATH: pin(sibling[1])}
+        self.assertEqual([library], list(library.parent.iterdir()))
+        self.assertEqual(bundle.binding([program], library), (library, bundle.LIBRARY_PATH))
+        spec = ("", 0, bundle.NAME, len(self.app))
+        verify = TRIAL["verify_inputs"]
+        with patch.dict(release.PROGRAMS, {PROFILE: spec}):
+            verify(pins, PROFILE, program, rows, origin=library)
+            with self.assertRaises(ValueError):
+                verify(pins, PROFILE, program, rows)
+            with self.assertRaises(ValueError):
+                verify({**pins, key + ".tools/extra.so": pin(sibling[1])}, PROFILE, program, rows, origin=library)
+            with self.assertRaises(ValueError):
+                verify(pins, PROFILE, program, [], origin=library)
+            library.chmod(0o755)
+            with self.assertRaises(ValueError):
+                verify(pins, PROFILE, program, rows, origin=library)
+            library.chmod(0o644)
+            changed = b"!" + sibling[1][1:]
+            library.write_bytes(changed)
+            with self.assertRaises(ValueError):
+                verify({**pins, bundle.LIBRARY_PATH: pin(changed)}, PROFILE, program, rows, origin=library)
+            library.unlink()
+            library.symlink_to(program)
+            with self.assertRaises(ValueError):
+                verify(pins, PROFILE, program, rows, origin=library)
+
+    def test_private_alias_duplicate_changed_mode_and_wrong_digest_are_not_published(self):
+        sibling, _ = self.pair()
+        name, body, mode = sibling
+        for entries in [
+            [], [sibling, sibling], [(name.upper(), body, mode)], [(name, body, 0o755)],
+            [(name, (tarfile.SYMTYPE, bundle.NAME), mode)], [(name, (tarfile.LNKTYPE, bundle.NAME), mode)],
+            [(name, body[:-1], mode)], [(name, b"X" + body[1:], mode)], [(bundle.LIBRARY, body, mode)],
+        ]:
+            with self.subTest(names=[item[0] for item in entries]), self.assertRaises(ValueError):
+                self.stage(self.main, self.data, *entries, origin=True)
+            self.assertFalse(list(self.root.iterdir()))
+        with patch.object(bundle, "LIBRARY_TABLE_SHA256", "0" * 64), self.assertRaises(ValueError):
+            self.stage(self.main, self.data, sibling, origin=True)
+        self.assertFalse(list(self.root.iterdir()))
+        for app, options in [
+            (PROFILE, {}), ("discord", dict(resources=True)), ("yandex", dict(resources=True)),
+            (PROFILE, dict(resources=True, tools=True)), (PROFILE, dict(resources=True, widget=True)),
+        ]:
+            with patch.object(client.upstream, "download") as fetch, self.assertRaises(ValueError):
+                release.download(app, self.root, origin=True, **options)
+            fetch.assert_not_called()
 
     def test_selected_program_and_read_only_data_only(self):
         program = self.stage(self.main, self.data, ("files/chrome-sandbox", b"exec", 0o755),
@@ -97,8 +165,17 @@ class ClientDelivery(unittest.TestCase):
     @unittest.skipUnless(all(shutil.which(cmd) for cmd in ("mcopy", "mmd", "mkfs.fat")),
                          "needs mtools and dosfstools")
     def test_offline_boot_uses_its_own_fat_and_both_indexes(self):
+        self.offline_boot(False)
+
+    @unittest.skipUnless(all(shutil.which(cmd) for cmd in ("mcopy", "mmd", "mkfs.fat")),
+                         "needs mtools and dosfstools")
+    def test_usb_preserves_the_library_and_excludes_both_tables(self):
+        self.offline_boot(True)
+
+    def offline_boot(self, origin):
         from test_make_live_usb import sample_efi
-        program = self.stage(self.main, self.data)
+        sibling, _ = self.pair()
+        program = self.stage(self.main, self.data, sibling, origin=origin)
         loader = self.root / "boot.efi"
         loader.write_bytes(sample_efi() + b"usb: protected BOT capacity=")
         for file, suffix in [("desktop.tar", ""), ("desktop.idx", "-index"),
@@ -108,6 +185,7 @@ class ClientDelivery(unittest.TestCase):
             (self.root / f"source-desktop{suffix}.lock").write_text("%d %s\n" % pin(data))
         opts = SimpleNamespace(app=PROFILE, resources=True, offline_page=False, efi=loader,
                                updater_root=None, crashpad_root=None, widget=False,
+                               origin_root=self.root if origin else None,
                                system=self.root / "desktop.tar", index=self.root / "desktop.idx",
                                extra=self.root)
         image = self.root / "boot.img"
@@ -123,6 +201,9 @@ class ClientDelivery(unittest.TestCase):
             target = "/programs/" + bundle.NAME
             self.assertEqual(build["readback"](image, target), pin(self.app))
             self.assertEqual(build["readback"](image, target + ".files/locales/en-US.pak"), pin(self.asset))
+            if origin:
+                self.assertEqual(build["readback"](image, bundle.LIBRARY_PATH), pin(sibling[1]))
+                self.assertEqual(program.read_bytes(), self.app)
 
         spec = ("", 0, bundle.NAME, len(self.app))
         boot = TRIAL["boot"]

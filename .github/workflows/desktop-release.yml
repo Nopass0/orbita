@@ -9,7 +9,7 @@ on:
         default: discord
       resources:
         type: boolean
-        description: Attach reviewed, read-only application data on the same USB
+        description: Attach reviewed read-only data and the pinned library for discord-client
         default: false
       tools:
         type: boolean
@@ -111,7 +111,7 @@ jobs:
         if: inputs.app == 'discord-client'
         run: |
           sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends python3-brotli
-          PYTHONPATH=scripts /usr/bin/python3 -B -m unittest test_discord_client test_discord_client_release
+          PYTHONPATH=scripts /usr/bin/python3 -B -m unittest test_discord_client test_discord_client_release test_source_desktop_origin
       - name: Check DNS and revocation for the verified tool
         if: inputs.tool_network
         run: |
@@ -212,6 +212,13 @@ jobs:
               ;;
             yandex|discord-client)
               features+=,desktop-usb-extra
+              if [[ "$APP" == discord-client && "${{ inputs.resources }}" == true ]]; then
+                bin="$RUNNER_TEMP/discord-client-release"
+                /usr/bin/python3 -B scripts/desktop_release.py discord-client "$bin" --with-origin
+                export ORBITA_ORIGIN_OWNER_PAGES="$bin/owner.pages"
+                export ORBITA_ORIGIN_LIBRARY_PAGES="$bin/library.pages"
+                features+=,desktop-usb-origin
+              fi
               if [[ "${{ inputs.crashpad }}" == true ]]; then
                 bin="$RUNNER_TEMP/browser-release"
                 extra=()
@@ -287,7 +294,10 @@ jobs:
             exit 0
           fi
           options=()
-          if [[ "${{ inputs.resources }}" == true ]]; then options+=(--resources); fi
+          if [[ "${{ inputs.resources }}" == true ]]; then
+            options+=(--resources)
+            if [[ "$APP" == discord-client ]]; then options+=(--origin-root "$RUNNER_TEMP/discord-client-release"); fi
+          fi
           if [[ "$RETAIN_RESOURCES" == true ]]; then options+=(--retain-resources); fi
           if [[ "${{ inputs.tools }}" == true ]]; then options+=(--updater-root "$RUNNER_TEMP/discord-release"); fi
           if [[ "${{ inputs.crashpad }}" == true ]]; then options+=(--crashpad-root "$RUNNER_TEMP/browser-release"); fi

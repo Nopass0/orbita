@@ -13,6 +13,14 @@ const READER: &str = "/sys/desktop-reader.orbimg";
 static CODE: &[u8; 4116] = include_bytes!(concat!(env!("OUT_DIR"), "/desktop-reader.orbimg"));
 const DENIED: &str = "bg: desktop program or libraries unavailable";
 
+#[cfg(feature = "desktop-usb-origin")]
+static ORIGIN_CODE: &[u8; 3921] = include_bytes!(concat!(env!("OUT_DIR"), "/origin-reader.orbimg"));
+#[cfg(feature = "desktop-usb-origin")]
+enum Checked {
+    Standard(source::DiskImage),
+    Private(source::origin::Program),
+}
+
 #[cfg(not(any(feature = "source-desktop-index", feature = "desktop-usb-index")))]
 fn volume(fs: &MemoryVolume) -> Result<Arc<Vec<u8>>, String> {
     let meta = fs.metadata_literal_file(LIBRARIES).map_err(|_| DENIED)?;
@@ -103,6 +111,13 @@ pub(crate) fn recheck(
     #[cfg(any(feature = "test-source-desktop-disk", feature = "desktop-usb-files"))]
     if let Some(file) = program.disk_source() {
         check_file(fs, uid, path, file)?;
+        #[cfg(feature = "desktop-usb-origin")]
+        match (crate::boot::packages::desktop::program_origin(fs, uid, path, file)
+                .map_err(|_| DENIED)?, program.origin_library()) {
+            (None, None) => {}
+            (Some(pair), Some(library)) if Arc::ptr_eq(pair.library(), library) => {}
+            _ => return Err(DENIED.into()),
+        }
         return same_system(fs, program, system);
     }
     source::authorize_desktop(fs, uid, path, program.resident_version()?).map_err(|_| DENIED)?;
@@ -112,7 +127,13 @@ pub(crate) fn recheck(
 fn read_plan(
     uid: u32, input: Input, size: usize, began: u64,
 ) -> Result<(u32, i32, orbita_compat::native::Console), String> {
-    let reader = image::read(CODE).map_err(|_| DENIED)?;
+    read_using(CODE, uid, input, size, began)
+}
+
+fn read_using(
+    code: &'static [u8], uid: u32, input: Input, size: usize, began: u64,
+) -> Result<(u32, i32, orbita_compat::native::Console), String> {
+    let reader = image::read(code).map_err(|_| DENIED)?;
     #[cfg(any(feature = "test-source-high-page", feature = "desktop-source-reader-root"))]
     let reader = reader.into_sparse_reader().map_err(|_| DENIED)?;
     let mut startup = Startup::new(READER, [], [])?.with_identity(uid, uid);
@@ -218,18 +239,41 @@ pub(crate) fn open_file(
     let size = version.range_len().ok_or(DENIED)?;
     let name = path.rsplit('/').next().ok_or(DENIED)?;
     crate::boot::packages::desktop::report("begin", began, name);
-    let (pid, status, console) = read_plan(uid, Input::Disk(version.clone()), size, began)?;
+    #[cfg(feature = "desktop-usb-origin")]
+    let private = crate::boot::packages::desktop::program_origin(fs, uid, path, &version)
+        .map_err(|_| DENIED)?;
+    #[cfg(feature = "desktop-usb-origin")]
+    let code: &[u8] = if private.is_some() { ORIGIN_CODE } else { CODE };
+    #[cfg(not(feature = "desktop-usb-origin"))]
+    let code: &[u8] = CODE;
+    let (pid, status, console) = read_using(code, uid, Input::Disk(version.clone()), size, began)?;
     #[cfg(feature = "desktop-usb-extra")]
-    let admitted = console.desktop_disk_with_supplement(status, || {
+    let extra = || {
         let (archive, index) = supplement(fs)?;
         source::DesktopSupplement::new(archive, index).ok()
-    });
+    };
+    #[cfg(feature = "desktop-usb-origin")]
+    let admitted = match private {
+        Some(pair) => console.desktop_origin_launch(status, pair, extra().ok_or(DENIED)?)
+            .map(|(image, prefix)| (Checked::Private(image), prefix)),
+        None => console.desktop_disk_with_supplement(status, extra)
+            .map(|(image, prefix)| (Checked::Standard(image), prefix)),
+    };
+    #[cfg(all(feature = "desktop-usb-extra", not(feature = "desktop-usb-origin")))]
+    let admitted = console.desktop_disk_with_supplement(status, extra);
     #[cfg(not(feature = "desktop-usb-extra"))]
     let admitted = console.desktop_disk_launch(status);
     let (image, prefix) = admitted.map_err(|_| {
         crate::boot::packages::desktop::report("refused", micros(), name);
         DENIED
     })?;
+    #[cfg(feature = "desktop-usb-origin")]
+    let bound = image;
+    #[cfg(feature = "desktop-usb-origin")]
+    let image = match &bound {
+        Checked::Standard(file) => file,
+        Checked::Private(program) => program.image(),
+    };
     if !Arc::ptr_eq(image.source(), &version) {
         return Err(DENIED.into());
     }
@@ -241,6 +285,12 @@ pub(crate) fn open_file(
     let (system, loaded) = libraries(fs)?;
     #[cfg(feature = "test-source-desktop-volume")]
     let reused = system.reused_transfer();
+    #[cfg(feature = "desktop-usb-origin")]
+    let program = match bound {
+        Checked::Standard(file) => SourceWindow::application_file(file, path, system)?,
+        Checked::Private(private) => SourceWindow::application_origin(private, path, system)?,
+    };
+    #[cfg(not(feature = "desktop-usb-origin"))]
     let program = SourceWindow::application_file(image, path, system)?;
     #[cfg(feature = "desktop-usb-profile")]
     { *boundaries = [checked, loaded]; }

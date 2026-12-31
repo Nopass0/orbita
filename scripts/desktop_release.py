@@ -80,7 +80,7 @@ def _transfer(stream, item, size, output):
 
 
 def copy_member(package, entry, size, output, *, data=None, directory=None, pair=None, widget=False,
-                members=None):
+                members=None, origin=False):
     """Stream one executable and an optional fixed manifest without extracting archive paths."""
     key = PurePosixPath(entry.removeprefix("/"))
     pending = {key: size}
@@ -89,6 +89,12 @@ def copy_member(package, entry, size, output, *, data=None, directory=None, pair
             raise ValueError("unexpected parent program")
         pending[key.with_name(pair.name)] = pair.tool_pin[0]
     module = key.parent / "widgets/common.so" if widget else None
+    if origin:
+        if (pair or widget or key != PurePosixPath(bundle.NAME) or members is not bundle.origin_members
+                or not data or directory is None or size != bundle.PROGRAM[0]):
+            raise ValueError("private library requires the pinned desktop client")
+        module = key.with_name(bundle.LIBRARY)
+        pending[module] = bundle.LIBRARY_PIN[0]
     if widget:
         if pair != private.BROWSER:
             raise ValueError("browser module requires both verified executables")
@@ -102,13 +108,13 @@ def copy_member(package, entry, size, output, *, data=None, directory=None, pair
     def visit(path, item, stream):
         if path == module:
             length = pending.pop(path, None)
-            if (length is None or item.size != length or not item.isreg()
-                    or item.issparse() or item.mode != 0o644):
-                raise ValueError("unexpected browser library member")
-            staged = directory / private.WIDGET
+            invalid = (item.mode & 0o7111 or not item.mode & 0o400) if origin else item.mode != 0o644
+            if length is None or item.size != length or not item.isreg() or item.issparse() or invalid:
+                raise ValueError("unexpected private library member")
+            staged = directory / (bundle.LIBRARY if origin else private.WIDGET)
             with staged.open("xb") as dest:
                 _transfer(stream, item, length, dest)
-            if deb.digest(staged) != private.WIDGET_PIN[1]:
+            if not origin and deb.digest(staged) != private.WIDGET_PIN[1]:
                 raise ValueError("changed browser library")
             return
         if path in expected:
@@ -199,7 +205,9 @@ def _download_deb(app, root, size, digest):
     return package
 
 
-def download(app, folder, *, resources=False, tools=False, crashpad=False, widget=False):
+def download(app, folder, *, resources=False, tools=False, crashpad=False, widget=False, origin=False):
+    if origin and (app != bundle.PROFILE or not resources or tools or crashpad or widget):
+        raise ValueError("private origin requires the standalone desktop client and its data")
     if widget and not crashpad:
         raise ValueError("browser module requires the reviewed browser with crash handler")
     if tools and (app != private.PARENT or not resources):
@@ -214,11 +222,14 @@ def download(app, folder, *, resources=False, tools=False, crashpad=False, widge
         package = bundle.fetch(root) if distro else _download_deb(app, root, size, digest)
         manifest = DATA[app] if resources else {}
         pair = private.for_owner(path.name) if tools or crashpad else None
+        members = bundle.origin_members if origin else bundle.members if distro else None
         with (root / "program").open("xb") as out:
             copy_member(package, entry, length, out, data=manifest, directory=root, pair=pair,
-                        widget=widget, members=bundle.members if distro else None)
+                        widget=widget, members=members, origin=origin)
         if distro:
-            bundle.verify(root, manifest)
+            bundle.verify(root, manifest, origin=origin)
+        if origin:
+            bundle.publish(root, folder)
         if pair:
             publish_pair(pair, root, folder)
             if widget:
@@ -262,9 +273,13 @@ if __name__ == "__main__":
     options = parser.add_mutually_exclusive_group()
     options.add_argument("--with-crashpad", action="store_true",
                          help="include the reviewed Yandex data, crash handler and both build-only tables")
+    options.add_argument("--with-origin", action="store_true",
+                         help="include the original Discord desktop library, data and two build-only tables")
     options.add_argument("--with-updater", action="store_true",
                         help="include the reviewed Discord launcher data, executable and build-only digests")
     args = parser.parse_args()
+    if args.with_origin and args.profile != bundle.PROFILE:
+        parser.error("--with-origin requires the reviewed standalone desktop client")
     if args.with_widget and not args.with_crashpad:
         parser.error("--with-widget requires --with-crashpad")
     if args.with_crashpad and args.profile != "yandex":
@@ -279,6 +294,7 @@ if __name__ == "__main__":
         if args.cache or args.tool or args.fetch:
             parser.error("supply only the release name and new output directory")
         args.out.mkdir()
-        program = download(args.profile, args.out, resources=args.with_updater or args.with_crashpad,
-                           tools=args.with_updater, crashpad=args.with_crashpad, widget=args.with_widget)
+        program = download(args.profile, args.out, resources=args.with_updater or args.with_crashpad or args.with_origin,
+                           tools=args.with_updater, crashpad=args.with_crashpad, widget=args.with_widget,
+                           origin=args.with_origin)
         print(program.name, program.stat().st_size, deb.digest(program))

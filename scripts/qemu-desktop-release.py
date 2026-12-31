@@ -291,8 +291,11 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
                   operations=requests, hold_ns=released-start, window_log_ns=saw_window,
                   screenshots_ns=frames, changed_fraction=samples, media=pins,
                   vendor_sha256=release.PROGRAMS[app][0],
-                  private_executable=any(".tools/" in key for key in pins),
+                  private_executable=any(".tools/" in key and key != release.bundle.LIBRARY_PATH for key in pins),
                   entry_only=not any(".files/" in key or ".tools/" in key for key in pins))
+
+    if app == release.bundle.PROFILE:
+        report["private_library"] = release.bundle.LIBRARY_PATH in pins
 
     def save():
         try:
@@ -378,7 +381,7 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
         raise ValueError("upstream desktop interaction not confirmed")
 
 
-def verify_inputs(pins, app, program, resources, tools=(), *, widget=None):
+def verify_inputs(pins, app, program, resources, tools=(), *, widget=None, origin=None):
     """Check the one selected program and the complete, fixed set of required data."""
     key = BUILD["program_path"](program)
     expected = {key: (release.PROGRAMS[app][3], release.deb.digest(program))}
@@ -403,8 +406,13 @@ def verify_inputs(pins, app, program, resources, tools=(), *, widget=None):
         if (source.stat().st_size, release.deb.digest(source)) != release.private.WIDGET_PIN:
             raise ValueError("incorrect browser library")
         expected[path] = release.private.WIDGET_PIN
+    if origin is not None:
+        if app != release.bundle.PROFILE or tools or widget is not None:
+            raise ValueError("incorrect private origin")
+        source, path = release.bundle.binding([program], origin)
+        expected[path] = (source.stat().st_size, release.deb.digest(source))
     if app == release.bundle.PROFILE:
-        release.bundle.check_medium(expected, resources)
+        release.bundle.check_medium(expected, resources, origin=origin is not None)
     if expected != {name: pin for name, pin in pins.items() if name.startswith("/programs/")}:
         raise ValueError("unexpected program or data on USB")
 
@@ -415,15 +423,20 @@ def boot(args, program, *, arm=None):
     tools = release.tools_for(args.app, program) if args.updater_root or args.crashpad_root else []
 
     widget = tools[0][2].with_name(release.private.WIDGET) if args.widget else None
+    origin = None
+    if root := getattr(args, "origin_root", None):
+        if program != root / release.bundle.NAME or args.app != release.bundle.PROFILE or not args.resources:
+            raise ValueError("incorrect standalone client")
+        origin = root / (program.name + ".tools") / release.bundle.LIBRARY
 
     def media(image):
         if pins:
             raise ValueError("require one fresh boot")
         report = BUILD["build"](image, args.efi, args.system, args.index, [program],
-                                extra=args.extra, resources=resources, tools=tools, widget=widget,
+                                extra=args.extra, resources=resources, tools=tools, widget=widget, origin=origin,
                                 first=tuple(reuse.COMMON) if arm else ())
         pins.update({name: (row["bytes"], row["sha256"]) for name, row in report["files"].items()})
-        verify_inputs(pins, args.app, program, resources, tools, widget=widget)
+        verify_inputs(pins, args.app, program, resources, tools, widget=widget, origin=origin)
 
     args.pkg = media
     run(args, lambda *a: trial(*a, app=args.app, program=program, pins=pins, first_run=args.first_run,
@@ -480,6 +493,7 @@ if __name__ == "__main__":
     roots = parser.add_mutually_exclusive_group()
     roots.add_argument("--crashpad-root", type=Path, help="folder created by desktop_release.py --with-crashpad")
     roots.add_argument("--updater-root", type=Path, help="folder created by desktop_release.py --with-updater")
+    roots.add_argument("--origin-root", type=Path, help="folder created by desktop_release.py --with-origin")
     args = parser.parse_args()
     indexed = args.app in ("yandex", release.bundle.PROFILE)
     if any(bool(path) != indexed for path in (args.system, args.index, args.extra)):
@@ -500,6 +514,10 @@ if __name__ == "__main__":
             paired.compare(args, program, boot)
         else:
             boot(args, program)
+    elif args.origin_root:
+        if args.app != release.bundle.PROFILE or not args.resources:
+            parser.error("--origin-root requires discord-client and --resources")
+        boot(args, args.origin_root / release.bundle.NAME)
     elif args.updater_root:
         if args.app != release.private.PARENT or not args.resources:
             parser.error("--updater-root requires Discord and --resources")

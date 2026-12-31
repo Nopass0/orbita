@@ -269,6 +269,8 @@ impl Store {
         if self.resources.as_ref().is_some_and(|r| r.is_tool(&resolved)) { return Err(13); }
         #[cfg(all(feature = "source-widget", not(any(feature = "tools", target_os = "orbita"))))]
         if self.resources.as_ref().is_some_and(|r| r.is_widget(&resolved)) { return Err(13); }
+        #[cfg(all(feature = "source-origin", not(any(feature = "tools", target_os = "orbita"))))]
+        if self.resources.as_ref().is_some_and(|r| r.is_origin_module(&resolved)) { return Err(13); }
         if is_kernel_tree(&resolved) || self.blocks.contains_key(&resolved) {
             return Err(13);
         }

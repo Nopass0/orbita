@@ -16,6 +16,9 @@ pub(crate) mod tools;
 #[cfg(feature = "source-tools")]
 use alloc::boxed::Box;
 
+#[cfg(feature = "source-origin")]
+mod origin;
+
 const DENIED: i32 = 13;
 const MAX_DATA: usize = 32 << 20;
 const MAX_SET: usize = 96 << 20;
@@ -100,6 +103,8 @@ pub(crate) struct Plan {
     epoch: (usize, u64),
     main: Input,
     files: Vec<Input>,
+    #[cfg(feature = "source-origin")]
+    origin: Option<Input>,
     #[cfg(feature = "source-tools")]
     tool: Option<Box<tools::Queued>>,
 }
@@ -152,6 +157,8 @@ impl Plan {
             uid, epoch: fs.desktop_epoch(), main, files: inputs,
             #[cfg(feature = "source-tools")]
             tool: None,
+            #[cfg(feature = "source-origin")]
+            origin: None,
         })
     }
 
@@ -205,8 +212,14 @@ impl Plan {
         }
         #[cfg(feature = "source-tools")]
         let tool = self.tool.as_ref().map(|t| t.install(store)).transpose()?;
+        #[cfg(feature = "source-origin")]
+        let origin = self.origin.as_ref().map(|module| {
+            origin::install(store, &self.main, module)
+        }).transpose()?;
         store.resources = Some(Rc::new(Bound {
             plan: self, readers,
+            #[cfg(feature = "source-origin")]
+            origin,
             #[cfg(feature = "source-tools")]
             tool,
         }));
@@ -289,6 +302,8 @@ impl Reader for Data {
 pub(crate) struct Bound {
     plan: Plan,
     readers: Vec<Rc<Data>>,
+    #[cfg(feature = "source-origin")]
+    origin: Option<Rc<dyn Reader>>,
     #[cfg(feature = "source-tools")]
     tool: Option<tools::Installed>,
 }
@@ -354,6 +369,13 @@ impl Bound {
         self.tool_grant(fs)?;
         #[cfg(not(feature = "source-tools"))]
         self.check_main(fs)?;
+        #[cfg(feature = "source-origin")]
+        if let Some(module) = &self.plan.origin {
+            module.check(fs, self.plan.uid, false)?;
+            if !self.origin.as_ref().is_some_and(|source| source.authorized()) {
+                return Err(DENIED);
+            }
+        }
         for item in &self.plan.files {
             item.check(fs, self.plan.uid, false)?;
         }
@@ -385,6 +407,13 @@ impl Bound {
         if !self.plan.main.current() { return Err(DENIED); }
         #[cfg(feature = "source-tools")]
         self.tool_open(key, access)?;
+        #[cfg(feature = "source-origin")]
+        if let Some(module) = &self.plan.origin {
+            if let Access::Volume(fs) = access { module.check(fs, self.plan.uid, false)?; }
+            if !module.current() || !self.origin.as_ref().is_some_and(|source| source.authorized()) {
+                return Err(DENIED);
+            }
+        }
         if let Some(i) = self.plan.files.iter().position(|item| item.guest == key) {
             let item = &self.plan.files[i];
             if let Access::Volume(fs) = access {
