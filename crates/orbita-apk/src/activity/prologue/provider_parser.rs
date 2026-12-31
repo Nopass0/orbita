@@ -10,6 +10,9 @@ pub(super) struct Strategy {
 }
 
 impl Strategy {
+    pub(super) fn bound_to(&self, authority: &str) -> bool {
+        self.ready() && self.authority.as_deref() == Some(authority)
+    }
     pub(super) fn root_map(&self) -> Option<usize> {
         if self.ready() { self.roots } else { None }
     }

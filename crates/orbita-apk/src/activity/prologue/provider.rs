@@ -15,6 +15,8 @@ mod events;
 mod metadata;
 #[path = "provider_parser.rs"]
 mod parser;
+#[path = "provider_report.rs"]
+mod report;
 #[path = "provider_root.rs"]
 mod root;
 use crate::dex::bootstrap::ProviderXmlApi as XmlApi;
@@ -26,7 +28,6 @@ enum Object {
     ResolvedInfo(u32),
     Bundle(u32),
     XmlParser(u32),
-    XmlText(String),
     PathParts([Option<Value>; 1]),
     Strings(Vec<u16>),
     File(String),
@@ -39,6 +40,12 @@ enum Object {
 pub(super) struct State {
     fields: BTreeMap<u16, Value>,
     objects: Vec<Object>,
+    // Immutable XML strings remain distinct from all object and DEX IDs.
+    text: Vec<String>,
+    dirs: [Option<Value>; 2],
+    parsed: Option<Value>,
+    cached: Option<Value>,
+    attached: Option<u16>,
     // The superclass constructor creates an unattached ContentProvider.
     // No Context, authority or permission is available until attachInfo.
     detached: bool,
@@ -234,206 +241,6 @@ impl State {
         }
         Ok(false)
     }
-
-    pub(super) fn report(&self, start: &ProviderStart, out: &mut String) -> Result<&'static str> {
-        if self.detached == self.attachment.is_some() || self.calls[..2].contains(&0) {
-            return Err(Bad);
-        }
-        let ([init, ctor], attach) = start.ids();
-        let (mut columns, mut files, mut maps) = (0, 0, 0);
-        for (index, object) in self.objects.iter().enumerate() {
-            match object {
-                Object::Strings(items) => columns += items.len(),
-                Object::File(path) if !path.is_empty() => {
-                    if self.fields.values().any(|v| *v == Value::Object(index)) {
-                        files += 1;
-                    }
-                }
-                Object::XmlText(_) | Object::PathParts([Some(_)]) if self.pull.opened() => {}
-                Object::Map(map) if !map.is_empty() && self.owns_roots(index, map) => {}
-                Object::Map(map) if map.is_empty() => {
-                    if self.fields.values().any(|v| *v == Value::Object(index)) {
-                        maps += 1;
-                    }
-                }
-                Object::Strategy(strategy) if start.parser.is_some() && strategy.ready() => {}
-                Object::ResolvedInfo(_) if start.parser.is_some() => {}
-                Object::Bundle(id) | Object::XmlParser(id) if *id == self.resolved()? => {}
-                Object::Authorities(names)
-                    if self
-                        .attachment
-                        .as_ref()
-                        .is_some_and(|a| names.len() == 1 && names[0] == a.authority) => {}
-                _ => return Err(Bad),
-            }
-        }
-        write!(out,"APK prologue provider constructed clinit={init} calls={} steps={} init={ctor} calls={} steps={} writes={} strings={columns} files={files} maps={maps}",
-            self.calls[0],self.steps[0],self.calls[1],self.steps[1],self.writes).map_err(|_|Bad)?;
-        match (&self.attachment, &start.binding) {
-            (Some(a), Some(binding)) if !self.calls[..4].contains(&0) => {
-                write!(out,"\nAPK prologue provider attachInfo={attach} calls={} steps={} uid={} super_bound=true onCreate={} calls={} steps={} returned={}",
-                    self.calls[3],self.steps[3],a.uid,start.create_id(),self.calls[2],self.steps[2],a.created.ok_or(Bad)?).map_err(|_|Bad)?;
-                match &start.cache {
-                    Some(cache) if self.calls[4] > 0 && a.miss.is_some() && a.miss == a.monitor => {
-                        writeln!(
-                            out,
-                            " monitor_released=true invoked={} {}",
-                            binding.strategy,
-                            binding.strategy_name.escape_default()
-                        )
-                        .map_err(|_| Bad)?;
-                        write!(out,"APK prologue provider cache={} calls={} steps={} hit=false monitor_held=true",
-                             binding.strategy,self.calls[4],self.steps[4]).map_err(|_|Bad)?;
-                        match &start.parser {
-                            Some(link)
-                                if !self.calls[5..7].contains(&0) && self.returned.is_none() =>
-                            {
-                                writeln!(
-                                    out,
-                                    " invoked={} {}",
-                                    cache.parse,
-                                    cache.parse_name.escape_default()
-                                )
-                                .map_err(|_| Bad)?;
-                                write!(out,"APK prologue provider parser={} calls={} steps={} init={} calls={} steps={} resolved={:#010x}",
-                                    cache.parse,self.calls[6],self.steps[6],link.init,self.calls[5],self.steps[5],self.resolved()?).map_err(|_|Bad)?;
-                                match &link.xml {
-                                    Some(xml) if self.calls[7] > 0 => {
-                                        writeln!(
-                                            out,
-                                            " invoked={} {}",
-                                            link.metadata,
-                                            link.metadata_name.escape_default()
-                                        )
-                                        .map_err(|_| Bad)?;
-                                        write!(out,"APK prologue provider metadata={} calls={} steps={} parser_returned=true next={} ",
-                                            link.metadata,self.calls[7],self.steps[7],xml.next).map_err(|_|Bad)?;
-                                        let waiting = a.waiting.ok_or(Bad)?;
-                                        self.pull.report(out)?;
-                                        match (
-                                            &link.builder,
-                                            link.bindings.get(&usize::from(waiting)),
-                                        ) {
-                                            (None, Some(XmlApi::BuildPath(name)))
-                                                if self.calls[8] == 0 =>
-                                            {
-                                                writeln!(
-                                                    out,
-                                                    " waiting={waiting} {}",
-                                                    name.escape_default()
-                                                )
-                                                .map_err(|_| Bad)?;
-                                            }
-                                            (Some(b), Some(XmlApi::Directory(cache)))
-                                                if self.calls[8] > 0 && self.calls[9] > 0 =>
-                                            {
-                                                let added = link.root.as_ref().ok_or(Bad)?;
-                                                let Some(XmlApi::BuildPath(build_name)) =
-                                                    link.bindings.get(&usize::from(b.id))
-                                                else {
-                                                    return Err(Bad);
-                                                };
-                                                let Some(XmlApi::AddRoot(add_name)) =
-                                                    link.bindings.get(&usize::from(added.id))
-                                                else {
-                                                    return Err(Bad);
-                                                };
-                                                if self.canonical.is_some()
-                                                    || self.built.is_some()
-                                                    || self.inserted == 0
-                                                {
-                                                    return Err(Bad);
-                                                }
-                                                writeln!(
-                                                    out,
-                                                    " invoked={} {}",
-                                                    b.id,
-                                                    build_name.escape_default()
-                                                )
-                                                .map_err(|_| Bad)?;
-                                                writeln!(out,"APK prologue provider builder={} calls={} steps={} file_returned=true invoked={} {}",
-                                                    b.id,self.calls[8],self.steps[8],added.id,add_name.escape_default()).map_err(|_|Bad)?;
-                                                let directory = if *cache {
-                                                    "getCacheDir"
-                                                } else {
-                                                    "getFilesDir"
-                                                };
-                                                writeln!(out,"APK prologue provider addRoot={} calls={} steps={} roots={} waiting={} Context.{}",
-                                                    added.id,self.calls[9],self.steps[9],self.inserted,waiting,directory).map_err(|_|Bad)?;
-                                            }
-                                            (Some(b), Some(XmlApi::AddRoot(name)))
-                                                if self.calls[8] > 0 =>
-                                            {
-                                                self.file(self.built.ok_or(Bad)?)?;
-                                                let Some(XmlApi::BuildPath(method)) =
-                                                    link.bindings.get(&usize::from(b.id))
-                                                else {
-                                                    return Err(Bad);
-                                                };
-                                                writeln!(
-                                                    out,
-                                                    " invoked={} {}",
-                                                    b.id,
-                                                    method.escape_default()
-                                                )
-                                                .map_err(|_| Bad)?;
-                                                writeln!(out,"APK prologue provider builder={} calls={} steps={} file_returned=true waiting={} {}",
-                                                    b.id,self.calls[8],self.steps[8],waiting,name.escape_default()).map_err(|_|Bad)?;
-                                            }
-                                            _ => return Err(Bad),
-                                        }
-                                    }
-                                    None if self.calls[7] == 0
-                                        && a.waiting == Some(link.metadata) =>
-                                    {
-                                        writeln!(
-                                            out,
-                                            " waiting={} {}",
-                                            link.metadata,
-                                            link.metadata_name.escape_default()
-                                        )
-                                        .map_err(|_| Bad)?;
-                                    }
-                                    _ => return Err(Bad),
-                                }
-                            }
-                            None if a.waiting == Some(cache.parse)
-                                && self.calls[5..].iter().all(|&n| n == 0) =>
-                            {
-                                writeln!(
-                                    out,
-                                    " waiting={} {}",
-                                    cache.parse,
-                                    cache.parse_name.escape_default()
-                                )
-                                .map_err(|_| Bad)?;
-                            }
-                            _ => return Err(Bad),
-                        }
-                    }
-                    None if self.calls[4] == 0
-                        && a.waiting == Some(binding.strategy)
-                        && a.monitor.is_none() =>
-                    {
-                        writeln!(
-                            out,
-                            " monitor_held=false waiting={} {}",
-                            binding.strategy,
-                            binding.strategy_name.escape_default()
-                        )
-                        .map_err(|_| Bad)?;
-                    }
-                    _ => return Err(Bad),
-                }
-                Ok("inside")
-            }
-            (None, None) if self.calls[2..].iter().all(|&n| n == 0) => {
-                writeln!(out, " detached=true waiting={attach}").map_err(|_| Bad)?;
-                Ok("before")
-            }
-            _ => Err(Bad),
-        }
-    }
 }
 
 impl Event<'_> {
@@ -474,7 +281,13 @@ impl Event<'_> {
         let methods = start.process_methods();
         let mut frame = Frame::from_methods(methods, index, params)?;
         let body = methods[index].as_ref().ok_or(Bad)?;
-        if state.calls[index] != 0 {
+        if state.calls[index] != 0
+            && !(matches!(index, 8 | 9)
+                && self
+                    .provider_xml
+                    .as_ref()
+                    .is_some_and(|doc| state.inserted < doc.roots() && !doc.finished()))
+        {
             return Err(Bad);
         }
         frame.method = self.plan.methods.len().checked_add(index).ok_or(Bad)?;
@@ -513,6 +326,12 @@ impl Event<'_> {
                     .and_then(|p| p.root.as_ref())
                     .ok_or(Bad)?;
                 if !root.allows(from, frame.ip, cost, changed) {
+                    return Err(Bad);
+                }
+            } else if index == 4 && matches!(body.ops.get(from), Some(Op::Move(..) | Op::Goto(_))) {
+                let id = start.binding.as_ref().ok_or(Bad)?.strategy;
+                let cache = start.cache.as_ref().ok_or(Bad)?;
+                if !cache.allows(id, from, frame.ip, cost, changed) {
                     return Err(Bad);
                 }
             } else if let Some(Op::If {

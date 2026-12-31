@@ -224,6 +224,17 @@ impl ProviderStart {
         });
     }
 
+    pub(crate) fn test_strategy_slot(&mut self) {
+        self.scope.fields.insert(
+            6,
+            Field {
+                name: "strategy".into(),
+                kind: "Lapp/Strategy;".into(),
+                shared: false,
+                value: Initial::Null,
+            },
+        );
+    }
     pub(crate) fn test_cache(&mut self) {
         self.cache = Some(Cache::fixture());
     }

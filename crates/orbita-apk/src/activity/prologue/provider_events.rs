@@ -46,19 +46,39 @@ impl Progress {
 }
 
 impl State {
+    fn directory(&mut self, package: &str, cache: bool) -> Result<Value> {
+        let name = files::private_root(package, cache)?;
+        let i = usize::from(cache);
+        if let Some(value) = self.dirs[i] {
+            if self.file(value)? != name {
+                return Err(Bad);
+            }
+            return Ok(value);
+        }
+        let value = self.allocate(Object::File(name))?;
+        self.dirs[i] = Some(value);
+        Ok(value)
+    }
+
     fn xml_string(&mut self, value: Option<&str>) -> Result<Value> {
         match value {
             None => Ok(Value::Int(0)),
-            Some(s) => self.allocate(Object::XmlText(s.into())),
+            Some(s) => {
+                // One document tag followed by at most 32 checked rules,
+                // each with a tag, a name and a path.
+                if self.text.len() >= 1 + 32 * 3 || s.len() > 256 {
+                    return Err(Error::Budget);
+                }
+                let key = self.text.len() as u8;
+                self.text.push(s.into());
+                Ok(Value::ProviderText(key))
+            }
         }
     }
     pub(super) fn text<'a>(&'a self, start: &'a ProviderStart, value: Value) -> Result<&'a str> {
         match value {
             Value::String(id) => start.text(id),
-            Value::Object(n) => match self.objects.get(n) {
-                Some(Object::XmlText(s)) => Ok(s),
-                _ => Err(Bad),
-            },
+            Value::ProviderText(n) => self.text.get(usize::from(n)).map(String::as_str).ok_or(Bad),
             _ => Err(Bad),
         }
     }
@@ -118,6 +138,24 @@ impl Event<'_> {
         let link = parser.xml.as_ref().ok_or(Bad)?;
         let doc = self.provider_xml.as_mut().ok_or(Bad)?;
         match op {
+            Op::Return(Some(src)) => {
+                let actor = frame.get(src)?;
+                if !doc.finished()
+                    || state.inserted != doc.roots()
+                    || state.returned.is_some()
+                    || state.built.is_some()
+                    || state.canonical.is_some()
+                {
+                    return Err(Bad);
+                }
+                state.checked_strategy(actor)?;
+                if state.parsed.is_some() {
+                    return Err(Bad);
+                }
+                state.parsed = Some(actor);
+                state.returned = Some(actor);
+                return Ok(true);
+            }
             Op::Label(dst, id) => {
                 start.text(id)?;
                 frame.put(dst, Value::String(id));
@@ -189,6 +227,26 @@ impl Event<'_> {
                     }
                     (XmlApi::BuildPath(_), 2) => {
                         state.require_parts(arg(0)?, arg(1)?)?;
+                        let part = state
+                            .path_parts(arg(1)?)?
+                            .first()
+                            .copied()
+                            .flatten()
+                            .ok_or(Bad)?;
+                        if doc.attribute("path") != Some(state.text(start, part)?) {
+                            return Err(Bad);
+                        }
+                        let base = state.file(arg(0)?)?;
+                        let expected = match doc.tag() {
+                            Some("root-path") => "/",
+                            Some("external-path") => DEFAULT_PRIMARY,
+                            Some("files-path") => state.file(state.dirs[0].ok_or(Bad)?)?,
+                            Some("cache-path") => state.file(state.dirs[1].ok_or(Bad)?)?,
+                            _ => return Err(Error::Framework),
+                        };
+                        if base != expected {
+                            return Err(Bad);
+                        }
                         let Some(builder) = parser.builder.as_ref() else {
                             state.attachment.as_mut().ok_or(Bad)?.waiting =
                                 Some(u16::try_from(id).map_err(|_| Bad)?);
@@ -235,10 +293,13 @@ impl Event<'_> {
                         }
                         return Ok(false);
                     }
-                    (XmlApi::Directory(_), 1) if arg(0)? == Value::Application => {
-                        state.attachment.as_mut().ok_or(Bad)?.waiting =
-                            Some(u16::try_from(id).map_err(|_| Bad)?);
-                        return Ok(true);
+                    (XmlApi::Directory(cache), 1) if arg(0)? == Value::Application => {
+                        early::installed(self.plan)?;
+                        let context = self.checked_context()?;
+                        if context.source.uid != state.attachment.as_ref().ok_or(Bad)?.uid {
+                            return Err(Bad);
+                        }
+                        state.directory(context.package, *cache)?
                     }
                     _ => return Err(Bad),
                 };
@@ -304,6 +365,43 @@ mod tests {
         ] {
             assert!(state.same_text(&start, other, text).is_err());
         }
+    }
+
+    #[test]
+    fn provider_xml_bound_texts_never_alias_a_dex_literal_or_an_object() {
+        let start = ProviderStart::test_bindings();
+        let mut state = State::default();
+        let file = state.allocate(Object::File("/".into())).unwrap();
+        for _ in 0..=32 * 3 {
+            let text = state.xml_string(Some("entry")).unwrap();
+            assert_ne!(text, file);
+            assert_ne!(text, Value::String(1));
+            assert_eq!(state.text(&start, text), Ok("entry"));
+            assert!(State::default().text(&start, text).is_err());
+        }
+        assert_eq!(state.objects.len(), 1);
+        assert_eq!(state.xml_string(Some("overflow")), Err(Error::Budget));
+        assert_eq!(
+            State::default().xml_string(Some(&"a".repeat(257))),
+            Err(Error::Budget)
+        );
+    }
+
+    #[test]
+    fn provider_xml_files_and_cache_share_the_standard_private_directory_names() {
+        let mut state = State::default();
+        let package = "app.test";
+        let files = state.directory(package, false).unwrap();
+        let cache = state.directory(package, true).unwrap();
+        assert_ne!(files, cache);
+        assert_eq!(state.file(files), Ok("/data/user/0/app.test/files"));
+        assert_eq!(state.file(cache), Ok("/data/user/0/app.test/cache"));
+        for (directory, value) in [(false, files), (true, cache)] {
+            assert_eq!(state.directory(package, directory), Ok(value));
+            assert!(state.directory("other.app", directory).is_err());
+            assert!(State::default().directory("../foreign", directory).is_err());
+        }
+        assert_eq!(state.objects.len(), 2);
     }
 
     #[test]

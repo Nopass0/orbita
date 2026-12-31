@@ -789,11 +789,27 @@ impl<'a> Event<'a> {
                     let names = &attach.lifecycle.as_ref().ok_or(Bad)?.providers;
                     #[cfg(any(test, feature = "startup-probe"))]
                     if attach.contract.is_some() {
-                        for name in names {
+                        for (i, name) in names.iter().enumerate() {
                             let class = plan.loader()?.lookup(name)?.ok_or(Bad)?;
+                            #[cfg(feature = "stream-launch")]
+                            let initialized = i == 0
+                                && self
+                                    .provider
+                                    .as_ref()
+                                    .is_some_and(|state| state.initialized());
+                            #[cfg(not(feature = "stream-launch"))]
+                            let initialized = {
+                                let _ = i;
+                                false
+                            };
+                            let state = if initialized {
+                                "initialized"
+                            } else {
+                                "pending"
+                            };
                             writeln!(
                                 out,
-                                "APK prologue pending provider={}/{} {}",
+                                "APK prologue {state} provider={}/{} {}",
                                 class.file,
                                 class.type_id,
                                 class.descriptor.escape_default()
@@ -819,7 +835,16 @@ impl<'a> Event<'a> {
                     #[cfg(all(feature = "stream-launch", any(test, feature = "startup-probe")))]
                     if let Some(runtime) = &self.provider {
                         let at = runtime.report(plan.provider_target()?.ok_or(Bad)?, &mut out)?;
-                        write!(out,"APK prologue providers={} pending {at} attachInfo. No provider published or Activity.",names.len()).map_err(|_|Bad)?;
+                        if runtime.initialized() {
+                            let document = self.provider_xml.as_ref().ok_or(Bad)?;
+                            if !document.finished() || at != "after" {
+                                return Err(Bad);
+                            }
+                            let remaining = names.len().checked_sub(1).ok_or(Bad)?;
+                            write!(out,"APK prologue providers={} initialized=1 pending={remaining}. No provider published or Activity.",names.len()).map_err(|_|Bad)?;
+                        } else {
+                            write!(out,"APK prologue providers={} pending {at} attachInfo. No provider published or Activity.",names.len()).map_err(|_|Bad)?;
+                        }
                         return Ok(out);
                     }
                     write!(out,"APK prologue providers={} pending before Application.onCreate. No provider or Activity.",names.len()).map_err(|_| Bad)?;

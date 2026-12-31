@@ -100,6 +100,10 @@ impl Document<'_> {
         self.paths.len()
     }
 
+    pub(crate) fn finished(&self) -> bool {
+        self.cursor == 2 * self.roots() + 4
+    }
+
     pub(crate) fn advance(&mut self) -> i32 {
         let last = 2 * self.roots() + 4;
         if self.cursor < last {

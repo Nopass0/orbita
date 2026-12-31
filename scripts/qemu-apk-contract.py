@@ -4,7 +4,7 @@ The ordinary Phone card must first reach the original SDK 0 exception.
 The subsequent diagnostic enters the same signed methods with a scoped
 attach contract. With --providers the same process must also enter the
 first attachInfo, return from its virtual onCreate, construct a private
-strategy, insert the first canonical root and reach getFilesDir.
+strategy, install its canonical roots and complete attachInfo.
 """
 from functools import partial
 import hashlib
@@ -27,7 +27,7 @@ APK, CERT, PACKAGE = base["APK"], base["CERT"], base["PACKAGE"]
 MARKER = base["MARKER"]
 REFUSED = "refused File unavailable in this home"
 END = "providers=4 pending before Application.onCreate. No provider or Activity."
-PENDING_ATTACH = "providers=4 pending inside attachInfo. No provider published or Activity."
+ATTACHED = "providers=4 initialized=1 pending=3. No provider published or Activity."
 UTILITY = base["UTILITY"]
 PROVIDERS = (
     (3, 1721, "Landroidx/core/content/FileProvider;"),
@@ -52,7 +52,7 @@ def counts(arm, providers=False):
     image = base["totals"](arm, True)[0]
     calls, steps = sum(m[3] for m in ROUTE), sum(m[4] for m in ROUTE)
     if providers:
-        return image + (7192 if arm else 5297), calls + 149, steps + 225
+        return image + (7192 if arm else 5297), calls + 251, steps + 414
     return image, calls, steps
 
 
@@ -78,7 +78,8 @@ def expected(arm, level, providers=False):
         "field=133 IS_VM_MULTIDEX_CAPABLE=Boolean(false)",
         f"factory returned={base['APP']} entered=13 completed=13 calls={calls} steps={steps} stores=10 code={size}",
         f"BaseContext bound uid=1000 bytes={APK[1]}",
-        *(f"pending provider={dex}/{ty} {name}" for dex, ty, name in PROVIDERS),
+        *(f"{'initialized' if providers and i == 0 else 'pending'} provider={dex}/{ty} {name}"
+          for i, (dex, ty, name) in enumerate(PROVIDERS)),
         f"provider info=3/1721 authority={PACKAGE}.provider exported=false grantUriPermissions=true metadata=1",
         f"provider info=4/5487 authority={PACKAGE}.notification_image_provider exported=false grantUriPermissions=true metadata=0",
         f"provider info=4/6279 authority={PACKAGE}.call_sound_provider exported=true grantUriPermissions=false metadata=0",
@@ -88,17 +89,21 @@ def expected(arm, level, providers=False):
     if providers:
         return rows + [
             "provider constructed clinit=12742 calls=13 steps=13 init=12743 calls=3 steps=4 "
-            "writes=4 strings=2 files=1 maps=1",
-            "provider attachInfo=12745 calls=14 steps=17 uid=1000 super_bound=true "
+            "writes=5 strings=2 files=1 maps=1",
+            "provider attachInfo=12745 calls=17 steps=20 uid=1000 super_bound=true "
             "onCreate=12757 calls=1 steps=2 returned=true monitor_released=true invoked=12751 getPathStrategy",
-            "provider cache=12751 calls=6 steps=7 hit=false monitor_held=true invoked=12759 parsePathStrategy",
-            "provider parser=12759 calls=87 steps=142 init=12738 calls=6 steps=6 "
+            "provider cache=12751 calls=10 steps=14 hit=false monitor_held=false invoked=12759 parsePathStrategy",
+            "provider parser=12759 calls=146 steps=252 init=12738 calls=6 steps=6 "
             "resolved=0x7f120007 invoked=12750 getFileProviderPathsMetaData",
             "provider metadata=12750 calls=7 steps=11 parser_returned=true next=958 "
-            "events=5 names=3 attrs=6 equals=12 external=1 invoked=12746 buildPath",
-            "provider builder=12746 calls=5 steps=13 file_returned=true invoked=12739 addRoot",
-            "provider addRoot=12739 calls=7 steps=10 roots=1 waiting=606 Context.getFilesDir",
-            PENDING_ATTACH,
+            "events=12 names=5 attrs=10 equals=15 external=1 invoked=12746 buildPath",
+            "provider builder=12746 calls=20 steps=52 file_returned=true invoked=12739 addRoot",
+            "provider addRoot=12739 calls=28 steps=40 roots=4 cached=true strategy_field=6743 attach_returned=true",
+            f"provider root=cache android_path=/data/user/0/{PACKAGE}/files/cache",
+            "provider root=external_files android_path=/storage",
+            f"provider root=logs android_path=/data/user/0/{PACKAGE}/files/logs",
+            "provider root=media android_path=/storage/sdcard0",
+            ATTACHED,
         ]
     return rows + [
         "provider bodies=3/1721 clinit=12742 init=12743 onCreate=12757 fields=16 "
@@ -142,15 +147,16 @@ def validate(text, arm, level, providers=False):
     return {"architecture": "aarch64" if arm else "x86_64", "file_sha256": APK[2],
             "certificate_sha256": CERT, "ordinary_sdk": 0, "ordinary_exception": stream.CAUSE,
             "diagnostic_attach_api": level, "code_bytes": event[0], "calls": event[1], "steps": event[2],
-            "completed_methods": len(ROUTE) + (7 if providers else 0), "pending_providers": len(PROVIDERS),
+            "completed_methods": len(ROUTE) + (10 if providers else 0),
+            "pending_providers": len(PROVIDERS) - int(providers),
             "provider_xml": "res/xml/provider_paths.xml", "declared_roots": 4,
             "provider_methods_compiled": 10 if providers else 3,
             "provider_code_bytes": (7192 if arm else 5297) if providers else (568 if arm else 400),
-            "provider_invoked": providers, "provider_attached": False, "provider_on_create": providers,
-            "provider_super_bound": providers, "pending_provider_method": 606 if providers else None,
+            "provider_invoked": providers, "provider_attached": providers, "provider_published": False, "provider_on_create": providers,
+            "provider_super_bound": providers, "pending_provider_method": None,
             "provider_path_built": providers,
-            "provider_xml_returned": providers, "provider_xml_events": 5 if providers else 0,
-            "provider_paths_added": 1 if providers else 0,
+            "provider_xml_returned": providers, "provider_xml_events": 12 if providers else 0,
+            "provider_paths_added": 4 if providers else 0,
             "provider_resolved_resource": "0x7f120007" if providers else None,
             "provider_cache_hit": False if providers else None,
             "uri_grants": 0,
@@ -206,7 +212,7 @@ def _exercise(phone, command, read, arm, level, providers=False):
     phone.settle(2)
     phone.frame("missing")
     command(action + PACKAGE)
-    validate(wait(PENDING_ATTACH if providers else END), arm, level, providers)
+    validate(wait(ATTACHED if providers else END), arm, level, providers)
     phone.settle(2)
     phone.frame("providers")
     require(read(ref) == receipt and read(copy) is None, "diagnostic modified the installation")
@@ -220,7 +226,7 @@ def main():
     parser.add_argument("--apk", type=Path, required=True)
     parser.add_argument("--contract", type=int, required=True, choices=(19, 20))
     parser.add_argument("--providers", action="store_true",
-                        help="add the first XML path and stop before getFilesDir")
+                        help="complete the first FileProvider attachment without publishing it")
     parser.add_argument("--verify-only", action="store_true")
     args = base["release"]["parse"](parser)
     apk = args.apk

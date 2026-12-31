@@ -52,6 +52,16 @@ pub(super) fn data_dir(package: &str) -> Result<String> {
     Ok(format!("{PREFIX}{package}"))
 }
 
+// The same two private roots back Context's directory names during
+// early provider initialization and regular post-attach file operations.
+#[cfg(all(feature = "stream-launch", any(test, feature = "startup-probe")))]
+pub(super) fn private_root(package: &str, cache: bool) -> Result<String> {
+    if !crate::valid_id(package) {
+        return Err(Bad);
+    }
+    Ok(Path::root(cache).display(package))
+}
+
 impl Location {
     fn parse(package: &str, path: &str) -> Result<Self> {
         if let Some(rest) = path.strip_prefix(APPS) {

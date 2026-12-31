@@ -127,6 +127,7 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
                 (1,None,None,None),
             ]{
                 assert_eq!(document.advance(),event);
+                assert_eq!(document.finished(),event==1);
                 assert_eq!(document.tag(),tag);
                 assert_eq!(document.attribute("name"),name);
                 assert_eq!(document.attribute("path"),path);
@@ -206,6 +207,11 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
             "org.telegram.messenger.beta.provider",128)?,0x7f120007);
         let cache=initial.cache.as_ref().expect("signed strategy lookup");
         assert_eq!(cache.field,6744);
+        assert_eq!(cache.put,0xfbc2);
+        assert!(cache.accepts(initial.kind(6743,false)?));
+        assert!(!cache.accepts(initial.kind(6742,false)?));
+        assert!(cache.allows(12751,8,10,3,2));
+        assert!(!cache.allows(12751,8,10,3,4));
         assert_eq!(cache.cast,1719);
         assert_eq!(cache.parse,12759);
         assert_eq!(cache.parse_name,"parsePathStrategy");

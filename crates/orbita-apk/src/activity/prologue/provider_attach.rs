@@ -163,6 +163,94 @@ impl State {
         Ok(None)
     }
 
+    fn remember(&mut self, start: &ProviderStart, args: &[Value]) -> Result<Option<Value>> {
+        let cache = start.cache.as_ref().ok_or(Bad)?;
+        let a = self.attachment.as_ref().ok_or(Bad)?;
+        let [Value::Object(index), Value::ProviderAuthority, value] = *args else {
+            return Err(Bad);
+        };
+        if a.waiting.is_some()
+            || a.created.is_none()
+            || a.exported
+            || !a.grants
+            || a.monitor != Some(index)
+            || a.miss != Some(index)
+            || self.fields.get(&cache.field) != Some(&Value::Object(index))
+            || self.parsed != Some(value)
+            || self.cached.is_some()
+            || self.returned.is_some()
+            || self.attached.is_some()
+        {
+            return Err(Bad);
+        }
+        self.checked_strategy(value)?;
+        let Some(Object::Map(entries)) = self.objects.get_mut(index) else {
+            return Err(Bad);
+        };
+        if !entries.is_empty() {
+            return Err(Bad);
+        }
+        entries.insert(a.authority.clone(), value);
+        self.cached = Some(value);
+        // The verified call has no move-result-object.
+        Ok(None)
+    }
+
+    pub(super) fn checked_cache(&self, start: &ProviderStart, value: Value) -> Result<()> {
+        self.checked_strategy(value)?;
+        let a = self.attachment.as_ref().ok_or(Bad)?;
+        if a.waiting.is_some()
+            || a.monitor.is_some()
+            || a.miss.is_some()
+            || self.parsed != Some(value)
+            || self.cached != Some(value)
+            || a.created.is_none()
+            || a.exported
+            || !a.grants
+        {
+            return Err(Bad);
+        }
+        let field = start.cache.as_ref().ok_or(Bad)?.field;
+        let index = self.fields.get(&field).ok_or(Bad)?.object()?;
+        let Some(Object::Map(entries)) = self.objects.get(index) else {
+            return Err(Bad);
+        };
+        if entries.len() != 1 || entries.get(&a.authority) != Some(&value) {
+            return Err(Bad);
+        }
+        Ok(())
+    }
+
+    fn install_strategy(&mut self, start: &ProviderStart, field: u16, value: Value) -> Result<()> {
+        self.checked_cache(start, value)?;
+        if self.attached.is_some()
+            || self.returned.is_some()
+            || !start
+                .cache
+                .as_ref()
+                .ok_or(Bad)?
+                .accepts(start.kind(field, false)?)
+        {
+            return Err(Bad);
+        }
+        let slot = self.fields.get_mut(&field).ok_or(Bad)?;
+        if *slot != Value::Int(0) {
+            return Err(Bad);
+        }
+        *slot = value;
+        self.attached = Some(field);
+        self.writes += 1;
+        Ok(())
+    }
+
+    pub(super) fn checked_attach(&self, start: &ProviderStart) -> Result<()> {
+        if self.returned.is_some() || self.built.is_some() || self.canonical.is_some() {
+            return Err(Bad);
+        }
+        let value = *self.fields.get(&self.attached.ok_or(Bad)?).ok_or(Bad)?;
+        self.checked_cache(start, value)
+    }
+
     fn lookup(
         &mut self,
         start: &ProviderStart,
@@ -170,6 +258,9 @@ impl State {
         params: &[Value],
     ) -> Result<Option<Value>> {
         let cache = start.cache.as_ref().ok_or(Bad)?;
+        if id == usize::from(cache.put) {
+            return self.remember(start, params);
+        }
         let a = self.attachment.as_mut().ok_or(Bad)?;
         if a.created.is_none() || a.waiting.is_some() || a.exported || !a.grants {
             return Err(Bad);
@@ -295,7 +386,7 @@ impl Event<'_> {
                         if id == usize::from(link.strategy) && start.cache.is_some() {
                             self.provider_frame(state, start, 4, args)?;
                             if state.attachment.as_ref().ok_or(Bad)?.waiting.is_none() {
-                                return Err(Bad);
+                                frame.result = Some(state.returned.take().ok_or(Bad)?);
                             }
                         }
                     }
@@ -306,13 +397,33 @@ impl Event<'_> {
                         {
                             self.provider_frame(state, start, 6, args)?;
                             if state.attachment.as_ref().ok_or(Bad)?.waiting.is_none() {
-                                return Err(Bad);
+                                frame.result = Some(state.returned.take().ok_or(Bad)?);
                             }
                         }
                     }
                     _ => return Err(Bad),
                 }
                 return Ok(state.attachment.as_ref().ok_or(Bad)?.waiting.is_some());
+            }
+            Op::Return(Some(src)) if index == 4 => {
+                let value = frame.get(src)?;
+                state.checked_cache(start, value)?;
+                if state.returned.is_some() {
+                    return Err(Bad);
+                }
+                state.returned = Some(value);
+                return Ok(true);
+            }
+            Op::ProviderField {
+                register,
+                field,
+                store: true,
+            } if index == 3 => {
+                state.install_strategy(start, field, frame.get(register)?)?;
+            }
+            Op::Return(None) if index == 3 => {
+                state.checked_attach(start)?;
+                return Ok(true);
             }
             Op::Result(dst) => {
                 let value = frame.result.take().ok_or(Bad)?;

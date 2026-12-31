@@ -56,7 +56,7 @@ impl State {
         Ok(())
     }
 
-    fn path_parts(&self, value: Value) -> Result<&[Option<Value>]> {
+    pub(super) fn path_parts(&self, value: Value) -> Result<&[Option<Value>]> {
         let Some(Object::PathParts(items)) = self.objects.get(value.object()?) else {
             return Err(Bad);
         };

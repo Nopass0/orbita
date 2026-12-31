@@ -363,6 +363,7 @@ fn provider_xml_pull_parser_preserves_names_paths_order_and_boundaries() {
         (1, None, None, None),
     ] {
         assert_eq!(doc.advance(), event);
+        assert_eq!(doc.finished(), event == 1);
         assert_eq!(doc.tag(), tag);
         assert_eq!(doc.attribute("name"), name);
         assert_eq!(doc.attribute("path"), path);

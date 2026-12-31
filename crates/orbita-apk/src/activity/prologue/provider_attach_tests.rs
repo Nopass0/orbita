@@ -277,3 +277,65 @@ fn provider_parser_constructor_requires_a_new_map_and_the_existing_authority() {
     state.allocate(Object::ResolvedInfo(7)).unwrap();
     assert!(state.resolved().is_err());
 }
+
+#[test]
+fn provider_cache_install_requires_the_returned_strategy_its_exact_map_and_released_monitor() {
+    let mut start = ProviderStart::test_bindings();
+    start.test_parser(link());
+    start.test_strategy_slot();
+    let mut state = constructed(&start);
+    state.fields(&start, true).unwrap();
+    state
+        .bind(&PARAMS, 42, ("app.test.share", false, true))
+        .unwrap();
+    state
+        .created(Op::Return(Some(0)), &callback(Value::Int(1)))
+        .unwrap();
+    let cache = state.allocate(Object::Map(BTreeMap::new())).unwrap();
+    state.write(&start, 1, true, cache).unwrap();
+    let file = state.allocate(Object::File("/data/app".into())).unwrap();
+    let entries = state
+        .allocate(Object::Map(BTreeMap::from([("name".into(), file)])))
+        .unwrap();
+    let actor = state
+        .allocate(Object::Strategy(parser::Strategy::fixture(
+            entries.object().unwrap(),
+        )))
+        .unwrap();
+    let key = Value::ProviderAuthority;
+    state.inserted = 1;
+    let put = [cache, key, actor];
+    assert!(state.lookup(&start, 15, &put).is_err());
+    state.monitor(cache, true).unwrap();
+    assert_eq!(
+        state.lookup(&start, 13, &[cache, key]),
+        Ok(Some(Value::Int(0)))
+    );
+    assert!(state.lookup(&start, 15, &put).is_err());
+    state.parsed = Some(actor);
+    for args in [
+        [entries, key, actor],
+        [cache, Value::Application, actor],
+        [cache, key, file],
+    ] {
+        assert!(state.lookup(&start, 15, &args).is_err());
+    }
+    assert_eq!(state.lookup(&start, 15, &put), Ok(None));
+    assert!(state.lookup(&start, 15, &put).is_err());
+    assert!(state.checked_cache(&start, actor).is_err());
+    assert!(state.install_strategy(&start, 6, actor).is_err());
+    state.monitor(cache, false).unwrap();
+    state.checked_cache(&start, actor).unwrap();
+    assert!(state.install_strategy(&start, 4, actor).is_err());
+    assert!(state.install_strategy(&start, 6, file).is_err());
+    state.install_strategy(&start, 6, actor).unwrap();
+    assert!(state.install_strategy(&start, 6, actor).is_err());
+    state.checked_attach(&start).unwrap();
+    assert!(state.initialized());
+    let fresh = constructed(&start);
+    assert_eq!(fresh.fields.get(&6), Some(&Value::Int(0)));
+    assert!(!fresh.initialized());
+    assert!(fresh.checked_attach(&start).is_err());
+    state.fields.insert(6, file);
+    assert!(state.checked_attach(&start).is_err());
+}

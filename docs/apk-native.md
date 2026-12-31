@@ -1940,14 +1940,34 @@ IOException. [Сервис](../crates/orbita-apk/src/activity/prologue/provider_
 использует пространство имён Android без символьных ссылок.
 Для `media` точка удаляется из имени `/storage/sdcard0/.`.
 Итоговый объект хранится в собственной карте новой стратегии.
-Отдельная статическая карта провайдера ещё пуста.
+Для следующих двух правил `Context.getFilesDir` возвращает один
+объект каталога текущего приложения. Он использует [те же приватные
+корни](../crates/orbita-apk/src/activity/files.rs), что и файловые
+операции Activity. Исходный XML задаёт `files-path` для обоих имён,
+включая `cache`. Канонические имена внутри события приведены ниже.
 
-Следующая граница в методе 12759 находится на слове 69 при обращении
-к `Context.getFilesDir` 606 для второго правила XML. Монитор первой
-карты удерживается до уничтожения события и не разделяется с другим
-процессом. Значение `mStrategy` не подставляется.
-Привязка провайдера не завершена, URI не опубликованы. Следующие
-провайдеры, `Application.onCreate` и Activity ожидают.
+| Имя | Правило | Путь |
+|---|---|---|
+| `media` | `external-path` | `/storage/sdcard0` |
+| `logs` | `files-path` | `/data/user/0/org.telegram.messenger.beta/files/logs` |
+| `cache` | `files-path` | `/data/user/0/org.telegram.messenger.beta/files/cache` |
+| `external_files` | `root-path` | `/storage` |
+
+После 12 событий XML и четырёх вызовов `addRoot` метод 12759
+возвращает исходный экземпляр стратегии. В методе 12751
+[операция HashMap.put](../crates/orbita-apk/src/activity/prologue/provider_attach.rs)
+помещает его в отдельную статическую карту по authority. После выхода
+из монитора метод 12745 записывает этот же объект в `mStrategy`
+и выполняет `return-void`. При несовпадении карты, поля, экземпляра,
+authority или пропуске выхода из монитора запуск завершается ошибкой.
+Повторное открытие начинает событие с пустыми картами.
+
+[Отчёт](../crates/orbita-apk/src/activity/prologue/provider_report.rs)
+различает завершение `attachInfo` первого провайдера и публикацию URI.
+Ни один провайдер не опубликован, доступ к файлам не выдан. Из четырёх
+провайдеров три ожидают инициализации. Следующий в манифесте —
+`NotificationImageProvider` в четвёртом DEX. До завершения этого
+этапа `Application.onCreate` и Activity не вызываются.
 
 ```sh
 python3 -B scripts/qemu-apk-contract.py --providers --contract 19 --apk "$APK" --verifier "$VERIFIER" --efi "$EFI" --pkg "$PKG" --out "$OUT/provider-x86"

@@ -7,6 +7,8 @@ const IO: &str = "Ljava/io/IOException;";
 const XML: &str = "Lorg/xmlpull/v1/XmlPullParserException;";
 
 pub(crate) struct Cache {
+    pub put: u16,
+    edges: early::Edges,
     pub field: u16,
     pub get: u16,
     pub cast: u16,
@@ -16,6 +18,20 @@ pub(crate) struct Cache {
 }
 
 impl Cache {
+    pub(crate) fn accepts(&self, kind: &str) -> bool {
+        self.interface == kind
+    }
+    pub(crate) fn allows(
+        &self,
+        id: u16,
+        from: usize,
+        to: usize,
+        cost: usize,
+        changed: u64,
+    ) -> bool {
+        self.edges.allows(usize::from(id), from, to, cost, changed)
+    }
+
     pub(in crate::dex::read::api::directory::bootstrap::provider_start) fn admitted(
         &self,
         file: usize,
@@ -242,6 +258,8 @@ pub(super) fn compile(
         return Err(Bad);
     }
     isolated(class, method, end)?;
+    let mut edges = early::Edges::default();
+    edges.trace(usize::from(method.id), &c.ops, None)?;
     Ok((
         Method {
             registers: registers as u8,
@@ -251,6 +269,8 @@ pub(super) fn compile(
             ops: c.ops,
         },
         Cache {
+            put,
+            edges,
             field,
             get,
             cast,
@@ -265,6 +285,8 @@ pub(super) fn compile(
 impl Cache {
     pub(crate) fn fixture() -> Self {
         Self {
+            put: 15,
+            edges: early::Edges::default(),
             field: 1,
             get: 13,
             cast: 4,

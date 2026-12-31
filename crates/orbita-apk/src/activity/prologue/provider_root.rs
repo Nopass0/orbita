@@ -45,7 +45,23 @@ impl State {
                 .all(|(k, &v)| !k.is_empty() && self.file(v).is_ok())
     }
 
-    fn root_map(&self, actor: Value) -> Result<usize> {
+    pub(super) fn checked_strategy(&self, actor: Value) -> Result<()> {
+        let authority = &self.attachment.as_ref().ok_or(Bad)?.authority;
+        if !matches!(self.objects.get(actor.object()?),Some(Object::Strategy(s)) if s.bound_to(authority))
+        {
+            return Err(Bad);
+        }
+        let map = self.root_map(actor)?;
+        let Some(Object::Map(entries)) = self.objects.get(map) else {
+            return Err(Bad);
+        };
+        if !self.owns_roots(map, entries) {
+            return Err(Bad);
+        }
+        Ok(())
+    }
+
+    pub(super) fn root_map(&self, actor: Value) -> Result<usize> {
         let Some(Object::Strategy(owner)) = self.objects.get(actor.object()?) else {
             return Err(Bad);
         };
