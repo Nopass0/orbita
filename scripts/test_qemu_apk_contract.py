@@ -31,7 +31,7 @@ def lines(arm, level, providers=False):
         event(arm, 7, probe["base"]["totals"](arm, True)),
         "APK stream Open elapsed_ms=Some(3) result=" + probe["stream"].THROWN,
         "APK prologue refused File unavailable in this home",
-        event(arm, 8, (16124 if arm else 11858, 237, 337) if providers else (8932 if arm else 6561, 88, 113)),
+        event(arm, 8, (16124 if arm else 11858, 237, 338) if providers else (8932 if arm else 6561, 88, 113)),
     ]
     return records + ["APK prologue " + line for line in probe["expected"](arm, level, providers)]
 
@@ -93,7 +93,7 @@ class Contract(unittest.TestCase):
                     result = probe["validate"](text, arm, level, True)
                 self.assertEqual(result["completed_methods"], 20)
                 self.assertEqual(result["calls"], 237)
-                self.assertEqual(result["steps"], 337)
+                self.assertEqual(result["steps"], 338)
                 self.assertEqual(result["provider_code_bytes"], 7192 if arm else 5297)
                 self.assertTrue(result["provider_invoked"])
                 self.assertFalse(result["provider_attached"])
@@ -112,7 +112,7 @@ class Contract(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     probe["validate"](text, arm, level)
                 for a, b in [
-                    ("calls=237", "calls=211"), ("steps=337", "steps=292"),
+                    ("calls=237", "calls=211"), ("steps=338", "steps=293"),
                     ("clinit=12742", "clinit=12743"), ("init=12743", "init=12744"),
                     ("writes=4 strings=2", "writes=4 strings=0"), ("maps=1", "maps=0"),
                     ("attachInfo=12745", "attachInfo=12746"), ("uid=1000 super_bound", "uid=1001 super_bound"),

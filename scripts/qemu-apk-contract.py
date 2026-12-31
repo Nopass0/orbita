@@ -52,7 +52,7 @@ def counts(arm, providers=False):
     image = base["totals"](arm, True)[0]
     calls, steps = sum(m[3] for m in ROUTE), sum(m[4] for m in ROUTE)
     if providers:
-        return image + (7192 if arm else 5297), calls + 149, steps + 224
+        return image + (7192 if arm else 5297), calls + 149, steps + 225
     return image, calls, steps
 
 
@@ -92,7 +92,7 @@ def expected(arm, level, providers=False):
             "provider attachInfo=12745 calls=14 steps=17 uid=1000 super_bound=true "
             "onCreate=12757 calls=1 steps=2 returned=true monitor_released=true invoked=12751 getPathStrategy",
             "provider cache=12751 calls=6 steps=7 hit=false monitor_held=true invoked=12759 parsePathStrategy",
-            "provider parser=12759 calls=87 steps=141 init=12738 calls=6 steps=6 "
+            "provider parser=12759 calls=87 steps=142 init=12738 calls=6 steps=6 "
             "resolved=0x7f120007 invoked=12750 getFileProviderPathsMetaData",
             "provider metadata=12750 calls=7 steps=11 parser_returned=true next=958 "
             "events=5 names=3 attrs=6 equals=12 external=1 invoked=12746 buildPath",
