@@ -21,11 +21,12 @@ OVERLAP = ("pair", "work")
 RETENTION = ("pair", "hold")
 REUSE = ("pair", "reuse")
 PAGES = ("pair", "pages")
+VERIFIED = ("pair", "verified")
 RETAIN = ("pages", "retain")
 DISPATCH = ("pages", "dispatch")
 METERED = (RETAIN, DISPATCH)
-PAGED = frozenset(p for comparison in METERED for p in comparison)
-COMPARISONS = (POLICIES, OVERLAP, RETENTION, REUSE, PAGES, *METERED)
+PAGED = frozenset(p for comparison in METERED for p in comparison) | {"verified"}
+COMPARISONS = (POLICIES, OVERLAP, RETENTION, REUSE, PAGES, VERIFIED, *METERED)
 RANKS = ("first", "second", "third")
 FRAMES = ("action_to_welcome", "start_release_to_form")
 SOCKET = ("action_to_first_syn_ns", "action_to_first_payload_ns")
@@ -179,7 +180,7 @@ def summary(root, hashes, policies=POLICIES):
             raise ValueError("different USB allocation")
         fat = actual
         if online:
-            if policies in (RETENTION, REUSE, PAGES, *METERED):
+            if policies in (RETENTION, REUSE, PAGES, VERIFIED, *METERED):
                 # checked() has verified the next owner, fresh timing and absent network grant.
                 second = report["runs"][1]
                 values.update({"reopen_" + key: second["host_observed_ns"][key] for key in FRAMES})
@@ -205,6 +206,7 @@ def main():
     variant.add_argument("--reuse-efi", type=Path, help="Compare bounded same-launch reads with --efi")
     variant.add_argument("--dispatch-efi", type=Path, help="Compare SHA-256 CPU selection on identical page checks")
     variant.add_argument("--retain-efi", type=Path, help="Measure on-read checks with bounded retention")
+    variant.add_argument("--verified-efi", type=Path, help="Compare sealed reads and CPU admission with --efi")
     variant.add_argument("--pages-efi", type=Path, help="Compare a sealed release with full-file verification")
     variant.add_argument("--hold-efi", type=Path, help="Compare short system archive retention with --efi")
     parser.add_argument("--program", required=True, type=Path)
@@ -216,6 +218,8 @@ def main():
         policies, paths = DISPATCH, dict(pages=args.efi, dispatch=args.dispatch_efi)
     elif args.retain_efi is not None:
         policies, paths = RETAIN, dict(pages=args.efi, retain=args.retain_efi)
+    elif args.verified_efi is not None:
+        policies, paths = VERIFIED, dict(pair=args.efi, verified=args.verified_efi)
     elif args.pages_efi is not None:
         policies, paths = PAGES, dict(pair=args.efi, pages=args.pages_efi)
     elif args.reuse_efi is not None:

@@ -141,6 +141,8 @@ desktop-rx128-near = ["desktop-r128-seq", "orbita-linux-abi/source-rx128-near"]
 desktop-tcp-pair = ["desktop-r128", "orbita-linux-abi/source-tcp-pair"]
 # Use the reviewed page identities of a single original network release.
 desktop-tcp-pages = ["desktop-tcp-pair", "orbita-linux-abi/source-tcp-pages"]
+# Release candidate for a pinned client. No timing probes, retained data or background launch.
+desktop-tcp-verified = ["desktop-tcp-pages", "orbita-arch-x86_64/sha256-admission"]
 # Keep only verified ranges of this still-live version across repeated opens.
 desktop-tcp-retain = ["desktop-tcp-pages"]
 # Aggregate timings only in paired measurement builds.

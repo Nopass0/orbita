@@ -211,6 +211,38 @@ class Pairs(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "measurement"):
                 series.summary(self.root, self.hashes, policies)
 
+    def test_verified_candidate_compares_to_shipping_efi_without_meters_or_retention(self):
+        policies = series.VERIFIED
+        paths = {p: self.root / p for p in policies}
+        paths["verified"].write_text("verified")
+        self.hashes = series.images(paths, policies)
+        for sample, policy, online in series.schedule(policies):
+            report = self.record(sample, policy, online)
+            directory = self.root / sample
+            directory.mkdir()
+            if policy == "verified":
+                report["verification"] = "on_read"
+                if online:
+                    report["runs"][0]["read_bytes"] = 156124160
+            (directory / "results.json").write_text(json.dumps(report))
+        result = series.summary(self.root, self.hashes, policies)
+        self.assertEqual(result["control"], "pair")
+        self.assertEqual(result["variant"], "verified")
+        self.assertIn("reopen_action_to_welcome", result["paired_median"])
+        self.assertLess(result["paired_median"]["read_bytes"], 0)
+        path = self.root / "second-verified/results.json"
+        original = json.loads(path.read_text())
+        for field in ("page_meter", "retention"):
+            changed = deepcopy(original)
+            changed["runs"][1][field] = {}
+            path.write_text(json.dumps(changed))
+            with self.assertRaisesRegex(ValueError, "measurement"):
+                series.summary(self.root, self.hashes, policies)
+        original["verification"] = "full"
+        path.write_text(json.dumps(original))
+        with self.assertRaisesRegex(ValueError, "identity"):
+            series.summary(self.root, self.hashes, policies)
+
     def test_page_identity_compares_both_the_cold_owner_and_the_reopen(self):
         policies = series.PAGES
         paths = {p: self.root / p for p in policies}
@@ -411,6 +443,14 @@ class Pairs(unittest.TestCase):
                          ["desktop-tcp-meter", "orbita-arch-x86_64/sha256-admission"])
         self.assertIn("--efi target/desktop-files-tcp-pages.efi --dispatch-efi target/desktop-files-tcp-dispatch.efi", trial)
         self.assertIn("policies=(pages dispatch)", trial)
+        self.assertEqual([s for s in flow if "inputs.release_pair == 'files-tcp-verified'" in s],
+                         [build, trial, convert, failed, save])
+        self.assertEqual(kernel["desktop-tcp-verified"],
+                         ["desktop-tcp-pages", "orbita-arch-x86_64/sha256-admission"])
+        self.assertNotIn("desktop-tcp-verified", kernel["desktop-usb-release"])
+        self.assertIn("cargo desktop-usb --features desktop-tcp-verified", build)
+        self.assertIn("--efi target/desktop-files-tcp-pair.efi --verified-efi target/desktop-files-tcp-verified.efi", trial)
+        self.assertIn("policies=(pair verified)", trial)
         for feature in ("desktop-tcp-meter", "desktop-tcp-retain", "desktop-tcp-dispatch"):
             self.assertNotIn(feature, kernel["desktop-usb-release"])
         self.assertIn("--efi target/desktop-files-tcp-pages.efi --retain-efi target/desktop-files-tcp-retain.efi", trial)
@@ -435,6 +475,7 @@ class Pairs(unittest.TestCase):
                 self.assertIn("inputs.release_pair != 'files-tcp-pages'", group)
                 self.assertIn("inputs.release_pair != 'files-tcp-retain'", group)
                 self.assertIn("inputs.release_pair != 'files-tcp-dispatch'", group)
+                self.assertIn("inputs.release_pair != 'files-tcp-verified'", group)
 
 
 if __name__ == "__main__":
