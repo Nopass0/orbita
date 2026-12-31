@@ -243,8 +243,8 @@ def _typed(frame):
             and all(_ink(frame[2], x, 298, 110, 31) >= 60 for x in (656, 844, 1032)))
 
 
-def _click_address(qmp):
-    move_pointer(qmp, *ADDRESS)
+def _click(qmp, target):
+    move_pointer(qmp, *target)
 
     def button(down):
         qmp.call("input-send-event", events=[dict(type="btn", data=dict(button="left", down=down))])
@@ -410,12 +410,26 @@ def _key(qmp, *codes):
 class Page:
     """Require two fresh observations at every transition and use each gesture once."""
 
+    actions = ACTIONS
+    url = URL
+
     def __init__(self, start, *, ready=None):
         self.ready = ready
         self.start = self.after = start
         self.owner = self.first = self.pending = self.missing = None
-        self.report = dict(rendered=False, presses=[], seen=[], characters=len(URL),
-                           url_sha256=hashlib.sha256(URL.encode("ascii")).hexdigest())
+        self.report = dict(rendered=False, presses=[], seen=[], characters=len(self.url),
+                           url_sha256=hashlib.sha256(self.url.encode("ascii")).hexdigest())
+
+    def detect(self, step, frame):
+        return (original, _address_after_click, focused, rendered)[step](frame)
+
+    def confirm(self, step, actual, first, sample):
+        if step == len(self.actions):
+            self.report.update(rendered=True, panel=list(actual), text="ORBITA",
+                               page=frame_timing.bounds(self.start, self.missing, first),
+                               confirmed_ns=sample.finish-self.start)
+            return True
+        return False
 
     def observe(self, job, frame, sample):
         if self.pending is not None or sample.start < self.after or sample.finish <= sample.start:
@@ -429,7 +443,7 @@ class Page:
             raise ValueError("browser owner changed")
         self.owner = pid
         step = len(self.report["presses"])
-        actual = (original, _address_after_click, focused, rendered)[step](frame)
+        actual = self.detect(step, frame)
         if not actual:
             self.first = None
             self.missing = sample
@@ -444,19 +458,16 @@ class Page:
         self.report["seen"].append(dict(first_ns=first.finish-self.start,
                                         confirmed_ns=sample.finish-self.start))
         self.first = None
-        if step == len(ACTIONS):
-            self.report.update(rendered=True, panel=list(actual), text="ORBITA",
-                               page=frame_timing.bounds(self.start, self.missing, first),
-                               confirmed_ns=sample.finish-self.start)
+        if self.confirm(step, actual, first, sample):
             return None
-        if ACTIONS[step] == "focus":
+        if self.actions[step] == "focus":
             self.shortcut = "a" if actual == "selected" else "l"
-        self.pending = ACTIONS[step]
+        self.pending = self.actions[step]
         return self.pending
 
     def press(self, qmp, name, capture):
         index = len(self.report["presses"])
-        if index >= len(ACTIONS) or name != ACTIONS[index] or self.pending != name:
+        if index >= len(self.actions) or name != self.actions[index] or self.pending != name:
             raise ValueError("unexpected browser navigation gesture")
         self.pending = "sent"  # A failed or interrupted gesture must not be retried.
         start = time.monotonic_ns()
@@ -465,15 +476,17 @@ class Page:
             raise ValueError("invalid page input time")
         if name == "address":
             self.report["address_target"] = "center"
-            _click_address(qmp)
+            _click(qmp, ADDRESS)
         elif name == "focus":
             self.report["focus_shortcut"] = "Ctrl+" + self.shortcut.upper()
             _key(qmp, "ctrl", self.shortcut)
+        elif name == "activate":
+            _click(qmp, self.target)
         else:
-            marks = {len(URL)*n//4 for n in (1, 2, 3)}
+            marks = {len(self.url)*n//4 for n in (1, 2, 3)}
             self.report["progress_ns"] = []
             last = start
-            for index, c in enumerate(URL, 1):
+            for index, c in enumerate(self.url, 1):
                 _key(qmp, *(("shift", c.lower()) if "A" <= c <= "Z" else KEYS.get(c, (c,))))
                 if index in marks:
                     _, sample = capture(None)
@@ -483,7 +496,7 @@ class Page:
                     self.report["progress_ns"].append(last-self.start)
             # One shortcut and one stroke per character. Confirm the
             # current owner before both pictures and again before Enter.
-            wanted = 1 + len(URL)
+            wanted = 1 + len(self.url)
             complete = self.ready is not None and self.ready(self.owner, wanted) is True
             self.report["delivery_confirmed"] = complete
             for label in ("typed", None):
@@ -520,7 +533,7 @@ class Page:
         if "exit" in job or "failure" in job:
             return "browser_exited"
         if (self.report["rendered"] and job.get("pid") == self.owner
-                and "mount_ms" in job and len(self.report["presses"]) == len(ACTIONS)):
+                and "mount_ms" in job and len(self.report["presses"]) == len(self.actions)):
             return "offline_page_rendered"
         if self.report.get("input_blocked"):
             return "address_input_unconfirmed"

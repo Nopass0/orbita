@@ -13,6 +13,7 @@ import tempfile
 import time
 
 import desktop_browser
+import desktop_browser_button
 import desktop_browser_page
 import desktop_child_report
 import desktop_resource_counts
@@ -155,7 +156,7 @@ def status(job, samples):
 
 def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=None, offline_page=False,
           resource_pair=False, jitless=False, retain_resources=False, widget_file=False, widget_map=False,
-          tool_trace=None):
+          tool_trace=None, interactive_page=False):
     serial = root / "serial.log"
     key, _, capture, _ = actions(qmp, out, root, verifier, "release")
     initial = {}
@@ -182,7 +183,8 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
     frames, samples = [], []
     deadline = start + (65 if offline_page else 45) * 1_000_000_000
     limit = 96 if offline_page else 60
-    page = desktop_browser_page.Page(
+    probe = desktop_browser_button.ButtonPage if interactive_page else desktop_browser_page.Page
+    page = probe(
         start, ready=lambda owner, count: keyboard_ready(before, serial, owner, count)) if offline_page else None
     saw_window = None
     browser = desktop_browser.FirstRun(start) if first_run else None
@@ -255,10 +257,13 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
                 if page is not None:
                     action = page.observe(job, frame, sample)
                     if action:
-                        # Three progress frames, two typed-field captures,
-                        # the post-Enter view and two page confirmations.
-                        if len(frames) > limit - 8:
+                        # Six captures while typing, two confirmations and
+                        # optionally a post-click view and two more samples.
+                        reserve = 3 if action == "activate" else (11 if interactive_page else 8)
+                        if len(frames) > limit - reserve:
                             break
+                        if action == "activate":
+                            (out / "release-button.ppm").hardlink_to(out / f"release-{i:02}.ppm")
                         page.press(qmp, action, record)
                     if page.report["rendered"] or page.report.get("input_blocked"):
                         break
@@ -340,6 +345,8 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
         report.update(desktop_browser_page.delivery(before, after, job))
         report["child_history"] = desktop_child_report.read(before, after, job)
         report.update(page=page.report, result=result, navigation_confirmed=result == "offline_page_rendered")
+        if interactive_page:
+            report["javascript_confirmed"] = report["navigation_confirmed"] and "response" in page.report
     if page is not None or app == release.bundle.PROFILE:
         report["jitless_requested"] = desktop_child_report.jitless(before, after, job, jitless)
     retained = retain_resources or (resource_pair and arm == "shared")
@@ -444,6 +451,7 @@ def boot(args, program, *, arm=None):
     args.pkg = media
     run(args, lambda *a: trial(*a, app=args.app, program=program, pins=pins, first_run=args.first_run,
                                arm=arm, offline_page=args.offline_page, resource_pair=args.resource_pair,
+                               interactive_page=args.interactive_page,
                                jitless=args.jitless, retain_resources=args.retain_resources,
                                widget_file=args.widget_file, widget_map=args.widget_map),
         network=False, cpus=1, memory_mib=3072, usb_boot=True, usb_read_proof=args.offline_page)
@@ -451,6 +459,9 @@ def boot(args, program, *, arm=None):
 
 def page_requirements(args):
     """Keep the same pinned widget and offline checks with default V8 arguments."""
+    if getattr(args, "interactive_page", False) and not (
+            args.app == "yandex" and args.offline_page and args.jitless and args.widget_map):
+        return "--interactive-page requires offline Yandex with --jitless and --widget-map"
     if args.widget_map and not args.widget_file:
         return "--widget-map requires --widget-file"
     if args.widget_file and not args.widget:
@@ -491,6 +502,8 @@ if __name__ == "__main__":
                         help="include the reviewed browser module for the offline test with --jitless or --widget-map")
     parser.add_argument("--jitless", action="store_true",
                         help="require the pinned program's --js-flags=--jitless launch receipt")
+    parser.add_argument("--interactive-page", action="store_true",
+                        help="check a local JavaScript click response after --offline-page")
     parser.add_argument("--offline-page", action="store_true",
                         help="type an offline HTML document in the original browser after --first-run")
     parser.add_argument("--first-run", action="store_true",
