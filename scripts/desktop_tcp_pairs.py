@@ -22,14 +22,20 @@ RETENTION = ("pair", "hold")
 REUSE = ("pair", "reuse")
 PAGES = ("pair", "pages")
 VERIFIED = ("pair", "verified")
+CPU_SMP = ("pair", "cpu")
 RETAIN = ("pages", "retain")
 DISPATCH = ("pages", "dispatch")
 METERED = (RETAIN, DISPATCH)
 PAGED = frozenset(p for comparison in METERED for p in comparison) | {"verified"}
-COMPARISONS = (POLICIES, OVERLAP, RETENTION, REUSE, PAGES, VERIFIED, *METERED)
+COMPARISONS = (POLICIES, OVERLAP, RETENTION, REUSE, PAGES, VERIFIED, CPU_SMP, *METERED)
 RANKS = ("first", "second", "third")
 FRAMES = ("action_to_welcome", "start_release_to_form")
 SOCKET = ("action_to_first_syn_ns", "action_to_first_payload_ns")
+
+
+def processor_count(policies):
+    # Both sides must use identical firmware topology, including denials.
+    return 2 if policies == CPU_SMP else 1
 
 
 def schedule(policies=POLICIES):
@@ -51,8 +57,9 @@ def images(paths, policies=POLICIES):
     return result
 
 
-def boot(options, efi, expected, sample, online, *, paged=False):
+def boot(options, efi, expected, sample, online, *, paged=False, cpus=1):
     """Bind a single verified image to one sample in a new output directory."""
+    cases.topology(cpus)
     loaded = {}
 
     def disk(path):
@@ -69,10 +76,10 @@ def boot(options, efi, expected, sample, online, *, paged=False):
         if not loaded:
             raise ValueError("unverified disk")
         tcp.exercise(qmp, out, root, verifier, online=online, efi=expected, counters=counters,
-                     sample=sample, paged=paged)
+                     sample=sample, paged=paged, cpus=cpus)
 
     args = Namespace(**(vars(options) | dict(efi=efi, pkg=disk, out=options.out / sample)))
-    tcp.run(args, exercise, cpus=1, memory_mib=3072, network=False, usb_boot=True, usb_tcp=True)
+    tcp.run(args, exercise, cpus=cpus, memory_mib=3072, network=False, usb_boot=True, usb_tcp=True)
 
 
 def positive(value):
@@ -99,7 +106,7 @@ def checked_run(row, allowed, *, paged=False):
         raise ValueError("unexpected offline traffic")
 
 
-def checked(report, expected, sample, online, *, paged=False):
+def checked(report, expected, sample, online, *, paged=False, cpus=1):
     if (report.get("verification", "full") != ("on_read" if paged else "full")
             or report["sample"] != sample or report["efi_sha256"] != expected
             or report["sha256"] != CLIENT["PROGRAM"][1] or report["program"] != CLIENT["MAIN"]
@@ -107,7 +114,7 @@ def checked(report, expected, sample, online, *, paged=False):
             or any(type(report[k]) is not int or report[k] != value for k, value in
                    (("device_writes", 0), ("network_approvals", int(online)), ("cancelled", int(not online))))):
         raise ValueError("mismatched identity or consent")
-    cases.check_evidence(report["topology"], 1)
+    cases.check_evidence(report["topology"], cpus)
     fat = layout.checked(report["common_fat"], CLIENT)
     runs = report["runs"]
     if len(runs) != 1 + int(online):
@@ -151,11 +158,12 @@ def retained_counters(row, policy, previous):
 def summary(root, hashes, policies=POLICIES):
     if len(set(hashes.values())) != 2 or set(hashes) != set(policies):
         raise ValueError("missing distinct kernel pair")
+    cpus = processor_count(policies)
     samples, fat = {}, None
     has_retention = None
     for sample, policy, online in schedule(policies):
         report = json.loads((root / sample / "results.json").read_text())
-        actual, values = checked(report, hashes[policy], sample, online, paged=policy in PAGED)
+        actual, values = checked(report, hashes[policy], sample, online, paged=policy in PAGED, cpus=cpus)
         first = report["runs"][0]
         if policies in METERED:
             cold = page_counters(first, cold=True)
@@ -180,7 +188,7 @@ def summary(root, hashes, policies=POLICIES):
             raise ValueError("different USB allocation")
         fat = actual
         if online:
-            if policies in (RETENTION, REUSE, PAGES, VERIFIED, *METERED):
+            if policies in (RETENTION, REUSE, PAGES, VERIFIED, CPU_SMP, *METERED):
                 # checked() has verified the next owner, fresh timing and absent network grant.
                 second = report["runs"][1]
                 values.update({"reopen_" + key: second["host_observed_ns"][key] for key in FRAMES})
@@ -201,6 +209,7 @@ def summary(root, hashes, policies=POLICIES):
 def main():
     parser = tcp.arguments(__doc__)
     variant = parser.add_mutually_exclusive_group(required=True)
+    variant.add_argument("--cpu-efi", type=Path, help="Compare CPU admission on two vCPUs with the full file check")
     variant.add_argument("--pair-efi", type=Path, help="Compare paired reads with the ordinary --efi")
     variant.add_argument("--work-efi", type=Path, help="Compare USB work with paired reads in --efi")
     variant.add_argument("--reuse-efi", type=Path, help="Compare bounded same-launch reads with --efi")
@@ -214,7 +223,9 @@ def main():
     args = parser.parse_args()
     if args.cpu_accelerator != "kvm" or args.program.name != "Telegram":
         parser.error("requires KVM and the original Telegram")
-    if args.dispatch_efi is not None:
+    if args.cpu_efi is not None:
+        policies, paths = CPU_SMP, dict(pair=args.efi, cpu=args.cpu_efi)
+    elif args.dispatch_efi is not None:
         policies, paths = DISPATCH, dict(pages=args.efi, dispatch=args.dispatch_efi)
     elif args.retain_efi is not None:
         policies, paths = RETAIN, dict(pages=args.efi, retain=args.retain_efi)
@@ -230,12 +241,13 @@ def main():
         policies, paths = OVERLAP, dict(pair=args.efi, work=args.work_efi)
     else:
         policies, paths = POLICIES, dict(release=args.efi, pair=args.pair_efi)
+    cpus = processor_count(policies)
     digests = images(paths, policies)
     CLIENT["validate"](args.program, CLIENT["PROGRAM"])
     CLIENT["validate"](args.system, CLIENT["SYSTEM"])
     args.out.mkdir(parents=True)
     for sample, policy, online in schedule(policies):
-        boot(args, paths[policy], digests[policy], sample, online, paged=policy in PAGED)
+        boot(args, paths[policy], digests[policy], sample, online, paged=policy in PAGED, cpus=cpus)
     stats = summary(args.out, digests, policies)
     dest = args.out / "summary"
     dest.mkdir()

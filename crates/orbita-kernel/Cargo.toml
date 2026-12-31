@@ -147,6 +147,8 @@ desktop-tcp-verified = ["desktop-tcp-pages", "orbita-arch-x86_64/sha256-admissio
 desktop-tcp-retain = ["desktop-tcp-pages"]
 # Aggregate timings only in paired measurement builds.
 desktop-tcp-meter = ["desktop-tcp-pages", "orbita-compat/source-verified-meter"]
+# Generic x86 kernel selection. This flag needs no client, page table or instrumentation.
+desktop-sha-admission = ["orbita-arch-x86_64/sha256-admission"]
 # Same verified reads and counters, with SHA-256 dispatch established at CPU admission.
 desktop-tcp-dispatch = ["desktop-tcp-meter", "orbita-arch-x86_64/sha256-admission"]
 # Explicit network launch only. Overlap consecutive pairs within one turn.

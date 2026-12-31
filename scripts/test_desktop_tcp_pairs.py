@@ -211,6 +211,36 @@ class Pairs(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "measurement"):
                 series.summary(self.root, self.hashes, policies)
 
+    def test_cpu_admission_uses_two_cores_and_full_verification_in_every_boot(self):
+        policies = series.CPU_SMP
+        paths = {p: self.root / p for p in policies}
+        paths["cpu"].write_text("admission")
+        self.hashes = series.images(paths, policies)
+        for sample, policy, online in series.schedule(policies):
+            report = self.record(sample, policy, online)
+            report["topology"] = cases.topology(2)
+            folder = self.root / sample
+            folder.mkdir()
+            (folder / "results.json").write_text(json.dumps(report))
+        result = series.summary(self.root, self.hashes, policies)
+        self.assertEqual(result["order"][:2], ["cancel-pair", "cancel-cpu"])
+        self.assertEqual(result["paired_median"]["reopen_action_to_welcome"], 0)
+        for sample in result["order"]:
+            path = self.root / sample / "results.json"
+            original = json.loads(path.read_text())
+            for field in (dict(topology=cases.topology(1)), dict(verification="on_read")):
+                with self.subTest(sample=sample, field=field):
+                    path.write_text(json.dumps(original | field))
+                    with self.assertRaises(ValueError):
+                        series.summary(self.root, self.hashes, policies)
+            if not sample.startswith("cancel-"):
+                altered = deepcopy(original)
+                altered["runs"][0]["read_bytes"] = 156124160
+                path.write_text(json.dumps(altered))
+                with self.assertRaisesRegex(ValueError, "verification"):
+                    series.summary(self.root, self.hashes, policies)
+            path.write_text(json.dumps(original))
+
     def test_verified_candidate_compares_to_shipping_efi_without_meters_or_retention(self):
         policies = series.VERIFIED
         paths = {p: self.root / p for p in policies}
@@ -380,7 +410,17 @@ class Pairs(unittest.TestCase):
                 args.pkg(1)
             scenario(1, 2, 3, 4, counters=5)
             exercise.assert_called_once_with(1, 2, 3, 4, online=True, efi="a"*64, counters=5,
-                                             sample="first-pair", paged=False)
+                                             sample="first-pair", paged=False, cpus=1)
+            exercise.reset_mock()
+            series.boot(opts, "efi", "a"*64, "cancel-cpu", False, cpus=2)
+            args, scenario = invoke.call_args.args
+            self.assertEqual(invoke.call_args.kwargs["cpus"], 2)
+            args.pkg(1)
+            scenario(1, 2, 3, 4, counters=5)
+            exercise.assert_called_once_with(1, 2, 3, 4, online=False, efi="a"*64, counters=5,
+                                             sample="cancel-cpu", paged=False, cpus=2)
+            with self.assertRaises(ValueError):
+                series.boot(opts, "efi", "a"*64, "cancel-cpu", False, cpus=True)
 
     def test_default_scan_preserves_the_same_revision_control_and_private_data(self):
         root = Path(__file__).resolve().parents[1]
@@ -451,6 +491,13 @@ class Pairs(unittest.TestCase):
         self.assertIn("cargo desktop-usb --features desktop-tcp-verified", build)
         self.assertIn("--efi target/desktop-files-tcp-pair.efi --verified-efi target/desktop-files-tcp-verified.efi", trial)
         self.assertIn("policies=(pair verified)", trial)
+        self.assertEqual([s for s in flow if "inputs.release_pair == 'files-tcp-cpu-smp'" in s],
+                         [build, trial, convert, failed, save])
+        self.assertEqual(kernel["desktop-sha-admission"], ["orbita-arch-x86_64/sha256-admission"])
+        self.assertNotIn("desktop-sha-admission", kernel["desktop-usb-release"])
+        self.assertIn("cargo desktop-usb --features desktop-sha-admission", build)
+        self.assertIn("--efi target/desktop-files-tcp-pair.efi --cpu-efi target/desktop-files-tcp-cpu.efi", trial)
+        self.assertIn("policies=(pair cpu)", trial)
         for feature in ("desktop-tcp-meter", "desktop-tcp-retain", "desktop-tcp-dispatch"):
             self.assertNotIn(feature, kernel["desktop-usb-release"])
         self.assertIn("--efi target/desktop-files-tcp-pages.efi --retain-efi target/desktop-files-tcp-retain.efi", trial)
@@ -476,6 +523,7 @@ class Pairs(unittest.TestCase):
                 self.assertIn("inputs.release_pair != 'files-tcp-retain'", group)
                 self.assertIn("inputs.release_pair != 'files-tcp-dispatch'", group)
                 self.assertIn("inputs.release_pair != 'files-tcp-verified'", group)
+                self.assertIn("inputs.release_pair != 'files-tcp-cpu-smp'", group)
 
 
 if __name__ == "__main__":
