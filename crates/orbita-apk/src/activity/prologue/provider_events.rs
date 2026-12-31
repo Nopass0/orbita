@@ -32,20 +32,14 @@ impl Progress {
     pub(super) fn opened(&self) -> bool {
         self.next != 0
     }
-    pub(super) fn report(&self, out: &mut String, waiting: u16, name: &str) -> Result<()> {
+    pub(super) fn report(&self, out: &mut String) -> Result<()> {
         if !self.opened() {
             return Err(Bad);
         }
-        writeln!(
+        write!(
             out,
-            "events={} names={} attrs={} equals={} external={} waiting={} {}",
-            self.next,
-            self.names,
-            self.attrs,
-            self.comparisons,
-            self.external,
-            waiting,
-            name.escape_default()
+            "events={} names={} attrs={} equals={} external={}",
+            self.next, self.names, self.attrs, self.comparisons, self.external
         )
         .map_err(|_| Bad)
     }
@@ -58,7 +52,7 @@ impl State {
             Some(s) => self.allocate(Object::XmlText(s.into())),
         }
     }
-    fn text<'a>(&'a self, start: &'a ProviderStart, value: Value) -> Result<&'a str> {
+    pub(super) fn text<'a>(&'a self, start: &'a ProviderStart, value: Value) -> Result<&'a str> {
         match value {
             Value::String(id) => start.text(id),
             Value::Object(n) => match self.objects.get(n) {
@@ -78,7 +72,7 @@ impl State {
         if size != Value::Int(1) {
             return Err(Bad);
         }
-        self.allocate(Object::PathParts(None))
+        self.allocate(Object::PathParts([None]))
     }
     fn put_part(
         &mut self,
@@ -93,7 +87,7 @@ impl State {
         if value != Value::Int(0) {
             self.text(start, value)?;
         }
-        let Some(Object::PathParts(item)) = self.objects.get_mut(array.object()?) else {
+        let Some(Object::PathParts([item])) = self.objects.get_mut(array.object()?) else {
             return Err(Bad);
         };
         *item = Some(value);
@@ -103,7 +97,7 @@ impl State {
         if !matches!(self.objects.get(base.object()?),Some(Object::File(path)) if !path.is_empty())
             || !matches!(
                 self.objects.get(array.object()?),
-                Some(Object::PathParts(Some(_)))
+                Some(Object::PathParts([Some(_)]))
             )
         {
             return Err(Bad);
@@ -195,6 +189,31 @@ impl Event<'_> {
                     }
                     (XmlApi::BuildPath(_), 2) => {
                         state.require_parts(arg(0)?, arg(1)?)?;
+                        let Some(builder) = parser.builder.as_ref() else {
+                            state.attachment.as_mut().ok_or(Bad)?.waiting =
+                                Some(u16::try_from(id).map_err(|_| Bad)?);
+                            return Ok(true);
+                        };
+                        if usize::from(builder.id) != id || state.built.is_some() {
+                            return Err(Bad);
+                        }
+                        self.provider_frame(state, start, 8, &[arg(0)?, arg(1)?])?;
+                        let file = state.returned.take().ok_or(Bad)?;
+                        state.file(file)?;
+                        state.built = Some(file);
+                        file
+                    }
+                    (XmlApi::AddRoot(_), 3) => {
+                        let actor = arg(0)?.object()?;
+                        if !matches!(state.objects.get(actor),Some(Object::Strategy(s)) if s.ready())
+                            || state.built != Some(arg(2)?)
+                        {
+                            return Err(Bad);
+                        }
+                        state.file(arg(2)?)?;
+                        if arg(1)? != Value::Int(0) {
+                            state.text(start, arg(1)?)?;
+                        }
                         state.attachment.as_mut().ok_or(Bad)?.waiting =
                             Some(u16::try_from(id).map_err(|_| Bad)?);
                         return Ok(true);

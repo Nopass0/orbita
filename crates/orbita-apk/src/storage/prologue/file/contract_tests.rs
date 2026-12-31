@@ -163,7 +163,7 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         let original=ordinary.native_image()?;
         let full=plan.native_image()?;
         assert!(full.code().starts_with(original.code()));
-        assert_eq!(initial.process_methods().len(),8);
+        assert_eq!(initial.process_methods().len(),9);
         let parser=initial.parser.as_ref().expect("signed strategy parser");
         assert_eq!(parser.ty,1720);
         assert_eq!(parser.init,12738);
@@ -182,7 +182,12 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert_eq!(parser.bindings.get(&0xf8b7),Some(&Api::Equals));
         assert_eq!(parser.bindings.get(&0x854),Some(&Api::ExternalStorage));
         assert_eq!(parser.bindings.get(&12746),Some(&Api::BuildPath("buildPath".into())));
-        assert_eq!(parser.bindings.len(),6);
+        assert_eq!(parser.bindings.get(&12739),Some(&Api::AddRoot("addRoot".into())));
+        assert_eq!(parser.bindings.len(),7);
+        let builder=parser.builder.as_ref().expect("signed path builder");
+        assert_eq!((builder.id,builder.ty,builder.init),(12746,0x215e,0xf6e1));
+        assert!(builder.allows(8,11,5,5));
+        assert!(!builder.allows(8,11,4,5));
         // The compiled loop may return to next() on an event other
         // than a start tag. It still pays for the move and both tests.
         assert!(parser.allows(12759,11,9,6,(1<<3)|(1<<4)|(1<<5)));
@@ -201,7 +206,7 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert_eq!(binding.strategy,12751);
         assert_eq!(binding.strategy_name,"getPathStrategy");
         assert_eq!(initial.create_id(),12757);
-        assert_eq!(full.code().len()-original.code().len(),4459);
+        assert_eq!(full.code().len()-original.code().len(),4792);
         assert_eq!(full.starts.load(Ordering::Relaxed),0);
         let (ids, pending)=initial.ids();
         assert_eq!(ids,[12742,12743]);
@@ -217,7 +222,7 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert!(plan.checked_attach_contract(19).is_err());
         assert!(ordinary.provider_target()?.is_none());
         assert_eq!(original.starts.load(Ordering::Relaxed),0);
-        std::println!("provider process has {} native bytes, eight complete methods appended, no host entry",full.code().len());
+        std::println!("provider process has {} native bytes, nine complete methods appended, no host entry",full.code().len());
         Ok((0,String::new()))
     }).unwrap();
     assert!(constructed);

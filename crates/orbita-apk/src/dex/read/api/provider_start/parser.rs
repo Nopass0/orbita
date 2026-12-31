@@ -4,6 +4,8 @@
 use super::*;
 #[path = "parser_body.rs"]
 mod body;
+#[path = "builder.rs"]
+mod builder;
 #[path = "metadata.rs"]
 mod metadata;
 
@@ -24,6 +26,7 @@ pub(crate) enum XmlApi {
     Equals,
     ExternalStorage,
     BuildPath(String),
+    AddRoot(String),
 }
 
 pub(crate) struct Parser {
@@ -42,6 +45,7 @@ pub(crate) struct Parser {
     pub metadata: u16,
     pub metadata_name: String,
     pub xml: Option<metadata::XmlCall>,
+    pub builder: Option<builder::Builder>,
 }
 
 impl Parser {
@@ -306,6 +310,7 @@ pub(in crate::dex::read::api::directory::bootstrap::provider_start) fn compile(
         metadata,
         metadata_name,
         xml: None,
+        builder: None,
     };
     Ok((init_body, parser, link))
 }
@@ -329,6 +334,7 @@ impl Parser {
             metadata: 33,
             metadata_name: "metadata".into(),
             xml: None,
+            builder: None,
         }
     }
 }

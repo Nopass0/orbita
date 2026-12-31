@@ -88,6 +88,7 @@ fn call(
             {
                 return Err(Bad);
             }
+            bind(XmlApi::AddRoot(name.clone()), 0)?;
             None
         }
         _ => return Err(Error::Framework),

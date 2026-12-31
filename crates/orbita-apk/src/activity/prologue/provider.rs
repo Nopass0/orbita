@@ -7,6 +7,8 @@ use alloc::collections::BTreeMap;
 
 #[path = "provider_attach.rs"]
 mod attach;
+#[path = "provider_builder.rs"]
+mod builder;
 #[path = "provider_events.rs"]
 mod events;
 #[path = "provider_metadata.rs"]
@@ -23,7 +25,7 @@ enum Object {
     Bundle(u32),
     XmlParser(u32),
     XmlText(String),
-    PathParts(Option<Value>),
+    PathParts([Option<Value>; 1]),
     Strings(Vec<u16>),
     File(String),
     Map(BTreeMap<String, Value>),
@@ -40,8 +42,9 @@ pub(super) struct State {
     detached: bool,
     writes: usize,
     pull: events::Progress,
-    calls: [usize; 8],
-    steps: [usize; 8],
+    calls: [usize; 9],
+    steps: [usize; 9],
+    built: Option<Value>,
     returned: Option<Value>,
     attachment: Option<attach::Attachment>,
 }
@@ -242,7 +245,7 @@ impl State {
                         files += 1;
                     }
                 }
-                Object::XmlText(_) | Object::PathParts(Some(_)) if self.pull.opened() => {}
+                Object::XmlText(_) | Object::PathParts([Some(_)]) if self.pull.opened() => {}
                 Object::Map(map) if map.is_empty() => {
                     if self.fields.values().any(|v| *v == Value::Object(index)) {
                         maps += 1;
@@ -301,12 +304,42 @@ impl State {
                                         write!(out,"APK prologue provider metadata={} calls={} steps={} parser_returned=true next={} ",
                                             link.metadata,self.calls[7],self.steps[7],xml.next).map_err(|_|Bad)?;
                                         let waiting = a.waiting.ok_or(Bad)?;
-                                        let Some(XmlApi::BuildPath(name)) =
-                                            link.bindings.get(&usize::from(waiting))
-                                        else {
-                                            return Err(Bad);
-                                        };
-                                        self.pull.report(out, waiting, name)?;
+                                        self.pull.report(out)?;
+                                        match (
+                                            &link.builder,
+                                            link.bindings.get(&usize::from(waiting)),
+                                        ) {
+                                            (None, Some(XmlApi::BuildPath(name)))
+                                                if self.calls[8] == 0 =>
+                                            {
+                                                writeln!(
+                                                    out,
+                                                    " waiting={waiting} {}",
+                                                    name.escape_default()
+                                                )
+                                                .map_err(|_| Bad)?;
+                                            }
+                                            (Some(b), Some(XmlApi::AddRoot(name)))
+                                                if self.calls[8] > 0 =>
+                                            {
+                                                self.file(self.built.ok_or(Bad)?)?;
+                                                let Some(XmlApi::BuildPath(method)) =
+                                                    link.bindings.get(&usize::from(b.id))
+                                                else {
+                                                    return Err(Bad);
+                                                };
+                                                writeln!(
+                                                    out,
+                                                    " invoked={} {}",
+                                                    b.id,
+                                                    method.escape_default()
+                                                )
+                                                .map_err(|_| Bad)?;
+                                                writeln!(out,"APK prologue provider builder={} calls={} steps={} file_returned=true waiting={} {}",
+                                                    b.id,self.calls[8],self.steps[8],waiting,name.escape_default()).map_err(|_|Bad)?;
+                                            }
+                                            _ => return Err(Bad),
+                                        }
                                     }
                                     None if self.calls[7] == 0
                                         && a.waiting == Some(link.metadata) =>
@@ -422,6 +455,15 @@ impl Event<'_> {
                 if !parser.allows(method, from, frame.ip, cost, changed) {
                     return Err(Bad);
                 }
+            } else if index == 8 {
+                let builder = start
+                    .parser
+                    .as_ref()
+                    .and_then(|p| p.builder.as_ref())
+                    .ok_or(Bad)?;
+                if !builder.allows(from, frame.ip, cost, changed) {
+                    return Err(Bad);
+                }
             } else if let Some(Op::If {
                 condition,
                 left,
@@ -465,6 +507,11 @@ impl Event<'_> {
                 2 => state.created(op, &frame)?,
                 5 => {
                     if !state.strategy_constructor(start, op, &mut frame)? {
+                        continue;
+                    }
+                }
+                8 => {
+                    if !state.builder_service(start, op, &mut frame)? {
                         continue;
                     }
                 }
