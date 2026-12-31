@@ -17,6 +17,9 @@ pub struct ReadCounts {
     /// Completed 256-sector commands. Also included once in commands.
     #[cfg(feature = "protected-file-pair")]
     pub pairs: u64,
+    /// Completed 512-sector program reads. Each is one command.
+    #[cfg(feature = "protected-file-quad")]
+    pub quads: u64,
     /// Successfully read payload sectors.
     pub sectors: u64,
     /// Successfully returned nonempty logical ranges.
@@ -38,6 +41,8 @@ impl Default for ReadCounts {
         Self {
             #[cfg(feature = "protected-file-pair")]
             pairs: 0,
+            #[cfg(feature = "protected-file-quad")]
+            quads: 0,
             metadata_commands: 0, metadata_sectors: 0, commands: 0, sectors: 0,
             reads: 0, bytes: 0, extents: 0, errors: 0, wait_ns: 0, clock_ok: true,
         }
@@ -82,6 +87,8 @@ pub struct FatReadFile<D> {
     state: Mutex<State>,
     #[cfg(feature = "protected-file-pair")]
     pair: Option<program::Transfer<D>>,
+    #[cfg(feature = "protected-file-quad")]
+    quad: bool,
     #[cfg(feature = "resource-table")]
     pub(super) shared_links: bool,
 }
@@ -92,6 +99,8 @@ impl<D: ReadPartition> FatReadFile<D> {
             inner, path: path.into(), entry: entry.clone(), state: Mutex::new(State::default()),
             #[cfg(feature = "protected-file-pair")]
             pair: None,
+            #[cfg(feature = "protected-file-quad")]
+            quad: false,
             #[cfg(feature = "resource-table")]
             shared_links: false,
         }
@@ -194,14 +203,19 @@ impl<D: ReadPartition> FileSource for FatReadFile<D> {
 
     #[cfg(feature = "protected-file-pair")]
     fn try_read_pair_at(&self, offset: usize, out: &mut [u8]) -> Result<Option<usize>, FsError> {
-        self.program_pair(offset, out, #[cfg(feature = "protected-file-work")] &mut || {})
+        self.program_read::<256>(offset, out, #[cfg(feature = "protected-file-work")] &mut || {})
+    }
+
+    #[cfg(feature = "protected-file-quad")]
+    fn try_read_quad_at(&self, offset: usize, out: &mut [u8]) -> Result<Option<usize>, FsError> {
+        self.program_read::<512>(offset, out, #[cfg(feature = "protected-file-work")] &mut || {})
     }
 
     #[cfg(feature = "protected-file-work")]
     fn try_read_pair_at_with_work(
         &self, offset: usize, out: &mut [u8], work: &mut dyn FnMut(),
     ) -> Result<Option<usize>, FsError> {
-        self.program_pair(offset, out, work)
+        self.program_read::<256>(offset, out, work)
     }
 
     fn read_at(&self, offset: usize, out: &mut [u8]) -> Result<usize, FsError> {

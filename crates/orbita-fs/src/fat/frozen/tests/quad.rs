@@ -1,5 +1,8 @@
 use super::*;
 
+#[cfg(feature = "protected-file-quad")]
+mod program;
+
 struct Wide(Overlap);
 
 impl ReadPartition for Wide {
@@ -18,6 +21,8 @@ impl ReadPartition for Wide {
 
 impl PairedReadPartition for Wide {
     const ARCHIVE_QUADS: bool = true;
+    #[cfg(feature = "protected-file-quad")]
+    const PROGRAM_QUADS: bool = true;
 
     fn read_pair_with_work(
         &mut self, lba: u32, dst: &mut [u8], work: &mut dyn FnMut(),

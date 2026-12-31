@@ -66,6 +66,13 @@ pub trait FileSource: Send + Sync {
         Ok(None)
     }
 
+    /// Request one exact 256 KiB command. Only a pre-I/O refusal may
+    /// return None. No retry is valid after an error or partial transfer.
+    #[cfg(feature = "protected-file-quad")]
+    fn try_read_quad_at(&self, _offset: usize, _out: &mut [u8]) -> Result<Option<usize>, FsError> {
+        Ok(None)
+    }
+
     /// Like [Self::try_read_pair_at], with optional work on an earlier,
     /// disjoint buffer. Work may run once even on error, never on None.
     /// It must not allocate, perform I/O or publish any result. A source
@@ -118,6 +125,16 @@ impl FileSource for CheckedSource {
     #[cfg(feature = "protected-file-pair")]
     fn try_read_pair_at(&self, offset: usize, out: &mut [u8]) -> Result<Option<usize>, FsError> {
         self.checked_pair(offset, out, |source, dst| source.try_read_pair_at(offset, dst))
+    }
+
+    #[cfg(feature = "protected-file-quad")]
+    fn try_read_quad_at(&self, offset: usize, out: &mut [u8]) -> Result<Option<usize>, FsError> {
+        self.checked_transfer(offset, out, |source, at, dst| {
+            if dst.len() != 256 << 10 || !at.is_multiple_of(512) {
+                return Ok(None);
+            }
+            source.try_read_quad_at(at, dst)
+        })
     }
 
     #[cfg(feature = "protected-file-work")]

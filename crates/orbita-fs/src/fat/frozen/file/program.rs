@@ -14,18 +14,26 @@ impl<D: PairedReadPartition> FatReadFile<D> {
         self.pair = Some(pair::program::<D>);
         self
     }
+
+    /// Allow 512 sectors only on this specific file and a capable driver.
+    /// Archive reads and other program handles keep their own limits.
+    #[cfg(feature = "protected-file-quad")]
+    pub fn with_program_quads(mut self) -> Self {
+        self.quad = D::PROGRAM_QUADS;
+        self.with_program_pairs()
+    }
 }
 
 impl<D: ReadPartition> FatReadFile<D> {
-    pub(super) fn program_pair(
+    pub(super) fn program_read<const SECTORS: usize>(
         &self, at: usize, out: &mut [u8],
         #[cfg(feature = "protected-file-work")] work: &mut dyn FnMut(),
     ) -> Result<Option<usize>, FsError> {
-        self.issue_pair(at, out, #[cfg(feature = "protected-file-work")] work)
+        self.issue::<SECTORS>(at, out, #[cfg(feature = "protected-file-work")] work)
             .inspect_err(|_| out.fill(0))
     }
 
-    fn issue_pair(
+    fn issue<const SECTORS: usize>(
         &self, at: usize, out: &mut [u8],
         #[cfg(feature = "protected-file-work")] work: &mut dyn FnMut(),
     ) -> Result<Option<usize>, FsError> {
@@ -36,6 +44,10 @@ impl<D: ReadPartition> FatReadFile<D> {
             return Err(FsError::InvalidHandle);
         }
         let Some(read) = self.pair else { return Ok(None) };
+        #[cfg(feature = "protected-file-quad")]
+        if SECTORS == 512 && !self.quad {
+            return Ok(None);
+        }
         let (map, mut counts, lba) = {
             let mut state = self.state.try_lock().ok_or(FsError::Busy)?;
             if let Some(error) = state.failure {
@@ -47,7 +59,7 @@ impl<D: ReadPartition> FatReadFile<D> {
             // No speculative FAT reads. If the initial header read has not
             // already validated this entire file, use the ordinary path.
             let Some(map) = state.map.as_ref() else { return Ok(None) };
-            if out.len() != 256 * SECTOR {
+            if out.len() != SECTORS * SECTOR {
                 return Ok(None);
             }
             let Some(lba) = map.contiguous_lba(at, out.len()).map_err(error)? else {
@@ -57,17 +69,23 @@ impl<D: ReadPartition> FatReadFile<D> {
             (state.map.take(), state.counts, lba)
         };
         // As in transfer(), the device is removed from its slot while in
-        // use. No lock is held across either data buffer or the status.
+        // use. No lock is held across data buffers or the status.
         let result = self.inner.access(None, |view| {
             view.metadata = false;
             let start = view.device.now_ns();
             let ok = read(view, lba, out, #[cfg(feature = "protected-file-work")] work);
-            counts.command(false, 256, ok, start, view.device.now_ns());
+            counts.command(false, SECTORS as u64, ok, start, view.device.now_ns());
             if !ok {
                 view.epoch.retire();
                 return Err(FsError::Device(BlockDeviceError::IoError));
             }
-            counts.pairs = counts.pairs.saturating_add(1);
+            if SECTORS == 256 {
+                counts.pairs = counts.pairs.saturating_add(1);
+            }
+            #[cfg(feature = "protected-file-quad")]
+            if SECTORS == 512 {
+                counts.quads = counts.quads.saturating_add(1);
+            }
             Ok(out.len())
         });
         self.finish(map, counts, result).map(Some)

@@ -11,7 +11,12 @@ pub trait PairedReadPartition: ReadPartition {
     #[cfg(feature = "protected-read-quad")]
     const ARCHIVE_QUADS: bool = false;
 
-    /// Exactly 129–256 sectors (up to 512 with ARCHIVE_QUADS enabled)
+    /// Independently allow an explicitly enabled program handle to read
+    /// exactly 512 sectors. This does not grant larger archive transfers.
+    #[cfg(feature = "protected-file-quad")]
+    const PROGRAM_QUADS: bool = false;
+
+    /// Exactly 129–256 sectors (up to 512 with the respective grant)
     /// under a single read-only command. Verify the
     /// original connection and pass its current epoch to `live` between
     /// stages and before returning.
@@ -37,30 +42,30 @@ pub struct PairedReads {
     pub sectors: u64,
 }
 
-struct Paired<'a, 'b, D> {
+struct Paired<'a, 'b, D, const PROGRAM: bool> {
     inner: &'a mut View<'b, D>,
     reads: PairedReads,
 }
 
-// Only after a file has proved that all 256 sectors belong to a single
+// Only after a file has proved that all requested sectors belong to a single
 // validated physical run. Reuse the same epoch and exact command protocol.
 #[cfg(feature = "protected-file-pair")]
 pub(super) fn program<D: PairedReadPartition>(
     view: &mut View<'_, D>, lba: u32, dst: &mut [u8],
     #[cfg(feature = "protected-file-work")] work: &mut dyn FnMut(),
 ) -> bool {
-    if dst.len() != 256 * SECTOR {
-        return false;
+    let mut expected = PairedReads { commands: 1, ..PairedReads::default() };
+    match dst.len() / SECTOR {
+        256 => expected.pairs = 1,
+        #[cfg(feature = "protected-file-quad")]
+        512 if D::PROGRAM_QUADS => expected.quads = 1,
+        _ => return false,
     }
-    let mut pair = Paired { inner: view, reads: PairedReads::default() };
+    expected.sectors = (dst.len() / SECTOR) as u64;
+    let mut pair = Paired::<D, true> { inner: view, reads: PairedReads::default() };
     #[cfg(not(feature = "protected-file-work"))]
     let work = &mut || {};
-    pair.read_sectors_with_work(lba, dst, work)
-        && pair.reads == (PairedReads {
-            commands: 1, pairs: 1, sectors: 256,
-            #[cfg(feature = "protected-read-quad")]
-            quads: 0,
-        })
+    pair.read_sectors_with_work(lba, dst, work) && pair.reads == expected
 }
 
 impl<D: PairedReadPartition> FatReadMount<D> {
@@ -87,7 +92,7 @@ impl<D: PairedReadPartition> FatReadMount<D> {
     ) -> Result<(T, PairedReads), FsError> {
         self.inner.access(None, |inner| {
             let sectors = inner.epoch.sectors;
-            let mut pair = Paired { inner, reads: PairedReads::default() };
+            let mut pair = Paired::<D, false> { inner, reads: PairedReads::default() };
             let mut volume = FatVolume::mount(&mut pair).map_err(error)?;
             if volume.media.volume_sectors > sectors {
                 return Err(FsError::Unsupported);
@@ -98,7 +103,7 @@ impl<D: PairedReadPartition> FatReadMount<D> {
     }
 }
 
-impl<D: PairedReadPartition> SectorDevice for Paired<'_, '_, D> {
+impl<D: PairedReadPartition, const PROGRAM: bool> SectorDevice for Paired<'_, '_, D, PROGRAM> {
     fn read_sector(&mut self, lba: u32, out: &mut [u8; SECTOR]) -> bool {
         self.inner.read_sector(lba, out)
     }
@@ -113,7 +118,11 @@ impl<D: PairedReadPartition> SectorDevice for Paired<'_, '_, D> {
 
     fn preferred_read_sectors(&self) -> usize {
         #[cfg(feature = "protected-read-quad")]
-        if D::ARCHIVE_QUADS {
+        if !PROGRAM && D::ARCHIVE_QUADS {
+            return 512;
+        }
+        #[cfg(feature = "protected-file-quad")]
+        if PROGRAM && D::PROGRAM_QUADS {
             return 512;
         }
         256
