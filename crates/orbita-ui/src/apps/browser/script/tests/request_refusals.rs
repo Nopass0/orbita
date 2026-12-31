@@ -238,6 +238,69 @@ fn first_detail_is_single_use_and_never_displaces_a_full_mask() {
 }
 
 #[test]
+fn credential_mode_include_never_grants_transport_outside_the_document_origin() {
+    let mut ctx = Realm::new([0x29; 64]).unwrap();
+    run(&mut ctx, "", Mode::Browser);
+    run(
+        &mut ctx,
+        r#"[0,[[1,0,"html",[],""],[2,1,"head",[],""],[3,1,"body",[],""]],"https://example.test/",[390,804,true,true,false,"en",100,0,0,0,true],[],125]"#,
+        Mode::Message,
+    );
+    let program = r#"
+        const local = {credentials:"include"};
+        const post = new Request("/data",{...local,method:"POST",body:"{}"});
+        const copy = post.clone();
+        if(copy.credentials!=="include" || copy.mode!=="cors")throw 1;
+        const denied = (...args)=>fetch(...args).catch(()=>{});
+        for (const endpoint of ["https://another.test/","https://example.test:8443/",
+                                "http://example.test/","//static.example.test/","blob:unbound"]) {
+            denied(endpoint,local);
+            denied(endpoint,{...local,method:"POST",body:"{}"});
+        }
+        const xhr = new XMLHttpRequest();
+        xhr.open("GET","https://another.test/data");
+        xhr.withCredentials=true;
+        xhr.send();
+        const moved=copy.clone();
+        moved.url="https://another.test/";
+        denied(moved);
+        if(moved.bodyUsed)throw 2;
+        denied(post,{headers:{Authorization:"private"}});
+        denied(post,{headers:{Cookie:"private"}});
+        if(post.bodyUsed)throw 3;
+        fetch(post);
+        if(!post.bodyUsed)throw 4;
+        fetch("/data",local);
+        fetch("/data",{...local,headers:{Range:"bytes=1-5",Accept:"text/plain"}});
+        fetch("/data",{...local,mode:"same-origin",headers:{Range:"bytes=4-"}});
+    "#;
+    run(&mut ctx, program, Mode::Script);
+    run(&mut ctx, "[2]", Mode::Message);
+    let reply = run(&mut ctx, "__orbita.flush()", Mode::Value);
+    assert!(!reply.to_ascii_lowercase().contains("private"));
+    let frame: Value = serde_json::from_str(&reply).unwrap();
+    assert_eq!(frame[7], 0);
+    let local = "https://example.test/data";
+    assert_eq!(
+        frame[2],
+        serde_json::json!([
+            [1, local, "text/plain;charset=UTF-8", "{}"],
+            [2, local],
+            [
+                3,
+                local,
+                "bytes=1-5",
+                null,
+                false,
+                [["accept", "text/plain"]]
+            ],
+            [4, local, "bytes=4-", false]
+        ])
+    );
+    Change::decode(&reply).unwrap();
+}
+
+#[test]
 fn request_headers_can_be_edited_but_must_pass_again_at_dispatch() {
     let mut ctx = Realm::new([0x29; 64]).unwrap();
     run(&mut ctx, "", Mode::Browser);

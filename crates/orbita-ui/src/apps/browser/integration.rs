@@ -4747,7 +4747,7 @@ fn range_cancellation_aborts_a_read_and_never_accepts_user_supplied_headers() {
                 {headers:{range:"bytes=1-0"}},
                 {headers:{range:"bytes=1-4",Authorization:"x"}},
                 {headers:{range:"bytes=1-4",Cookie:"x"}},
-                {headers:{range:"bytes=1-4"},credentials:"include"},
+                {headers:{range:"bytes=1-4"},credentials:"invalid"},
                 {headers:{range:"bytes=1-4"},method:"POST",body:"x"},
                 {headers:{range:"bytes=1-4"},mode:"no-cors"},
             ]) {
@@ -4760,7 +4760,7 @@ fn range_cancellation_aborts_a_read_and_never_accepts_user_supplied_headers() {
             const second=reader.read();
             controller.abort();
             try{await second}catch(e){if(e.name==="AbortError") denied++;}
-            const fresh=await fetch("/large.bin",{headers:{Range:"bytes=65536-262143"}});
+            const fresh=await fetch("/large.bin",{credentials:"include",headers:{Range:"bytes=65536-262143"}});
             let chunks=0;
             for await(const v of fresh.body) {
                 if(v.length===32768) chunks++;

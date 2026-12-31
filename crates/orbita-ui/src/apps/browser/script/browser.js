@@ -250,7 +250,14 @@ class Request {
         this.signal=init.signal ?? resource?.signal ?? null;
         this.credentials=init.credentials??resource?.credentials??"same-origin";
         this.mode=init.mode??resource?.mode??"cors";
-        if(!["omit","same-origin"].includes(this.credentials) || !["cors","same-origin"].includes(this.mode))
+        const foreign=!!target && target.origin!==doc.location.origin;
+        // With no ambient credentials the two policies have the same
+        // effect on a local web request. Never grant CORS for "include":
+        // even if URL or headers change, native admission checks it again.
+        const localOnly=this.credentials==="include" && !foreign &&
+            (target?.protocol==="https:" || target?.protocol==="http:");
+        if((!localOnly && !["omit","same-origin"].includes(this.credentials)) ||
+            !["cors","same-origin"].includes(this.mode))
             throw rejectedRequest(3,TypeError("Unsupported fetch policy"));
         if (this.url.length>2048 || !["GET","POST"].includes(this.method))
             throw rejectedRequest(4,TypeError("Unsupported request"));
@@ -267,8 +274,8 @@ class Request {
                 body=checkedRequestText(body??"");
         }
         if(original && replacement==null && copy!==copyRequestBody) transferRequestBody(original);
-        const foreign=!!target && target.origin!==doc.location.origin;
-        requestBodies.set(this,{text:body,stream:null,used:false,foreign});
+        const cors=this.mode==="cors" && !localOnly;
+        requestBodies.set(this,{text:body,stream:null,used:false,foreign,cors});
     }
     get body(){return requestStream(bodyInfo(this));}
     get bodyUsed(){return bodyRead(bodyInfo(this));}
@@ -382,7 +389,8 @@ function requestPayload(req) {
         return [kind,bodyInfo(req).text,fields];
     }
     if(fields) return [range,null,fields];
-    return range!==null || req.mode==="cors"?[range,req.mode==="cors"]:null;
+    const cors=bodyInfo(req).cors;
+    return range!==null || cors?[range,cors]:null;
 }
 function fetch(resource, init={}) {
     if(requestCounters) countRequest(0);
@@ -411,7 +419,8 @@ function fetch(resource, init={}) {
         if(payload) args.push(payload[0],payload[1]);
         // Never put a page-provided Origin or preflight decision on the wire.
         // A six-field operation includes policy plus typed name/value pairs.
-        const cors=req.mode==="cors" && (req.method==="GET" || bodyInfo(req).foreign);
+        const info=bodyInfo(req);
+        const cors=info.cors && (req.method==="GET" || info.foreign);
         if(payload?.length===3 && payload[2]) args.push(cors,payload[2]);
         else if(req.method==="POST" && cors) args.push(true);
         requests.push(args);

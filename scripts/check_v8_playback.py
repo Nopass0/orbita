@@ -159,7 +159,7 @@ def check_request_profile(worker):
     script = """
         const url="https://example.test/";
         for(const opt of [
-            {credentials:"include"}, {method:"PUT"}, {headers:{"X-Example":"privateValue"}},
+            {credentials:"invalid"}, {method:"PUT"}, {headers:{"X-Example":"privateValue"}},
             {method:"POST",headers:{"content-type":"image/png"}},
             {body:"bad"}, {method:"POST",body:"x".repeat(12289)}
         ])fetch(url,opt).catch(()=>{});
@@ -204,11 +204,14 @@ def check_request_profile(worker):
             if sequence == 2:
                 require(len(frame) <= 11 and not frame[2] and not frame[7], "replayed profile")
                 continue
-            require(frame[7] == 5 and frame[2] == [[i, URL, None, True] for i in range(1, 17)],
+            # Local XHR withCredentials is strictly local. Subsequent
+            # requests default to anonymous CORS and share the same cap.
+            expected_gets = [[1, URL]] + [[i, URL, None, True] for i in range(2, 17)]
+            require(frame[7] == 5 and frame[2] == expected_gets,
                     "changed request budget, policy or event errors")
             expected = [0] * 12
             if profile:
-                expected += [25, 1, 26, 2, 1, 1, 1, 1, 1, 1, 1, 16, 1, 1, 1, 1, 1, 1, 1, 1]
+                expected += [25, 1, 26, 1, 1, 1, 1, 1, 1, 2, 1, 16, 1, 1, 1, 1, 1, 1, 1, 1]
             require(frame[11:] == ([expected, [0, 0, 5, 0, 0, 0, 0]] if timing else []),
                     "unexpected private request profile")
         require(not out, "trailing request data")
@@ -316,7 +319,8 @@ def check_fetch_fields(worker):
         fetch(url,{headers:{Authorization:" \t ",Range:"bytes=4-","X-Requested-With":"XMLHttpRequest"}});
         fetch(url,{headers:{Accept:"application/json, */*;q=0.5",
             "Accept-Language":"en-GB, en;q=0.9","Content-Language":"en"}});
-        const req=new Request(url,{method:"POST",body:"{}",headers:{"Client-ID":"app.1"}});
+        const req=new Request(url,{method:"POST",body:"{}",credentials:"include",headers:{"Client-ID":"app.1"}});
+        if(req.credentials!=="include" || req.mode!=="cors")throw Error();
         req.headers.set("Authorization","");
         req.headers.set("Cookie","privateValue");
         fetch(req).catch(()=>denied++);
@@ -326,6 +330,7 @@ def check_fetch_fields(worker):
         if(!req.bodyUsed || req.headers.get("Authorization")!=="")throw Error();
         const xhr=new XMLHttpRequest();
         xhr.open("GET",url);
+        xhr.withCredentials=true;
         xhr.setRequestHeader("X-Api-Version","2");
         xhr.send();
     """
@@ -343,7 +348,7 @@ def check_fetch_fields(worker):
         [2, URL, None, None, True, [["accept", "application/json, */*;q=0.5"],
                                    ["accept-language", "en-GB, en;q=0.9"], ["content-language", "en"]]],
         [3, URL, "text/plain;charset=UTF-8", "{}", False, [["client-id", "app.1"]]],
-        [4, URL, None, None, True, [["x-api-version", "2"]]],
+        [4, URL, None, None, False, [["x-api-version", "2"]]],
     ], "unsupported field crossed the port or approved field missing")
 
 
