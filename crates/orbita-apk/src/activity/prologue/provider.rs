@@ -13,6 +13,8 @@ mod builder;
 mod events;
 #[path = "provider_metadata.rs"]
 mod metadata;
+#[path = "provider_next.rs"]
+mod next;
 #[path = "provider_parser.rs"]
 mod parser;
 #[path = "provider_report.rs"]
@@ -51,8 +53,9 @@ pub(super) struct State {
     detached: bool,
     writes: usize,
     pull: events::Progress,
-    calls: [usize; 10],
-    steps: [usize; 10],
+    calls: [usize; 12],
+    steps: [usize; 12],
+    following: Option<next::Instance>,
     canonical: Option<Value>,
     inserted: usize,
     built: Option<Value>,
@@ -264,6 +267,9 @@ impl Event<'_> {
                 &[Value::Provider, Value::Application, Value::ProviderInfo],
             )?;
         }
+        if state.initialized() && start.following.is_some() {
+            self.following_provider(&mut state, start)?;
+        }
         self.provider = Some(state);
         Ok(())
     }
@@ -304,7 +310,12 @@ impl Event<'_> {
             self.checked_context()?;
             let cost = budget - self.fuel;
             let changed = changed_registers(&prior, &frame.regs[..n]);
-            if index == 6 {
+            if matches!(index, 10 | 11) {
+                let next = start.following.as_ref().ok_or(Bad)?;
+                if !next.allows(index == 10, from, frame.ip, cost, changed) {
+                    return Err(Bad);
+                }
+            } else if index == 6 {
                 let parser = start.parser.as_ref().ok_or(Bad)?;
                 let method = start.cache.as_ref().ok_or(Bad)?.parse;
                 if !parser.allows(method, from, frame.ip, cost, changed) {
@@ -375,6 +386,17 @@ impl Event<'_> {
                     }
                 }
                 2 => state.created(op, &frame)?,
+                10 | 11 => {
+                    let next = start.following.as_ref().ok_or(Bad)?;
+                    let receiver = state.following.as_mut().ok_or(Bad)?;
+                    if index == 11 {
+                        receiver.callback(next, op, &frame, self.checked_context()?.source.uid)?;
+                        return Ok(());
+                    }
+                    if !receiver.construct(next, op, &mut frame)? {
+                        continue;
+                    }
+                }
                 5 => {
                     if !state.strategy_constructor(start, op, &mut frame)? {
                         continue;

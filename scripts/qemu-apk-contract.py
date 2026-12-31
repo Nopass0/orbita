@@ -52,7 +52,7 @@ def counts(arm, providers=False):
     image = base["totals"](arm, True)[0]
     calls, steps = sum(m[3] for m in ROUTE), sum(m[4] for m in ROUTE)
     if providers:
-        return image + (7192 if arm else 5297), calls + 251, steps + 414
+        return image + (7868 if arm else 5798), calls + 263, steps + 427
     return image, calls, steps
 
 
@@ -103,6 +103,10 @@ def expected(arm, level, providers=False):
             "provider root=external_files android_path=/storage",
             f"provider root=logs android_path=/data/user/0/{PACKAGE}/files/logs",
             "provider root=media android_path=/storage/sdcard0",
+            "provider next=4/5487 init=29653 calls=11 steps=11 fields=3 uid=1000 "
+            f"authority={PACKAGE}.notification_image_provider inherited_attach=true",
+            "provider onCreate=29661 calls=1 steps=2 waiting=4/31331 target=1/12747 "
+            "Lorg/telegram/messenger/UserConfig;->getActivatedAccountsCount()I before class initialization",
             ATTACHED,
         ]
     return rows + [
@@ -147,13 +151,15 @@ def validate(text, arm, level, providers=False):
     return {"architecture": "aarch64" if arm else "x86_64", "file_sha256": APK[2],
             "certificate_sha256": CERT, "ordinary_sdk": 0, "ordinary_exception": stream.CAUSE,
             "diagnostic_attach_api": level, "code_bytes": event[0], "calls": event[1], "steps": event[2],
-            "completed_methods": len(ROUTE) + (10 if providers else 0),
+            "completed_methods": len(ROUTE) + (11 if providers else 0),
             "pending_providers": len(PROVIDERS) - int(providers),
             "provider_xml": "res/xml/provider_paths.xml", "declared_roots": 4,
-            "provider_methods_compiled": 10 if providers else 3,
-            "provider_code_bytes": (7192 if arm else 5297) if providers else (568 if arm else 400),
+            "provider_methods_compiled": 12 if providers else 3,
+            "provider_code_bytes": (7868 if arm else 5798) if providers else (568 if arm else 400),
             "provider_invoked": providers, "provider_attached": providers, "provider_published": False, "provider_on_create": providers,
-            "provider_super_bound": providers, "pending_provider_method": None,
+            "provider_super_bound": providers, "pending_provider_method": 29661 if providers else None,
+            "next_provider_constructed": providers,
+            "next_provider_static_target": [1, 12747] if providers else None,
             "provider_path_built": providers,
             "provider_xml_returned": providers, "provider_xml_events": 12 if providers else 0,
             "provider_paths_added": 4 if providers else 0,

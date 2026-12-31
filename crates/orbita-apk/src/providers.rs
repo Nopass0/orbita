@@ -92,6 +92,16 @@ impl Catalog {
         Ok((&row.authority, row.exported, row.grants))
     }
 
+    // Preserve declaration order even if the next class has no paths
+    // metadata. Other protection contracts must be linked independently.
+    #[cfg(any(test, feature = "startup-probe"))]
+    pub(crate) fn next_details(&self) -> Option<(&str, &str)> {
+        self.first_paths_class()?;
+        let row = self.rows.get(1)?;
+        (!row.exported && row.grants && row.metadata_count() == 0)
+            .then_some((&row.name, &row.authority))
+    }
+
     // GET_META_DATA on the calling package's own active paths provider.
     // No resolver for foreign authorities or published grants is implied.
     #[cfg(any(test, feature = "startup-probe"))]

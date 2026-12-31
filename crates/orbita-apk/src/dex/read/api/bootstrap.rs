@@ -20,8 +20,8 @@ pub(crate) use early::{Cell, Early, ObjectKind, Service};
 pub(crate) use provider_start::ProviderStart;
 #[cfg(all(feature = "stream-launch", any(test, feature = "startup-probe")))]
 pub(crate) use provider_start::{
-    Initial as ProviderValue, Override as ProviderAttach, Service as ProviderService,
-    XmlApi as ProviderXmlApi,
+    FollowDraft, FollowKind, Following, Initial as ProviderValue, Override as ProviderAttach,
+    Service as ProviderService, XmlApi as ProviderXmlApi,
 };
 #[path = "bootstrap_checks.rs"]
 mod checks;

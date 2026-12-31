@@ -7,6 +7,9 @@ use crate::dex::StartupOp;
 #[path = "cache.rs"]
 mod cache;
 pub(crate) use cache::Cache;
+#[path = "next.rs"]
+mod next;
+pub(crate) use next::{FollowDraft, FollowKind, Following};
 #[path = "parser.rs"]
 mod parser;
 pub(super) use parser::compile as parse;

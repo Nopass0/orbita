@@ -1,5 +1,6 @@
 //! Keep a single APK class path while linking the closed Application
-//! prologue. No secondary code is admitted by this catalog.
+//! prologue. Secondary projections remain inert until the complete
+//! directory, primary declarations and source identity are verified.
 use super::*;
 use alloc::vec;
 
@@ -11,6 +12,8 @@ struct Application {
     rows: Vec<Row>,
     #[cfg(feature = "stream-launch")]
     providers: Option<crate::providers::Catalog>,
+    #[cfg(all(feature = "stream-launch", any(test, feature = "startup-probe")))]
+    following: Option<bootstrap::FollowDraft>,
 }
 
 impl ModuleReview for Application {
@@ -39,6 +42,8 @@ impl ModuleReview for Application {
             rows: Vec::new(),
             #[cfg(feature = "stream-launch")]
             providers: None,
+            #[cfg(all(feature = "stream-launch", any(test, feature = "startup-probe")))]
+            following: None,
         })
     }
 
@@ -63,6 +68,21 @@ impl ModuleReview for Application {
             .index_member(file, bytes, (file == 1).then_some(&mut self.rows))?;
         // Consume only the checked rows just added for this DEX. The ZIP
         // scanner owns the original bytes, so no secondary image is kept.
+        #[cfg(all(feature = "stream-launch", any(test, feature = "startup-probe")))]
+        if self.following.is_none()
+            && let Some((binary, _)) = self.providers.as_ref().and_then(|p| p.next_details())
+        {
+            let owner = alloc::format!("L{};", binary.replace('.', "/"));
+            let locate = |name: &str| {
+                self.directory.rows[first..]
+                    .iter()
+                    .position(|row| row.owner.get(&self.directory.text) == name)
+            };
+            if let Some(ordinal) = locate(&owner) {
+                self.following =
+                    bootstrap::FollowDraft::capture(bytes, file, ordinal, &owner, locate).ok();
+            }
+        }
         #[cfg(feature = "stream-launch")]
         if let Some(catalog) = &mut self.providers
             && catalog.initial.is_none()
@@ -156,6 +176,20 @@ impl SignedClassPath {
         // The full v2 check, all DEX CRCs, uniqueness and the final
         // source revalidation precede *any* linking or native lowering.
         let primary = DexIndex::from_checked_rows(vec![Cow::Owned(app.primary)], app.rows)?;
+        #[cfg(feature = "stream-launch")]
+        let catalog = app.providers;
+        #[cfg(all(feature = "stream-launch", any(test, feature = "startup-probe")))]
+        let catalog = {
+            let mut catalog = catalog;
+            if let Some(draft) = app.following
+                && let Some(start) = catalog.as_mut().and_then(|p| p.initial.as_mut())
+            {
+                draft.finish(start, &primary, |name| {
+                    app.directory.get(name).map(|c| (c.file, c.ty, c.flags))
+                });
+            }
+            catalog
+        };
         // Keep every active provider declaration for the lifecycle. A
         // missing private_provider is not evidence of an empty provider set.
         let providers = app
@@ -179,7 +213,7 @@ impl SignedClassPath {
                 files: report.files,
                 directory: app.directory,
                 #[cfg(feature = "stream-launch")]
-                providers: app.providers,
+                providers: catalog,
             },
             pages,
         ))

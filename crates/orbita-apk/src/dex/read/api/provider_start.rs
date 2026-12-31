@@ -9,7 +9,7 @@ mod attach;
 #[path = "provider_start/lower.rs"]
 mod lower;
 #[cfg(any(test, feature = "startup-probe"))]
-pub(crate) use attach::{Cache, Override, Parser, XmlApi};
+pub(crate) use attach::{Cache, FollowDraft, FollowKind, Following, Override, Parser, XmlApi};
 #[cfg(test)]
 #[path = "provider_start/tests.rs"]
 mod tests;
@@ -230,7 +230,9 @@ pub(crate) struct ProviderStart {
     owner: String,
     // DEX identities are never used as primary method slots.
     ids: [u16; 3],
-    methods: [Option<Method>; 10],
+    methods: [Option<Method>; 12],
+    #[cfg(any(test, feature = "startup-probe"))]
+    pub(crate) following: Option<Following>,
     #[cfg(any(test, feature = "startup-probe"))]
     pub(crate) binding: Option<Override>,
     #[cfg(any(test, feature = "startup-probe"))]
@@ -369,6 +371,8 @@ impl ProviderStart {
             #[cfg(any(test, feature = "startup-probe"))]
             parser,
             #[cfg(any(test, feature = "startup-probe"))]
+            following: None,
+            #[cfg(any(test, feature = "startup-probe"))]
             binding,
             #[cfg(any(test, feature = "startup-probe"))]
             cache,
@@ -495,6 +499,14 @@ impl Bootstrap {
             return Err(Error::Changed);
         }
         start.check_class(loader.lookup(name)?.ok_or(Bad)?)?;
+        if let Some(next) = &start.following {
+            let (binary, _) = catalog.next_details().ok_or(Bad)?;
+            let row = attach.lifecycle.as_ref().and_then(|l| l.providers.get(1));
+            if row.map(String::as_str) != Some(binary) {
+                return Err(Error::Changed);
+            }
+            next.check_class(loader.lookup(binary)?.ok_or(Bad)?)?;
+        }
         Ok(start)
     }
 
@@ -554,7 +566,11 @@ impl ProviderStart {
     pub(crate) fn process_methods(&self) -> &[Option<Method>] {
         match (&self.binding, &self.cache) {
             (Some(_), Some(_)) if self.parser.as_ref().is_some_and(|p| p.root.is_some()) => {
-                &self.methods
+                if self.following.is_some() {
+                    &self.methods
+                } else {
+                    &self.methods[..10]
+                }
             }
             (Some(_), Some(_)) if self.parser.as_ref().is_some_and(|p| p.builder.is_some()) => {
                 &self.methods[..9]

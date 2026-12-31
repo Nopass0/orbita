@@ -164,7 +164,20 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         let original=ordinary.native_image()?;
         let full=plan.native_image()?;
         assert!(full.code().starts_with(original.code()));
-        assert_eq!(initial.process_methods().len(),10);
+        assert_eq!(initial.process_methods().len(),12);
+        let next=initial.following.as_ref().expect("private provider using inherited attachInfo");
+        assert_eq!((next.file,next.ty,next.init,next.create),(4,5487,29653,29661));
+        assert_eq!((next.reference,next.target),(0x7a63,12747));
+        assert_eq!(next.class,"Lorg/telegram/messenger/UserConfig;");
+        assert_eq!(next.name,"getActivatedAccountsCount");
+        assert!(next.allows(false,0,1,2,1));
+        assert!(!next.allows(false,0,1,1,1));
+        assert!(!next.allows(true,0,1,2,1));
+        assert_eq!(next.members.iter().map(|m|(m.ty,m.constructor,m.field)).collect::<Vec<_>>(),
+            [(0x4c5,0x1894,0x395c),(0x436,0x15f1,0x395b),(0x4c4,0x1886,0x3959)]);
+        let catalog=plan.loader()?.providers.as_ref().unwrap();
+        assert_eq!(catalog.next_details(),Some(("org.telegram.messenger.NotificationImageProvider",
+            "org.telegram.messenger.beta.notification_image_provider")));
         let parser=initial.parser.as_ref().expect("signed strategy parser");
         assert_eq!(parser.ty,1720);
         assert_eq!(parser.init,12738);
@@ -219,7 +232,7 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert_eq!(binding.strategy,12751);
         assert_eq!(binding.strategy_name,"getPathStrategy");
         assert_eq!(initial.create_id(),12757);
-        assert_eq!(full.code().len()-original.code().len(),5297);
+        assert_eq!(full.code().len()-original.code().len(),5798);
         assert_eq!(full.starts.load(Ordering::Relaxed),0);
         let (ids, pending)=initial.ids();
         assert_eq!(ids,[12742,12743]);
@@ -235,7 +248,7 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert!(plan.checked_attach_contract(19).is_err());
         assert!(ordinary.provider_target()?.is_none());
         assert_eq!(original.starts.load(Ordering::Relaxed),0);
-        std::println!("provider process has {} native bytes, ten complete methods appended, no host entry",full.code().len());
+        std::println!("provider process has {} native bytes, twelve complete methods appended, no host entry",full.code().len());
         Ok((0,String::new()))
     }).unwrap();
     assert!(constructed);

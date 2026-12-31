@@ -204,6 +204,7 @@ impl ProviderStart {
             binding: None,
             cache: None,
             parser: None,
+            following: None,
             scope,
             attach: 23,
         }

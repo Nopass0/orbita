@@ -198,6 +198,7 @@ impl State {
             )
             .map_err(|_| Bad)?;
         }
+        self.report_following(start, out)?;
         Ok("after")
     }
 }

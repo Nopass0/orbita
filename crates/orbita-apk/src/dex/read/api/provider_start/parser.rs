@@ -83,7 +83,7 @@ impl Parser {
 }
 
 impl<'a> Cursor<'a> {
-    fn straight(
+    pub(super) fn straight(
         d: &File<'a>,
         class: &DexClass,
         method: &DexMethod,
@@ -114,7 +114,7 @@ impl<'a> Cursor<'a> {
         })
     }
 
-    fn finish(self, params: u8) -> Result<Method> {
+    pub(super) fn finish(self, params: u8) -> Result<Method> {
         if self.pc != self.words.len() {
             return Err(Bad);
         }
@@ -127,7 +127,7 @@ impl<'a> Cursor<'a> {
         })
     }
 
-    fn put(&mut self, scope: &Scope, src: u8, expected: &str) -> Result<u16> {
+    pub(super) fn put(&mut self, scope: &Scope, src: u8, expected: &str) -> Result<u16> {
         if self.take(0x5b)? != src | (self.this << 4) {
             return Err(Bad);
         }

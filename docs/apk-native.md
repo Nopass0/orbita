@@ -1965,9 +1965,41 @@ authority или пропуске выхода из монитора запус�
 [Отчёт](../crates/orbita-apk/src/activity/prologue/provider_report.rs)
 различает завершение `attachInfo` первого провайдера и публикацию URI.
 Ни один провайдер не опубликован, доступ к файлам не выдан. Из четырёх
-провайдеров три ожидают инициализации. Следующий в манифесте —
-`NotificationImageProvider` в четвёртом DEX. До завершения этого
-этапа `Application.onCreate` и Activity не вызываются.
+провайдеров три ещё не завершили инициализацию.
+
+Тот же режим `--providers` продолжает запуск со следующей записью
+манифеста. В FOSS это `NotificationImageProvider` в четвёртом DEX.
+[Связывание](../crates/orbita-apk/src/dex/read/api/provider_start/next.rs)
+проверяет непосредственный родительский класс, интерфейс из первого DEX,
+конструкторы и поля. Поддерживается приватный провайдер без собственного
+`attachInfo` и статического инициализатора. При другой форме, пропуске
+записи или неподходящей декларации эта запись остаётся в ожидании.
+Загрузчик использует только текущий проверенный модуль при обходе.
+После проверки всего источника он сопоставляет сигнатуры с объявлениями
+в первом DEX. Номера методов разных модулей не взаимозаменяемы.
+
+```mermaid
+sequenceDiagram
+    participant A as Событие Application
+    participant F as FileProvider в DEX3
+    participant P as Следующий провайдер в DEX4
+    participant U as UserConfig в DEX1
+    F-->>A: attachInfo завершён
+    A->>P: Конструктор 29653
+    P-->>A: Три отдельных объекта записаны в поля
+    A->>P: Унаследованный attachInfo вызывает onCreate 29661
+    P->>U: Ссылка 31331 разрешена в метод 12747
+    Note over U: Остановка перед инициализацией класса
+```
+
+[Состояние второго экземпляра](../crates/orbita-apk/src/activity/prologue/provider_next.rs)
+отделено от кэша первого провайдера. Конструктор инициализирует HashSet,
+Object и HashMap. Унаследованный `ContentProvider.attachInfo` привязывает
+установленный Context и authority из второй записи перед виртуальным
+вызовом `onCreate()Z`. Вызов `UserConfig.getActivatedAccountsCount()I`
+не получает результата до выполнения зависимостей. Количество аккаунтов
+не подставляется. Этот провайдер остаётся в числе трёх незавершённых.
+До их возврата `Application.onCreate` и Activity не вызываются.
 
 ```sh
 python3 -B scripts/qemu-apk-contract.py --providers --contract 19 --apk "$APK" --verifier "$VERIFIER" --efi "$EFI" --pkg "$PKG" --out "$OUT/provider-x86"
