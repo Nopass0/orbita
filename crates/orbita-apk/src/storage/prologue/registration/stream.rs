@@ -41,7 +41,7 @@ pub struct StreamReview {
     linked: Option<Box<Bootstrap>>,
 }
 
-/// Consume the page digests of a complete review, bound to the same login
+/// Consume the page proof of a complete review, bound to the same login
 /// and source. A general metadata preview never confers access. This step
 /// does not unpack a DEX, write the volume or start an application.
 pub fn stream_review(

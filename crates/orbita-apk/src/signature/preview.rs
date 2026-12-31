@@ -232,12 +232,8 @@ impl Preview {
         };
         let budget = PAGES * super::ranges::TRANSFER;
         let end = (pending.offset + budget).min(self.length);
-        #[cfg(feature = "stream-launch")]
-        if let Some(o) = &mut self.observation {
-            for page in bytes[pending.offset..end].chunks(super::ranges::TRANSFER) {
-                o.hashes.push(Sha256::digest(page).into());
-            }
-        }
+        // A resident review compares later reads to this exact immutable
+        // version. The whole-file digest and APK v2 pass are still required.
         pending.file.update(&bytes[pending.offset..end]);
         pending.offset = end;
         if let Some(content) = &mut pending.content

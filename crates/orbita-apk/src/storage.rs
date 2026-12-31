@@ -95,8 +95,8 @@ fn review(fs: &MemoryVolume, path: &str) -> Result<Review> {
 }
 
 /// Pin just one regular, non-aliased file for incremental read-only review.
-/// A large owner-bound Phone review can retain authenticated page hashes
-/// and bounded ZIP locations for a separately confirmed action. It cannot
+/// A large owner-bound Phone review can retain a weak version watch or
+/// page digests and bounded ZIP locations for a separately confirmed action. It cannot
 /// widen the executable snapshot limit or transfer authority to another file.
 pub fn preview(fs: &MemoryVolume, path: &str) -> Result<Preview> {
     #[cfg(feature = "stream-launch")]

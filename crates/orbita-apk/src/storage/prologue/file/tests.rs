@@ -57,6 +57,22 @@ impl FileSource for Disk {
 
 const PATH: &str = "/home/user/Загрузки/Telegram.apk";
 
+fn empty_volume() -> MemoryVolume {
+    let block = BlockSize(4096);
+    let mut fs = MemoryVolume::new(
+        VolumeId(1),
+        block,
+        65536,
+        FsCapabilities {
+            block_size: block,
+            features: &[],
+        },
+    );
+    fs.select_desktop_home(1000, [0; 16], false).unwrap();
+    fs.create_dir_all("/home/user/Загрузки").unwrap();
+    fs
+}
+
 fn volume() -> (MemoryVolume, Arc<Disk>) {
     let file = File::open(std::env::var_os("ORBITA_TELEGRAM_FOSS_APK").unwrap()).unwrap();
     let len = usize::try_from(file.metadata().unwrap().len()).unwrap();
@@ -70,18 +86,7 @@ fn volume() -> (MemoryVolume, Arc<Disk>) {
         #[cfg(feature = "stream-launch")]
         pause: std::sync::Mutex::new(None),
     });
-    let block = BlockSize(4096);
-    let mut fs = MemoryVolume::new(
-        VolumeId(1),
-        block,
-        65536,
-        FsCapabilities {
-            block_size: block,
-            features: &[],
-        },
-    );
-    fs.select_desktop_home(1000, [0; 16], false).unwrap();
-    fs.create_dir_all("/home/user/Загрузки").unwrap();
+    let mut fs = empty_volume();
     fs.install_source(PATH, len, source.clone()).unwrap();
     (fs, source)
 }
@@ -433,6 +438,7 @@ fn phone_stream_install_opens_original_without_a_second_v2_scan() {
     assert!((1..=320).contains(&calls));
     assert!((1..=20 * 1024 * 1024).contains(&indexed));
     let io = checked.installed_reads().unwrap();
+    assert_eq!((io.pages, io.digest_bytes), (1923, 61_536));
     assert_eq!((io.page_calls, io.page_bytes), (calls, indexed));
     assert_eq!(io.selected_bytes, 19_495_101);
     // Complete pages go into the decoder's own input buffer. Digest
@@ -672,5 +678,69 @@ fn phone_stream_module_plan_checks_the_logged_headers_and_the_actual_selected_pa
         assert!(stream_catalog(&mut fs).unwrap().is_empty());
         assert_eq!(fs.stat_path(PATH).unwrap(), original);
         assert_eq!(fs.revision(), revision);
+    }
+}
+
+#[cfg(all(feature = "stream-launch", target_os = "linux"))]
+#[test]
+#[ignore = "requires original ORBITA_TELEGRAM_FOSS_APK"]
+fn phone_resident_review_uses_the_original_allocation_and_releases_it_on_revocation() {
+    use StreamAction::*;
+    let bytes = std::fs::read(std::env::var_os("ORBITA_TELEGRAM_FOSS_APK").unwrap()).unwrap();
+    assert_eq!(bytes.len(), 125_978_938);
+    let allocated = bytes.as_ptr();
+    let mut fs = empty_volume();
+    fs.create_file_owned_exclusive(PATH, bytes).unwrap();
+    let weak = {
+        let current = fs.file_version(PATH).unwrap();
+        assert_eq!(current.as_ptr(), allocated);
+        Arc::downgrade(&current)
+    };
+    for installed in [false, true] {
+        let mut card = preview(&fs, PATH).unwrap();
+        assert!(stream_review(&mut fs, PATH, &mut card).unwrap().is_none());
+        let mut scan = card.take_scan().unwrap();
+        while !scan.advance() {}
+        scan.restore(&mut card).unwrap();
+        assert_eq!(card.info.dex_files, 6);
+        assert!(matches!(card.signature(), Some(Signature::V2(_))));
+        let hex: String = card
+            .file_sha256()
+            .unwrap()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(
+            hex,
+            "897c16a8dcadfbd20b2bc72a92096ecb61db1b26cadaa3c209315072bcbecbbd"
+        );
+        // The completed preview has no strong reference to the payload.
+        assert_eq!(weak.strong_count(), 1);
+        let mut review = stream_review(&mut fs, PATH, &mut card).unwrap().unwrap();
+        assert_eq!(review.registered(), installed);
+        assert!(review.needs_dex());
+        review.verify_dex().unwrap();
+        if !installed {
+            assert_eq!(review.apply(&mut fs, Install), Ok(None));
+        }
+        // On a cold reopen the verified plan is still pending until
+        // the owner confirms Open. Only then can the card report reads.
+        assert_eq!(review.apply(&mut fs, Open), Err(Error::Framework));
+        let reads = review.installed_reads().unwrap();
+        assert_eq!((reads.pages, reads.digest_bytes), (1923, 0));
+        assert_eq!((reads.verification_calls, reads.verification_bytes), (0, 0));
+        assert_eq!((reads.page_calls, reads.page_bytes), (317, 20_681_332));
+        assert_eq!(reads.selected_bytes, 19_495_101);
+        assert_eq!(review.linked_for_test().loader().unwrap().classes(), 32710);
+        assert_eq!(weak.strong_count(), 2);
+        if installed {
+            fs.remove_path(PATH).unwrap();
+            assert!(weak.upgrade().is_none());
+            assert!(!review.current(PATH));
+            assert!(review.installed_reads().is_none());
+            assert_eq!(review.apply(&mut fs, Open), Err(Error::Changed));
+        }
+        drop(review);
+        assert_eq!(weak.strong_count(), usize::from(!installed));
     }
 }

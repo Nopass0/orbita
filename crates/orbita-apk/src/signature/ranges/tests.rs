@@ -20,10 +20,11 @@ where
         stats: SignedReads::default(),
         seal: PageSeal {
             size: data.len(),
-            hashes: data
-                .chunks(TRANSFER)
-                .map(|b| Sha256::digest(b).into())
-                .collect(),
+            proof: PageProof::Digests(
+                data.chunks(TRANSFER)
+                    .map(|b| Sha256::digest(b).into())
+                    .collect(),
+            ),
             layout: orbita_zip::Layout {
                 records_end: 0,
                 central: 0,
@@ -94,7 +95,7 @@ fn changed_or_truncated_direct_transfers_wipe_output_and_do_not_extend_the_budge
         assert_eq!(pages.stats.page_calls, 1);
     }
     mode.set(0);
-    pages.stats.page_calls = 2 * pages.seal.hashes.len() + 32;
+    pages.stats.page_calls = 2 * pages.seal.size.div_ceil(TRANSFER) + 32;
     assert_eq!(pages.read(TRANSFER, &mut out), Err(Error::Limit));
     assert_eq!(count.get(), 4);
 }
@@ -135,5 +136,101 @@ fn exact_installed_pages_use_the_output_but_partial_pages_still_check_the_whole_
             Err(error)
         );
         assert!(output.iter().all(|&b| b == 0));
+    }
+}
+
+#[cfg(feature = "stream-launch")]
+mod resident {
+    use super::*;
+    use alloc::sync::{Arc, Weak};
+    use orbita_fs::{BlockSize, FsCapabilities, MemoryVolume, VolumeId};
+
+    const PATH: &str = "/home/user/test.apk";
+
+    fn version(bytes: &[u8]) -> (MemoryVolume, Weak<Vec<u8>>, PageProof) {
+        let block = BlockSize(4096);
+        let mut fs = MemoryVolume::new(
+            VolumeId(12),
+            block,
+            1024,
+            FsCapabilities {
+                block_size: block,
+                features: &[],
+            },
+        );
+        fs.select_desktop_home(1000, [0; 16], false).unwrap();
+        fs.create_dir_all("/home/user").unwrap();
+        fs.create_file_path(PATH, bytes).unwrap();
+        let current = fs.file_version(PATH).unwrap();
+        assert!(
+            fs.watch_file_version(PATH, &Arc::new(bytes.to_vec()))
+                .is_err()
+        );
+        let proof = PageProof::Resident(fs.watch_file_version(PATH, &current).unwrap());
+        (fs, Arc::downgrade(&current), proof)
+    }
+
+    #[test]
+    fn resident_proof_checks_all_bytes_and_the_short_last_page_without_pinning() {
+        let bytes = source();
+        let (mut fs, weak, proof) = version(&bytes);
+        let fault = Cell::new(false);
+        let mut pages = fixture(&bytes, |at, out| {
+            out.copy_from_slice(&bytes[at..at + out.len()]);
+            if fault.get() {
+                *out.last_mut().unwrap() ^= 1;
+            }
+            Some(out.len())
+        });
+        pages.seal.proof = proof;
+        assert_eq!(weak.strong_count(), 1);
+        let mut full = vec![0; TRANSFER];
+        pages.read(TRANSFER, &mut full).unwrap();
+        assert_eq!(full, bytes[TRANSFER..2 * TRANSFER]);
+        assert_eq!(weak.strong_count(), 1);
+        let mut tail = [0; 13];
+        pages.read(2 * TRANSFER, &mut tail).unwrap();
+        assert_eq!(tail, [11; 13]);
+        fault.set(true);
+        assert_eq!(pages.read(0, &mut full), Err(Error::Changed));
+        assert!(full.iter().all(|&b| b == 0));
+        // The changed byte lies outside the requested subrange.
+        assert_eq!(
+            pages.read(2 * TRANSFER, &mut tail[..1]),
+            Err(Error::Changed)
+        );
+        pages.stats.page_calls = 2 * bytes.len().div_ceil(TRANSFER) + 32;
+        assert_eq!(pages.read(0, &mut full), Err(Error::Limit));
+        fs.remove_path(PATH).unwrap();
+        assert!(weak.upgrade().is_none());
+    }
+
+    #[test]
+    fn replacing_revoking_or_removing_a_resident_version_during_read_discards_output() {
+        let bytes = source();
+        for mode in 0..3 {
+            let (mut fs, weak, proof) = version(&bytes);
+            let calls = Cell::new(0);
+            let mut pages = fixture(&bytes, |at, out| {
+                calls.set(calls.get() + 1);
+                out.copy_from_slice(&bytes[at..at + out.len()]);
+                match mode {
+                    0 => fs.replace_file_path(PATH, &bytes).unwrap(),
+                    1 => fs.select_desktop_home(1001, [1; 16], false).unwrap(),
+                    _ => fs.remove_path(PATH).unwrap(),
+                }
+                Some(out.len())
+            });
+            pages.seal.proof = proof;
+            let mut full = vec![1; TRANSFER];
+            for _ in 0..2 {
+                assert_eq!(pages.read(0, &mut full), Err(Error::Changed));
+                assert!(full.iter().all(|&b| b == 0));
+            }
+            assert_eq!(calls.get(), 1);
+            if mode != 1 {
+                assert!(weak.upgrade().is_none());
+            }
+        }
     }
 }

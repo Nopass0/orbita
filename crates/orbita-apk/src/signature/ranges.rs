@@ -212,17 +212,25 @@ pub struct SignedReads {
     pub(crate) direct_bytes: usize,
     /// Number of original pages, with the final page possibly shorter.
     pub pages: usize,
-    /// SHA-256 table capacity in bytes. Only an attached Application can retain it.
+    /// SHA-256 table capacity in bytes. Zero when comparing directly to
+    /// an immutable, revocable OrbitaFS version already in memory.
     pub digest_bytes: usize,
     /// Allocated temporary page capacity. Released before returning a report.
     pub cache_bytes: usize,
 }
 
-// Move the original table to the one selected Application when needed.
-// The seal alone has no file, volume, permissions or execution authority.
+// A source that can return different bytes always requires the table.
+// An immutable OrbitaFS allocation can instead be compared byte for byte.
+// Neither proof retains the payload or authorizes publication or entry.
+pub(super) enum PageProof {
+    Digests(Vec<[u8; 32]>),
+    #[cfg(feature = "stream-launch")]
+    Resident(orbita_fs::FileVersionWatch),
+}
+
 pub(crate) struct PageSeal {
     size: usize,
-    hashes: Vec<[u8; 32]>,
+    proof: PageProof,
     layout: orbita_zip::Layout,
 }
 
@@ -239,26 +247,41 @@ impl CheckedPages {
     pub(super) fn new(
         size: usize,
         layout: orbita_zip::Layout,
-        hashes: Vec<[u8; 32]>,
+        proof: PageProof,
         verified: VerifiedSignature,
         mut stats: SignedReads,
         modules: Option<alloc::boxed::Box<orbita_zip::AndroidModulePlan>>,
     ) -> crate::Result<Self> {
-        if size == 0
-            || size > orbita_zip::MAX_MANIFEST_REPORT
-            || hashes.len() != size.div_ceil(TRANSFER)
-        {
+        if size == 0 || size > orbita_zip::MAX_MANIFEST_REPORT {
             return Err(Error::Integrity);
         }
-        stats.pages = hashes.len();
-        stats.digest_bytes = hashes.capacity() * core::mem::size_of::<[u8; 32]>();
+        stats.pages = size.div_ceil(TRANSFER);
+        stats.digest_bytes = match &proof {
+            PageProof::Digests(hashes) => {
+                if hashes.len() != stats.pages {
+                    return Err(Error::Integrity);
+                }
+                hashes.capacity() * core::mem::size_of::<[u8; 32]>()
+            }
+            PageProof::Resident(watch) => {
+                if watch
+                    .open()
+                    .and_then(|view| view.with_bytes(<[u8]>::len))
+                    .map_err(|_| Error::Changed)?
+                    != size
+                {
+                    return Err(Error::Changed);
+                }
+                0
+            }
+        };
         Ok(Self {
             verified,
             stats,
             modules,
             seal: PageSeal {
                 size,
-                hashes,
+                proof,
                 layout,
             },
         })
@@ -272,16 +295,43 @@ impl PageSeal {
         cache: &mut [u8],
         mut read: impl FnMut(usize, &mut [u8]) -> Option<usize>,
     ) -> crate::Result<usize> {
-        let expected = self.hashes.get(index).ok_or(Error::Storage)?;
-        let start = index * TRANSFER;
-        let part = &mut cache[..TRANSFER.min(self.size - start)];
-        if read(start, part) != Some(part.len()) {
-            return Err(Error::Storage);
-        }
-        if Sha256::digest(&*part).as_slice() != expected {
+        let start = index
+            .checked_mul(TRANSFER)
+            .filter(|&at| at < self.size)
+            .ok_or(Error::Storage)?;
+        let len = TRANSFER.min(self.size - start);
+        let part = cache.get_mut(..len).ok_or(Error::Storage)?;
+        let mut load = || {
+            if read(start, part) == Some(len) {
+                Ok(())
+            } else {
+                Err(Error::Storage)
+            }
+        };
+        let same = match &self.proof {
+            PageProof::Digests(hashes) => {
+                let expected = hashes.get(index).ok_or(Error::Storage)?;
+                load()?;
+                Sha256::digest(&*part).as_slice() == expected
+            }
+            #[cfg(feature = "stream-launch")]
+            PageProof::Resident(watch) => {
+                // Open only the allocation watched during the v2 scan.
+                // A rename, logout or replacement also revokes this view
+                // if it happens during the caller's read.
+                let version = watch.open().map_err(|_| Error::Changed)?;
+                load()?;
+                version
+                    .with_bytes(|bytes| {
+                        bytes.len() == self.size && bytes.get(start..start + len) == Some(&*part)
+                    })
+                    .map_err(|_| Error::Changed)?
+            }
+        };
+        if !same {
             return Err(Error::Changed);
         }
-        Ok(part.len())
+        Ok(len)
     }
 }
 
@@ -387,7 +437,7 @@ impl<F: FnMut(usize, &mut [u8]) -> Option<usize>> Pages<F> {
                 reader,
                 seal: PageSeal {
                     size,
-                    hashes,
+                    proof: PageProof::Digests(hashes),
                     layout,
                 },
                 cache,
@@ -401,7 +451,7 @@ impl<F: FnMut(usize, &mut [u8]) -> Option<usize>> Pages<F> {
     fn load(&mut self, index: usize, direct: Option<&mut [u8]>) -> crate::Result<()> {
         // Adversarial central-directory ordering must not amplify tiny
         // header requests into an unlimited series of full-page rereads.
-        if self.stats.page_calls >= 2 * self.seal.hashes.len() + 32 {
+        if self.stats.page_calls >= 2 * self.seal.size.div_ceil(TRANSFER) + 32 {
             return Err(Error::Limit);
         }
         self.page = None;

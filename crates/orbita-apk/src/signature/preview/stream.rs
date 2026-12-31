@@ -1,10 +1,13 @@
-//! Collect page digests from the same sequential bytes as the v2 verdict.
+//! Bind subsequent page checks to the same immutable bytes as the v2 verdict.
 //! Only a literal file owned by this login may opt in. No page, reader,
 //! entry point or installation authority survives the display scan.
 use super::*;
 use crate::{
     Error, SignedReads, VerifiedSignature,
-    signature::{CheckedPages, ranges::TRANSFER},
+    signature::{
+        CheckedPages,
+        ranges::{PageProof, TRANSFER},
+    },
 };
 use alloc::{string::String, sync::Weak};
 use core::sync::atomic::{AtomicU8, Ordering};
@@ -18,9 +21,21 @@ pub(crate) struct Observation {
     version: u64,
     dex: usize,
     layout: orbita_zip::Layout,
-    pub(super) hashes: Vec<[u8; 32]>,
+    proof: PageProof,
     pub(super) stats: SignedReads,
     modules: Option<Box<orbita_zip::AndroidModulePlan>>,
+}
+
+impl Observation {
+    // A deferred source must authenticate *every* observed page, even
+    // when its backing device also promises a stable generation.
+    pub(super) fn record(&mut self, bytes: &[u8]) -> Result<()> {
+        let PageProof::Digests(hashes) = &mut self.proof else {
+            return Err(Error::Changed);
+        };
+        hashes.push(Sha256::digest(bytes).into());
+        Ok(())
+    }
 }
 
 /// One owner-checked sequential verification in flight. The card keeps
@@ -123,10 +138,20 @@ impl Preview {
             return Err(Error::Changed);
         }
         if preview.verdict.is_none() {
-            let mut hashes = Vec::new();
-            hashes
-                .try_reserve_exact(size.div_ceil(TRANSFER))
-                .map_err(|_| Error::Limit)?;
+            let work = preview.work.as_ref().ok_or(Error::Storage)?;
+            let proof = match &work.input {
+                Input::Resident(bytes) => PageProof::Resident(
+                    fs.watch_file_version(path, bytes)
+                        .map_err(|_| Error::Changed)?,
+                ),
+                Input::Ranges(_) => {
+                    let mut hashes = Vec::new();
+                    hashes
+                        .try_reserve_exact(size.div_ceil(TRANSFER))
+                        .map_err(|_| Error::Limit)?;
+                    PageProof::Digests(hashes)
+                }
+            };
             preview.observation = Some(Box::new(Observation {
                 watch,
                 epoch: fs.desktop_epoch(),
@@ -134,8 +159,8 @@ impl Preview {
                 id: preview.info.id.clone(),
                 version: preview.info.long_version_code(),
                 dex: preview.info.dex_files,
-                layout: preview.work.as_ref().ok_or(Error::Storage)?.layout,
-                hashes,
+                layout: work.layout,
+                proof,
                 stats: SignedReads::default(),
                 modules: report.modules,
             }));
@@ -172,7 +197,7 @@ impl Preview {
         CheckedPages::new(
             self.length,
             o.layout,
-            o.hashes,
+            o.proof,
             VerifiedSignature {
                 certificate_sha256,
                 file_sha256,

@@ -104,7 +104,7 @@ impl Pages {
             if let Some(o) = observation.as_deref_mut() {
                 self.stats.verification_calls += 1;
                 self.stats.verification_bytes += n;
-                o.hashes.push(Sha256::digest(bytes).into());
+                o.record(bytes)?;
                 if *offset + n == self.size {
                     o.stats = core::mem::take(&mut self.stats);
                 }
