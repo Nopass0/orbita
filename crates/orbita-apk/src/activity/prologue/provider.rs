@@ -7,10 +7,14 @@ use alloc::collections::BTreeMap;
 
 #[path = "provider_attach.rs"]
 mod attach;
+#[path = "provider_parser.rs"]
+mod parser;
 const MAX_OBJECTS: usize = 32;
 
 enum Object {
     New(Service),
+    Strategy(parser::Strategy),
+    ResolvedInfo(u32),
     Strings(Vec<u16>),
     File(String),
     Map(BTreeMap<String, Value>),
@@ -26,8 +30,8 @@ pub(super) struct State {
     // No Context, authority or permission is available until attachInfo.
     detached: bool,
     writes: usize,
-    calls: [usize; 5],
-    steps: [usize; 5],
+    calls: [usize; 7],
+    steps: [usize; 7],
     attachment: Option<attach::Attachment>,
 }
 
@@ -219,11 +223,17 @@ impl State {
         }
         let ([init, ctor], attach) = start.ids();
         let (mut columns, mut files, mut maps) = (0, 0, 0);
-        for object in &self.objects {
+        for (index, object) in self.objects.iter().enumerate() {
             match object {
                 Object::Strings(items) => columns += items.len(),
                 Object::File(path) if !path.is_empty() => files += 1,
-                Object::Map(map) if map.is_empty() => maps += 1,
+                Object::Map(map) if map.is_empty() => {
+                    if self.fields.values().any(|v| *v == Value::Object(index)) {
+                        maps += 1;
+                    }
+                }
+                Object::Strategy(strategy) if start.parser.is_some() && strategy.ready() => {}
+                Object::ResolvedInfo(_) if start.parser.is_some() => {}
                 Object::Authorities(names)
                     if self
                         .attachment
@@ -239,12 +249,7 @@ impl State {
                 write!(out,"\nAPK prologue provider attachInfo={attach} calls={} steps={} uid={} super_bound=true onCreate={} calls={} steps={} returned={}",
                     self.calls[3],self.steps[3],a.uid,start.create_id(),self.calls[2],self.steps[2],a.created.ok_or(Bad)?).map_err(|_|Bad)?;
                 match &start.cache {
-                    Some(cache)
-                        if self.calls[4] > 0
-                            && a.waiting == Some(cache.parse)
-                            && a.miss.is_some()
-                            && a.miss == a.monitor =>
-                    {
+                    Some(cache) if self.calls[4] > 0 && a.miss.is_some() && a.miss == a.monitor => {
                         writeln!(
                             out,
                             " monitor_released=true invoked={} {}",
@@ -252,8 +257,34 @@ impl State {
                             binding.strategy_name.escape_default()
                         )
                         .map_err(|_| Bad)?;
-                        writeln!(out,"APK prologue provider cache={} calls={} steps={} hit=false monitor_held=true waiting={} {}",
-                             binding.strategy,self.calls[4],self.steps[4],cache.parse,cache.parse_name.escape_default()).map_err(|_|Bad)?;
+                        write!(out,"APK prologue provider cache={} calls={} steps={} hit=false monitor_held=true",
+                             binding.strategy,self.calls[4],self.steps[4]).map_err(|_|Bad)?;
+                        match &start.parser {
+                            Some(link)
+                                if a.waiting == Some(link.metadata)
+                                    && !self.calls[5..].contains(&0) =>
+                            {
+                                writeln!(
+                                    out,
+                                    " invoked={} {}",
+                                    cache.parse,
+                                    cache.parse_name.escape_default()
+                                )
+                                .map_err(|_| Bad)?;
+                                writeln!(out,"APK prologue provider parser={} calls={} steps={} init={} calls={} steps={} resolved={:#010x} waiting={} {}",
+                                    cache.parse,self.calls[6],self.steps[6],link.init,self.calls[5],self.steps[5],self.resolved()?,link.metadata,link.metadata_name.escape_default()).map_err(|_|Bad)?;
+                            }
+                            None if a.waiting == Some(cache.parse) && self.calls[5..] == [0, 0] => {
+                                writeln!(
+                                    out,
+                                    " waiting={} {}",
+                                    cache.parse,
+                                    cache.parse_name.escape_default()
+                                )
+                                .map_err(|_| Bad)?;
+                            }
+                            _ => return Err(Bad),
+                        }
                     }
                     None if self.calls[4] == 0
                         && a.waiting == Some(binding.strategy)
@@ -271,7 +302,7 @@ impl State {
                 }
                 Ok("inside")
             }
-            (None, None) if self.calls[2..] == [0, 0, 0] => {
+            (None, None) if self.calls[2..].iter().all(|&n| n == 0) => {
                 writeln!(out, " detached=true waiting={attach}").map_err(|_| Bad)?;
                 Ok("before")
             }
@@ -371,6 +402,17 @@ impl Event<'_> {
                     }
                 }
                 2 => state.created(op, &frame)?,
+                5 => {
+                    if !state.strategy_constructor(start, op, &mut frame)? {
+                        continue;
+                    }
+                }
+                6 => {
+                    if self.parser_service(state, start, op, &mut frame)? {
+                        return Ok(());
+                    }
+                    continue;
+                }
                 3 | 4 => {
                     // A suspended private call has no result register.
                     if self.attach_service(state, start, index, op, &mut frame)? {

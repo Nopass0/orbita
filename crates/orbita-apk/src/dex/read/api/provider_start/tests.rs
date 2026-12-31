@@ -200,9 +200,10 @@ impl ProviderStart {
             ty: 1,
             owner: "Llocal/Example;".into(),
             ids: [20, 21, 22],
-            methods: [None, None, None, None, None],
+            methods: [None, None, None, None, None, None, None],
             binding: None,
             cache: None,
+            parser: None,
             scope,
             attach: 23,
         }
@@ -210,6 +211,19 @@ impl ProviderStart {
 }
 
 impl ProviderStart {
+    pub(crate) fn test_parser(&mut self, link: Override) {
+        self.binding = Some(link);
+        self.test_cache();
+        self.parser = Some(Parser::fixture());
+        self.methods[5] = Some(Method {
+            registers: 3,
+            params: 2,
+            pairs: 0,
+            ops: vec![],
+            guard: None,
+        });
+    }
+
     pub(crate) fn test_cache(&mut self) {
         self.cache = Some(Cache::fixture());
     }

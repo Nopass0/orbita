@@ -81,6 +81,17 @@ impl Catalog {
         Ok((&row.authority, row.exported, row.grants))
     }
 
+    // GET_META_DATA on the calling package's own active paths provider.
+    // No resolver for foreign authorities or published grants is implied.
+    #[cfg(any(test, feature = "startup-probe"))]
+    pub(crate) fn resolve_paths(&self, authority: &str, flags: i32) -> Result<u32> {
+        let row = self.rows.first().ok_or(Bad)?;
+        if flags != 0x80 || row.authority != authority || self.first_paths_class().is_none() {
+            return Err(Error::Framework);
+        }
+        row.paths.ok_or(Bad)
+    }
+
     // Resolve at most one paths document. Metadata is diagnostic only.
     // The lifecycle still requires the real attachInfo and onCreate methods.
     pub(crate) fn report(&self, plan: &Bootstrap, out: &mut String) -> Result<()> {

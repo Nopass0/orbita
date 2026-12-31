@@ -57,6 +57,39 @@ fn provider_info_binds_a_single_local_authority_and_typed_metadata() {
 }
 
 #[test]
+fn provider_parser_resolver_binds_the_own_authority_and_get_meta_data_only() {
+    let mut manifest = reader();
+    manifest
+        .enter("application", "provider", provider("dev.local.share"), 2)
+        .unwrap();
+    let mut catalog = Catalog {
+        rows: manifest.rows,
+        initial: None,
+        files: None,
+    };
+    let check = |c: &Catalog| c.resolve_paths("dev.local.share", 0x80);
+    assert!(check(&catalog).is_err());
+    catalog.rows[0].paths = Some(0x7f020003);
+    assert_eq!(check(&catalog), Ok(0x7f020003));
+    for name in [
+        "dev.local",
+        "dev.local.share2",
+        "dev.other.share",
+        "dev.local.SHARE",
+    ] {
+        assert!(catalog.resolve_paths(name, 0x80).is_err());
+    }
+    for flags in [0, 1, 0x81, -1, i32::MIN] {
+        assert!(catalog.resolve_paths("dev.local.share", flags).is_err());
+    }
+    catalog.rows[0].exported = true;
+    assert!(check(&catalog).is_err());
+    catalog.rows[0].exported = false;
+    catalog.rows[0].grants = false;
+    assert!(check(&catalog).is_err());
+}
+
+#[test]
 fn provider_info_rejects_implicit_flags_conflicting_metadata_and_unknown_processes() {
     for bad in [
         "dev.local.",

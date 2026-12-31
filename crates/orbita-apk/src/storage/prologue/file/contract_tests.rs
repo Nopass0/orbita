@@ -121,7 +121,16 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         let original=ordinary.native_image()?;
         let full=plan.native_image()?;
         assert!(full.code().starts_with(original.code()));
-        assert_eq!(initial.process_methods().len(),5);
+        assert_eq!(initial.process_methods().len(),7);
+        let parser=initial.parser.as_ref().expect("signed strategy parser");
+        assert_eq!(parser.ty,1720);
+        assert_eq!(parser.init,12738);
+        assert_eq!(parser.name_field,6727);
+        assert_eq!(parser.root_field,6728);
+        assert_eq!(parser.metadata,12750);
+        assert_eq!(parser.metadata_name,"getFileProviderPathsMetaData");
+        assert_eq!(plan.loader()?.providers.as_ref().unwrap().resolve_paths(
+            "org.telegram.messenger.beta.provider",128)?,0x7f120007);
         let cache=initial.cache.as_ref().expect("signed strategy lookup");
         assert_eq!(cache.field,6744);
         assert_eq!(cache.cast,1719);
@@ -131,7 +140,7 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert_eq!(binding.strategy,12751);
         assert_eq!(binding.strategy_name,"getPathStrategy");
         assert_eq!(initial.create_id(),12757);
-        assert_eq!(full.code().len()-original.code().len(),1556);
+        assert_eq!(full.code().len()-original.code().len(),3776);
         assert_eq!(full.starts.load(Ordering::Relaxed),0);
         let (ids, pending)=initial.ids();
         assert_eq!(ids,[12742,12743]);
@@ -147,7 +156,7 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert!(plan.checked_attach_contract(19).is_err());
         assert!(ordinary.provider_target()?.is_none());
         assert_eq!(original.starts.load(Ordering::Relaxed),0);
-        std::println!("provider process has {} native bytes, five complete methods appended, no host entry",full.code().len());
+        std::println!("provider process has {} native bytes, seven complete methods appended, no host entry",full.code().len());
         Ok((0,String::new()))
     }).unwrap();
     assert!(constructed);

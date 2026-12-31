@@ -10,7 +10,7 @@ pub(crate) struct Cache {
     pub field: u16,
     pub get: u16,
     pub cast: u16,
-    interface: String,
+    pub(super) interface: String,
     pub parse: u16,
     pub parse_name: String,
 }

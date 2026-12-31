@@ -63,7 +63,12 @@ impl ModuleReview for Application {
                 .position(|entry| entry.owner.get(&self.directory.text) == owner)
             {
                 catalog.initial =
-                    bootstrap::ProviderStart::capture(bytes, file, ordinal, &owner).ok();
+                    bootstrap::ProviderStart::capture(bytes, file, ordinal, &owner, |ty| {
+                        self.directory.rows[first..]
+                            .iter()
+                            .position(|row| row.ty == ty)
+                    })
+                    .ok();
             }
         }
         if file == 1 {

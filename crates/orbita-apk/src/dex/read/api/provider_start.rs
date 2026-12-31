@@ -9,7 +9,7 @@ mod attach;
 #[path = "provider_start/lower.rs"]
 mod lower;
 #[cfg(any(test, feature = "startup-probe"))]
-pub(crate) use attach::{Cache, Override};
+pub(crate) use attach::{Cache, Override, Parser};
 #[cfg(test)]
 #[path = "provider_start/tests.rs"]
 mod tests;
@@ -230,11 +230,13 @@ pub(crate) struct ProviderStart {
     owner: String,
     // DEX identities are never used as primary method slots.
     ids: [u16; 3],
-    methods: [Option<Method>; 5],
+    methods: [Option<Method>; 7],
     #[cfg(any(test, feature = "startup-probe"))]
     pub(crate) binding: Option<Override>,
     #[cfg(any(test, feature = "startup-probe"))]
     pub(crate) cache: Option<Cache>,
+    #[cfg(any(test, feature = "startup-probe"))]
+    pub(crate) parser: Option<Parser>,
     scope: Scope,
     attach: u16,
 }
@@ -255,7 +257,13 @@ impl ProviderStart {
 
     // Called after index_member validated the file header, checksum, all
     // relevant section extents and this class_def in this exact member.
-    pub(crate) fn capture(bytes: &[u8], file: usize, ordinal: usize, owner: &str) -> Result<Self> {
+    pub(crate) fn capture(
+        bytes: &[u8],
+        file: usize,
+        ordinal: usize,
+        owner: &str,
+        _class_ordinal: impl Fn(u16) -> Option<usize>,
+    ) -> Result<Self> {
         let d = File(bytes);
         if !(1..=32).contains(&file) || ordinal >= d.word(96)? {
             return Err(Bad);
@@ -298,7 +306,7 @@ impl ProviderStart {
         }
         let entries = [initializer, constructor, create];
         let mut total = 0;
-        let mut methods = [None, None, None, None, None];
+        let mut methods = [None, None, None, None, None, None, None];
         for (index, body) in entries.into_iter().enumerate() {
             let at = body.code_offset.ok_or(Bad)?;
             total += body.code_units;
@@ -339,7 +347,17 @@ impl ProviderStart {
                 }
                 checked
             });
+        #[cfg(any(test, feature = "startup-probe"))]
+        let parser = cache.as_ref().and_then(|lookup| {
+            let (init, body, link) =
+                attach::parse(&mut symbols, &mut scope, &class, lookup, _class_ordinal).ok()?;
+            methods[5] = Some(init);
+            methods[6] = Some(body);
+            Some(link)
+        });
         Ok(Self {
+            #[cfg(any(test, feature = "startup-probe"))]
+            parser,
             #[cfg(any(test, feature = "startup-probe"))]
             binding,
             #[cfg(any(test, feature = "startup-probe"))]
@@ -427,6 +445,11 @@ impl ProviderStart {
 impl Bootstrap {
     // A cached image is immutable. A request for more code may be made
     // only on a fresh plan before any process has received it.
+    #[cfg(any(
+        test,
+        target_os = "uefi",
+        all(target_os = "none", target_arch = "aarch64")
+    ))]
     pub(crate) fn request_provider_contract(&mut self, api: u8) -> Result<()> {
         if self.image.get().is_some() {
             return Err(Error::Framework);
@@ -482,16 +505,27 @@ impl ProviderStart {
         if self
             .cache
             .as_ref()
-            .is_some_and(|cache| !cache.admitted(self.file, lookup))
+            .is_some_and(|cache| !cache.admitted(self.file, &lookup))
         {
             self.cache = None;
             self.methods[4] = None;
+        }
+        if self.cache.is_none()
+            || self
+                .parser
+                .as_ref()
+                .is_some_and(|p| !p.admitted(self.file, lookup))
+        {
+            self.parser = None;
+            self.methods[5] = None;
+            self.methods[6] = None;
         }
     }
 
     pub(crate) fn process_methods(&self) -> &[Option<Method>] {
         match (&self.binding, &self.cache) {
-            (Some(_), Some(_)) => &self.methods,
+            (Some(_), Some(_)) if self.parser.is_some() => &self.methods,
+            (Some(_), Some(_)) => &self.methods[..5],
             (Some(_), None) => &self.methods[..4],
             _ => self.construction(),
         }

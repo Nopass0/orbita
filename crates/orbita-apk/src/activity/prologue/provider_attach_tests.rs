@@ -222,3 +222,58 @@ fn provider_cache_private_parse_is_only_reachable_after_a_real_miss_under_the_sa
         assert!(fresh.objects.is_empty());
     }
 }
+
+#[test]
+fn provider_parser_constructor_requires_a_new_map_and_the_existing_authority() {
+    let mut p = ProviderStart::test_bindings();
+    p.test_parser(link());
+    let mut state = constructed(&p);
+    let name = "dev.example.share";
+    state.bind(&PARAMS, 1000, (name, false, true)).unwrap();
+    state.fields(&p, true).unwrap();
+    let shared = state.allocate(Object::Map(BTreeMap::new())).unwrap();
+    state.write(&p, 1, true, shared).unwrap();
+    let actor = state
+        .allocate(Object::Strategy(Default::default()))
+        .unwrap();
+    let mut frame =
+        Frame::from_methods(p.process_methods(), 5, &[actor, Value::ProviderAuthority]).unwrap();
+    let call = |id, r| Op::Invoke {
+        target: Call::Local(id),
+        argc: 1,
+        args: [r, 0, 0, 0, 0],
+    };
+    let store = |field, register| Op::ProviderField {
+        register,
+        field,
+        store: true,
+    };
+    let apply =
+        |op, frame: &mut Frame, state: &mut State| state.strategy_constructor(&p, op, frame);
+    let ret = Op::Return(None);
+    let allocate = Op::Startup(StartupOp::Allocate { dst: 0, kind: 30 });
+    assert!(apply(allocate, &mut frame, &mut state).is_err());
+    assert!(apply(ret, &mut frame, &mut state).is_err());
+    assert!(apply(call(29, 0), &mut frame, &mut state).is_err());
+    assert_eq!(apply(call(29, 1), &mut frame, &mut state), Ok(false));
+    assert!(apply(call(29, 1), &mut frame, &mut state).is_err());
+    frame.put(0, shared);
+    assert!(apply(store(27, 0), &mut frame, &mut state).is_err());
+    assert_eq!(apply(allocate, &mut frame, &mut state), Ok(false));
+    assert!(apply(store(27, 0), &mut frame, &mut state).is_err());
+    assert_eq!(apply(call(11, 0), &mut frame, &mut state), Ok(false));
+    assert!(apply(store(28, 2), &mut frame, &mut state).is_err());
+    assert_eq!(apply(store(27, 0), &mut frame, &mut state), Ok(false));
+    assert!(apply(store(27, 0), &mut frame, &mut state).is_err());
+    assert!(apply(ret, &mut frame, &mut state).is_err());
+    assert!(apply(store(28, 0), &mut frame, &mut state).is_err());
+    assert_eq!(apply(store(28, 2), &mut frame, &mut state), Ok(false));
+    assert_eq!(apply(ret, &mut frame, &mut state), Ok(true));
+    frame.put(2, Value::Application);
+    assert!(apply(ret, &mut frame, &mut state).is_err());
+    assert!(state.resolved().is_err());
+    state.allocate(Object::ResolvedInfo(7)).unwrap();
+    assert_eq!(state.resolved(), Ok(7));
+    state.allocate(Object::ResolvedInfo(7)).unwrap();
+    assert!(state.resolved().is_err());
+}

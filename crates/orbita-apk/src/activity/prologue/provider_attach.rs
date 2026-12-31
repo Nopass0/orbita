@@ -196,7 +196,9 @@ impl State {
                     && a.miss == Some(index)
                     && !map.contains_key(&a.authority) =>
             {
-                a.waiting = Some(cache.parse);
+                if start.parser.is_none() {
+                    a.waiting = Some(cache.parse);
+                }
                 Ok(None)
             }
             _ => Err(Error::Framework),
@@ -297,7 +299,17 @@ impl Event<'_> {
                             }
                         }
                     }
-                    4 => frame.result = state.lookup(start, id, args)?,
+                    4 => {
+                        frame.result = state.lookup(start, id, args)?;
+                        if start.parser.is_some()
+                            && id == usize::from(start.cache.as_ref().ok_or(Bad)?.parse)
+                        {
+                            self.provider_frame(state, start, 6, args)?;
+                            if state.attachment.as_ref().ok_or(Bad)?.waiting.is_none() {
+                                return Err(Bad);
+                            }
+                        }
+                    }
                     _ => return Err(Bad),
                 }
                 return Ok(state.attachment.as_ref().ok_or(Bad)?.waiting.is_some());

@@ -7,6 +7,10 @@ use crate::dex::StartupOp;
 #[path = "cache.rs"]
 mod cache;
 pub(crate) use cache::Cache;
+#[path = "parser.rs"]
+mod parser;
+pub(crate) use parser::Parser;
+pub(super) use parser::compile as parse;
 
 const SECURITY: &str = "Ljava/lang/SecurityException;";
 
