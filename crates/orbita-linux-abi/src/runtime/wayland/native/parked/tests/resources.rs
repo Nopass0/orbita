@@ -5,6 +5,8 @@ use crate::store::desktop::file::{TEST_ROOT, resources::Plan};
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use orbita_fs::{FileSource, FsError};
 
+#[cfg(all(feature = "source-origin", feature = "source-reexec"))]
+mod origin;
 #[cfg(feature = "source-resource-reuse")]
 mod reuse;
 #[cfg(feature = "source-resource-stats")]

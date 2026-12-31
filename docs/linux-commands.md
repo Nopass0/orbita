@@ -3909,6 +3909,25 @@ gh workflow run desktop-release.yml --ref main -f app=discord-client -f resource
 `results.json`, затем по кадрам. Наличие файлов и допуск считывателя
 сами по себе не подтверждают появление окна или работу интерфейса.
 
+Для `discord-client` с данными перед сборкой EFI можно проверить путь
+исходной библиотеки через `open`, `read`, `mmap` и отзыв версии в
+Linux ABI. В задании этот тест использует тот же уже проверенный файл.
+При локальной проверке укажите путь к исходной библиотеке из каталога
+`desktop_release.py --with-origin`.
+
+```bash
+ORBITA_ORIGIN_LIBRARY="$bin/Discord.tools/libffmpeg.so" \
+  cargo test --locked --lib -p orbita-linux-abi \
+    --features source-origin,source-reexec,source-system,source-resource-reuse \
+    -- --include-ignored resources::origin::
+```
+
+Проверка сравнивает страницу в памяти с байтами исходного файла,
+требует отказа на одновременную запись и исполнение и проверяет
+запрет запуска библиотеки как команды. Код поставщика на машине
+сборки не исполняется. Отдельный тест с повреждённой библиотекой
+проверяет отказ при первом отображении и при повторном обращении.
+
 #### Повторное открытие файла для добавления данных
 
 Проверка на Linux через `open`, `openat`, `lseek`, `read`, `write`
