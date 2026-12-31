@@ -770,10 +770,24 @@ impl Early {
     // Authorized trap destinations and exact operation charges. Only a
     // native branch can select an edge. No CPU path may skip a service.
     fn trace(&mut self, id: usize, ops: &[Op]) -> Result<()> {
+        let extra = if id == self.predicate {
+            Some(self.catch.as_ref().ok_or(Bad)?.handler)
+        } else {
+            None
+        };
+        self.edges.trace(id, ops, extra)
+    }
+}
+
+impl Edges {
+    pub(in crate::dex::read::api::directory::bootstrap) fn trace(
+        &mut self,
+        id: usize,
+        ops: &[Op],
+        handler: Option<usize>,
+    ) -> Result<()> {
         let mut entries = vec![0usize];
-        if id == self.predicate {
-            entries.push(self.catch.as_ref().ok_or(Bad)?.handler);
-        }
+        entries.extend(handler);
         for (i, op) in ops.iter().enumerate() {
             if i + 1 < ops.len()
                 && !scalar(*op)
@@ -789,12 +803,12 @@ impl Early {
                 if !seen.insert((ip, cost, writes)) {
                     continue;
                 }
-                if seen.len() > 128 || self.edges.len() >= 512 {
+                if seen.len() > 128 || self.0.len() >= 512 {
                     return Err(Error::Limit);
                 }
                 let &op = ops.get(ip).ok_or(Bad)?;
                 if !scalar(op) {
-                    self.edges.insert(((id, entry, ip, cost), writes));
+                    self.0.insert(((id, entry, ip, cost), writes));
                 } else {
                     // Record destinations on this path only. A register
                     // skipped by a branch must keep its original value.

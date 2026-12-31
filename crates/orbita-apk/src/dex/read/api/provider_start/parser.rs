@@ -14,7 +14,21 @@ const ENV: &str = "Landroid/os/Environment;";
 const VERSION: &str = "Landroid/os/Build$VERSION;";
 const META_PROTO: &str = "(Landroid/content/Context;Ljava/lang/String;Landroid/content/pm/ProviderInfo;I)Landroid/content/res/XmlResourceParser;";
 
+// Resolved by method identity within this DEX only. An APK helper
+// can be a suspension point, never an Android framework function.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum XmlApi {
+    Next,
+    Name,
+    Attribute,
+    Equals,
+    ExternalStorage,
+    BuildPath(String),
+}
+
 pub(crate) struct Parser {
+    edges: early::Edges,
+    pub bindings: BTreeMap<usize, XmlApi>,
     pub ty: u16,
     owner: String,
     pub init: u16,
@@ -31,6 +45,18 @@ pub(crate) struct Parser {
 }
 
 impl Parser {
+    pub(crate) fn allows(
+        &self,
+        method: u16,
+        from: usize,
+        trap: usize,
+        cost: usize,
+        changed: u64,
+    ) -> bool {
+        self.edges
+            .allows(usize::from(method), from, trap, cost, changed)
+    }
+
     pub(in crate::dex::read::api::directory::bootstrap::provider_start) fn admitted(
         &self,
         file: usize,
@@ -260,9 +286,13 @@ pub(in crate::dex::read::api::directory::bootstrap::provider_start) fn compile(
     if xml == instance {
         return Err(Bad);
     }
-    body::lower(symbols, scope, class, &concrete, &mut c, instance, xml)?;
+    let bindings = body::lower(symbols, scope, class, &concrete, &mut c, instance, xml)?;
     let parser = c.finish(3)?;
+    let mut edges = early::Edges::default();
+    edges.trace(usize::from(cache.parse), &parser.ops, None)?;
     let link = Parser {
+        edges,
+        bindings,
         ty,
         owner: concrete.descriptor,
         init,
@@ -284,6 +314,8 @@ pub(in crate::dex::read::api::directory::bootstrap::provider_start) fn compile(
 impl Parser {
     pub(crate) fn fixture() -> Self {
         Self {
+            bindings: BTreeMap::new(),
+            edges: early::Edges::default(),
             ty: 25,
             owner: "Lapp/Concrete;".into(),
             init: 26,

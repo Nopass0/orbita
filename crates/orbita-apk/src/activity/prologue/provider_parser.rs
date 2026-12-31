@@ -230,20 +230,8 @@ impl Event<'_> {
                 self.provider_frame(state, start, 7, &params)?;
                 frame.result = Some(state.returned.take().ok_or(Bad)?);
             }
-            Op::Invoke {
-                target: Call::Local(id),
-                argc: 1,
-                args,
-            } if link
-                .xml
-                .as_ref()
-                .is_some_and(|xml| id == usize::from(xml.next)) =>
-            {
-                state.require_parser(frame.get(args[0])?)?;
-                self.provider_xml.as_ref().ok_or(Bad)?;
-                state.attachment.as_mut().ok_or(Bad)?.waiting =
-                    Some(link.xml.as_ref().ok_or(Bad)?.next);
-                return Ok(true);
+            _ if link.xml.is_some() && self.provider_xml.is_some() => {
+                return self.xml_service(state, start, op, frame);
             }
             _ => return Err(Error::Framework),
         }

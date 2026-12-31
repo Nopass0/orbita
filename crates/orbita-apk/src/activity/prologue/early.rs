@@ -334,18 +334,24 @@ impl Runtime {
             .map(|(unit, msg)| (*unit, msg.as_str()))
             .ok_or(Bad)
     }
+    // DEX-local field numbers are checked at each call site. The actual
+    // platform value and any scoped experiment belong to this event.
+    pub(super) fn sdk_level(&mut self, early: &Early) -> Result<Value> {
+        let (_, n) = early.sdk.ok_or(Bad)?;
+        self.sdk_reads += 1;
+        #[cfg(any(test, feature = "startup-probe"))]
+        if let Some(profile) = self.contract {
+            return Ok(Value::Int(profile.level()));
+        }
+        Ok(Value::Int(n))
+    }
+
     fn read(&mut self, early: &Early, field: u16, opcode: u8) -> Result<Value> {
         if opcode == 0x60 {
-            let (id, n) = early.sdk.ok_or(Bad)?;
-            if field != id {
+            if field != early.sdk.ok_or(Bad)?.0 {
                 return Err(Bad);
             }
-            self.sdk_reads += 1;
-            #[cfg(any(test, feature = "startup-probe"))]
-            if let Some(profile) = self.contract {
-                return Ok(Value::Int(profile.level()));
-            }
-            return Ok(Value::Int(n));
+            return self.sdk_level(early);
         }
         if opcode != 0x63 {
             return Err(Bad);

@@ -19,6 +19,7 @@ fn call(
     c: &mut Cursor<'_>,
     instance: u8,
     xml: u8,
+    bindings: &mut BTreeMap<usize, XmlApi>,
 ) -> Result<Option<u8>> {
     let word = c.next()?;
     let id = c.next()?;
@@ -30,20 +31,34 @@ fn call(
     let count = usize::from(proto.count) + usize::from(opcode != 0x71);
     let args = registers(word, packed, count, c.outs, c.registers)?;
     let sig = proto.descriptor.as_str();
+    let mut bind = |api: XmlApi, kind: u8| -> Result<Option<u8>> {
+        if let Some(prior) = bindings.get(&usize::from(id)) {
+            if *prior != api {
+                return Err(Bad);
+            }
+        } else {
+            bindings.insert(usize::from(id), api);
+        }
+        Ok(Some(kind))
+    };
     let result = match (opcode, owner.as_str(), name.as_str(), sig) {
-        (0x72, XML_PARSER, "next", "()I") if args[0] == xml => Some(0x0a),
-        (0x72, XML_PARSER, "getName", "()Ljava/lang/String;")
-        | (
+        (0x72, XML_PARSER, "next", "()I") if args[0] == xml => bind(XmlApi::Next, 0x0a)?,
+        (0x72, XML_PARSER, "getName", "()Ljava/lang/String;") if args[0] == xml => {
+            bind(XmlApi::Name, 0x0c)?
+        }
+        (
             0x72,
             XML_PARSER,
             "getAttributeValue",
             "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
-        ) if args[0] == xml => Some(0x0c),
-        (0x6e, STRING, "equals", "(Ljava/lang/Object;)Z") => Some(0x0a),
+        ) if args[0] == xml => bind(XmlApi::Attribute, 0x0c)?,
+        (0x6e, STRING, "equals", "(Ljava/lang/Object;)Z") => bind(XmlApi::Equals, 0x0a)?,
         (0x6e, CONTEXT, "getFilesDir" | "getCacheDir", "()Ljava/io/File;") if args[0] == c.this => {
             Some(0x0c)
         }
-        (0x71, ENV, "getExternalStorageDirectory", "()Ljava/io/File;") => Some(0x0c),
+        (0x71, ENV, "getExternalStorageDirectory", "()Ljava/io/File;") => {
+            bind(XmlApi::ExternalStorage, 0x0c)?
+        }
         // These APK helpers are not framework services. Reaching one
         // requires its own binding, never a fabricated File[] result.
         (
@@ -60,7 +75,7 @@ fn call(
             if m.id != id || !m.direct || !matches!(m.access, 0x0a | 0x8a) || m.code_units == 0 {
                 return Err(Bad);
             }
-            Some(0x0c)
+            bind(XmlApi::BuildPath(name.clone()), 0x0c)?
         }
         (0x6e, _, _, "(Ljava/lang/String;Ljava/io/File;)V")
             if owner == concrete.descriptor && args[0] == instance =>
@@ -111,7 +126,8 @@ pub(super) fn lower(
     c: &mut Cursor<'_>,
     instance: u8,
     xml: u8,
-) -> Result<()> {
+) -> Result<BTreeMap<usize, XmlApi>> {
+    let mut bindings = BTreeMap::new();
     let mut labels = BTreeMap::new();
     let mut branches = Vec::new();
     let bound = c.this;
@@ -226,7 +242,9 @@ pub(super) fn lower(
                     opcode: op,
                 }));
             }
-            0x6e | 0x71 | 0x72 => result = call(symbols, class, concrete, c, instance, xml)?,
+            0x6e | 0x71 | 0x72 => {
+                result = call(symbols, class, concrete, c, instance, xml, &mut bindings)?
+            }
             0x11 if reg == instance && pc + 1 == c.words.len() => {
                 c.next()?;
                 c.ops.push(Op::Return(Some(instance)));
@@ -237,7 +255,8 @@ pub(super) fn lower(
     if result.is_some() || !matches!(c.ops.last(),Some(Op::Return(Some(r))) if *r==instance) {
         return Err(Bad);
     }
-    resolve(&mut c.ops, &labels, &branches)
+    resolve(&mut c.ops, &labels, &branches)?;
+    Ok(bindings)
 }
 
 #[cfg(test)]

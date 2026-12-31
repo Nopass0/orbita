@@ -7,10 +7,13 @@ use alloc::collections::BTreeMap;
 
 #[path = "provider_attach.rs"]
 mod attach;
+#[path = "provider_events.rs"]
+mod events;
 #[path = "provider_metadata.rs"]
 mod metadata;
 #[path = "provider_parser.rs"]
 mod parser;
+use crate::dex::bootstrap::ProviderXmlApi as XmlApi;
 const MAX_OBJECTS: usize = 32;
 
 enum Object {
@@ -19,6 +22,8 @@ enum Object {
     ResolvedInfo(u32),
     Bundle(u32),
     XmlParser(u32),
+    XmlText(String),
+    PathParts(Option<Value>),
     Strings(Vec<u16>),
     File(String),
     Map(BTreeMap<String, Value>),
@@ -34,6 +39,7 @@ pub(super) struct State {
     // No Context, authority or permission is available until attachInfo.
     detached: bool,
     writes: usize,
+    pull: events::Progress,
     calls: [usize; 8],
     steps: [usize; 8],
     returned: Option<Value>,
@@ -231,7 +237,12 @@ impl State {
         for (index, object) in self.objects.iter().enumerate() {
             match object {
                 Object::Strings(items) => columns += items.len(),
-                Object::File(path) if !path.is_empty() => files += 1,
+                Object::File(path) if !path.is_empty() => {
+                    if self.fields.values().any(|v| *v == Value::Object(index)) {
+                        files += 1;
+                    }
+                }
+                Object::XmlText(_) | Object::PathParts(Some(_)) if self.pull.opened() => {}
                 Object::Map(map) if map.is_empty() => {
                     if self.fields.values().any(|v| *v == Value::Object(index)) {
                         maps += 1;
@@ -279,9 +290,7 @@ impl State {
                                 write!(out,"APK prologue provider parser={} calls={} steps={} init={} calls={} steps={} resolved={:#010x}",
                                     cache.parse,self.calls[6],self.steps[6],link.init,self.calls[5],self.steps[5],self.resolved()?).map_err(|_|Bad)?;
                                 match &link.xml {
-                                    Some(xml)
-                                        if self.calls[7] > 0 && a.waiting == Some(xml.next) =>
-                                    {
+                                    Some(xml) if self.calls[7] > 0 => {
                                         writeln!(
                                             out,
                                             " invoked={} {}",
@@ -289,8 +298,15 @@ impl State {
                                             link.metadata_name.escape_default()
                                         )
                                         .map_err(|_| Bad)?;
-                                        writeln!(out,"APK prologue provider metadata={} calls={} steps={} parser_returned=true waiting={} XmlResourceParser.next",
+                                        write!(out,"APK prologue provider metadata={} calls={} steps={} parser_returned=true next={} ",
                                             link.metadata,self.calls[7],self.steps[7],xml.next).map_err(|_|Bad)?;
+                                        let waiting = a.waiting.ok_or(Bad)?;
+                                        let Some(XmlApi::BuildPath(name)) =
+                                            link.bindings.get(&usize::from(waiting))
+                                        else {
+                                            return Err(Bad);
+                                        };
+                                        self.pull.report(out, waiting, name)?;
                                     }
                                     None if self.calls[7] == 0
                                         && a.waiting == Some(link.metadata) =>
@@ -400,7 +416,13 @@ impl Event<'_> {
             self.checked_context()?;
             let cost = budget - self.fuel;
             let changed = changed_registers(&prior, &frame.regs[..n]);
-            if let Some(Op::If {
+            if index == 6 {
+                let parser = start.parser.as_ref().ok_or(Bad)?;
+                let method = start.cache.as_ref().ok_or(Bad)?.parse;
+                if !parser.allows(method, from, frame.ip, cost, changed) {
+                    return Err(Bad);
+                }
+            } else if let Some(Op::If {
                 condition,
                 left,
                 right: None,

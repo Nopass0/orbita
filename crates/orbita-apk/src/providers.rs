@@ -47,6 +47,8 @@ pub(crate) struct Document<'a> {
     id: u32,
     name: String,
     paths: paths::Paths,
+    #[cfg(any(test, feature = "startup-probe"))]
+    cursor: usize,
 }
 
 impl Catalog {
@@ -137,6 +139,8 @@ impl Catalog {
             id,
             name,
             paths,
+            #[cfg(any(test, feature = "startup-probe"))]
+            cursor: 0,
         })
     }
 

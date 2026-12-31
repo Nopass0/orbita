@@ -110,7 +110,29 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
                 assert!(catalog.load_xml(plan,name,k,id).is_err());
             }
             assert_eq!(source.calls.load(Ordering::Relaxed),before);
-            let document=catalog.load_xml(plan,authority,key,item)?;
+            let mut document=catalog.load_xml(plan,authority,key,item)?;
+            assert_eq!(document.roots(),4);
+            for (event,tag,name,path) in [
+                (0,None,None,None),
+                (2,Some("paths"),None,None),
+                (2,Some("external-path"),Some("media"),Some(".")),
+                (3,Some("external-path"),None,None),
+                (2,Some("files-path"),Some("logs"),Some("/logs/")),
+                (3,Some("files-path"),None,None),
+                (2,Some("files-path"),Some("cache"),Some("/cache/")),
+                (3,Some("files-path"),None,None),
+                (2,Some("root-path"),Some("external_files"),Some("/storage/")),
+                (3,Some("root-path"),None,None),
+                (3,Some("paths"),None,None),
+                (1,None,None,None),
+            ]{
+                assert_eq!(document.advance(),event);
+                assert_eq!(document.tag(),tag);
+                assert_eq!(document.attribute("name"),name);
+                assert_eq!(document.attribute("path"),path);
+                assert_eq!(document.attribute("foreign"),None);
+            }
+            assert_eq!(document.advance(),1);
             let mut reused=String::new();
             let foreign=ordinary.loader()?.providers.as_ref().unwrap();
             assert_eq!(foreign.report_with(ordinary,&mut reused,Some(&document)),Err(Error::Changed));
@@ -153,6 +175,20 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert_eq!(xml.field,56);
         assert_eq!(xml.load,775);
         assert_eq!(xml.next,958);
+        use crate::dex::bootstrap::ProviderXmlApi as Api;
+        assert_eq!(parser.bindings.get(&958),Some(&Api::Next));
+        assert_eq!(parser.bindings.get(&957),Some(&Api::Name));
+        assert_eq!(parser.bindings.get(&956),Some(&Api::Attribute));
+        assert_eq!(parser.bindings.get(&0xf8b7),Some(&Api::Equals));
+        assert_eq!(parser.bindings.get(&0x854),Some(&Api::ExternalStorage));
+        assert_eq!(parser.bindings.get(&12746),Some(&Api::BuildPath("buildPath".into())));
+        assert_eq!(parser.bindings.len(),6);
+        // The compiled loop may return to next() on an event other
+        // than a start tag. It still pays for the move and both tests.
+        assert!(parser.allows(12759,11,9,6,(1<<3)|(1<<4)|(1<<5)));
+        assert!(!parser.allows(12759,11,9,5,0));
+        assert!(!parser.allows(12759,11,9,6,1<<2));
+        assert!(!parser.allows(12750,11,9,6,0));
         assert_eq!(initial.text(xml.key)?,crate::providers::FILE_PATHS);
         assert_eq!(plan.loader()?.providers.as_ref().unwrap().resolve_paths(
             "org.telegram.messenger.beta.provider",128)?,0x7f120007);

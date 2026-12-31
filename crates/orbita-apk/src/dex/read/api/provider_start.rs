@@ -9,7 +9,7 @@ mod attach;
 #[path = "provider_start/lower.rs"]
 mod lower;
 #[cfg(any(test, feature = "startup-probe"))]
-pub(crate) use attach::{Cache, Override, Parser};
+pub(crate) use attach::{Cache, Override, Parser, XmlApi};
 #[cfg(test)]
 #[path = "provider_start/tests.rs"]
 mod tests;

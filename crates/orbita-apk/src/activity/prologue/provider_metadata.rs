@@ -125,6 +125,7 @@ impl<'a> Event<'a> {
                 let document =
                     catalog.load_xml(self.plan, &a.authority, start.text(xml.key)?, item)?;
                 frame.result = Some(state.allocate(Object::XmlParser(item))?);
+                events::grant_budget(&mut self.capacity, &mut self.fuel, document.roots())?;
                 self.provider_xml = Some(document);
             }
             Op::Result(dst) => {

@@ -9,8 +9,8 @@ mod cache;
 pub(crate) use cache::Cache;
 #[path = "parser.rs"]
 mod parser;
-pub(crate) use parser::Parser;
 pub(super) use parser::compile as parse;
+pub(crate) use parser::{Parser, XmlApi};
 
 const SECURITY: &str = "Ljava/lang/SecurityException;";
 

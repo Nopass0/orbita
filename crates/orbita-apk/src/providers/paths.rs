@@ -8,7 +8,17 @@ pub(super) struct Paths(Vec<Rule>);
 struct Rule {
     name: String,
     root: String,
-    relative: String,
+    // Preserve the binary XML value for getAttributeValue. Distinct
+    // spellings of the same virtual path still conflict at validation.
+    raw: String,
+}
+
+fn relative(raw: &str) -> &str {
+    if raw == "." {
+        ""
+    } else {
+        raw.trim_matches('/')
+    }
 }
 
 fn component(s: &str) -> bool {
@@ -61,27 +71,72 @@ impl Visitor for Paths {
         if name.len() > 64 || !component(name) || raw.len() > 256 || raw.contains("//") {
             return Err(Bad);
         }
-        let relative = if raw == "." {
-            ""
-        } else {
-            let s = raw.trim_matches('/');
-            if !s.split('/').all(component) {
-                return Err(Bad);
-            }
-            s
-        };
+        let path = relative(raw);
+        if raw != "." && !path.split('/').all(component) {
+            return Err(Bad);
+        }
         if self
             .0
             .iter()
-            .any(|r| r.name == name || (r.root == tag && r.relative == relative))
+            .any(|r| r.name == name || (r.root == tag && relative(&r.raw) == path))
         {
             return Err(Bad);
         }
         self.0.push(Rule {
             name: name.into(),
             root: tag.into(),
-            relative: relative.into(),
+            raw: raw.into(),
         });
         Ok(())
+    }
+}
+
+// This document accepts only a flat, text-free <paths> tree. Preserve
+// source order and Android XmlBlock.Parser's initial START_DOCUMENT event.
+// Advancing the cursor borrows the verified rules and never reopens a ZIP.
+#[cfg(any(test, feature = "startup-probe"))]
+impl Document<'_> {
+    pub(crate) fn roots(&self) -> usize {
+        self.paths.len()
+    }
+
+    pub(crate) fn advance(&mut self) -> i32 {
+        let last = 2 * self.roots() + 4;
+        if self.cursor < last {
+            self.cursor += 1;
+        }
+        match self.cursor {
+            1 => 0,                  // START_DOCUMENT
+            2 => 2,                  // <paths>
+            n if n == last => 1,     // END_DOCUMENT, also on repeated next()
+            n if n + 1 == last => 3, // </paths>
+            n if n % 2 == 1 => 2,
+            _ => 3,
+        }
+    }
+
+    fn rule(&self) -> Option<&Rule> {
+        self.paths.0.get(self.cursor.checked_sub(3)? / 2)
+    }
+
+    pub(crate) fn tag(&self) -> Option<&str> {
+        if self.cursor == 2 || self.cursor == 2 * self.roots() + 3 {
+            Some("paths")
+        } else {
+            self.rule().map(|r| r.root.as_str())
+        }
+    }
+
+    // Only unqualified attributes are admitted by the source validator.
+    pub(crate) fn attribute(&self, key: &str) -> Option<&str> {
+        if self.cursor % 2 == 0 {
+            return None;
+        }
+        let r = self.rule()?;
+        match key {
+            "name" => Some(&r.name),
+            "path" => Some(&r.raw),
+            _ => None,
+        }
     }
 }

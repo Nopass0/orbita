@@ -145,6 +145,7 @@ struct Event<'a> {
     image: &'a Image,
     executor: &'a mut dyn Executor,
     fuel: usize,
+    capacity: usize,
     phase: Phase,
     entries: Vec<Entry>,
     fields: Vec<StaticValue>,
@@ -165,6 +166,7 @@ impl<'a> Event<'a> {
             image,
             executor,
             fuel: FUEL,
+            capacity: FUEL,
             phase: Phase::FactoryAllocated,
             entries: Vec::new(),
             fields: plan.fields.iter().map(|slot| slot.value).collect(),
@@ -736,7 +738,7 @@ impl<'a> Event<'a> {
                 plan.classes[0].owner.escape_default(),
                 self.entries.len(),
                 completed,
-                FUEL-self.fuel,
+                self.capacity-self.fuel,
                 self.stores.len()+extra,
                 self.image.code().len()
             ).map_err(|_|Bad)?;
@@ -746,7 +748,7 @@ impl<'a> Event<'a> {
                 "APK prologue returned={} methods={} calls={calls} steps={} stores={} code={}",
                 plan.classes[0].owner.escape_default(),
                 self.entries.len(),
-                FUEL - self.fuel,
+                self.capacity - self.fuel,
                 self.stores.len() + extra,
                 self.image.code().len()
             )

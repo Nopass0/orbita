@@ -169,6 +169,27 @@ pub(crate) struct Catch {
 // branches with the same key may have distinct register destinations.
 type Span = (usize, usize, usize, usize);
 
+// Shared by the Application path and checked provider loops. Only
+// continuations up to the next mandatory native service are recorded.
+#[derive(Default)]
+#[cfg_attr(test, derive(Clone))]
+pub(super) struct Edges(BTreeSet<(Span, u64)>);
+impl Edges {
+    pub(super) fn allows(
+        &self,
+        id: usize,
+        entry: usize,
+        trap: usize,
+        cost: usize,
+        changed: u64,
+    ) -> bool {
+        let key = (id, entry, trap, cost);
+        self.0
+            .range((key, 0)..=(key, u64::MAX))
+            .any(|&(_, writes)| changed & !writes == 0)
+    }
+}
+
 #[cfg_attr(test, derive(Default, Clone))]
 pub(crate) struct Early {
     pub initializer: usize,
@@ -186,7 +207,7 @@ pub(crate) struct Early {
     pub services: BTreeMap<usize, Service>,
     pub catch: Option<Catch>,
     pub handler: Option<Catch>,
-    edges: BTreeSet<(Span, u64)>,
+    edges: Edges,
     writes: BTreeSet<u16>,
     called: bool,
 }
@@ -213,10 +234,7 @@ impl Early {
         cost: usize,
         changed: u64,
     ) -> bool {
-        let key = (id, entry, trap, cost);
-        self.edges
-            .range((key, 0)..=(key, u64::MAX))
-            .any(|&(_, writes)| changed & !writes == 0)
+        self.edges.allows(id, entry, trap, cost, changed)
     }
     pub(super) fn loader_body(
         &self,
@@ -524,7 +542,7 @@ pub(super) fn select(
         literals,
         objects: BTreeMap::new(),
         catch: None,
-        edges: BTreeSet::new(),
+        edges: Edges::default(),
         writes: BTreeSet::new(),
         called: false,
     }))

@@ -326,3 +326,46 @@ fn provider_xml_requires_one_unambiguous_xml_reference_in_the_same_package() {
         assert!(provider_path(&bad, "a", ID).is_err());
     }
 }
+
+#[test]
+fn provider_xml_pull_parser_preserves_names_paths_order_and_boundaries() {
+    let catalog = Catalog {
+        rows: Vec::new(),
+        files: None,
+        initial: None,
+    };
+    let mut paths = paths::Paths::default();
+    for (name, tag, raw) in [
+        ("external", "external-path", "."),
+        ("logs", "files-path", "/logs/"),
+    ] {
+        let attrs = Attrs([("name", Value::String(name)), ("path", Value::String(raw))].into());
+        paths.enter("paths", tag, attrs, 1).unwrap();
+    }
+    let mut doc = Document {
+        owner: &catalog,
+        id: 3,
+        name: "res/xml/paths.xml".into(),
+        paths,
+        cursor: 0,
+    };
+    assert_eq!(doc.roots(), 2);
+    assert_eq!(doc.tag(), None);
+    for (event, tag, name, path) in [
+        (0, None, None, None),
+        (2, Some("paths"), None, None),
+        (2, Some("external-path"), Some("external"), Some(".")),
+        (3, Some("external-path"), None, None),
+        (2, Some("files-path"), Some("logs"), Some("/logs/")),
+        (3, Some("files-path"), None, None),
+        (3, Some("paths"), None, None),
+        (1, None, None, None),
+        (1, None, None, None),
+    ] {
+        assert_eq!(doc.advance(), event);
+        assert_eq!(doc.tag(), tag);
+        assert_eq!(doc.attribute("name"), name);
+        assert_eq!(doc.attribute("path"), path);
+        assert_eq!(doc.attribute("Name"), None);
+    }
+}
