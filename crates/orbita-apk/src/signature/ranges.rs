@@ -310,6 +310,15 @@ impl PageSeal {
         if out.is_empty() {
             return Ok(());
         }
+        // Complete pages of an installed file, including a short last
+        // page, need no throwaway 64 KiB buffer. The caller still checks
+        // the source and receipt before and after this exact transfer.
+        if at.is_multiple_of(TRANSFER) && out.len() == TRANSFER.min(self.size - at) {
+            return self
+                .check(at / TRANSFER, out, read)
+                .map(|_| ())
+                .inspect_err(|_| out.fill(0));
+        }
         let mut scratch = buffer(TRANSFER.min(self.size)).map_err(|_| Error::Limit)?;
         while !out.is_empty() {
             let n = self.check(at / TRANSFER, &mut scratch, &mut read)?;

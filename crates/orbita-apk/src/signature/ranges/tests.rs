@@ -98,3 +98,42 @@ fn changed_or_truncated_direct_transfers_wipe_output_and_do_not_extend_the_budge
     assert_eq!(pages.read(TRANSFER, &mut out), Err(Error::Limit));
     assert_eq!(count.get(), 4);
 }
+
+#[cfg(feature = "storage")]
+#[test]
+fn exact_installed_pages_use_the_output_but_partial_pages_still_check_the_whole_source() {
+    let bytes = source();
+    let seal = fixture(&bytes, |_, _| None).seal;
+    for (at, n, direct) in [
+        (TRANSFER, TRANSFER, true),
+        (2 * TRANSFER, 13, true),
+        (0, 7, false),
+        (2 * TRANSFER + 3, 1, false),
+    ] {
+        let mut output = vec![0; n];
+        let ptr = output.as_ptr();
+        let mut calls = 0;
+        seal.read_exact_at(at, &mut output, |start, page| {
+            calls += 1;
+            assert_eq!(start, at / TRANSFER * TRANSFER);
+            assert_eq!(page.len(), TRANSFER.min(bytes.len() - start));
+            assert_eq!(page.as_ptr() == ptr, direct);
+            page.copy_from_slice(&bytes[start..start + page.len()]);
+            Some(page.len())
+        })
+        .unwrap();
+        assert_eq!(output, bytes[at..at + n]);
+        assert_eq!(calls, 1);
+    }
+    let mut output = vec![1; TRANSFER];
+    for error in [Error::Changed, Error::Storage] {
+        assert_eq!(
+            seal.read_exact_at(0, &mut output, |_, page| {
+                page.fill(55);
+                (error == Error::Changed).then_some(page.len())
+            }),
+            Err(error)
+        );
+        assert!(output.iter().all(|&b| b == 0));
+    }
+}

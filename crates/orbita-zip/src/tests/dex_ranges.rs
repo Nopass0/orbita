@@ -347,3 +347,39 @@ fn compressed_members_align_full_input_pages_without_reading_padding() {
         }
     }
 }
+
+#[test]
+fn stored_dex_pages_fill_the_final_member_at_exact_offsets() {
+    const PAGE: usize = 65536;
+    for case in 0..3 {
+        let mut f = Fixture::default();
+        f.push(XML, &stored(b"manifest"));
+        let dex = "classes.dex";
+        let start = f.body.len() + 30 + dex.len();
+        let len = [2 * PAGE - start - 1, 2 * PAGE - start, 3 * PAGE + 79][case];
+        let data = vec![0x4c; len];
+        f.push(dex, &stored(&data));
+        let mut source = f.finish();
+        let mut targets = Vec::new();
+        let (_, mut archive) = AndroidDex::open(source.len(), |at, out| {
+            if (start..start + len).contains(&at) {
+                targets.push((at, out.len(), out.as_ptr()));
+            }
+            reader(&source)(at, out)
+        })
+        .unwrap();
+        let bytes = archive.take(1).unwrap();
+        drop(archive);
+        assert_eq!(bytes, data);
+        assert_eq!(targets.len(), [2, 2, 4][case]);
+        assert_eq!(targets[0].1, if case == 0 { PAGE } else { PAGE - start });
+        for (at, n, ptr) in targets {
+            assert_eq!(ptr, bytes[at - start..].as_ptr());
+            let max = if case == 0 { PAGE } else { PAGE - at % PAGE };
+            assert_eq!(n, max.min(start + len - at));
+        }
+        source[PAGE + 17] ^= 1;
+        let (_, mut changed) = AndroidDex::open(source.len(), reader(&source)).unwrap();
+        assert_eq!(changed.take(1), Err(Error::Integrity));
+    }
+}

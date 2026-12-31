@@ -213,34 +213,47 @@ impl<F: FnMut(usize, &mut [u8]) -> Option<usize>, const FILES: usize> AndroidDex
         self.extract(&m)
     }
 
-    fn extract(&mut self, m: &Member) -> Result<Vec<u8>> {
-        let bytes = if m.deflated {
-            self.inflate(m)?
+    // Split off the prefix only when a whole aligned page follows it.
+    // A partial page still passes through the signed reader's cache.
+    fn first_chunk(m: &Member) -> usize {
+        let prefix = TRANSFER - m.offset % TRANSFER;
+        if m.packed >= prefix + TRANSFER {
+            prefix
         } else {
-            self.source.bytes(m.offset, m.packed)?
-        };
-        if bytes.len() != m.size || crc32fast::hash(&bytes) != m.crc {
-            return Err(Error::Integrity);
+            TRANSFER.min(m.packed)
         }
-        Ok(bytes)
     }
 
-    fn inflate(&mut self, m: &Member) -> Result<Vec<u8>> {
+    fn extract(&mut self, m: &Member) -> Result<Vec<u8>> {
+        if !m.deflated && m.packed != m.size {
+            return Err(Error::Integrity);
+        }
+        let mut out = Vec::new();
+        out.try_reserve_exact(m.size).map_err(|_| Error::Limit)?;
+        out.resize(m.size, 0);
+        if m.deflated {
+            self.inflate(m, &mut out)?;
+        } else {
+            let first = Self::first_chunk(m);
+            self.source.read(m.offset, &mut out[..first])?;
+            self.source.read(m.offset + first, &mut out[first..])?;
+        }
+        if crc32fast::hash(&out) != m.crc {
+            return Err(Error::Integrity);
+        }
+        Ok(out)
+    }
+
+    fn inflate(&mut self, m: &Member, out: &mut [u8]) -> Result<()> {
         let mut decoder = DecompressorOxide::new();
         let mut input = Vec::new();
-        let mut out = Vec::new();
         let chunk = TRANSFER.min(m.packed);
         input.try_reserve_exact(chunk).map_err(|_| Error::Limit)?;
         input.resize(chunk, 0);
-        out.try_reserve_exact(m.size).map_err(|_| Error::Limit)?;
-        out.resize(m.size, 0);
         let (mut pos, mut filled) = (0usize, 0usize);
         while pos < m.packed {
-            // A short first request lets an authenticated source fill the
-            // decoder buffer directly for complete 64 KiB interior pages.
-            // Keep the existing one-request path for short streams.
-            let n = if pos == 0 && m.packed >= 2 * TRANSFER {
-                TRANSFER - m.offset % TRANSFER
+            let n = if pos == 0 {
+                Self::first_chunk(m)
             } else {
                 TRANSFER.min(m.packed - pos)
             };
@@ -248,8 +261,7 @@ impl<F: FnMut(usize, &mut [u8]) -> Option<usize>, const FILES: usize> AndroidDex
             let more = pos + n < m.packed;
             let flags = TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF
                 | if more { TINFL_FLAG_HAS_MORE_INPUT } else { 0 };
-            let (status, read, written) =
-                decompress(&mut decoder, &input[..n], &mut out, filled, flags);
+            let (status, read, written) = decompress(&mut decoder, &input[..n], out, filled, flags);
             if read != n || written > m.size - filled {
                 return Err(Error::Integrity);
             }
@@ -257,7 +269,7 @@ impl<F: FnMut(usize, &mut [u8]) -> Option<usize>, const FILES: usize> AndroidDex
             filled += written;
             match status {
                 TINFLStatus::NeedsMoreInput if more => {}
-                TINFLStatus::Done if !more && filled == m.size => return Ok(out),
+                TINFLStatus::Done if !more && filled == m.size => return Ok(()),
                 _ => return Err(Error::Integrity),
             }
         }
