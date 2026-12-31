@@ -314,3 +314,26 @@ fn descriptor_sharing_never_buys_a_larger_parse_budget() {
         Err(Bad)
     ));
 }
+
+#[test]
+fn a_parent_slot_is_local_even_when_the_previous_dex_used_that_id_as_an_owner() {
+    let first = DexIndex::inspect(STEPS).unwrap();
+    let next =
+        DexIndex::inspect(include_bytes!("../../../../tests/inherited/StepsMulti.apk")).unwrap();
+    let mut directory = Directory::default();
+    directory.index(1, &first.parts[0]).unwrap();
+    let old = directory.rows.iter().find(|row| row.ty == 9).unwrap().owner;
+    let first_count = directory.rows.len();
+    directory.index(2, &next.parts[0]).unwrap();
+    let child = &directory.rows[first_count];
+    assert_eq!((child.file, child.parent_id), (2, 9));
+    assert_eq!(
+        old.get(&directory.text),
+        "Ldev/orbita/stepsbase/PageActivity;"
+    );
+    assert_eq!(
+        child.parent.get(&directory.text),
+        "Ldev/orbita/inherited/BaseActivity;"
+    );
+    assert_ne!(child.parent.at, old.at);
+}

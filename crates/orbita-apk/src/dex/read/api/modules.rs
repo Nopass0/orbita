@@ -138,12 +138,17 @@ struct Directory {
 }
 
 impl Directory {
-    fn intern(&mut self, bytes: &[u8], cached: Option<&mut Span>) -> Result<Span> {
+    fn charge(&mut self, bytes: usize) -> Result<()> {
         self.referenced_bytes = self
             .referenced_bytes
-            .checked_add(bytes.len())
+            .checked_add(bytes)
             .filter(|&n| n <= POOL)
             .ok_or(Error::Limit)?;
+        Ok(())
+    }
+
+    fn intern(&mut self, bytes: &[u8], cached: Option<&mut Span>) -> Result<Span> {
+        self.charge(bytes.len())?;
         if let Some(span) = cached.as_deref()
             && span.len != 0
         {
@@ -212,8 +217,9 @@ impl Directory {
                 .map_err(|_| Error::Limit)?;
         }
         // Local type IDs can name unrelated classes in the next member.
-        // Every occurrence still goes through class_name and consumes the
-        // full budget. The optional cache stores only offsets, never borrows.
+        // A nonempty slot means this exact local type ID was checked in
+        // this immutable member. Repeated parent references still consume
+        // both budgets. Never carry the slots into another DEX.
         let mut names = Vec::new();
         if defs.len() > 1 && names.try_reserve_exact(symbols.types.count).is_ok() {
             names.resize(symbols.types.count, Span::default());
@@ -239,8 +245,16 @@ impl Directory {
             {
                 return Err(Bad);
             }
-            let (at, n) = symbols.class_name(parent_id)?;
-            let parent = self.intern(d.at(at, n)?, names.get_mut(parent_id))?;
+            let parent = if let Some(&span) = names.get(parent_id).filter(|s| s.len != 0) {
+                let len = usize::from(span.len);
+                // class_name charges one extra byte for the terminator.
+                *symbols.work = symbols.work.checked_sub(len + 1).ok_or(Error::Limit)?;
+                self.charge(len)?;
+                span
+            } else {
+                let (at, n) = symbols.class_name(parent_id)?;
+                self.intern(d.at(at, n)?, names.get_mut(parent_id))?
+            };
             self.rows.push(Class {
                 owner,
                 parent,
