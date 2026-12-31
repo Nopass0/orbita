@@ -248,6 +248,7 @@ class Request {
         const original=requestBodies.get(resource),replacement=init.body;
         let body=replacement ?? (original?original.text:resource?.body ?? null);
         this.signal=init.signal ?? resource?.signal ?? null;
+        const cancellation=this.signal===null?null:signalState(this.signal);
         this.credentials=init.credentials??resource?.credentials??"same-origin";
         this.mode=init.mode??resource?.mode??"cors";
         const foreign=!!target && target.origin!==doc.location.origin;
@@ -275,7 +276,7 @@ class Request {
         }
         if(original && replacement==null && copy!==copyRequestBody) transferRequestBody(original);
         const cors=this.mode==="cors" && !localOnly;
-        requestBodies.set(this,{text:body,stream:null,used:false,foreign,cors});
+        requestBodies.set(this,{text:body,stream:null,used:false,foreign,cors,cancellation});
     }
     get body(){return requestStream(bodyInfo(this));}
     get bodyUsed(){return bodyRead(bodyInfo(this));}
@@ -403,8 +404,10 @@ function fetch(resource, init={}) {
             try {transferRequestBody(original);}
             catch(error) {throw rejectedRequest(10,error);}
         }
-        const signal=req.signal;
-        signal?.throwIfAborted();
+        // Use private abort algorithms, never a page-supplied event
+        // method while delivering a native response or removing a hook.
+        const info=bodyInfo(req), signal=info.cancellation;
+        if(signal?.aborted) throw signal.reason;
         const id=++serial;
         const stop=()=>{
             if (!pending.delete(id)) return;
@@ -413,13 +416,12 @@ function fetch(resource, init={}) {
             else requests.push([id]);
             reject(signal.reason);
         };
-        signal?.addEventListener("abort",stop,{once:true});
+        signal?.steps.set(stop,stop);
         pending.set(id,{resolve,reject,signal,stop});
         const args=[id,req.url];
         if(payload) args.push(payload[0],payload[1]);
         // Never put a page-provided Origin or preflight decision on the wire.
         // A six-field operation includes policy plus typed name/value pairs.
-        const info=bodyInfo(req);
         const cors=info.cors && (req.method==="GET" || info.foreign);
         if(payload?.length===3 && payload[2]) args.push(cors,payload[2]);
         else if(req.method==="POST" && cors) args.push(true);
@@ -432,7 +434,7 @@ function deferredBody(id,signal,total) {
     let controller,resolve,left=total;
     const clear=()=>{
         receiving.delete(id);
-        signal?.removeEventListener("abort",stop);
+        signal?.steps.delete(stop);
         resolve?.();
         resolve=null;
     };
@@ -460,7 +462,7 @@ function deferredBody(id,signal,total) {
         start(c) {
             controller=c;
             receiving.set(id,accept);
-            signal?.addEventListener("abort",stop,{once:true});
+            signal?.steps.set(stop,stop);
             if(signal?.aborted) stop();
         },
         pull() {
@@ -476,7 +478,7 @@ function receive([id,status,url,mime,text,binary=false,range=null,total=null,for
     const p=pending.get(id);
     if(!p) {receiving.get(id)?.(status,text);return;}
     pending.delete(id);
-    p.signal?.removeEventListener("abort",p.stop);
+    p.signal?.steps.delete(p.stop);
     if (!status) return p.reject(TypeError("Network error"));
     try {
         const headers={"content-type":mime};

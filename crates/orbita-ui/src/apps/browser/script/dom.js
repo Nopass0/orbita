@@ -356,7 +356,12 @@ function eventReceiver(receiver) {
 // Signal subscriptions belong to individual listener records. In particular,
 // aborting an older registration must not remove a later reuse of the same
 // callback. Abort steps run before, and independently of, the abort event.
-const abortListeners=new WeakMap(), listenerSignals=new WeakMap();
+const signalStates=new WeakMap(), listenerSignals=new WeakMap();
+function signalState(signal) {
+    const state=signalStates.get(signal);
+    if(!state) throw TypeError("Expected an AbortSignal");
+    return state;
+}
 function removeListener(owner,type,entry) {
     if(entry.removed) return;
     entry.removed=true;
@@ -379,9 +384,9 @@ class EventTarget {
         const type=String(name);
         const capture=options===true || !!options?.capture;
         const once=!!options?.once, signal=options?.signal;
-        if(!listener || signal?.aborted) return;
-        const hooks=signal==null?null:abortListeners.get(signal);
-        if(signal!=null && !hooks) throw TypeError("Expected an AbortSignal");
+        const state=signal==null?null:signalState(signal);
+        if(!listener || state?.aborted) return;
+        const hooks=state?.steps;
         const target=owner._listeners??=new Map();
         const group=target.get(type);
         if(group && group.some(e=>e.fn===listener && e.capture===capture)) return;

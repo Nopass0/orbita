@@ -146,41 +146,77 @@ for(let value=1;value<exceptionNames.length;value++) {
     for(const target of [DOMException,DOMException.prototype])
         Object.defineProperty(target,key,{value,enumerable:true});
 }
+// Mark the entire dependency set first. A source's listeners can observe
+// the final reasons, but stopping propagation cannot prevent cancellation.
+function signalAbort(signal,reason) {
+    const state=signalState(signal);
+    if(state.aborted) return;
+    state.reason=reason===undefined?new DOMException("Aborted","AbortError"):reason;
+    state.aborted=true;
+    const targets=[signal,...state.dependents];
+    for(const target of state.dependents) {
+        const other=signalState(target);
+        other.reason=state.reason;
+        other.aborted=true;
+        for(const source of other.sources) source.dependents.delete(target);
+        other.sources.clear();
+    }
+    for(const target of targets) {
+        const steps=signalState(target).steps;
+        for(const step of steps.values()) step();
+        steps.clear();
+        deliverEvent(target,new Event("abort"));
+    }
+}
 class AbortSignal extends EventTarget {
     constructor() {
         super();
-        this.aborted=false;
-        this.reason=undefined;
-        abortListeners.set(this,new Map());
+        signalStates.set(this,{aborted:false,reason:undefined,steps:new Map(),
+            dependents:new Set(),sources:null});
     }
-    throwIfAborted() { if (this.aborted) throw this.reason; }
-    _cancel(reason) {
-        if (this.aborted) return;
-        this.reason=reason===undefined?new DOMException("Aborted","AbortError"):reason;
-        this.aborted=true;
-        for(const remove of abortListeners.get(this).values()) remove();
-        this.dispatchEvent(new Event("abort"));
+    get aborted() { return signalState(this).aborted; }
+    get reason() { return signalState(this).reason; }
+    throwIfAborted() {
+        const state=signalState(this);
+        if(state.aborted) throw state.reason;
     }
     static abort(reason) {
         const signal=new AbortSignal();
-        signal._cancel(reason);
+        signalAbort(signal,reason);
         return signal;
     }
     static timeout(ms) {
         const signal=new AbortSignal();
-        win.setTimeout(()=>signal._cancel(new DOMException("Timed out","TimeoutError")),ms);
+        win.setTimeout(()=>signalAbort(signal,new DOMException("Timed out","TimeoutError")),ms);
         return signal;
     }
     static any(signals) {
+        const states=Array.from(signals,signalState);
         const result=new AbortSignal();
-        for(const signal of signals) {
-            if (signal.aborted) { result._cancel(signal.reason); break; }
-            signal.addEventListener("abort",()=>result._cancel(signal.reason),{once:true});
+        const cancelled=states.find(state=>state.aborted);
+        if(cancelled) signalAbort(result,cancelled.reason);
+        else {
+            // Flatten nested combinations so a deep chain never recurses
+            // during cancellation. Detach from all sources on the first one.
+            const sources=new Set();
+            signalState(result).sources=sources;
+            for(const state of states) {
+                if(!state.sources) sources.add(state);
+                else for(const source of state.sources) sources.add(source);
+            }
+            for(const source of sources) source.dependents.add(result);
         }
         return result;
     }
 }
+const controllerSignals=new WeakMap();
+function controlledSignal(owner) {
+    const signal=controllerSignals.get(owner);
+    if(!signal) throw TypeError("Expected an AbortController");
+    return signal;
+}
 class AbortController {
-    constructor() { this.signal=new AbortSignal(); }
-    abort(reason) { this.signal._cancel(reason); }
+    constructor() { controllerSignals.set(this,new AbortSignal()); }
+    get signal() { return controlledSignal(this); }
+    abort(reason) { signalAbort(controlledSignal(this),reason); }
 }

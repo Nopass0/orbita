@@ -348,6 +348,58 @@ fn request_headers_can_be_edited_but_must_pass_again_at_dispatch() {
 }
 
 #[test]
+fn native_reply_cleanup_and_range_cancellation_ignore_overridden_signal_methods() {
+    fn sent(ctx: &mut Realm, expected: Value) {
+        let reply = run(ctx, "__orbita.flush()", Mode::Value);
+        assert!(!reply.contains("privateReason"));
+        let frame: Value = serde_json::from_str(&reply).unwrap();
+        assert_eq!(frame[7], 0);
+        assert_eq!(frame[2], expected);
+        Change::decode(&reply).unwrap();
+    }
+
+    let mut ctx = Realm::new([0x2b; 64]).unwrap();
+    run(&mut ctx, "", Mode::Browser);
+    run(
+        &mut ctx,
+        r#"[0,[[1,0,"html",[],""],[2,1,"head",[],""],[3,1,"body",[],""]],"https://example.test/",[390,804,true,true,false,"en",100,0,0,0,true],[],125]"#,
+        Mode::Message,
+    );
+    run(&mut ctx, include_str!("request_abort.js"), Mode::Script);
+    run(&mut ctx, "[2]", Mode::Message);
+    let url = "https://example.test/";
+    sent(
+        &mut ctx,
+        serde_json::json!([
+            [1, url, null, true],
+            [2, url, null, true],
+            [3, url, "bytes=0-3", true]
+        ]),
+    );
+    run(
+        &mut ctx,
+        r#"[3,240,null,null,null,[1,200,"https://example.test/","text/plain","OK"]]"#,
+        Mode::Message,
+    );
+    sent(&mut ctx, serde_json::json!([]));
+    run(
+        &mut ctx,
+        r#"[3,240,null,null,null,[3,206,"https://example.test/","application/octet-stream","",true,"bytes 0-3/4",4]]"#,
+        Mode::Message,
+    );
+    sent(&mut ctx, serde_json::json!([[3, false]]));
+    run(&mut ctx, "abortBoth()", Mode::Script);
+    sent(&mut ctx, serde_json::json!([[2], [3]]));
+    run(
+        &mut ctx,
+        r#"[3,240,null,null,null,[3,206,"https://example.test/","","AAAAAA==",true]]"#,
+        Mode::Message,
+    );
+    run(&mut ctx, "verifyAbort()", Mode::Script);
+    sent(&mut ctx, serde_json::json!([]));
+}
+
+#[test]
 fn request_readers_clone_transfer_and_cancel_without_sending_unchecked_bytes() {
     let script = include_str!("request_bodies.js");
     for group in ["reads", "bytes", "locks", "dispatch", "unicode", "limits"] {

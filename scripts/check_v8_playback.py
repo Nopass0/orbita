@@ -217,6 +217,43 @@ def check_request_profile(worker):
         require(not out, "trailing request data")
 
 
+def check_request_abort(worker):
+    """Deliver local responses and require exactly two native cancellations."""
+    from check_v8_timing import URL, packet
+    tests = Path(__file__).resolve().parents[1] / "crates/orbita-ui/src/apps/browser/script/tests"
+    script = (tests / "request_abort.js").read_text(encoding="utf-8")
+
+    def reply(*row):
+        return 4, json.dumps([3, 240, None, None, None, row])
+
+    commands = [
+        BOOT + [(0, script), (4, "[2]")],
+        [reply(1, 200, URL, "text/plain", "OK")],
+        [reply(3, 206, URL, "application/octet-stream", "", True, "bytes 0-3/4", 4)],
+        [(0, "abortBoth()")],
+        [reply(3, 206, URL, "", "AAAAAA==", True), (0, "verifyAbort()")],
+    ]
+    expected = [
+        [[1, URL, None, True], [2, URL, None, True], [3, URL, "bytes=0-3", True]],
+        [], [[3, False]], [[2], [3]], [],
+    ]
+    data = b"".join(request(i, FLUSH, steps) + (REPLY * 5 if i == 1 else b"")
+                    for i, steps in enumerate(commands, 1))
+    out = run(worker, data)
+    lookups = LOOKUP + packet(16, struct.pack("<I", len(URL)) + URL.encode() * 2) * 4
+    require(out.startswith(lookups) and b"privateReason" not in out, "unexpected abort metadata")
+    out = out[len(lookups):]
+    for i, sent in enumerate(expected, 1):
+        require(len(out) >= 17, "missing abort reply")
+        size, magic, seq, kind, errors = struct.unpack_from("<I4sIBI", out)
+        require(13 <= size <= len(out) - 4 and magic == b"OBV1" and seq == i
+                and not kind and not errors, "abort delivery stopped the worker")
+        frame = json.loads(out[17:size + 4])
+        require(not frame[7] and frame[2] == sent, "unexpected abort order or body pull")
+        out = out[size + 4:]
+    require(not out, "trailing abort response")
+
+
 def check_request_bodies(worker):
     """Replay local URL parsing only. Observe any request before transport."""
     from check_v8_timing import URL, packet
@@ -553,6 +590,7 @@ if __name__ == "__main__":
     check_dom_boundaries(binary)
     check_request_profile(binary)
     check_request_bodies(binary)
+    check_request_abort(binary)
     check_anonymous_post(binary)
     check_fetch_fields(binary)
     check_first_header(binary)
