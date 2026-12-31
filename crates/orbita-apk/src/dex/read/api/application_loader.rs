@@ -42,6 +42,17 @@ impl ModuleReview for Application {
         })
     }
 
+    fn index_members<F: FnMut(usize, &mut [u8]) -> Option<usize>>(
+        &mut self,
+        members: orbita_zip::AndroidModules<F>,
+    ) -> Result<Option<orbita_zip::AndroidDex<F, 32>>> {
+        // The primary rows below refer to this exact allocation. Linking
+        // still waits for uniqueness, the final page and source checks.
+        self.primary =
+            members.scan_application(|file, body, capacity| self.index(file, body, capacity))?;
+        Ok(None)
+    }
+
     fn index(&mut self, file: usize, bytes: &[u8], _: usize) -> Result<()> {
         if file != self.files + 1 || file > 32 {
             return Err(Error::Multidex);
@@ -70,14 +81,6 @@ impl ModuleReview for Application {
                     })
                     .ok();
             }
-        }
-        if file == 1 {
-            // The ZIP scanner owns and recycles its buffer. Retaining
-            // exactly the checked primary saves a second read and inflate.
-            self.primary
-                .try_reserve_exact(bytes.len())
-                .map_err(|_| Error::Limit)?;
-            self.primary.extend_from_slice(bytes);
         }
         self.files += 1;
         Ok(())

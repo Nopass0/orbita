@@ -225,23 +225,42 @@ impl<F: FnMut(usize, &mut [u8]) -> Option<usize>, const FILES: usize> AndroidDex
     }
 
     fn extract(&mut self, m: &Member) -> Result<Vec<u8>> {
+        let mut storage = Vec::new();
+        self.extract_into(m, &mut storage)?;
+        Ok(storage)
+    }
+
+    fn extract_into(&mut self, m: &Member, storage: &mut Vec<u8>) -> Result<()> {
         if !m.deflated && m.packed != m.size {
             return Err(Error::Integrity);
         }
-        let mut out = Vec::new();
-        out.try_reserve_exact(m.size).map_err(|_| Error::Limit)?;
-        out.resize(m.size, 0);
+        if !m.deflated {
+            // A stored member exposes its destination to the source. No
+            // callback may observe another member's decoded bytes.
+            let old = storage.len().min(m.size);
+            storage[..old].fill(0);
+        }
+        if storage.len() < m.size {
+            storage
+                .try_reserve_exact(m.size - storage.len())
+                .map_err(|_| Error::Limit)?;
+            storage.resize(m.size, 0);
+        }
+        let out = &mut storage[..m.size];
         if m.deflated {
-            self.inflate(m, &mut out)?;
+            // A fresh non-wrapping decoder starts at output offset zero.
+            // Back-references cannot precede this member. No partial result
+            // reaches the visitor, even if a shorter stream has a valid CRC.
+            self.inflate(m, out)?;
         } else {
             let first = Self::first_chunk(m);
             self.source.read(m.offset, &mut out[..first])?;
             self.source.read(m.offset + first, &mut out[first..])?;
         }
-        if crc32fast::hash(&out) != m.crc {
+        if crc32fast::hash(out) != m.crc {
             return Err(Error::Integrity);
         }
-        Ok(out)
+        Ok(())
     }
 
     fn inflate(&mut self, m: &Member, out: &mut [u8]) -> Result<()> {
@@ -302,6 +321,39 @@ impl<F: FnMut(usize, &mut [u8]) -> Option<usize>> AndroidModules<F> {
     /// available on ordinary reads or if a resource limit was exceeded.
     pub fn take_provider_files(&mut self) -> Option<provider::AndroidProviderFiles> {
         self.0.provider.take().map(|index| *index)
+    }
+
+    /// Visit each checked member once, then return only the original primary
+    /// allocation. No selective second pass is available on this path.
+    /// The visitor borrows exactly the current member and receives its
+    /// one-based number and allocation capacity. Secondary members share
+    /// one bounded allocation, dropped before return. The caller remains
+    /// responsible for authenticating the source and its version.
+    pub fn scan_application<E: From<Error>>(
+        mut self,
+        mut visit: impl FnMut(usize, &[u8], usize) -> core::result::Result<(), E>,
+    ) -> core::result::Result<Vec<u8>, E> {
+        let primary = self.0.take(1)?;
+        visit(1, &primary, primary.capacity())?;
+        let count = self.0.files();
+        // All sizes passed check_members before the manifest was returned.
+        // Reserve once, then grow only the initialized prefix as necessary.
+        let largest = self.0.members[1..count]
+            .iter()
+            .flatten()
+            .map(|m| m.size)
+            .max()
+            .unwrap_or(0);
+        let mut secondary = Vec::new();
+        secondary
+            .try_reserve_exact(largest)
+            .map_err(|_| Error::Limit)?;
+        for i in 1..count {
+            let m = self.0.members[i].take().ok_or(Bad)?;
+            self.0.extract_into(&m, &mut secondary)?;
+            visit(i + 1, &secondary[..m.size], secondary.capacity())?;
+        }
+        Ok(primary)
     }
 
     /// Visit all DEX files in numeric order. The callback borrows the sole

@@ -383,3 +383,103 @@ fn stored_dex_pages_fill_the_final_member_at_exact_offsets() {
         assert_eq!(changed.take(1), Err(Error::Integrity));
     }
 }
+
+#[test]
+fn application_scan_moves_primary_and_uses_one_private_secondary_buffer() {
+    let files = [
+        ("classes.dex", vec![8; 321]),
+        ("classes2.dex", vec![2; 8097]),
+        ("classes3.dex", vec![3; 113]),
+        ("classes4.dex", vec![4; 65538]),
+        ("classes5.dex", vec![5; 65537]),
+    ];
+    let mut f = Fixture::default();
+    f.push(XML, &stored(b"manifest"));
+    for (name, data) in &files[..4] {
+        let packed = miniz_oxide::deflate::compress_to_vec(data, 4);
+        f.push(
+            name,
+            &Entry {
+                packed: &packed,
+                deflated: true,
+                ..stored(data)
+            },
+        );
+    }
+    let (name, data) = &files[4];
+    let at = f.body.len() + 30 + name.len();
+    f.push(name, &stored(data));
+    let bytes = f.finish();
+    let mut observed = 0;
+    let (_, scan, _) = AndroidModules::open(bytes.len(), |offset, out| {
+        if (at..at + data.len()).contains(&offset) {
+            // Even a caller that can inspect the destination before
+            // writing a stored entry must not see a previous DEX.
+            assert!(out.iter().all(|&byte| byte == 0));
+            observed += out.len();
+        }
+        reader(&bytes)(offset, out)
+    })
+    .unwrap();
+    let mut views = Vec::new();
+    let primary = scan
+        .scan_application(|file, body, capacity| {
+            assert_eq!(file, views.len() + 1);
+            assert_eq!(body, files[file - 1].1);
+            views.push((body.as_ptr(), capacity));
+            Ok::<_, Error>(())
+        })
+        .unwrap();
+    assert_eq!(observed, data.len());
+    assert_eq!(views.len(), files.len());
+    assert_eq!(views[0], (primary.as_ptr(), primary.capacity()));
+    assert_eq!(primary, files[0].1);
+    assert_ne!(views[0].0, views[1].0);
+    assert!(views[1].1 >= files[3].1.len());
+    assert!(views[1..].iter().all(|view| *view == views[1]));
+}
+
+#[test]
+fn application_scan_never_fills_a_truncated_stream_with_an_older_member() {
+    let first = vec![7; 4096];
+    let short = &first[..19];
+    for fail in 0..4 {
+        let mut f = Fixture::default();
+        f.push(XML, &stored(b"manifest"));
+        f.push("classes.dex", &stored(b"primary"));
+        f.push("classes2.dex", &stored(&first));
+        let mut packed = miniz_oxide::deflate::compress_to_vec(short, 4);
+        if fail == 1 {
+            packed.push(0);
+        }
+        let mut entry = Entry {
+            packed: &packed,
+            deflated: true,
+            // A stale tail would even match this member's declared CRC.
+            ..stored(if fail == 0 { &first } else { short })
+        };
+        if fail == 2 {
+            entry.crc ^= 1;
+        }
+        f.push("classes3.dex", &entry);
+        let bytes = f.finish();
+        let (_, scan, _) = AndroidModules::open(bytes.len(), reader(&bytes)).unwrap();
+        let mut last = 0;
+        let result = scan.scan_application(|file, _, _| {
+            last = file;
+            if fail == 3 && file == 2 {
+                return Err(Error::Limit);
+            }
+            Ok(())
+        });
+        assert_eq!(last, 2);
+        assert_eq!(
+            result,
+            Err(if fail == 3 {
+                Error::Limit
+            } else {
+                Error::Integrity
+            })
+        );
+    }
+}

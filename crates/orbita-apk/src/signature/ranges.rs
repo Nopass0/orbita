@@ -491,6 +491,14 @@ pub(crate) trait ModuleReview: Sized {
     fn providers(&mut self, _manifest: &[u8], _index: Option<orbita_zip::AndroidProviderFiles>) {}
     fn manifest(info: Info) -> crate::Result<Self>;
     fn index(&mut self, number: usize, bytes: &[u8], capacity: usize) -> crate::Result<()>;
+    fn index_members<F: FnMut(usize, &mut [u8]) -> Option<usize>>(
+        &mut self,
+        members: orbita_zip::AndroidModules<F>,
+    ) -> crate::Result<Option<orbita_zip::AndroidDex<F, 32>>> {
+        members
+            .scan(|file, body, capacity| self.index(file, body, capacity))
+            .map(Some)
+    }
     fn select(&mut self) -> crate::Result<u32>;
     fn inspect(&mut self, number: usize, bytes: &[u8], capacity: usize) -> crate::Result<()>;
 }
@@ -589,14 +597,16 @@ fn scan_modules<T: ModuleReview>(
         let mut review = manifest_review(Info::manifest(&manifest)?)?;
         review.providers(&manifest, members.take_provider_files());
         drop(manifest);
-        let mut reader = members.scan(|file, body, capacity| review.index(file, body, capacity))?;
+        let reader = review.index_members(members)?;
         let mut selected = review.select()?;
-        for file in 1..=reader.files() {
-            if selected & 1 != 0 {
-                let body = reader.take(file)?;
-                review.inspect(file, &body, body.capacity())?;
+        if let Some(mut reader) = reader {
+            for file in 1..=reader.files() {
+                if selected & 1 != 0 {
+                    let body = reader.take(file)?;
+                    review.inspect(file, &body, body.capacity())?;
+                }
+                selected >>= 1;
             }
-            selected >>= 1;
         }
         if selected != 0 {
             return Err(Error::Multidex);
