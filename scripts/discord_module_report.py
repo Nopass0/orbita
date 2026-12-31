@@ -59,14 +59,17 @@ def empty_template(source):
     return source[:at] + writable[3].to_bytes(8, "little") * 2 + source[at+16:]
 
 
-def mapping(original, candidate):
+def mapping(original, candidate, *, addon=False):
     result = subprocess.run([TOOL.resolve(strict=True), "library"], input=candidate, capture_output=True, timeout=60)
     if result.returncode == 1 and not result.stdout and b"invalid Orbita library" in result.stderr:
         return {"result": "declined"}
     result.check_returncode()
     # Measure against the unmodified, pinned input, including the hash and
     # the complete segment bodies. Never publish the temporary header copy.
-    return dict(result="mapped", **desktop_library_report.mappings(original, result.stdout))
+    data = desktop_library_report.mappings(original, result.stdout, addon=addon)
+    if addon:
+        data["entry"] = int.from_bytes(original[24:32], "little")
+    return dict(result="mapped", **data)
 
 
 def addon_location(owner, member):
@@ -100,7 +103,7 @@ def inspect_addon(path, image):
     source = path.read_bytes()
     if (len(source), sha256(source).hexdigest()) != ADDON_PIN:
         raise ValueError("changed native addon")
-    return dict(tls=tls_shape(source), **mapping(source, source))
+    return dict(tls=tls_shape(source), **mapping(source, source, addon=True))
 
 
 def inspect(path, image):

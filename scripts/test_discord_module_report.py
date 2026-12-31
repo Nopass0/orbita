@@ -51,7 +51,7 @@ class Modules(unittest.TestCase):
         with patch.object(report, "ADDON_PIN", report.PIN), \
                 patch.object(report, "mapping", return_value={"result": "declined"}) as mapping:
             self.assertEqual(report.inspect_addon(self.file, image)["result"], "declined")
-            mapping.assert_called_once_with(body, body)
+            mapping.assert_called_once_with(body, body, addon=True)
             for change in (dict(executable_mode=False), dict(role="program"),
                            dict(needed=[]), dict(page_table_sha256="0"*64)):
                 with self.assertRaises(ValueError):
@@ -60,6 +60,35 @@ class Modules(unittest.TestCase):
             with self.assertRaises(ValueError):
                 report.inspect_addon(self.file, image)
             mapping.assert_called_once()
+
+    def test_pinned_addon_preserves_an_entry_within_the_same_rx_load(self):
+        if not report.TOOL.is_file():
+            self.skipTest("requires the source_module host reader")
+        source = bytearray(sample(0))
+        struct.pack_into("<Q", source, 24, 4097)
+        body = bytes(source)
+        image = self.approval(body) | dict(executable_mode=True, page_table_sha256=report.ADDON_PAGES)
+        with patch.object(report, "ADDON_PIN", report.PIN):
+            result = report.inspect_addon(self.file, image)
+        self.assertEqual((result["result"], result["entry"]), ("mapped", 4097))
+        self.assertEqual(result["source_sha256"], image["sha256"])
+        self.assertEqual(self.file.read_bytes(), body)
+        self.assertNotIn("contents", str(result))
+        tool = report.subprocess.run([report.TOOL, "library"], input=body, capture_output=True, check=True)
+        parse = report.desktop_library_report.mappings
+        with self.assertRaises(ValueError):
+            parse(body, tool.stdout)
+        for offset in (8, 24, 64 + 28 + 4, 4096):
+            module = bytearray(tool.stdout)
+            module[offset] ^= 1
+            with self.subTest(offset=offset), self.assertRaises(ValueError):
+                parse(body, module, addon=True)
+        for entry in (1, 4112, 8192, 4097 + (1 << 32)):
+            module = bytearray(tool.stdout)
+            struct.pack_into("<I", module, 8, entry & 0xffffffff)
+            struct.pack_into("<Q", source, 24, entry)
+            with self.subTest(entry=entry), self.assertRaises(ValueError):
+                parse(source, module, addon=True)
 
     def test_addon_location_is_relative_to_the_pinned_owner_and_has_no_path(self):
         owner = Path("files/Discord")

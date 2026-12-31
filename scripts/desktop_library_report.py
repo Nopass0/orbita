@@ -12,7 +12,7 @@ NAME = "widgets/common.so"
 LENGTH = 9_585_568
 
 
-def mappings(source, module):
+def mappings(source, module, *, addon=False):
     """Describe the ORBIMG directory, excluding all application payload."""
     if (len(module) != len(source) or len(module) < 64
             or not module.startswith(b"ORBIMG\x04\x01")
@@ -21,11 +21,24 @@ def mappings(source, module):
     phnum = int.from_bytes(source[56:58], "little")
     entry, length, count, size = struct.unpack_from("<4I", module, 8)
     first = 64 + phnum * 56
-    if (entry or length != len(module) or not 1 <= count <= phnum <= 24
+    if (length != len(module) or not 1 <= count <= phnum <= 24
             or size != 64 + count * 28 or first > length or any(module[24:64])
             or any(module[size:first])):
         raise ValueError("bad private directory size")
     rows = list(struct.iter_unpack("<7I", module[64:size]))
+    original_entry = int.from_bytes(source[24:32], "little")
+    if entry != original_entry or (entry and not addon):
+        raise ValueError("unexpected private entry")
+    if entry:
+        # The host reader allows an entry in a file-backed RX load. Match
+        # the same load in both directories. Never enter the library.
+        originals = struct.iter_unpack("<II6Q", source[64:first])
+        executable = {(1, 5, off, addr, files, total, align)
+                      for tag, rights, off, addr, _, files, total, align in originals
+                      if tag == 1 and rights == 5 and files <= total and off + files <= length
+                      and addr <= entry < addr + files}
+        if executable.isdisjoint(rows):
+            raise ValueError("private entry outside executable file data")
     last = max(off + files for _, _, off, _, files, _, _ in rows)
     if (not first <= last <= length or any(module[last:])
             or module[first:last] != source[first:last]):
