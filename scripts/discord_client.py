@@ -167,6 +167,7 @@ def archive_members(raw, visit):
 
 def inventory(raw, work, *, module_report=False):
     images, data = [], {}
+    related = {}
 
     def inspect_member(key, item, archive):
         name = key.as_posix()
@@ -186,8 +187,21 @@ def inventory(raw, work, *, module_report=False):
                 image = dict(name=key.name, **inspect_image(path, item))
                 if module_report and key.name == module.NAME:
                     image["module"] = module.inspect(path, image)
+                elif module_report and key.name == module.ADDON:
+                    if "addon" in related:
+                        raise ValueError("duplicate native addon")
+                    receipt = module.inspect_addon(path, image)
+                    if summary := linkage(path, image["layout"]):
+                        receipt["imports"] = {field: summary[field] for field in
+                                              ("needed", "repeated", "linker", "rpath", "runpath")}
+                    image["addon"] = receipt
+                    related["addon"] = (key, receipt)
                 elif module_report:
                     private_reader(path, image)
+                    if "origin_reader" in image:
+                        if "owner" in related:
+                            raise ValueError("duplicate origin owner")
+                        related["owner"] = key
                 images.append(image)
                 path.unlink()
             elif suffix := next((s for s in DATA if name == s or name.endswith("/" + s)), None):
@@ -207,6 +221,11 @@ def inventory(raw, work, *, module_report=False):
         raise ValueError("no desktop images")
     if module_report and sum("module" in image for image in images) != 1:
         raise ValueError("expected one private library")
+    if "addon" in related:
+        if "owner" not in related:
+            raise ValueError("missing native addon owner")
+        member, receipt = related["addon"]
+        receipt["placement"] = module.addon_location(related["owner"], member)
     return dict(counts=counts, images=images, resources=data)
 
 
@@ -236,7 +255,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--module-report", action="store_true",
-                        help="check the reviewed media library with the local source_module host tool")
+                        help="check the reviewed media library and updater addon with the local source_module tool")
     args = parser.parse_args()
     report = inspect(module_report=args.module_report)
     with args.output.open("x", encoding="utf-8") as output:

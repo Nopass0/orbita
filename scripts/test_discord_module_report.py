@@ -45,6 +45,38 @@ class Modules(unittest.TestCase):
         return dict(role="library", executable_mode=False, bytes=pin[0], sha256=pin[1],
                     needed=sorted(report.NEEDED))
 
+    def test_addon_is_an_independent_exact_module_without_a_changed_header(self):
+        body = sample(0)
+        image = self.approval(body) | dict(executable_mode=True, page_table_sha256=report.ADDON_PAGES)
+        with patch.object(report, "ADDON_PIN", report.PIN), \
+                patch.object(report, "mapping", return_value={"result": "declined"}) as mapping:
+            self.assertEqual(report.inspect_addon(self.file, image)["result"], "declined")
+            mapping.assert_called_once_with(body, body)
+            for change in (dict(executable_mode=False), dict(role="program"),
+                           dict(needed=[]), dict(page_table_sha256="0"*64)):
+                with self.assertRaises(ValueError):
+                    report.inspect_addon(self.file, image | change)
+            self.file.write_bytes(body[:-1] + b"!")
+            with self.assertRaises(ValueError):
+                report.inspect_addon(self.file, image)
+            mapping.assert_called_once()
+
+    def test_addon_location_is_relative_to_the_pinned_owner_and_has_no_path(self):
+        owner = Path("files/Discord")
+        for folder, group in (("", "sibling"), ("resources", "resources"),
+                              ("resources/app.asar.unpacked/private", "unpacked"),
+                              ("resources/private", "nested_resources"), ("private", "other")):
+            member = Path("files") / folder / report.ADDON
+            row = report.addon_location(owner, member)
+            self.assertEqual(row["group"], group)
+            self.assertEqual(row["depth"], len(Path(folder).parts))
+            self.assertNotIn("private", str(row))
+            self.assertEqual(row["relative_sha256"],
+                             sha256(member.relative_to("files").as_posix().encode()).hexdigest())
+        for bad in ("outside/updater.node", "files/../updater.node", "files/libffmpeg.so"):
+            with self.assertRaises(ValueError):
+                report.addon_location(owner, Path(bad))
+
     def test_shape_excludes_contents_and_rejects_ambiguous_directories(self):
         for gap in (0, 16):
             shape = report.tls_shape(sample(gap))
@@ -79,6 +111,29 @@ class Modules(unittest.TestCase):
                 raw = package((name, source)) if name.startswith("not") else package(entry, (name, source))
                 with self.assertRaises(ValueError):
                     client.inventory(raw, self.root, module_report=True)
+
+    def test_addon_inventory_joins_only_one_matching_reviewed_owner(self):
+        body = sample(0)
+        program = ("files/Discord", body)
+        library = ("files/" + report.NAME, body)
+        addon = ("files/resources/" + report.ADDON, body)
+
+        def owner(_, image):
+            if image["name"] == "Discord":
+                image["origin_reader"] = {}
+
+        with (patch.object(client, "inspect_image", return_value={"layout": {}}),
+              patch.object(client, "private_reader", side_effect=owner),
+              patch.object(client, "linkage", return_value=None),
+              patch.object(report, "inspect", return_value={}),
+              patch.object(report, "inspect_addon", side_effect=lambda *_: {"result": "declined"})):
+            data = client.inventory(package(addon, program, library), self.root, module_report=True)
+            row = data["images"][0]["addon"]
+            self.assertEqual(row["placement"]["group"], "resources")
+            for entries in [(library, addon), (library, program, addon, ("files/" + report.ADDON, body)),
+                            (library, program, ("other/" + report.ADDON, body))]:
+                with tempfile.TemporaryDirectory() as work, self.assertRaises(ValueError):
+                    client.inventory(package(*entries), Path(work), module_report=True)
 
     def test_checked_host_tool_never_executes_the_input(self):
         if not report.TOOL.is_file():
