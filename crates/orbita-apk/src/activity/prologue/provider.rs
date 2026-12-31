@@ -15,6 +15,8 @@ mod events;
 mod metadata;
 #[path = "provider_parser.rs"]
 mod parser;
+#[path = "provider_root.rs"]
+mod root;
 use crate::dex::bootstrap::ProviderXmlApi as XmlApi;
 const MAX_OBJECTS: usize = 32;
 
@@ -42,8 +44,10 @@ pub(super) struct State {
     detached: bool,
     writes: usize,
     pull: events::Progress,
-    calls: [usize; 9],
-    steps: [usize; 9],
+    calls: [usize; 10],
+    steps: [usize; 10],
+    canonical: Option<Value>,
+    inserted: usize,
     built: Option<Value>,
     returned: Option<Value>,
     attachment: Option<attach::Attachment>,
@@ -246,6 +250,7 @@ impl State {
                     }
                 }
                 Object::XmlText(_) | Object::PathParts([Some(_)]) if self.pull.opened() => {}
+                Object::Map(map) if !map.is_empty() && self.owns_roots(index, map) => {}
                 Object::Map(map) if map.is_empty() => {
                     if self.fields.values().any(|v| *v == Value::Object(index)) {
                         maps += 1;
@@ -318,6 +323,43 @@ impl State {
                                                     name.escape_default()
                                                 )
                                                 .map_err(|_| Bad)?;
+                                            }
+                                            (Some(b), Some(XmlApi::Directory(cache)))
+                                                if self.calls[8] > 0 && self.calls[9] > 0 =>
+                                            {
+                                                let added = link.root.as_ref().ok_or(Bad)?;
+                                                let Some(XmlApi::BuildPath(build_name)) =
+                                                    link.bindings.get(&usize::from(b.id))
+                                                else {
+                                                    return Err(Bad);
+                                                };
+                                                let Some(XmlApi::AddRoot(add_name)) =
+                                                    link.bindings.get(&usize::from(added.id))
+                                                else {
+                                                    return Err(Bad);
+                                                };
+                                                if self.canonical.is_some()
+                                                    || self.built.is_some()
+                                                    || self.inserted == 0
+                                                {
+                                                    return Err(Bad);
+                                                }
+                                                writeln!(
+                                                    out,
+                                                    " invoked={} {}",
+                                                    b.id,
+                                                    build_name.escape_default()
+                                                )
+                                                .map_err(|_| Bad)?;
+                                                writeln!(out,"APK prologue provider builder={} calls={} steps={} file_returned=true invoked={} {}",
+                                                    b.id,self.calls[8],self.steps[8],added.id,add_name.escape_default()).map_err(|_|Bad)?;
+                                                let directory = if *cache {
+                                                    "getCacheDir"
+                                                } else {
+                                                    "getFilesDir"
+                                                };
+                                                writeln!(out,"APK prologue provider addRoot={} calls={} steps={} roots={} waiting={} Context.{}",
+                                                    added.id,self.calls[9],self.steps[9],self.inserted,waiting,directory).map_err(|_|Bad)?;
                                             }
                                             (Some(b), Some(XmlApi::AddRoot(name)))
                                                 if self.calls[8] > 0 =>
@@ -464,6 +506,15 @@ impl Event<'_> {
                 if !builder.allows(from, frame.ip, cost, changed) {
                     return Err(Bad);
                 }
+            } else if index == 9 {
+                let root = start
+                    .parser
+                    .as_ref()
+                    .and_then(|p| p.root.as_ref())
+                    .ok_or(Bad)?;
+                if !root.allows(from, frame.ip, cost, changed) {
+                    return Err(Bad);
+                }
             } else if let Some(Op::If {
                 condition,
                 left,
@@ -509,6 +560,12 @@ impl Event<'_> {
                     if !state.strategy_constructor(start, op, &mut frame)? {
                         continue;
                     }
+                }
+                9 => {
+                    if self.root_service(state, start, op, &mut frame)? {
+                        return Ok(());
+                    }
+                    continue;
                 }
                 8 => {
                     if !state.builder_service(start, op, &mut frame)? {

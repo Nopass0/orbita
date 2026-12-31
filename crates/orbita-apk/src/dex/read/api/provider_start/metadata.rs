@@ -14,7 +14,7 @@ pub(crate) struct XmlCall {
 }
 
 impl Cursor<'_> {
-    fn allocate(&mut self, symbols: &mut Symbols<'_, '_>, owner: &str) -> Result<u8> {
+    pub(super) fn allocate(&mut self, symbols: &mut Symbols<'_, '_>, owner: &str) -> Result<u8> {
         let dst = self.local(0x22)?;
         let kind = self.next()?;
         if symbols.ty(kind as usize)? != owner {

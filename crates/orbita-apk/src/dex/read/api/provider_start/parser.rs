@@ -8,6 +8,8 @@ mod body;
 mod builder;
 #[path = "metadata.rs"]
 mod metadata;
+#[path = "root.rs"]
+mod root;
 
 const OBJECT_CLASS: &str = "Ljava/lang/Object;";
 const PM: &str = "Landroid/content/pm/PackageManager;";
@@ -27,6 +29,7 @@ pub(crate) enum XmlApi {
     ExternalStorage,
     BuildPath(String),
     AddRoot(String),
+    Directory(bool),
 }
 
 pub(crate) struct Parser {
@@ -46,6 +49,7 @@ pub(crate) struct Parser {
     pub metadata_name: String,
     pub xml: Option<metadata::XmlCall>,
     pub builder: Option<builder::Builder>,
+    pub root: Option<root::Root>,
 }
 
 impl Parser {
@@ -198,7 +202,7 @@ pub(in crate::dex::read::api::directory::bootstrap::provider_start) fn compile(
     class: &DexClass,
     cache: &Cache,
     ordinal: impl Fn(u16) -> Option<usize>,
-) -> Result<(Method, Method, Parser)> {
+) -> Result<(Method, Method, Parser, Option<(Method, root::Root)>)> {
     let method = class
         .methods
         .iter()
@@ -294,6 +298,11 @@ pub(in crate::dex::read::api::directory::bootstrap::provider_start) fn compile(
     let parser = c.finish(3)?;
     let mut edges = early::Edges::default();
     edges.trace(usize::from(cache.parse), &parser.ops, None)?;
+    let available = scope.strings.len();
+    let root = root::compile(symbols, scope, &concrete, root_field, &bindings).ok();
+    if root.is_none() {
+        scope.strings.truncate(available);
+    }
     let link = Parser {
         edges,
         bindings,
@@ -311,8 +320,9 @@ pub(in crate::dex::read::api::directory::bootstrap::provider_start) fn compile(
         metadata_name,
         xml: None,
         builder: None,
+        root: None,
     };
-    Ok((init_body, parser, link))
+    Ok((init_body, parser, link, root))
 }
 
 #[cfg(test)]
@@ -335,6 +345,7 @@ impl Parser {
             metadata_name: "metadata".into(),
             xml: None,
             builder: None,
+            root: None,
         }
     }
 }

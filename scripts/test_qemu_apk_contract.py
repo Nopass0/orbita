@@ -31,7 +31,7 @@ def lines(arm, level, providers=False):
         event(arm, 7, probe["base"]["totals"](arm, True)),
         "APK stream Open elapsed_ms=Some(3) result=" + probe["stream"].THROWN,
         "APK prologue refused File unavailable in this home",
-        event(arm, 8, (15416 if arm else 11353, 211, 292) if providers else (8932 if arm else 6561, 88, 113)),
+        event(arm, 8, (16124 if arm else 11858, 237, 337) if providers else (8932 if arm else 6561, 88, 113)),
     ]
     return records + ["APK prologue " + line for line in probe["expected"](arm, level, providers)]
 
@@ -85,25 +85,25 @@ class Contract(unittest.TestCase):
                 self.assertFalse(result["application_on_create"])
                 self.assertFalse(result["activity"])
 
-    def test_signed_parser_builds_the_first_rule_and_calls_add_root(self):
+    def test_signed_parser_inserts_a_canonical_root_and_reaches_get_files_dir(self):
         for arm in (False, True):
             for level in (19, 20):
                 text = "\n".join(lines(arm, level, True))
                 with redirect_stdout(StringIO()):
                     result = probe["validate"](text, arm, level, True)
-                self.assertEqual(result["completed_methods"], 19)
-                self.assertEqual(result["calls"], 211)
-                self.assertEqual(result["steps"], 292)
-                self.assertEqual(result["provider_code_bytes"], 6484 if arm else 4792)
+                self.assertEqual(result["completed_methods"], 20)
+                self.assertEqual(result["calls"], 237)
+                self.assertEqual(result["steps"], 337)
+                self.assertEqual(result["provider_code_bytes"], 7192 if arm else 5297)
                 self.assertTrue(result["provider_invoked"])
                 self.assertFalse(result["provider_attached"])
                 self.assertTrue(result["provider_on_create"])
                 self.assertTrue(result["provider_super_bound"])
-                self.assertEqual(result["provider_methods_compiled"], 9)
-                self.assertEqual(result["pending_provider_method"], 12739)
+                self.assertEqual(result["provider_methods_compiled"], 10)
+                self.assertEqual(result["pending_provider_method"], 606)
                 self.assertTrue(result["provider_path_built"])
-                self.assertEqual(result["provider_xml_events"], 3)
-                self.assertEqual(result["provider_paths_added"], 0)
+                self.assertEqual(result["provider_xml_events"], 5)
+                self.assertEqual(result["provider_paths_added"], 1)
                 self.assertTrue(result["provider_xml_returned"])
                 self.assertEqual(result["provider_resolved_resource"], "0x7f120007")
                 self.assertIs(result["provider_cache_hit"], False)
@@ -112,7 +112,7 @@ class Contract(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     probe["validate"](text, arm, level)
                 for a, b in [
-                    ("calls=211", "calls=204"), ("steps=292", "steps=277"),
+                    ("calls=237", "calls=211"), ("steps=337", "steps=292"),
                     ("clinit=12742", "clinit=12743"), ("init=12743", "init=12744"),
                     ("writes=4 strings=2", "writes=4 strings=0"), ("maps=1", "maps=0"),
                     ("attachInfo=12745", "attachInfo=12746"), ("uid=1000 super_bound", "uid=1001 super_bound"),
@@ -123,12 +123,14 @@ class Contract(unittest.TestCase):
                     ("parser=12759", "parser=12751"), ("init=12738", "init=12743"),
                     ("resolved=0x7f120007", "resolved=0x7f120008"), ("invoked=12750", "invoked=12759"),
                     ("getFileProviderPathsMetaData", "getFileProviderPaths"),
-                    ("parser_returned=true", "parser_returned=false"), ("waiting=12739", "waiting=12746"),
+                    ("parser_returned=true", "parser_returned=false"), ("waiting=606", "waiting=12739"),
+                    ("Context.getFilesDir", "Context.getCacheDir"), ("roots=1 waiting", "roots=0 waiting"),
+                    ("addRoot=12739", "addRoot=12746"), ("invoked=12739", "invoked=12746"),
                     ("file_returned=true", "file_returned=false"), ("addRoot", "buildPath"),
                     ("builder=12746", "builder=12739"), ("calls=5 steps=13", "calls=4 steps=12"),
                     ("buildPath", "getPathStrategy"), ("sdk_reads=4", "sdk_reads=3"),
-                    ("next=958", "next=957"), ("events=3", "events=2"), ("names=2", "names=1"),
-                    ("attrs=4", "attrs=2"), ("equals=10", "equals=0"), ("external=1", "external=0"),
+                    ("next=958", "next=957"), ("events=5", "events=3"), ("names=3", "names=2"),
+                    ("attrs=6", "attrs=4"), ("equals=12", "equals=10"), ("external=1", "external=0"),
                     ("cache=12751", "cache=12757"), ("parsePathStrategy", "getPathStrategy"),
                     ("getPathStrategy", "parsePathStrategy"), ("pending inside attachInfo", "published"),
                 ]:

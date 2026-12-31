@@ -54,7 +54,7 @@ fn call(
         ) if args[0] == xml => bind(XmlApi::Attribute, 0x0c)?,
         (0x6e, STRING, "equals", "(Ljava/lang/Object;)Z") => bind(XmlApi::Equals, 0x0a)?,
         (0x6e, CONTEXT, "getFilesDir" | "getCacheDir", "()Ljava/io/File;") if args[0] == c.this => {
-            Some(0x0c)
+            bind(XmlApi::Directory(name == "getCacheDir"), 0x0c)?
         }
         (0x71, ENV, "getExternalStorageDirectory", "()Ljava/io/File;") => {
             bind(XmlApi::ExternalStorage, 0x0c)?

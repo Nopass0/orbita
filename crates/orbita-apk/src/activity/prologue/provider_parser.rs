@@ -10,6 +10,9 @@ pub(super) struct Strategy {
 }
 
 impl Strategy {
+    pub(super) fn root_map(&self) -> Option<usize> {
+        if self.ready() { self.roots } else { None }
+    }
     pub(super) fn ready(&self) -> bool {
         self.initialized && self.roots.is_some() && self.authority.is_some()
     }
@@ -236,5 +239,16 @@ impl Event<'_> {
             _ => return Err(Error::Framework),
         }
         Ok(false)
+    }
+}
+
+#[cfg(test)]
+impl Strategy {
+    pub(super) fn fixture(map: usize) -> Self {
+        Self {
+            initialized: true,
+            roots: Some(map),
+            authority: Some("app.test.share".into()),
+        }
     }
 }

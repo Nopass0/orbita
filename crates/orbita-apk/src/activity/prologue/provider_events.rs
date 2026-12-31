@@ -214,6 +214,28 @@ impl Event<'_> {
                         if arg(1)? != Value::Int(0) {
                             state.text(start, arg(1)?)?;
                         }
+                        let Some(root) = parser.root.as_ref() else {
+                            state.attachment.as_mut().ok_or(Bad)?.waiting =
+                                Some(u16::try_from(id).map_err(|_| Bad)?);
+                            return Ok(true);
+                        };
+                        if usize::from(root.id) != id
+                            || state.canonical.is_some()
+                            || doc.attribute("name") != Some(state.text(start, arg(1)?)?)
+                        {
+                            return Err(Bad);
+                        }
+                        let before = state.inserted;
+                        self.provider_frame(state, start, 9, &[arg(0)?, arg(1)?, arg(2)?])?;
+                        if state.built.is_some()
+                            || state.canonical.is_some()
+                            || state.inserted != before + 1
+                        {
+                            return Err(Bad);
+                        }
+                        return Ok(false);
+                    }
+                    (XmlApi::Directory(_), 1) if arg(0)? == Value::Application => {
                         state.attachment.as_mut().ok_or(Bad)?.waiting =
                             Some(u16::try_from(id).map_err(|_| Bad)?);
                         return Ok(true);
