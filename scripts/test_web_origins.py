@@ -832,7 +832,8 @@ class OriginTests(TestCase):
             self.assertNotIn(item, repr(report))
 
     def test_resource_policy_and_decode_limits_do_not_hide_other_transport_failures(self):
-        labels = ("RESOURCE_DENIED", "ORIGIN_BLOCKED", "TICKET_MISSING", "HTTP_CLOSING",
+        labels = ("CORS_MISSING", "CORS_DUPLICATE", "CORS_MISMATCH",
+                  "RESOURCE_DENIED", "ORIGIN_BLOCKED", "TICKET_MISSING", "HTTP_CLOSING",
                   "DECODED_SIZE", "BROTLI_WINDOW", "BROTLI_MEMORY", "INVALID_URL",
                   "INVALID_HOST", "APK_SIZE", "ISOLATED_HTTPS")
         events = "".join(f"web-online: error {i} {code}\r\n"

@@ -273,7 +273,10 @@ fn cross_origin_script_never_uses_document_pool_or_forwards_private_url() {
         assert!(!wire.contains(excluded));
     }
     let reply = b"HTTP/1.1 200 OK\r\nContent-Type: text/javascript\r\nContent-Length: 1\r\n\r\nx";
-    assert_eq!(net.fetch.jobs[0].decoder.feed(reply, true), Err(scope::DENIED));
+    assert_eq!(
+        net.fetch.jobs[0].decoder.feed(reply, true),
+        Err(orbita_web::network::CORS_MISSING)
+    );
     net.fetch_cancel(ticket);
     assert!(net.fetch.jobs.is_empty());
 }

@@ -2,6 +2,13 @@
 //! The shell can print the raw reason and the browser can supply a short,
 //! localized explanation. No translations or parsing run in the packet loop.
 
+/// A final response to a cross-origin request did not grant access.
+pub const CORS_MISSING: &str = "В ответе нет заголовка Access-Control-Allow-Origin";
+/// A second grant is ambiguous even if it repeats the original value.
+pub const CORS_DUPLICATE: &str = "Заголовок Access-Control-Allow-Origin указан повторно";
+/// The grant did not match the requesting origin or the anonymous wildcard.
+pub const CORS_MISMATCH: &str = "Заголовок Access-Control-Allow-Origin не разрешает этот источник";
+
 /// The guest did not discover a network adapter.
 pub const NO_ADAPTER: &str = "Нет сетевого адаптера. Подключите сеть и повторите попытку";
 /// A network adapter is installed but has no carrier.

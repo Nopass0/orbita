@@ -4,6 +4,9 @@
 pub fn category(reason: &str) -> &'static str {
     use orbita_web::network::*;
     match reason {
+        CORS_MISSING => "CORS_MISSING",
+        CORS_DUPLICATE => "CORS_DUPLICATE",
+        CORS_MISMATCH => "CORS_MISMATCH",
         NO_ADAPTER => "NO_ADAPTER",
         NO_ROUTE | LINK_DOWN => "OFFLINE",
         NO_V6 => "IPv6",
@@ -78,6 +81,9 @@ pub(super) fn phase(code: &str, l: orbita_abi::appearance::Language) -> Option<&
         "DNS" | "NO_DNS" | "DNS_TIMEOUT" | "DNS_NXDOMAIN" => "DNS",
         "TLS" | "TLS_CERTIFICATE" | "TLS_RANDOM" | "TLS_CLOCK" => "TLS",
         "TCP_CLOSED" => "TCP",
+        "CORS_MISSING" => l.text("CORS · нет разрешения", "CORS · missing grant"),
+        "CORS_DUPLICATE" => l.text("CORS · повтор заголовка", "CORS · duplicate header"),
+        "CORS_MISMATCH" => l.text("CORS · источник не разрешён", "CORS · origin not allowed"),
         "RESOURCE_DENIED" | "ORIGIN_BLOCKED" | "CORS" => {
             l.text("Политика доступа", "Access policy")
         }
@@ -99,6 +105,9 @@ mod tests {
     #[test]
     fn report_transport_stage_without_server_text_or_urls() {
         for (error, code) in [
+            (orbita_web::network::CORS_MISSING, "CORS_MISSING"),
+            (orbita_web::network::CORS_DUPLICATE, "CORS_DUPLICATE"),
+            (orbita_web::network::CORS_MISMATCH, "CORS_MISMATCH"),
             (
                 "Доступ к внешнему ресурсу HTTPS запрещён",
                 "RESOURCE_DENIED",

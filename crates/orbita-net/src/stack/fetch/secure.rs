@@ -796,7 +796,12 @@ mod tests {
             if allowed {
                 assert_eq!(result.unwrap(), b"css");
             } else {
-                assert_eq!(result.unwrap_err(), super::super::scope::DENIED);
+                let expected = if header.is_empty() {
+                    orbita_web::network::CORS_MISSING
+                } else {
+                    orbita_web::network::CORS_MISMATCH
+                };
+                assert_eq!(result.unwrap_err(), expected);
             }
         }
     }

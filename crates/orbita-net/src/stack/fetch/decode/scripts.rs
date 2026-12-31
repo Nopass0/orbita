@@ -83,7 +83,7 @@ fn anonymous_scripts_need_a_final_cors_grant_before_receiving_bytes() {
             assert!(!d.reusable);
             assert!(d.feed(b"", true).is_err());
         } else {
-            assert_eq!(d.feed(response.as_bytes(), false), Err(DENIED));
+            assert_eq!(d.feed(response.as_bytes(), false), Err(CORS_MISSING));
             assert_eq!(d.body.capacity(), 0);
         }
     }

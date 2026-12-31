@@ -1,6 +1,7 @@
 //! Incremental HTTP/1.0 and 1.1 response framing for a single request.
-use super::{encoding::Coding, scope::DENIED};
+use super::encoding::Coding;
 use alloc::{string::String, vec::Vec};
+use orbita_web::network::{CORS_DUPLICATE, CORS_MISMATCH, CORS_MISSING};
 use orbita_web::{ByteRange, ContentRange, CorsOrigin};
 
 const HEADERS: usize = 16 * 1024;
@@ -277,8 +278,11 @@ impl Decoder {
                     grants.observe(key, value)?;
                 }
                 if key.eq_ignore_ascii_case("Access-Control-Allow-Origin") {
-                    if allowed || !origin.permits(value) {
-                        return Err(DENIED);
+                    if allowed {
+                        return Err(CORS_DUPLICATE);
+                    }
+                    if !origin.permits(value) {
+                        return Err(CORS_MISMATCH);
                     }
                     allowed = true;
                 } else if key.eq_ignore_ascii_case("Access-Control-Expose-Headers") {
@@ -378,7 +382,7 @@ impl Decoder {
         // Interim and trailer fields cannot grant access. Reject before
         // the first byte of an unapproved body enters the decoder buffer.
         if self.origin.is_some() && !allowed {
-            return Err(DENIED);
+            return Err(CORS_MISSING);
         }
         if let Some(permit) = self.preflight.as_mut() {
             // A 204 ends at the blank line. Contradictory framing cannot

@@ -13,6 +13,43 @@ fn origin() -> CorsOrigin {
 }
 
 #[test]
+fn final_cors_denials_report_a_fixed_reason_before_any_body_byte() {
+    use orbita_web::network::{CORS_DUPLICATE, CORS_MISMATCH, CORS_MISSING};
+    let hint = "HTTP/1.1 103 Hints\r\nAccess-Control-Allow-Origin: *\r\n\r\n";
+    for (fields, reason) in [
+        ("", CORS_MISSING),
+        (
+            "Access-Control-Allow-Origin: https://private.example\r\n",
+            CORS_MISMATCH,
+        ),
+        ("Access-Control-Allow-Origin: null\r\n", CORS_MISMATCH),
+        (
+            "Access-Control-Allow-Origin: *\r\nACCESS-Control-ALLOW-Origin: *\r\n",
+            CORS_DUPLICATE,
+        ),
+        (
+            "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Origin: null\r\n",
+            CORS_DUPLICATE,
+        ),
+    ] {
+        for status in ["200 OK", "302 Found", "403 Forbidden"] {
+            let response =
+                format!("{hint}HTTP/1.1 {status}\r\n{fields}Content-Length: 7\r\n\r\nprivate");
+            for chunk in [1, 13, response.len()] {
+                let mut decoder = Decoder::with_origin(Some(origin()));
+                let result = response
+                    .as_bytes()
+                    .chunks(chunk)
+                    .try_for_each(|part| decoder.feed(part, false).map(|_| ()));
+                assert_eq!(result, Err(reason), "{status} chunk {chunk}");
+                assert!(decoder.body.is_empty());
+                assert!(!reason.contains("private"));
+            }
+        }
+    }
+}
+
+#[test]
 fn cors_headers_require_explicit_final_permission_before_body() {
     for permission in ["*", "\thttps://read.example.org "] {
         let mut decoder = Decoder::with_origin(Some(origin()));
