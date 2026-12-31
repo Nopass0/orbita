@@ -7,6 +7,8 @@ use alloc::collections::BTreeMap;
 
 #[path = "provider_attach.rs"]
 mod attach;
+#[path = "provider_metadata.rs"]
+mod metadata;
 #[path = "provider_parser.rs"]
 mod parser;
 const MAX_OBJECTS: usize = 32;
@@ -15,6 +17,8 @@ enum Object {
     New(Service),
     Strategy(parser::Strategy),
     ResolvedInfo(u32),
+    Bundle(u32),
+    XmlParser(u32),
     Strings(Vec<u16>),
     File(String),
     Map(BTreeMap<String, Value>),
@@ -30,8 +34,9 @@ pub(super) struct State {
     // No Context, authority or permission is available until attachInfo.
     detached: bool,
     writes: usize,
-    calls: [usize; 7],
-    steps: [usize; 7],
+    calls: [usize; 8],
+    steps: [usize; 8],
+    returned: Option<Value>,
     attachment: Option<attach::Attachment>,
 }
 
@@ -234,6 +239,7 @@ impl State {
                 }
                 Object::Strategy(strategy) if start.parser.is_some() && strategy.ready() => {}
                 Object::ResolvedInfo(_) if start.parser.is_some() => {}
+                Object::Bundle(id) | Object::XmlParser(id) if *id == self.resolved()? => {}
                 Object::Authorities(names)
                     if self
                         .attachment
@@ -261,8 +267,7 @@ impl State {
                              binding.strategy,self.calls[4],self.steps[4]).map_err(|_|Bad)?;
                         match &start.parser {
                             Some(link)
-                                if a.waiting == Some(link.metadata)
-                                    && !self.calls[5..].contains(&0) =>
+                                if !self.calls[5..7].contains(&0) && self.returned.is_none() =>
                             {
                                 writeln!(
                                     out,
@@ -271,10 +276,39 @@ impl State {
                                     cache.parse_name.escape_default()
                                 )
                                 .map_err(|_| Bad)?;
-                                writeln!(out,"APK prologue provider parser={} calls={} steps={} init={} calls={} steps={} resolved={:#010x} waiting={} {}",
-                                    cache.parse,self.calls[6],self.steps[6],link.init,self.calls[5],self.steps[5],self.resolved()?,link.metadata,link.metadata_name.escape_default()).map_err(|_|Bad)?;
+                                write!(out,"APK prologue provider parser={} calls={} steps={} init={} calls={} steps={} resolved={:#010x}",
+                                    cache.parse,self.calls[6],self.steps[6],link.init,self.calls[5],self.steps[5],self.resolved()?).map_err(|_|Bad)?;
+                                match &link.xml {
+                                    Some(xml)
+                                        if self.calls[7] > 0 && a.waiting == Some(xml.next) =>
+                                    {
+                                        writeln!(
+                                            out,
+                                            " invoked={} {}",
+                                            link.metadata,
+                                            link.metadata_name.escape_default()
+                                        )
+                                        .map_err(|_| Bad)?;
+                                        writeln!(out,"APK prologue provider metadata={} calls={} steps={} parser_returned=true waiting={} XmlResourceParser.next",
+                                            link.metadata,self.calls[7],self.steps[7],xml.next).map_err(|_|Bad)?;
+                                    }
+                                    None if self.calls[7] == 0
+                                        && a.waiting == Some(link.metadata) =>
+                                    {
+                                        writeln!(
+                                            out,
+                                            " waiting={} {}",
+                                            link.metadata,
+                                            link.metadata_name.escape_default()
+                                        )
+                                        .map_err(|_| Bad)?;
+                                    }
+                                    _ => return Err(Bad),
+                                }
                             }
-                            None if a.waiting == Some(cache.parse) && self.calls[5..] == [0, 0] => {
+                            None if a.waiting == Some(cache.parse)
+                                && self.calls[5..].iter().all(|&n| n == 0) =>
+                            {
                                 writeln!(
                                     out,
                                     " waiting={} {}",
@@ -373,14 +407,19 @@ impl Event<'_> {
                 target,
             }) = body.ops.get(from)
             {
-                // Validate the site already selected by native code. The
-                // admitted tests here use ProviderInfo booleans and the
-                // null result of the previous synchronized cache lookup.
-                if !matches!(index, 3 | 4)
-                    || cost != 2
-                    || changed != 0
-                    || !attach::valid_site(*condition, frame.get(*left)?, from, *target, frame.ip)
-                {
+                // Validate the site already selected by native code,
+                // including null checks on opaque metadata references.
+                let value = frame.get(*left)?;
+                let valid = match index {
+                    3 | 4 => {
+                        cost == 2 && attach::valid_site(*condition, value, from, *target, frame.ip)
+                    }
+                    7 => {
+                        metadata::site(&body.ops, *condition, value, from, *target, frame.ip, cost)
+                    }
+                    _ => false,
+                };
+                if !valid || changed != 0 {
                     return Err(Bad);
                 }
             } else {
@@ -406,6 +445,12 @@ impl Event<'_> {
                     if !state.strategy_constructor(start, op, &mut frame)? {
                         continue;
                     }
+                }
+                7 => {
+                    if self.metadata_service(state, start, op, &mut frame)? {
+                        return Ok(());
+                    }
+                    continue;
                 }
                 6 => {
                     if self.parser_service(state, start, op, &mut frame)? {

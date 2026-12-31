@@ -31,7 +31,7 @@ def lines(arm, level, providers=False):
         event(arm, 7, probe["base"]["totals"](arm, True)),
         "APK stream Open elapsed_ms=Some(3) result=" + probe["stream"].THROWN,
         "APK prologue refused File unavailable in this home",
-        event(arm, 8, (14080 if arm else 10337, 138, 170) if providers else (8932 if arm else 6561, 88, 113)),
+        event(arm, 8, (15024 if arm else 11020, 147, 183) if providers else (8932 if arm else 6561, 88, 113)),
     ]
     return records + ["APK prologue " + line for line in probe["expected"](arm, level, providers)]
 
@@ -85,22 +85,23 @@ class Contract(unittest.TestCase):
                 self.assertFalse(result["application_on_create"])
                 self.assertFalse(result["activity"])
 
-    def test_provider_resolves_signed_metadata_after_a_synchronized_cache_miss(self):
+    def test_signed_metadata_returns_an_xml_parser_after_a_cache_miss(self):
         for arm in (False, True):
             for level in (19, 20):
                 text = "\n".join(lines(arm, level, True))
                 with redirect_stdout(StringIO()):
                     result = probe["validate"](text, arm, level, True)
-                self.assertEqual(result["completed_methods"], 17)
-                self.assertEqual(result["calls"], 138)
-                self.assertEqual(result["steps"], 170)
-                self.assertEqual(result["provider_code_bytes"], 5148 if arm else 3776)
+                self.assertEqual(result["completed_methods"], 18)
+                self.assertEqual(result["calls"], 147)
+                self.assertEqual(result["steps"], 183)
+                self.assertEqual(result["provider_code_bytes"], 6092 if arm else 4459)
                 self.assertTrue(result["provider_invoked"])
                 self.assertFalse(result["provider_attached"])
                 self.assertTrue(result["provider_on_create"])
                 self.assertTrue(result["provider_super_bound"])
-                self.assertEqual(result["provider_methods_compiled"], 7)
-                self.assertEqual(result["pending_provider_method"], 12750)
+                self.assertEqual(result["provider_methods_compiled"], 8)
+                self.assertEqual(result["pending_provider_method"], 958)
+                self.assertTrue(result["provider_xml_returned"])
                 self.assertEqual(result["provider_resolved_resource"], "0x7f120007")
                 self.assertIs(result["provider_cache_hit"], False)
                 self.assertFalse(result["application_on_create"])
@@ -108,7 +109,7 @@ class Contract(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     probe["validate"](text, arm, level)
                 for a, b in [
-                    ("calls=138", "calls=125"), ("steps=170", "steps=156"),
+                    ("calls=147", "calls=138"), ("steps=183", "steps=170"),
                     ("clinit=12742", "clinit=12743"), ("init=12743", "init=12744"),
                     ("writes=4 strings=2", "writes=4 strings=0"), ("maps=1", "maps=0"),
                     ("attachInfo=12745", "attachInfo=12746"), ("uid=1000 super_bound", "uid=1001 super_bound"),
@@ -117,8 +118,10 @@ class Contract(unittest.TestCase):
                     ("monitor_released=true", "monitor_released=false"), ("hit=false", "hit=true"),
                     ("monitor_held=true invoked", "monitor_held=false invoked"),
                     ("parser=12759", "parser=12751"), ("init=12738", "init=12743"),
-                    ("resolved=0x7f120007", "resolved=0x7f120008"), ("waiting=12750", "waiting=12759"),
+                    ("resolved=0x7f120007", "resolved=0x7f120008"), ("invoked=12750", "invoked=12759"),
                     ("getFileProviderPathsMetaData", "getFileProviderPaths"),
+                    ("parser_returned=true", "parser_returned=false"), ("waiting=958", "waiting=957"),
+                    ("XmlResourceParser.next", "XmlResourceParser.getName"),
                     ("cache=12751", "cache=12757"), ("parsePathStrategy", "getPathStrategy"),
                     ("getPathStrategy", "parsePathStrategy"), ("pending inside attachInfo", "published"),
                 ]:

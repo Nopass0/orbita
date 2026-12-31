@@ -154,6 +154,8 @@ struct Event<'a> {
     early: Option<early::Runtime>,
     #[cfg(all(feature = "stream-launch", any(test, feature = "startup-probe")))]
     provider: Option<provider::State>,
+    #[cfg(all(feature = "stream-launch", any(test, feature = "startup-probe")))]
+    provider_xml: Option<crate::providers::Document<'a>>,
 }
 
 impl<'a> Event<'a> {
@@ -172,6 +174,8 @@ impl<'a> Event<'a> {
             early: None,
             #[cfg(all(feature = "stream-launch", any(test, feature = "startup-probe")))]
             provider: None,
+            #[cfg(all(feature = "stream-launch", any(test, feature = "startup-probe")))]
+            provider_xml: None,
         }
     }
 
@@ -800,7 +804,15 @@ impl<'a> Event<'a> {
                         && file.installed_reference()
                         && let Some(catalog) = &plan.loader()?.providers
                     {
-                        catalog.report(plan, &mut out)?;
+                        #[cfg(any(test, feature = "startup-probe"))]
+                        let loaded = self.provider_xml.as_ref();
+                        #[cfg(not(any(test, feature = "startup-probe")))]
+                        let loaded = None;
+                        if let Some(xml) = loaded {
+                            catalog.report_with(plan, &mut out, Some(xml))?;
+                        } else {
+                            catalog.report(plan, &mut out)?;
+                        }
                     }
                     #[cfg(all(feature = "stream-launch", any(test, feature = "startup-probe")))]
                     if let Some(runtime) = &self.provider {

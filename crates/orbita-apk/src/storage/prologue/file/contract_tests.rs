@@ -99,6 +99,26 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
             let total = source.bytes.load(Ordering::Relaxed) - bytes;
             assert_eq!((reads, total), (98, 98 * 65536));
             std::println!("{out}provider XML reads={reads} bytes={total}");
+            // A real loadXmlMetaData call and the final diagnostic share
+            // one fresh document. No second pass, substituted authority
+            // or transfer to the class path of another launch is allowed.
+            let authority="org.telegram.messenger.beta.provider";
+            let key=crate::providers::FILE_PATHS;
+            let item=0x7f120007;
+            let before=source.calls.load(Ordering::Relaxed);
+            for (name,k,id) in [(authority,"other",item),("other.provider",key,item),(authority,key,item+1)] {
+                assert!(catalog.load_xml(plan,name,k,id).is_err());
+            }
+            assert_eq!(source.calls.load(Ordering::Relaxed),before);
+            let document=catalog.load_xml(plan,authority,key,item)?;
+            let mut reused=String::new();
+            let foreign=ordinary.loader()?.providers.as_ref().unwrap();
+            assert_eq!(foreign.report_with(ordinary,&mut reused,Some(&document)),Err(Error::Changed));
+            assert!(reused.is_empty());
+            catalog.report_with(plan,&mut reused,Some(&document))?;
+            assert_eq!(reused,out);
+            assert_eq!(source.calls.load(Ordering::Relaxed)-before,98);
+            drop(document);
             // Alter one transient copy of the second table page. No writes
             // to the APK, no follow-up XML read or reusable partial report.
             let before = source.calls.load(Ordering::Relaxed);
@@ -121,7 +141,7 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         let original=ordinary.native_image()?;
         let full=plan.native_image()?;
         assert!(full.code().starts_with(original.code()));
-        assert_eq!(initial.process_methods().len(),7);
+        assert_eq!(initial.process_methods().len(),8);
         let parser=initial.parser.as_ref().expect("signed strategy parser");
         assert_eq!(parser.ty,1720);
         assert_eq!(parser.init,12738);
@@ -129,6 +149,11 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert_eq!(parser.root_field,6728);
         assert_eq!(parser.metadata,12750);
         assert_eq!(parser.metadata_name,"getFileProviderPathsMetaData");
+        let xml=parser.xml.as_ref().expect("signed metadata loader");
+        assert_eq!(xml.field,56);
+        assert_eq!(xml.load,775);
+        assert_eq!(xml.next,958);
+        assert_eq!(initial.text(xml.key)?,crate::providers::FILE_PATHS);
         assert_eq!(plan.loader()?.providers.as_ref().unwrap().resolve_paths(
             "org.telegram.messenger.beta.provider",128)?,0x7f120007);
         let cache=initial.cache.as_ref().expect("signed strategy lookup");
@@ -140,7 +165,7 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert_eq!(binding.strategy,12751);
         assert_eq!(binding.strategy_name,"getPathStrategy");
         assert_eq!(initial.create_id(),12757);
-        assert_eq!(full.code().len()-original.code().len(),3776);
+        assert_eq!(full.code().len()-original.code().len(),4459);
         assert_eq!(full.starts.load(Ordering::Relaxed),0);
         let (ids, pending)=initial.ids();
         assert_eq!(ids,[12742,12743]);
@@ -156,7 +181,7 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert!(plan.checked_attach_contract(19).is_err());
         assert!(ordinary.provider_target()?.is_none());
         assert_eq!(original.starts.load(Ordering::Relaxed),0);
-        std::println!("provider process has {} native bytes, seven complete methods appended, no host entry",full.code().len());
+        std::println!("provider process has {} native bytes, eight complete methods appended, no host entry",full.code().len());
         Ok((0,String::new()))
     }).unwrap();
     assert!(constructed);

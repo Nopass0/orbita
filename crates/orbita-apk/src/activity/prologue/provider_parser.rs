@@ -217,7 +217,32 @@ impl Event<'_> {
                 if *resource != state.resolved()? {
                     return Err(Bad);
                 }
-                state.attachment.as_mut().ok_or(Bad)?.waiting = Some(link.metadata);
+                if link.xml.is_none() {
+                    state.attachment.as_mut().ok_or(Bad)?.waiting = Some(link.metadata);
+                    return Ok(true);
+                }
+                let params = [
+                    frame.get(args[0])?,
+                    frame.get(args[1])?,
+                    frame.get(args[2])?,
+                    frame.get(args[3])?,
+                ];
+                self.provider_frame(state, start, 7, &params)?;
+                frame.result = Some(state.returned.take().ok_or(Bad)?);
+            }
+            Op::Invoke {
+                target: Call::Local(id),
+                argc: 1,
+                args,
+            } if link
+                .xml
+                .as_ref()
+                .is_some_and(|xml| id == usize::from(xml.next)) =>
+            {
+                state.require_parser(frame.get(args[0])?)?;
+                self.provider_xml.as_ref().ok_or(Bad)?;
+                state.attachment.as_mut().ok_or(Bad)?.waiting =
+                    Some(link.xml.as_ref().ok_or(Bad)?.next);
                 return Ok(true);
             }
             _ => return Err(Error::Framework),

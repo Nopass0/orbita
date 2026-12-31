@@ -200,7 +200,7 @@ impl ProviderStart {
             ty: 1,
             owner: "Llocal/Example;".into(),
             ids: [20, 21, 22],
-            methods: [None, None, None, None, None, None, None],
+            methods: [None, None, None, None, None, None, None, None],
             binding: None,
             cache: None,
             parser: None,

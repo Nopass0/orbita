@@ -17,7 +17,7 @@ mod paths;
 #[cfg(test)]
 mod tests;
 
-const FILE_PATHS: &str = "android.support.FILE_PROVIDER_PATHS";
+pub(crate) const FILE_PATHS: &str = "android.support.FILE_PROVIDER_PATHS";
 
 struct ProviderInfo {
     name: String,
@@ -38,6 +38,15 @@ pub(crate) struct Catalog {
     rows: Vec<ProviderInfo>,
     files: Option<AndroidProviderFiles>,
     pub(crate) initial: Option<ProviderStart>,
+}
+
+// Own one checked XML document inside the current event. It cannot be
+// transferred to another class path or retained by the installed plan.
+pub(crate) struct Document<'a> {
+    owner: &'a Catalog,
+    id: u32,
+    name: String,
+    paths: paths::Paths,
 }
 
 impl Catalog {
@@ -92,10 +101,7 @@ impl Catalog {
         row.paths.ok_or(Bad)
     }
 
-    // Resolve at most one paths document. Metadata is diagnostic only.
-    // The lifecycle still requires the real attachInfo and onCreate methods.
-    pub(crate) fn report(&self, plan: &Bootstrap, out: &mut String) -> Result<()> {
-        let mut output = String::new();
+    fn live(&self, plan: &Bootstrap) -> Result<()> {
         let loader = plan.loader()?;
         let attach = plan.attach.as_ref().ok_or(Bad)?;
         let file = attach.file.as_ref().ok_or(Error::Storage)?;
@@ -110,6 +116,61 @@ impl Catalog {
         {
             return Err(Error::Changed);
         }
+        file.check()
+    }
+
+    fn read(&self, plan: &Bootstrap, id: u32) -> Result<Document<'_>> {
+        let file = plan
+            .attach
+            .as_ref()
+            .and_then(|a| a.file.as_ref())
+            .ok_or(Error::Storage)?;
+        let files = self.files.as_ref().ok_or(Error::Resources)?;
+        let table = file.provider_resource(files, None)?;
+        let name = provider_path(&table, &plan.package, id)?;
+        drop(table);
+        let bytes = file.provider_resource(files, Some(&name))?;
+        let paths = paths::Paths::parse(&bytes)?;
+        file.check()?;
+        Ok(Document {
+            owner: self,
+            id,
+            name,
+            paths,
+        })
+    }
+
+    #[cfg(any(test, feature = "startup-probe"))]
+    pub(crate) fn load_xml(
+        &self,
+        plan: &Bootstrap,
+        authority: &str,
+        key: &str,
+        id: u32,
+    ) -> Result<Document<'_>> {
+        self.live(plan)?;
+        if key != FILE_PATHS
+            || self.resolve_paths(authority, 0x80)? != id
+            || self.rows.first().ok_or(Bad)?.metadata_count() != 1
+        {
+            return Err(Error::Framework);
+        }
+        self.read(plan, id)
+    }
+
+    pub(crate) fn report(&self, plan: &Bootstrap, out: &mut String) -> Result<()> {
+        self.report_with(plan, out, None)
+    }
+
+    pub(crate) fn report_with(
+        &self,
+        plan: &Bootstrap,
+        out: &mut String,
+        loaded: Option<&Document<'_>>,
+    ) -> Result<()> {
+        self.live(plan)?;
+        let mut output = String::new();
+        let loader = plan.loader()?;
         let mut selected = None;
         for row in &self.rows {
             let class = loader.lookup(&row.name)?.ok_or(Bad)?;
@@ -125,18 +186,24 @@ impl Catalog {
             }
         }
         if let Some(id) = selected {
-            let files = self.files.as_ref().ok_or(Error::Resources)?;
-            let table = file.provider_resource(files, None)?;
-            let name = provider_path(&table, &plan.package, id)?;
-            drop(table);
-            let bytes = file.provider_resource(files, Some(&name))?;
-            let paths = paths::Paths::parse(&bytes)?;
+            let fresh;
+            let doc = match loaded {
+                Some(xml) if core::ptr::eq(xml.owner, self) && xml.id == id => xml,
+                Some(_) => return Err(Error::Changed),
+                None => {
+                    fresh = self.read(plan, id)?;
+                    &fresh
+                }
+            };
             writeln!(
                 output,
-                "APK prologue provider xml={id:#010x} {name} roots={} no URI grants",
-                paths.len()
+                "APK prologue provider xml={id:#010x} {} roots={} no URI grants",
+                doc.name,
+                doc.paths.len()
             )
             .map_err(|_| Bad)?;
+        } else if loaded.is_some() {
+            return Err(Error::Changed);
         }
         #[cfg(any(test, feature = "startup-probe"))]
         let constructing = plan.provider_target()?.is_some();
@@ -148,7 +215,7 @@ impl Catalog {
                 .ok_or(Bad)?;
             initial.describe(class, &mut output)?;
         }
-        file.check()?;
+        self.live(plan)?;
         out.push_str(&output);
         Ok(())
     }

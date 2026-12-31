@@ -4,6 +4,8 @@
 use super::*;
 #[path = "parser_body.rs"]
 mod body;
+#[path = "metadata.rs"]
+mod metadata;
 
 const OBJECT_CLASS: &str = "Ljava/lang/Object;";
 const PM: &str = "Landroid/content/pm/PackageManager;";
@@ -25,6 +27,7 @@ pub(crate) struct Parser {
     pub resolve: u16,
     pub metadata: u16,
     pub metadata_name: String,
+    pub xml: Option<metadata::XmlCall>,
 }
 
 impl Parser {
@@ -272,6 +275,7 @@ pub(in crate::dex::read::api::directory::bootstrap::provider_start) fn compile(
         resolve,
         metadata,
         metadata_name,
+        xml: None,
     };
     Ok((init_body, parser, link))
 }
@@ -292,6 +296,7 @@ impl Parser {
             resolve: 32,
             metadata: 33,
             metadata_name: "metadata".into(),
+            xml: None,
         }
     }
 }

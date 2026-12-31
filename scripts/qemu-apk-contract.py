@@ -4,7 +4,7 @@ The ordinary Phone card must first reach the original SDK 0 exception.
 The subsequent diagnostic enters the same signed methods with a scoped
 attach contract. With --providers the same process must also enter the
 first attachInfo, return from its virtual onCreate, construct a private
-strategy and resolve its declaration before the XML metadata call.
+strategy and obtain the XML parser from the signed resource.
 """
 from functools import partial
 import hashlib
@@ -52,7 +52,7 @@ def counts(arm, providers=False):
     image = base["totals"](arm, True)[0]
     calls, steps = sum(m[3] for m in ROUTE), sum(m[4] for m in ROUTE)
     if providers:
-        return image + (5148 if arm else 3776), calls + 50, steps + 57
+        return image + (6092 if arm else 4459), calls + 59, steps + 70
     return image, calls, steps
 
 
@@ -92,8 +92,9 @@ def expected(arm, level, providers=False):
             "provider attachInfo=12745 calls=14 steps=17 uid=1000 super_bound=true "
             "onCreate=12757 calls=1 steps=2 returned=true monitor_released=true invoked=12751 getPathStrategy",
             "provider cache=12751 calls=6 steps=7 hit=false monitor_held=true invoked=12759 parsePathStrategy",
-            "provider parser=12759 calls=7 steps=8 init=12738 calls=6 steps=6 "
-            "resolved=0x7f120007 waiting=12750 getFileProviderPathsMetaData",
+            "provider parser=12759 calls=9 steps=10 init=12738 calls=6 steps=6 "
+            "resolved=0x7f120007 invoked=12750 getFileProviderPathsMetaData",
+            "provider metadata=12750 calls=7 steps=11 parser_returned=true waiting=958 XmlResourceParser.next",
             PENDING_ATTACH,
         ]
     return rows + [
@@ -138,12 +139,13 @@ def validate(text, arm, level, providers=False):
     return {"architecture": "aarch64" if arm else "x86_64", "file_sha256": APK[2],
             "certificate_sha256": CERT, "ordinary_sdk": 0, "ordinary_exception": stream.CAUSE,
             "diagnostic_attach_api": level, "code_bytes": event[0], "calls": event[1], "steps": event[2],
-            "completed_methods": len(ROUTE) + (4 if providers else 0), "pending_providers": len(PROVIDERS),
+            "completed_methods": len(ROUTE) + (5 if providers else 0), "pending_providers": len(PROVIDERS),
             "provider_xml": "res/xml/provider_paths.xml", "declared_roots": 4,
-            "provider_methods_compiled": 7 if providers else 3,
-            "provider_code_bytes": (5148 if arm else 3776) if providers else (568 if arm else 400),
+            "provider_methods_compiled": 8 if providers else 3,
+            "provider_code_bytes": (6092 if arm else 4459) if providers else (568 if arm else 400),
             "provider_invoked": providers, "provider_attached": False, "provider_on_create": providers,
-            "provider_super_bound": providers, "pending_provider_method": 12750 if providers else None,
+            "provider_super_bound": providers, "pending_provider_method": 958 if providers else None,
+            "provider_xml_returned": providers,
             "provider_resolved_resource": "0x7f120007" if providers else None,
             "provider_cache_hit": False if providers else None,
             "uri_grants": 0,
@@ -213,7 +215,7 @@ def main():
     parser.add_argument("--apk", type=Path, required=True)
     parser.add_argument("--contract", type=int, required=True, choices=(19, 20))
     parser.add_argument("--providers", action="store_true",
-                        help="resolve the local paths provider and stop before XML metadata")
+                        help="obtain the XML parser and stop before its first next call")
     parser.add_argument("--verify-only", action="store_true")
     args = base["release"]["parse"](parser)
     apk = args.apk

@@ -230,7 +230,7 @@ pub(crate) struct ProviderStart {
     owner: String,
     // DEX identities are never used as primary method slots.
     ids: [u16; 3],
-    methods: [Option<Method>; 7],
+    methods: [Option<Method>; 8],
     #[cfg(any(test, feature = "startup-probe"))]
     pub(crate) binding: Option<Override>,
     #[cfg(any(test, feature = "startup-probe"))]
@@ -306,7 +306,7 @@ impl ProviderStart {
         }
         let entries = [initializer, constructor, create];
         let mut total = 0;
-        let mut methods = [None, None, None, None, None, None, None];
+        let mut methods = [None, None, None, None, None, None, None, None];
         for (index, body) in entries.into_iter().enumerate() {
             let at = body.code_offset.ok_or(Bad)?;
             total += body.code_units;
@@ -349,8 +349,9 @@ impl ProviderStart {
             });
         #[cfg(any(test, feature = "startup-probe"))]
         let parser = cache.as_ref().and_then(|lookup| {
-            let (init, body, link) =
+            let (init, body, mut link) =
                 attach::parse(&mut symbols, &mut scope, &class, lookup, _class_ordinal).ok()?;
+            methods[7] = link.link_xml(&mut symbols, &mut scope, &class, &body).ok();
             methods[5] = Some(init);
             methods[6] = Some(body);
             Some(link)
@@ -514,17 +515,26 @@ impl ProviderStart {
             || self
                 .parser
                 .as_ref()
-                .is_some_and(|p| !p.admitted(self.file, lookup))
+                .is_some_and(|p| !p.admitted(self.file, &lookup))
         {
             self.parser = None;
             self.methods[5] = None;
             self.methods[6] = None;
+            self.methods[7] = None;
+        } else if let Some(link) = self.parser.as_mut()
+            && !link.xml_admitted(lookup)
+        {
+            link.xml = None;
+            self.methods[7] = None;
         }
     }
 
     pub(crate) fn process_methods(&self) -> &[Option<Method>] {
         match (&self.binding, &self.cache) {
-            (Some(_), Some(_)) if self.parser.is_some() => &self.methods,
+            (Some(_), Some(_)) if self.parser.as_ref().is_some_and(|p| p.xml.is_some()) => {
+                &self.methods
+            }
+            (Some(_), Some(_)) if self.parser.is_some() => &self.methods[..7],
             (Some(_), Some(_)) => &self.methods[..5],
             (Some(_), None) => &self.methods[..4],
             _ => self.construction(),
