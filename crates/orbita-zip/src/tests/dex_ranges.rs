@@ -288,3 +288,62 @@ fn module_scan_rejects_missing_ranges_bad_secondary_crc_and_oversize_before_publ
     assert!(matches!(result, Err(Error::Integrity)));
     assert_eq!(count, 1);
 }
+
+#[test]
+fn compressed_members_align_full_input_pages_without_reading_padding() {
+    const PAGE: usize = 1 << 16;
+    let dex = "classes.dex";
+    let padding = "assets/padding";
+    let mut seed = 41u32;
+    let body: Vec<u8> = (0..3 * PAGE + 87)
+        .map(|_| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 25) as u8
+        })
+        .collect();
+    // Exercise short prefixes with both stored and dynamic block headers.
+    for level in [0, 4] {
+        let packed = miniz_oxide::deflate::compress_to_vec(&body, level);
+        assert_eq!((packed[0] >> 1) & 3, if level == 0 { 0 } else { 2 });
+        assert!(packed.len() > 2 * PAGE);
+        for prefix in [1, 2, 3, 7, 4096, PAGE - 1, PAGE] {
+            let mut f = Fixture::default();
+            f.push(XML, &stored(b"manifest"));
+            let start = 2 * PAGE - prefix;
+            let pad = start - f.body.len() - 60 - padding.len() - dex.len();
+            f.push(padding, &stored(&vec![0; pad]));
+            f.push(
+                dex,
+                &Entry {
+                    packed: &packed,
+                    deflated: true,
+                    ..stored(&body)
+                },
+            );
+            assert_eq!(f.body.len(), start + packed.len());
+            let bytes = f.finish();
+            let mut seen = Vec::new();
+            let (_, mut zip) = AndroidDex::open(bytes.len(), |at, out| {
+                if (start..start + packed.len()).contains(&at) {
+                    seen.push((at, out.len()));
+                }
+                reader(&bytes)(at, out)
+            })
+            .unwrap();
+            assert_eq!(zip.take(1).unwrap(), body);
+            drop(zip);
+            assert_eq!(seen[0], (start, prefix));
+            assert_eq!(seen[1], (2 * PAGE, PAGE));
+            assert_eq!(seen.iter().map(|r| r.1).sum::<usize>(), packed.len());
+            assert!(seen.windows(2).all(|r| r[0].0 + r[0].1 == r[1].0));
+            let (_, mut short) = AndroidDex::open(bytes.len(), |at, out| {
+                if at == 2 * PAGE && out.len() == PAGE {
+                    return Some(PAGE - 1);
+                }
+                reader(&bytes)(at, out)
+            })
+            .unwrap();
+            assert!(short.take(1).is_err());
+        }
+    }
+}

@@ -205,8 +205,11 @@ pub struct SignedReads {
     pub page_calls: usize,
     /// Actual physical bytes of these source calls, including cache misses.
     pub page_bytes: usize,
-    /// Requested bytes delivered to ZIP through the checked page cache.
+    /// Requested bytes delivered to ZIP after checking the signed pages.
     pub selected_bytes: usize,
+    /// Complete verified pages delivered straight to the extraction buffer.
+    #[cfg(test)]
+    pub(crate) direct_bytes: usize,
     /// Number of original pages, with the final page possibly shorter.
     pub pages: usize,
     /// SHA-256 table capacity in bytes. Only an attached Application can retain it.
@@ -386,17 +389,28 @@ impl<F: FnMut(usize, &mut [u8]) -> Option<usize>> Pages<F> {
         ))
     }
 
-    fn load(&mut self, index: usize) -> crate::Result<()> {
+    fn load(&mut self, index: usize, direct: Option<&mut [u8]>) -> crate::Result<()> {
         // Adversarial central-directory ordering must not amplify tiny
         // header requests into an unlimited series of full-page rereads.
         if self.stats.page_calls >= 2 * self.seal.hashes.len() + 32 {
             return Err(Error::Limit);
         }
         self.page = None;
-        let n = self.seal.check(index, &mut self.cache, &mut self.reader)?;
+        let cached = direct.is_none();
+        let target = direct.unwrap_or(&mut self.cache);
+        // A failed or changed transfer must not expose unauthenticated
+        // bytes in the decoder's destination, even after a short read.
+        let n = self
+            .seal
+            .check(index, target, &mut self.reader)
+            .inspect_err(|_| target.fill(0))?;
         self.stats.page_calls += 1;
         self.stats.page_bytes += n;
-        self.page = Some(index);
+        #[cfg(test)]
+        if !cached {
+            self.stats.direct_bytes += n;
+        }
+        self.page = cached.then_some(index);
         Ok(())
     }
 
@@ -408,10 +422,16 @@ impl<F: FnMut(usize, &mut [u8]) -> Option<usize>> Pages<F> {
             return Err(Error::Storage);
         }
         self.stats.selected_bytes += out.len();
+        // Only an entire uncached page can serve as its own staging
+        // buffer. Never carry a pointer to an output across requests.
+        if out.len() == TRANSFER && at.is_multiple_of(TRANSFER) && self.page != Some(at / TRANSFER)
+        {
+            return self.load(at / TRANSFER, Some(out));
+        }
         while !out.is_empty() {
             let index = at / TRANSFER;
             if self.page != Some(index) {
-                self.load(index)?
+                self.load(index, None)?
             }
             let offset = at % TRANSFER;
             let take = out.len().min(TRANSFER - offset);
@@ -450,7 +470,7 @@ pub(crate) fn primary(
     }
     // Even fully cached selections must observe a revoked source before
     // publishing the snapshot. No code or offsets borrow this reader.
-    pages.load(pages.stats.pages - 1)?;
+    pages.load(pages.stats.pages - 1, None)?;
     Ok((verified, pages.stats, selected))
 }
 
@@ -532,7 +552,7 @@ fn scan_modules<T: ModuleReview>(
             // central directory and EOCD against that proof on this
             // medium. Every manifest and DEX page still uses Pages::read.
             for page in layout.central / TRANSFER..pages.stats.pages {
-                pages.load(page)?;
+                pages.load(page, None)?;
             }
         }
         let read = |at, out: &mut [u8]| {
@@ -578,6 +598,9 @@ fn scan_modules<T: ModuleReview>(
         return Err(e.into());
     }
     let review = result?;
-    pages.load(pages.stats.pages - 1)?;
+    pages.load(pages.stats.pages - 1, None)?;
     Ok((verified, pages.stats, review, pages.seal))
 }
+
+#[cfg(test)]
+mod tests;

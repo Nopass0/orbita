@@ -435,6 +435,11 @@ fn phone_stream_install_opens_original_without_a_second_v2_scan() {
     let io = checked.installed_reads().unwrap();
     assert_eq!((io.page_calls, io.page_bytes), (calls, indexed));
     assert_eq!(io.selected_bytes, 19_495_101);
+    // Complete pages go into the decoder's own input buffer. Digest
+    // verification and the physical request counts must stay identical.
+    let direct = io.direct_bytes;
+    assert_eq!(direct, 291 * 65536);
+    assert_eq!(io.selected_bytes - direct, 424_125);
     assert_eq!(
         (io.verification_calls, io.verification_bytes),
         (before_dex, verified)
@@ -497,7 +502,7 @@ fn phone_stream_install_opens_original_without_a_second_v2_scan() {
     );
     assert_eq!(fresh.apply(&mut fs, Open), Err(Error::Changed));
     std::println!(
-        "Phone v2 review={verified} B, 6 DEX link={indexed} B/{calls} calls, registration=160 B, retained signed source, two warm directory reads and cold reopen, no host entry"
+        "Phone v2 review={verified} B, 6 DEX link={indexed} B/{calls} calls, direct={direct} B, registration=160 B, retained signed source, two warm directory reads and cold reopen, no host entry"
     );
 }
 
@@ -652,7 +657,7 @@ fn phone_stream_module_plan_checks_the_logged_headers_and_the_actual_selected_pa
     assert_eq!(card.error(), Some(Error::Changed));
     assert!(card.signature().is_none() && card.file_sha256().is_none());
     assert!(stream_review(&mut fs, PATH, &mut card).unwrap().is_none());
-    for at in [DIRECTORY, MANIFEST, PRIMARY] {
+    for at in [DIRECTORY, MANIFEST, PRIMARY, PRIMARY + 65536] {
         source.fault.store(usize::MAX, Ordering::Relaxed);
         let mut card = preview(&fs, PATH).unwrap();
         while !card.advance() {}

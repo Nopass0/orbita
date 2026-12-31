@@ -236,7 +236,14 @@ impl<F: FnMut(usize, &mut [u8]) -> Option<usize>, const FILES: usize> AndroidDex
         out.resize(m.size, 0);
         let (mut pos, mut filled) = (0usize, 0usize);
         while pos < m.packed {
-            let n = TRANSFER.min(m.packed - pos);
+            // A short first request lets an authenticated source fill the
+            // decoder buffer directly for complete 64 KiB interior pages.
+            // Keep the existing one-request path for short streams.
+            let n = if pos == 0 && m.packed >= 2 * TRANSFER {
+                TRANSFER - m.offset % TRANSFER
+            } else {
+                TRANSFER.min(m.packed - pos)
+            };
             self.source.read(m.offset + pos, &mut input[..n])?;
             let more = pos + n < m.packed;
             let flags = TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF
