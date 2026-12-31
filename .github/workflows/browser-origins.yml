@@ -7,6 +7,11 @@ on:
         type: choice
         options: [control, pulse, inline]
         default: control
+      watch_selection:
+        description: 'Run the full suite or only the chosen watch pages in separate cold boots'
+        type: choice
+        options: [suite, separate, youtube, twitch]
+        default: suite
       watch_button:
         description: 'Only record one cold watch page and press the recognized Play button, if visible'
         type: boolean
@@ -21,6 +26,7 @@ on:
       - .github/workflows/browser-origins.yml
       - scripts/web_origins.py
       - scripts/test_web_origins.py
+      - scripts/test_web_origin_suite.py
       - scripts/web_watch_button.py
       - scripts/test_web_watch_button.py
       - scripts/web_recording.py
@@ -32,7 +38,8 @@ permissions:
 
 concurrency:
   group: browser-origins-${{ github.ref }}
-  cancel-in-progress: true
+  # Preserve recordings and the remaining site when a new commit arrives.
+  cancel-in-progress: false
 
 jobs:
   public-pages:
@@ -79,10 +86,11 @@ jobs:
         run: |
           cd scripts
           python3 -B -m unittest test_web_origins test_web_timings test_web_recording \
-            test_web_codec_refusals test_web_request_refusals test_web_watch_button
+            test_web_codec_refusals test_web_request_refusals test_web_watch_button test_web_origin_suite
       - name: Check cold navigations and transitions on the default guest network
         timeout-minutes: 42
         env:
+          WATCH_SELECTION: ${{ inputs.watch_selection || 'suite' }}
           WATCH_BUTTON: ${{ github.event_name == 'workflow_dispatch' && inputs.watch_button }}
           RECORD_NAVIGATION: ${{ github.event_name == 'workflow_dispatch' && (inputs.record_navigation || inputs.watch_button) }}
         run: |
@@ -91,7 +99,17 @@ jobs:
           accel=auto
           modes=(origins watch-pages)
           sites=(youtube twitch both)
+          case "$WATCH_SELECTION" in
+            suite) ;;
+            separate) modes=(watch-pages); sites=(youtube twitch) ;;
+            youtube|twitch) modes=(watch-pages); sites=("$WATCH_SELECTION") ;;
+            *) echo "Unsupported watch selection" >&2; exit 2 ;;
+          esac
           if [[ "$WATCH_BUTTON" == true ]]; then
+            if [[ "$WATCH_SELECTION" != suite && "$WATCH_SELECTION" != youtube ]]; then
+              echo "Play button recognition is available for YouTube only" >&2
+              exit 2
+            fi
             modes=(watch-pages)
             sites=(youtube)
           fi
