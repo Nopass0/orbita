@@ -4,6 +4,8 @@ use alloc::vec;
 use core::sync::atomic::Ordering;
 use orbita_fs::{BlockSize, FsCapabilities, InodePermissions, VolumeId};
 
+mod archive;
+
 const APP: &str = "/programs/Discord";
 const DATA: &str = "/programs/.Discord.files/icudtl.dat";
 

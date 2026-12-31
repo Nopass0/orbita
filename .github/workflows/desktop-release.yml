@@ -222,6 +222,7 @@ jobs:
               if [[ "$APP" == discord-client && "${{ inputs.resources }}" == true ]]; then
                 bin="$RUNNER_TEMP/discord-client-release"
                 /usr/bin/python3 -B scripts/desktop_release.py discord-client "$bin" --with-origin
+                ORBITA_ORIGIN_ARCHIVE="$bin/Discord.files/client-archive" \
                 ORBITA_ORIGIN_LIBRARY="$bin/Discord.tools/libffmpeg.so" \
                   cargo test --locked --lib -p orbita-linux-abi \
                     --features source-origin,source-reexec,source-system,source-resource-reuse \

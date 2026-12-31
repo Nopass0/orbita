@@ -17,6 +17,10 @@ pub const LIBRARY: &str = "libffmpeg.so";
 pub const OWNER_PATH: &str = "/programs/Discord";
 /// Private read-only sibling absent from the public list of applications.
 pub const LIBRARY_PATH: &str = "/programs/.Discord.tools/libffmpeg.so";
+/// The only script archive eligible for the sealed desktop client.
+pub const ARCHIVE: &str = "resources/app.asar";
+/// Original archive length. Content is authenticated before any byte is returned.
+pub const ARCHIVE_BYTES: usize = 4_271_633;
 /// Exact byte count of the 1.0.177 x64 release.
 pub const OWNER_BYTES: usize = 219_729_224;
 /// Exact byte count of the corresponding media library.

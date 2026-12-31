@@ -19,7 +19,7 @@ impl Bound {
         let item = &self.plan.files[i];
         let reader = &self.readers[i];
         let original: Rc<dyn Reader> = reader.clone();
-        if item.len <= 4096 || item.len != member.len || reader.header.get().is_none()
+        if item.len <= 4096 || item.len != member.len || reader.checked_bytes().is_none()
             || !member.bound_to(key, &original) || !Arc::ptr_eq(&item.source, &reader.file.source)
             || store.modes.get(key) != Some(&0o444) || store.files.contains_key(key)
             || store.links.contains_key(key) || store.hardlinks.contains_key(key)

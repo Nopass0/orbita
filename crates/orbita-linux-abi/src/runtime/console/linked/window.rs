@@ -456,18 +456,21 @@ impl SourceWindow {
                 if compact.is_none() && fs.file_source(path).is_ok_and(|f| Arc::ptr_eq(&f, original)) => {}
             _ => return Err(INVALID),
         }
+        #[cfg(feature = "source-origin")]
+        if let Some(module) = self.origin_library() {
+            #[cfg(feature = "source-tools")]
+            if self.tool.is_some() { return Err(INVALID); }
+            let plan = Plan::for_origin(fs, uid, path, data, module.clone()).map_err(|_| INVALID)?;
+            self.resources = Some(Box::new(plan));
+            return Ok(self);
+        }
         #[cfg(feature = "source-tools")]
         let plan = if let Some(tool) = self.tool.take() {
             Plan::with_tool(fs, uid, path, data, tool)
         } else { Plan::new(fs, uid, path, data) };
         #[cfg(not(feature = "source-tools"))]
         let plan = Plan::new(fs, uid, path, data);
-        let plan = plan.map_err(|_| INVALID)?;
-        #[cfg(feature = "source-origin")]
-        let plan = if let Some(module) = self.origin_library() {
-            plan.with_origin(fs, module.clone()).map_err(|_| INVALID)?
-        } else { plan };
-        self.resources = Some(Box::new(plan));
+        self.resources = Some(Box::new(plan.map_err(|_| INVALID)?));
         Ok(self)
     }
 

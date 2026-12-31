@@ -220,7 +220,7 @@ def download(app, folder, *, resources=False, tools=False, crashpad=False, widge
         root = Path(scratch)
         distro = app == bundle.PROFILE
         package = bundle.fetch(root) if distro else _download_deb(app, root, size, digest)
-        manifest = DATA[app] if resources else {}
+        manifest = resource_sizes(app, origin=origin) if resources else {}
         pair = private.for_owner(path.name) if tools or crashpad else None
         members = bundle.origin_members if origin else bundle.members if distro else None
         with (root / "program").open("xb") as out:
@@ -240,20 +240,33 @@ def download(app, folder, *, resources=False, tools=False, crashpad=False, widge
         if manifest:
             data_dir = folder / (path.name + ".files")
             data_dir.mkdir()
-            for i in range(len(manifest)):
-                (data_dir / f"data-{i}").hardlink_to(root / f"data-{i}")
+            for i, name in enumerate(manifest):
+                (data_dir / staged_name(i, name, origin)).hardlink_to(root / f"data-{i}")
         path.hardlink_to(root / "program")
     return path
 
 
-def resources_for(app, program):
+def staged_name(index, name, origin):
+    """A stable, flat host slot also used by the ABI test, independent of archive order."""
+    return "client-archive" if origin and name == bundle.ARCHIVE else f"data-{index}"
+
+
+def resource_sizes(app, *, origin=False):
+    if not origin:
+        return DATA[app]
+    if app != bundle.PROFILE:
+        raise ValueError("private data requires the reviewed standalone desktop client")
+    return {name: pin[0] for name, pin in bundle.assets(origin=True).items()}
+
+
+def resources_for(app, program, *, origin=False):
     """Recreate the fixed associations. Never enumerate a local program directory."""
     if program.name != PurePosixPath(PROGRAMS[app][2]).name:
         raise ValueError("application identity changed")
     directory = program.parent / (program.name + ".files")
     items = []
-    for i, (name, length) in enumerate(DATA[app].items()):
-        source = directory / f"data-{i}"
+    for i, (name, length) in enumerate(resource_sizes(app, origin=origin).items()):
+        source = directory / staged_name(i, name, origin)
         if (directory.is_symlink() or source.is_symlink() or not source.is_file()
                 or source.stat().st_size != length):
             raise ValueError("unexpected data file")

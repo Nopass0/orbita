@@ -30,6 +30,8 @@ class ClientDelivery(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.app = b"unexecuted test input".ljust((1 << 20) + 1, b"0")
         self.asset = b"resource"
+        self.archive = ("files/" + bundle.ARCHIVE, b"nonexecuted archive", 0o644)
+        self.enterContext(patch.object(bundle, "ARCHIVE_PIN", pin(self.archive[1])))
         self.main = ("files/" + bundle.NAME, self.app, 0o755)
         self.data = ("files/locales/en-US.pak", self.asset, 0o644)
         self.assets = {"locales/en-US.pak": pin(self.asset)}
@@ -76,17 +78,22 @@ class ClientDelivery(unittest.TestCase):
     def test_one_private_library_with_two_distinct_build_only_page_tables(self):
         sibling, table = self.pair()
         program = self.stage(self.main, self.data, sibling, ("files/other.so", b"ignored", 0o644),
-                             ("files/resources/app.asar", b"ignored", 0o644), origin=True)
+                             self.archive, origin=True)
         self.assertEqual((self.root / bundle.LIBRARY_TABLE).read_bytes(), table)
         self.assertEqual(pin((self.root / bundle.OWNER_TABLE).read_bytes()),
                          (257 * 32, bundle.PAGE_TABLE_SHA256))
         library = self.root / (bundle.NAME + ".tools") / bundle.LIBRARY
         self.assertEqual(library.read_bytes(), sibling[1])
         self.assertFalse(library.stat().st_mode & 0o111)
-        rows = release.resources_for(PROFILE, program)
+        rows = release.resources_for(PROFILE, program, origin=True)
         key = "/programs/" + bundle.NAME
+        self.assertEqual(rows[-1][1], bundle.ARCHIVE)
+        self.assertEqual(rows[-1][2].name, "client-archive")
+        with self.assertRaises(ValueError):
+            TRIAL["BUILD"]["resource_files"]([program], rows)
+        self.assertEqual(rows[-1][2].read_bytes(), self.archive[1])
         pins = {key: pin(self.app), key + ".files/locales/en-US.pak": pin(self.asset),
-                bundle.LIBRARY_PATH: pin(sibling[1])}
+                bundle.LIBRARY_PATH: pin(sibling[1]), key + ".files/" + bundle.ARCHIVE: pin(self.archive[1])}
         self.assertEqual([library], list(library.parent.iterdir()))
         self.assertEqual(bundle.binding([program], library), (library, bundle.LIBRARY_PATH))
         spec = ("", 0, bundle.NAME, len(self.app))
@@ -99,6 +106,13 @@ class ClientDelivery(unittest.TestCase):
                 verify({**pins, key + ".tools/extra.so": pin(sibling[1])}, PROFILE, program, rows, origin=library)
             with self.assertRaises(ValueError):
                 verify(pins, PROFILE, program, [], origin=library)
+            archive = rows[-1][2]
+            changed = self.archive[1][:-1] + b"!"
+            archive.write_bytes(changed)
+            with self.assertRaises(ValueError):
+                verify({**pins, key + ".files/" + bundle.ARCHIVE: pin(changed)},
+                       PROFILE, program, rows, origin=library)
+            archive.write_bytes(self.archive[1])
             library.chmod(0o755)
             with self.assertRaises(ValueError):
                 verify(pins, PROFILE, program, rows, origin=library)
@@ -112,6 +126,18 @@ class ClientDelivery(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify(pins, PROFILE, program, rows, origin=library)
 
+    def test_only_the_whole_pinned_archive_can_be_published_for_the_pair(self):
+        sibling, _ = self.pair()
+        name, body, mode = self.archive
+        for entries in [
+            [], [self.archive, self.archive], [(name.upper(), body, mode)], [(name, body, 0o755)],
+            [(name, (tarfile.SYMTYPE, bundle.NAME), mode)], [(name, body[:-1] + b"!", mode)],
+            [(name, body[:-1], mode)], [("files/app.asar", body, mode)], [(bundle.ARCHIVE, body, mode)],
+        ]:
+            with self.subTest(names=[entry[0] for entry in entries]), self.assertRaises(ValueError):
+                self.stage(self.main, self.data, sibling, *entries, origin=True)
+            self.assertFalse(list(self.root.iterdir()))
+
     def test_private_alias_duplicate_changed_mode_and_wrong_digest_are_not_published(self):
         sibling, _ = self.pair()
         name, body, mode = sibling
@@ -121,10 +147,10 @@ class ClientDelivery(unittest.TestCase):
             [(name, body[:-1], mode)], [(name, b"X" + body[1:], mode)], [(bundle.LIBRARY, body, mode)],
         ]:
             with self.subTest(names=[item[0] for item in entries]), self.assertRaises(ValueError):
-                self.stage(self.main, self.data, *entries, origin=True)
+                self.stage(self.main, self.data, self.archive, *entries, origin=True)
             self.assertFalse(list(self.root.iterdir()))
         with patch.object(bundle, "LIBRARY_TABLE_SHA256", "0" * 64), self.assertRaises(ValueError):
-            self.stage(self.main, self.data, sibling, origin=True)
+            self.stage(self.main, self.data, self.archive, sibling, origin=True)
         self.assertFalse(list(self.root.iterdir()))
         for app, options in [
             (PROFILE, {}), ("discord", dict(resources=True)), ("yandex", dict(resources=True)),
@@ -175,7 +201,7 @@ class ClientDelivery(unittest.TestCase):
     def offline_boot(self, origin):
         from test_make_live_usb import sample_efi
         sibling, _ = self.pair()
-        program = self.stage(self.main, self.data, sibling, origin=origin)
+        program = self.stage(self.main, self.data, sibling, self.archive, origin=origin)
         loader = self.root / "boot.efi"
         loader.write_bytes(sample_efi() + b"usb: protected BOT capacity=")
         for file, suffix in [("desktop.tar", ""), ("desktop.idx", "-index"),
@@ -203,6 +229,8 @@ class ClientDelivery(unittest.TestCase):
             self.assertEqual(build["readback"](image, target + ".files/locales/en-US.pak"), pin(self.asset))
             if origin:
                 self.assertEqual(build["readback"](image, bundle.LIBRARY_PATH), pin(sibling[1]))
+                self.assertEqual(build["readback"](image, target + ".files/" + bundle.ARCHIVE),
+                                 pin(self.archive[1]))
                 self.assertEqual(program.read_bytes(), self.app)
 
         spec = ("", 0, bundle.NAME, len(self.app))

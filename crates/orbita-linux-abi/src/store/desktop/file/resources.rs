@@ -121,6 +121,14 @@ impl Plan {
         fs: &mut MemoryVolume, uid: u32, path: &str,
         files: Vec<(String, Arc<dyn FileSource>)>, allow_empty: bool,
     ) -> Result<Self> {
+        Self::collect_with(fs, uid, path, files, allow_empty, valid_name)
+    }
+
+    fn collect_with(
+        fs: &mut MemoryVolume, uid: u32, path: &str,
+        files: Vec<(String, Arc<dyn FileSource>)>, allow_empty: bool,
+        allowed: fn(&str, &str) -> bool,
+    ) -> Result<Self> {
         use orbita_compat::native::image::source::selected_source;
         let source = selected_source(fs, uid, path).map_err(|_| DENIED)?;
         let owner = path.strip_prefix("/programs/").ok_or(DENIED)?;
@@ -133,7 +141,7 @@ impl Plan {
         inputs.try_reserve_exact(files.len()).map_err(|_| 12)?;
         let mut total = 0usize;
         for (relative, source) in files {
-            if !valid_name(owner, &relative) {
+            if !allowed(owner, &relative) {
                 return Err(DENIED);
             }
             let guest = format!("{root}/{relative}");
@@ -180,6 +188,10 @@ impl Plan {
             store.mkdir_all(dir);
             store.modes.insert(dir.into(), 0o555);
         }
+        #[cfg(feature = "source-origin")]
+        let mut origin = self.origin.as_ref().map(|module| {
+            origin::install(store, &self.main, module)
+        }).transpose()?;
         for input in &self.files {
             let path = input.guest.as_str();
             let dir = parent(path);
@@ -198,6 +210,13 @@ impl Plan {
                     startup: None,
                 },
                 header: OnceCell::new(),
+                #[cfg(feature = "source-origin")]
+                archive: if path == origin::ARCHIVE_GUEST {
+                    Some(Archive {
+                        authority: origin.clone().ok_or(BAD)?,
+                        bytes: OnceCell::new(),
+                    })
+                } else { None },
                 #[cfg(feature = "source-resource-reuse")]
                 mapped: OnceCell::new(),
                 #[cfg(feature = "source-outcome")]
@@ -205,6 +224,11 @@ impl Plan {
                 #[cfg(feature = "source-resource-stats")]
                 maps: Cell::default(),
             });
+            // A script descriptor holds the module reader, which holds the
+            // owner. Keep a single health check for this entire chain, even
+            // if the application closes all of its open descriptors.
+            #[cfg(feature = "source-origin")]
+            if reader.archive.is_some() { origin = Some(reader.clone()); }
             let member = Member::new(path.into(), input.len, reader.clone());
             store.pending.files.insert(path.into(), Rc::new(member));
             store.modes.insert(path.into(), 0o444);
@@ -213,9 +237,9 @@ impl Plan {
         #[cfg(feature = "source-tools")]
         let tool = self.tool.as_ref().map(|t| t.install(store)).transpose()?;
         #[cfg(feature = "source-origin")]
-        let origin = self.origin.as_ref().map(|module| {
-            origin::install(store, &self.main, module)
-        }).transpose()?;
+        if let Some(authority) = &origin {
+            store.pending.origin = Some(authority.clone());
+        }
         store.resources = Some(Rc::new(Bound {
             plan: self, readers,
             #[cfg(feature = "source-origin")]
@@ -227,12 +251,22 @@ impl Plan {
     }
 }
 
+// Opening the exact script archive authenticates all of its bytes together.
+// Keep the original owner and module authority live on existing descriptors.
+#[cfg(feature = "source-origin")]
+struct Archive {
+    authority: Rc<dyn Reader>,
+    bytes: OnceCell<crate::store::Bytes>,
+}
+
 // No deferred file can be promoted to a mutable file, a command, an
-// interpreter or a library. Opening a source retains only the leading page.
-// The optional second reference requires an actual complete read-only mmap.
+// interpreter or a library. Ordinary data retains its first page until
+// a complete read-only mmap requests the rest.
 struct Data {
     file: DesktopFile,
     header: OnceCell<Vec<u8>>,
+    #[cfg(feature = "source-origin")]
+    archive: Option<Archive>,
     #[cfg(feature = "source-resource-reuse")]
     mapped: OnceCell<crate::store::Bytes>,
     // Completed open calls and positive logical bytes supplied to read
@@ -251,8 +285,27 @@ impl Data {
         self.counts.set(values);
     }
 
+    fn checked_bytes(&self) -> Option<&[u8]> {
+        #[cfg(feature = "source-origin")]
+        if let Some(archive) = &self.archive {
+            return archive.bytes.get().map(|bytes| &bytes[..]);
+        }
+        self.header.get().map(Vec::as_slice)
+    }
+
     fn open(&self) -> Result<()> {
         if !self.authorized() { return Err(IO); }
+        #[cfg(feature = "source-origin")]
+        if let Some(archive) = &self.archive {
+            if archive.bytes.get().is_none() {
+                let bytes = origin::archive(&self.file)?;
+                if !self.authorized() { return Err(IO); }
+                #[cfg(feature = "source-resource-reuse")]
+                self.mapped.set(bytes.clone()).map_err(|_| IO)?;
+                archive.bytes.set(bytes).map_err(|_| IO)?;
+            }
+            return Ok(());
+        }
         if self.header.get().is_none() {
             let head = self.file.copy(0..self.file.len().min(4096))?;
             if head.starts_with(b"\x7fELF") || head.starts_with(b"MZ")
@@ -268,8 +321,21 @@ impl Data {
 }
 
 impl Reader for Data {
-    fn failed(&self) -> bool { self.file.failed() }
-    fn authorized(&self) -> bool { self.file.authorized() }
+    fn failed(&self) -> bool {
+        #[cfg(feature = "source-origin")]
+        if self.archive.as_ref().is_some_and(|a| a.authority.failed()) {
+            self.file.failed.set(true);
+        }
+        self.file.failed()
+    }
+
+    fn authorized(&self) -> bool {
+        #[cfg(feature = "source-origin")]
+        if self.archive.as_ref().is_some_and(|a| !a.authority.authorized()) {
+            self.file.failed.set(true);
+        }
+        self.file.authorized()
+    }
     fn allows_full(&self) -> bool { false }
 
     fn load(&self, _: &str, range: Range<usize>, rights: Option<u32>) -> Result<Option<Vec<u8>>> {
@@ -278,7 +344,7 @@ impl Reader for Data {
         {
             return Err(DENIED);
         }
-        let header = self.header.get().ok_or(DENIED)?;
+        let header = self.checked_bytes().ok_or(DENIED)?;
         let mut out = Vec::new();
         out.try_reserve_exact(range.len()).map_err(|_| 12)?;
         out.resize(range.len(), 0);

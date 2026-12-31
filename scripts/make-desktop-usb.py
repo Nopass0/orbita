@@ -70,8 +70,10 @@ def program_path(source):
 DATA_TYPES = {"conf", "ini", "json", "txt", "pak", "dat", "bin", "png", "jpg", "jpeg", "webp", "ico", "ttf", "otf"}
 
 
-def resource_files(programs, resources):
-    """Exact owner spelling, a single optional subdirectory, never code or links."""
+def resource_files(programs, resources, *, origin=False):
+    """Exact spelling, no links. The private archive must match the full pinned medium."""
+    if origin:
+        import discord_client_release as bundle
     targets = {source.name for source in programs}
     files = {name.lower() for name in targets}
     directories = {}
@@ -81,10 +83,11 @@ def resource_files(programs, resources):
         if owner not in targets or len(result) >= 128:
             raise ValueError("unknown program or too many resource files")
         parts = relative.split("/")
+        archive = origin and owner == bundle.NAME and relative == bundle.ARCHIVE
         if (len(parts) > 2 or any(not re.fullmatch(r"[A-Za-z0-9_+][A-Za-z0-9_.+-]{0,95}", part)
                                   or part.endswith(".") for part in parts)
                 or parts[0].lower() == owner.lower() or "." not in parts[-1]
-                or parts[-1].rsplit(".", 1)[1].lower() not in DATA_TYPES):
+                or not archive and parts[-1].rsplit(".", 1)[1].lower() not in DATA_TYPES):
             raise ValueError(f"invalid resource name {relative!r}")
         path = owner + ".files"
         for part in parts:
@@ -145,7 +148,7 @@ def plan(loader, system, index, programs, *, extra=None, resources=(), tools=(),
         entries.append((source, target))
     executables = entries[first_program:]
     if resources:
-        entries.extend(resource_files([file for file, _ in executables], resources))
+        entries.extend(resource_files([file for file, _ in executables], resources, origin=origin is not None))
     if tools:
         item, pins = desktop_tool.binding([source for source, _ in executables], tools)
         entries.append(item)

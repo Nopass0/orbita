@@ -47,6 +47,37 @@ fn listing(
     Ok(entries)
 }
 
+fn allowed_file(owner: &str, name: &str, leaf: &str, len: usize) -> bool {
+    #[cfg(feature = "desktop-usb-origin")]
+    {
+        use orbita_compat::native::image::source::origin::{ARCHIVE, ARCHIVE_BYTES, OWNER};
+        if owner == OWNER && name == ARCHIVE && leaf == "app.asar" && len == ARCHIVE_BYTES {
+            return true;
+        }
+    }
+    #[cfg(not(feature = "desktop-usb-origin"))]
+    let _ = (owner, name, len);
+    leaf.rsplit_once('.').is_some_and(|(_, ext)| {
+        matches!(ext.to_ascii_lowercase().as_str(), "conf" | "ini" | "json" | "txt"
+            | "pak" | "dat" | "bin" | "png" | "jpg" | "jpeg" | "webp" | "ico" | "ttf" | "otf")
+    })
+}
+
+#[cfg(feature = "desktop-usb-origin")]
+#[test]
+fn the_only_archive_candidate_is_the_exact_original_sibling() {
+    use orbita_compat::native::image::source::origin::{ARCHIVE, ARCHIVE_BYTES, OWNER};
+    assert!(allowed_file(OWNER, ARCHIVE, "app.asar", ARCHIVE_BYTES));
+    assert!(allowed_file("other", "fonts/main.ttf", "main.ttf", 500));
+    for (owner, name, size) in [
+        ("discord", ARCHIVE, ARCHIVE_BYTES), (OWNER, "app.asar", ARCHIVE_BYTES),
+        (OWNER, "resources/App.asar", ARCHIVE_BYTES), (OWNER, ARCHIVE, ARCHIVE_BYTES - 1),
+        (OWNER, "resources/other.asar", ARCHIVE_BYTES),
+    ] {
+        assert!(!allowed_file(owner, name, name.rsplit('/').next().unwrap(), size));
+    }
+}
+
 pub(super) fn discover(
     fat: &mut FatVolume<'_>, dirs: Vec<FatDirEntry>, programs: &[(String, FatDirEntry)],
 ) -> Result<Vec<Item>, FsError> {
@@ -68,10 +99,7 @@ pub(super) fn discover(
             total = total.checked_add(len).ok_or(FsError::Corrupted)?;
             if found.len() == 128 || found.len() - start == 32 || total > 96 << 20
                 || !(1..=32 << 20).contains(&len)
-                || !entry.name.rsplit_once('.').is_some_and(|(_, ext)| {
-                    matches!(ext.to_ascii_lowercase().as_str(), "conf" | "ini" | "json" | "txt"
-                        | "pak" | "dat" | "bin" | "png" | "jpg" | "jpeg" | "webp" | "ico" | "ttf" | "otf")
-                })
+                || !allowed_file(owner, &name, &entry.name, len)
             {
                 return Err(FsError::Corrupted);
             }

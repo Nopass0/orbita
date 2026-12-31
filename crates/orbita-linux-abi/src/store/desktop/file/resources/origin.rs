@@ -4,8 +4,44 @@ use super::{
     Arc, BAD, Bound, DENIED, DesktopFile, FileSource, IO, Input, Member, MemoryVolume, Plan, Range,
     Rc, Reader, Result, Store, Vec,
 };
+use alloc::string::String;
+use orbita_compat::native::image::source::origin::{ARCHIVE, ARCHIVE_BYTES, OWNER};
 use orbita_compat::native::image::source::origin::{LIBRARY_BYTES as BYTES, OWNER_BYTES};
 use sha2::{Digest, Sha256};
+
+pub(super) const ARCHIVE_GUEST: &str = "/opt/Discord/resources/app.asar";
+const ARCHIVE_SHA256: [u8; 32] = [
+    0x3a, 0x40, 0xb5, 0x60, 0x79, 0xd7, 0xf7, 0xec, 0x48, 0x88, 0x87, 0x18, 0xf2, 0xa9, 0x16, 0xa0,
+    0x76, 0x87, 0xe9, 0xca, 0x4a, 0xca, 0xcf, 0x84, 0xf6, 0x2b, 0xe1, 0xb0, 0x2b, 0x79, 0xb1, 0x1a,
+];
+
+// This original archive contains script code. Never accept an arbitrary
+// extension or return a prefix until the complete pinned content is in
+// private memory. The same immutable allocation backs all later requests.
+pub(super) fn archive(file: &DesktopFile) -> Result<crate::store::Bytes> {
+    checked_archive(file, ARCHIVE_SHA256)
+}
+
+fn checked_archive(file: &DesktopFile, pin: [u8; 32]) -> Result<crate::store::Bytes> {
+    if file.len() != ARCHIVE_BYTES || !file.authorized() {
+        return Err(IO);
+    }
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(ARCHIVE_BYTES).map_err(|_| 12)?;
+    bytes.resize(ARCHIVE_BYTES, 0);
+    file.read(0, &mut bytes)?;
+    if Sha256::digest(&bytes)[..] != pin
+        || !file.authorized()
+        || bytes.starts_with(b"\x7fELF")
+        || bytes.starts_with(b"MZ")
+        || bytes.starts_with(b"#!")
+        || bytes.starts_with(b"ORBIMG")
+    {
+        file.failed.set(true);
+        return Err(IO);
+    }
+    Ok(Rc::new(bytes.into()))
+}
 
 const MAIN: &str = "/opt/Discord/Discord";
 const DISK: &str = "/programs/.Discord.tools/libffmpeg.so";
@@ -65,6 +101,28 @@ fn native(bytes: &mut [u8], original: [u8; 32], expected: [u8; 32]) -> Result<()
 }
 
 impl Plan {
+    pub(crate) fn for_origin(
+        fs: &mut MemoryVolume,
+        uid: u32,
+        path: &str,
+        files: Vec<(String, Arc<dyn FileSource>)>,
+        library: Arc<dyn FileSource>,
+    ) -> Result<Self> {
+        let plan = Self::collect_with(fs, uid, path, files, false, |owner, relative| {
+            super::valid_name(owner, relative) || owner == OWNER && relative == ARCHIVE
+        })?;
+        if let Some(input) = plan.files.iter().find(|input| input.guest == ARCHIVE_GUEST)
+            && (input.len != ARCHIVE_BYTES
+                || plan
+                    .files
+                    .iter()
+                    .any(|other| other.inode == input.inode && other.guest != ARCHIVE_GUEST))
+        {
+            return Err(DENIED);
+        }
+        plan.with_origin(fs, library)
+    }
+
     pub(crate) fn with_origin(
         mut self,
         fs: &MemoryVolume,
@@ -143,7 +201,6 @@ pub(super) fn install(
     let member = Member::new(GUEST.into(), BYTES, reader.clone());
     store.pending.files.insert(GUEST.into(), Rc::new(member));
     store.modes.insert(GUEST.into(), 0o444);
-    store.pending.origin = Some(reader.clone());
     Ok(reader)
 }
 

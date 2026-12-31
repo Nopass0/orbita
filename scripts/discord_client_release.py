@@ -22,6 +22,8 @@ LIBRARY_PIN = (2219880, "9cb646df7e0bb1a1b7cf20e9acf55bfd273c95dd2ed71222ffd0f7d
 LIBRARY_TABLE_SHA256 = "9e5151178190794ec38598a85da6d172fa293810234f45b266635b75ab66f363"
 OWNER_TABLE = "owner.pages"
 LIBRARY_TABLE = "library.pages"
+ARCHIVE = "resources/app.asar"
+ARCHIVE_PIN = (4271633, "3a40b56079d7f7ec48888718f2a916a07687e9ca4acacf84f62be1b02b79b11a")
 ASSETS = {
     "chrome_100_percent.pak": (719609, "e3139b2946b1259efd6043a08e89b5320e8435b9f094ddc5959a588c94de43d7"),
     "icudtl.dat": (10824576, "e1ed8f674bb8449731b79cae956042da59f9ecbd37c8d3f86586a22b4836e5b2"),
@@ -34,6 +36,11 @@ ASSETS = {
 }
 
 
+def assets(*, origin=False):
+    """The script archive is bound only to the private executable and library."""
+    return {**ASSETS, ARCHIVE: ARCHIVE_PIN} if origin else ASSETS
+
+
 def fetch(root):
     package, record = client.fetch(root)
     if record["bytes"] != PACKED:
@@ -43,7 +50,7 @@ def fetch(root):
 
 def members(package, visit, *, origin=False):
     """Permit a flat archive or one common wrapper, never a filesystem path."""
-    allowed = {NAME, *ASSETS}
+    allowed = {NAME, *assets(origin=origin)}
     if origin:
         allowed.add(LIBRARY)
     parent = None
@@ -73,8 +80,9 @@ def origin_members(package, visit):
 def verify(root, manifest, *, origin=False):
     """A rejected archive or changed staged file must never be published."""
     selected = [("program", PROGRAM, OWNER_TABLE, PAGE_TABLE_SHA256)]
+    checked = assets(origin=origin)
     if origin:
-        if set(manifest) != ASSETS.keys():
+        if set(manifest) != checked.keys():
             raise ValueError("private library requires all reviewed client data")
         selected.append((LIBRARY, LIBRARY_PIN, LIBRARY_TABLE, LIBRARY_TABLE_SHA256))
     for name, pin, table, table_pin in selected:
@@ -85,7 +93,7 @@ def verify(root, manifest, *, origin=False):
             raise ValueError("unreviewed desktop client, library or page table")
     for i, name in enumerate(manifest):
         source = root / f"data-{i}"
-        if (source.stat().st_size, deb.digest(source)) != ASSETS[name]:
+        if (source.stat().st_size, deb.digest(source)) != checked[name]:
             raise ValueError("unreviewed desktop resource")
 
 
@@ -116,7 +124,7 @@ def check_medium(expected, resources, *, origin=False):
     path = "/programs/" + NAME
     approved = {path: PROGRAM}
     if resources:
-        approved.update({path + ".files/" + name: pin for name, pin in ASSETS.items()})
+        approved.update({path + ".files/" + name: pin for name, pin in assets(origin=origin).items()})
     if origin:
         if not resources:
             raise ValueError("private library requires client data")

@@ -386,14 +386,15 @@ def verify_inputs(pins, app, program, resources, tools=(), *, widget=None, origi
     """Check the one selected program and the complete, fixed set of required data."""
     key = BUILD["program_path"](program)
     expected = {key: (release.PROGRAMS[app][3], release.deb.digest(program))}
+    sizes = release.resource_sizes(app, origin=origin is not None)
     for owner, name, source in resources:
-        if owner != program.name or name not in release.DATA[app]:
+        if owner != program.name or name not in sizes:
             raise ValueError("incorrect program data owner")
         path = key + ".files/" + name
         if path in expected:
             raise ValueError("duplicate program data")
-        expected[path] = (release.DATA[app][name], release.deb.digest(source))
-    if resources and len(expected) != len(release.DATA[app]) + 1:
+        expected[path] = (sizes[name], release.deb.digest(source))
+    if resources and len(expected) != len(sizes) + 1:
         raise ValueError("incomplete program data")
     if tools:
         (source, path), locks = release.private.binding([program], tools)
@@ -420,7 +421,8 @@ def verify_inputs(pins, app, program, resources, tools=(), *, widget=None, origi
 
 def boot(args, program, *, arm=None):
     pins = {}
-    resources = release.resources_for(args.app, program) if args.resources else []
+    private = getattr(args, "origin_root", None) is not None
+    resources = release.resources_for(args.app, program, origin=private) if args.resources else []
     tools = release.tools_for(args.app, program) if args.updater_root or args.crashpad_root else []
 
     widget = tools[0][2].with_name(release.private.WIDGET) if args.widget else None
