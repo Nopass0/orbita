@@ -14,6 +14,23 @@ DETAILS = (" missing=1/444/1 child_fault=3/1/2/0/0/5/1/19/1/1 main_fault=1/1/2/0
 FAULT = EXIT.replace("exit=1 ", "exit=139 ")
 
 
+class PrimaryProtection(unittest.TestCase):
+    def test_mp_is_a_known_policy_of_the_last_visible_main_denial(self):
+        calls = "1/10/13/1,1/10/13/2,2/10/13/1,3/10/13/1,4/10/13/1"
+        row = ROW.replace("1/257/2/3", calls) + DETAILS
+        for code, why in enumerate(("writable_code", "no_exec", "shared_ceiling", "read_only", "filter"), 1):
+            result = failure.parse(row + f" mp={code}", {"pid": 2})
+            self.assertEqual(result["protection"], {"error_index": 1, "reason": why})
+        self.assertNotIn("protection", failure.parse(row, {"pid": 2}))
+        for tail in ("0", "6", "-1", "02", "text", "1 mp=2"):
+            with self.assertRaises(ValueError):
+                failure.parse(row + " mp=" + tail, {"pid": 2})
+        for invalid in (row.replace("1/10/13/", "1/10/12/"), row.replace("1/10/13/", "2/10/13/"),
+                        row.replace("1/10/13/", "1/9/13/"), ROW + EVENTS, ROW):
+            with self.assertRaises(ValueError):
+                failure.parse(invalid + " mp=1", {"pid": 2})
+
+
 class KernelStop(unittest.TestCase):
     def test_kernel_cpu_fault_exports_only_vector_and_stops_before_diagnostics(self):
         for name, vector in failure.VECTORS_X86.items():

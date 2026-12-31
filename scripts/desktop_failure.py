@@ -2,6 +2,7 @@
 import re
 
 PREFIX = "usb-failure: "
+PROTECTION = (None, "writable_code", "no_exec", "shared_ceiling", "read_only", "filter")
 COUNTERS = ("pid", "error", "calls", "unsupported", "children", "clients", "protocol", "commits",
             "opened", "used", "opens", "read", "mapped", "terminal")
 NUMBER = re.compile(r"(?:0|[1-9][0-9]{0,19})")
@@ -407,6 +408,9 @@ def _decode(line, owner, prefix):
     # Recognize only complete revisions. Legacy records end after files
     # or after main_fault. Extended faults have one extra numeric topic.
     tail = tokens[len(fields):]
+    policy = len(tail) == len(EVENTS) + 3 and tail[-1].startswith("mp=")
+    if policy:
+        code = number(tail.pop()[3:], len(PROTECTION) - 1)
     details = len(tail) == len(EVENTS) + 2
     if tail and not details and len(tail) != len(EVENTS):
         raise ValueError("partial failure receipt")
@@ -432,6 +436,11 @@ def _decode(line, owner, prefix):
             receipt[key] = event(value, key, receipt, details=details)
         if details:
             child_rows(tail[len(EVENTS):], receipt["child_fault"])
+        if policy:
+            matches = [i for i, item in enumerate(receipt["errors"]) if item[:3] == [1, 10, 13]]
+            if not matches or not code:
+                raise ValueError("unbound primary memory protection code")
+            receipt["protection"] = dict(error_index=matches[-1], reason=PROTECTION[code])
         if (bool(receipt["missing"]) != bool(receipt["unsupported"])
                 or bool(receipt["main_fault"]) != (receipt["terminal"] in (2, 3))
                 or receipt["children"] and not receipt["child_fault"]

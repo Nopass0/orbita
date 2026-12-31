@@ -339,8 +339,9 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
                                     for row in after[len(before):].splitlines(keepends=True))
         report.update(desktop_browser_page.delivery(before, after, job))
         report["child_history"] = desktop_child_report.read(before, after, job)
-        report["jitless_requested"] = desktop_child_report.jitless(before, after, job, jitless)
         report.update(page=page.report, result=result, navigation_confirmed=result == "offline_page_rendered")
+    if page is not None or app == release.bundle.PROFILE:
+        report["jitless_requested"] = desktop_child_report.jitless(before, after, job, jitless)
     retained = retain_resources or (resource_pair and arm == "shared")
     counts = desktop_resource_counts.parse(before, after, job, retained=retained)
     if retain_resources:
@@ -457,7 +458,9 @@ def page_requirements(args):
     if args.widget and not args.offline_page:
         return "--widget requires --offline-page"
     if args.jitless and not args.offline_page:
-        return "--jitless requires --offline-page"
+        if (getattr(args, "app", None) != release.bundle.PROFILE
+                or not getattr(args, "origin_root", None) or not args.resources):
+            return "--jitless requires --offline-page or the pinned --origin-root and --resources"
     if args.offline_page and not args.first_run:
         return "--offline-page requires --first-run"
     if args.first_run and not args.crashpad_root:
@@ -485,7 +488,7 @@ if __name__ == "__main__":
     parser.add_argument("--widget", action="store_true",
                         help="include the reviewed browser module for the offline test with --jitless or --widget-map")
     parser.add_argument("--jitless", action="store_true",
-                        help="require the pinned browser's --js-flags=--jitless launch receipt")
+                        help="require the pinned program's --js-flags=--jitless launch receipt")
     parser.add_argument("--offline-page", action="store_true",
                         help="type an offline HTML document in the original browser after --first-run")
     parser.add_argument("--first-run", action="store_true",

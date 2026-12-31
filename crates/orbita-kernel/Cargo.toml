@@ -189,6 +189,8 @@ desktop-usb-origin = [
     "desktop-usb-extra", "desktop-usb-resources", "orbita-linux-abi/source-origin",
     "orbita-compat/source-desktop-origin",
 ]
+# Isolated comparison on the authenticated owner. No writable executable pages.
+desktop-usb-origin-jitless = ["desktop-usb-origin", "desktop-usb-outcome", "desktop-usb-reexec"]
 # Independent supplemental tar and index for checked four-span USB sources.
 desktop-usb-extra = [
     "desktop-usb-index", "orbita-linux-abi/source-desktop-extra",

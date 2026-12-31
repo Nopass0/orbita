@@ -19,6 +19,45 @@ EXIT = "desktop job wayland exit=1 slices=8 pid=2 ap_ticks=0 ap_calls=0\n"
 
 
 class VendorProgram(unittest.TestCase):
+    def test_client_mode_requires_the_preselected_private_pair(self):
+        validate = TRIAL["page_requirements"]
+        flags = dict(widget=False, widget_file=False, widget_map=False, first_run=False,
+                     offline_page=False, jitless=True, origin_root=Path("pinned"),
+                     app=release.bundle.PROFILE, resources=True)
+        self.assertIsNone(validate(SimpleNamespace(**flags)))
+        for key, value in (("app", "discord"), ("app", "yandex"), ("origin_root", None), ("resources", False)):
+            with self.subTest(option=key):
+                self.assertIsNotNone(validate(SimpleNamespace(**{**flags, key: value})))
+
+    def test_client_mode_receipt_matches_only_the_queued_process_even_before_a_window(self):
+        trial = TRIAL["trial"]
+        ns = trial.__globals__
+        mode = "usb-jitless: pid=2\n"
+        pin = (1, "a"*64)
+        for enabled, log, valid in ((False, "", True), (True, mode, True), (False, mode, False),
+                                    (True, "", False), (True, mode*2, False), (True, mode.replace("2", "3"), False)):
+            with self.subTest(enabled=enabled, log=log), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / "serial.log").write_text("boot\n"+LOAD+log+EXIT)
+                (root / "release-00.ppm").touch()
+                capture = Mock(return_value=(None, Mock(start=198, finish=200)))
+                with (patch.dict(ns, actions=Mock(return_value=(None, None, capture, None))),
+                      patch.dict(ns["USB"], select=Mock(return_value=("boot\n", (1, 1))),
+                                 press_run=Mock(return_value=(100, 180))),
+                      patch.dict(ns["DISK"], media_stats=Mock(side_effect=[(0, 0), (512, 1)])),
+                      patch.dict(ns["BUILD"], readback=Mock(return_value=pin)),
+                      patch.object(ns["desktop_usb"], "require_protected"),
+                      patch.object(ns["discord_client"], "linkage", return_value={}),
+                      patch("builtins.print"),
+                      self.assertRaisesRegex(ValueError, "interaction not confirmed" if valid else "comparison mode|mode outside queue admission")):
+                    trial(Mock(), root, root, None, app=release.bundle.PROFILE, program=Path(release.bundle.NAME),
+                          pins={release.bundle.LIBRARY_PATH: pin}, jitless=enabled)
+                if valid:
+                    report = json.loads((root / "results.json").read_text())
+                    self.assertEqual(report["result"], "exited")
+                    self.assertIs(report["jitless_requested"], enabled)
+                    self.assertIsNone(report["window_log_ns"])
+
     def test_default_browser_arguments_still_require_the_mapped_widget_and_owner(self):
         validate = TRIAL["page_requirements"]
         flags = dict(widget=True, widget_map=True, widget_file=True, first_run=True,

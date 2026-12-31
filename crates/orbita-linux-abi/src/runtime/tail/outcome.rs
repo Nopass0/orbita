@@ -74,15 +74,21 @@ impl<const N: usize> Recent<N> {
     }
 }
 
-#[cfg(feature = "source-child-proof")]
+#[cfg(any(feature = "source-child-proof", feature = "source-origin"))]
 impl<const N: usize> Recent<N> {
-    // Only report the latest mprotect denial still visible in ce. A
-    // different error or an old slot must never supply a policy reason.
+    #[cfg(feature = "source-child-proof")]
     fn protection_code(&self) -> u8 {
+        self.visible_protection(2, None)
+    }
+
+    // Only the latest mprotect denial in the serialized ring is eligible.
+    // An unknown policy on that row must not inherit a previous reason.
+    fn visible_protection(&self, limit: usize, role: Option<u8>) -> u8 {
         use crate::memory::ProtectionDenial::*;
         let (a, b) = self.records.split_at(self.next);
-        let last = b.iter().chain(a).rev().take(2)
-            .find(|c| c.repeats != 0 && c.number == 10 && c.error == 13);
+        let last = b.iter().chain(a).rev().take(limit)
+            .find(|c| c.repeats != 0 && c.number == 10 && c.error == 13
+                && role.is_none_or(|r| r == c.role));
         match last.and_then(|c| c.protection) {
             Some(WritableCode) => 1,
             Some(NoExec) => 2,
@@ -176,10 +182,17 @@ impl fmt::Display for Outcome<'_> {
             f.write_str(" ce=")?;
             errors.numbers(f, 2)?;
             f.write_str(" cf=")?;
-            files.numbers(f, 2)
+            files.numbers(f, 2)?;
         } else {
-            f.write_str(" ce=- cf=-")
+            f.write_str(" ce=- cf=-")?;
         }
+        #[cfg(feature = "source-origin")]
+        {
+            // Report the primary leader independently of frozen child rows.
+            let code = self.0.errors.visible_protection(8, Some(b'M'));
+            if code != 0 { write!(f, " mp={code}")?; }
+        }
+        Ok(())
     }
 }
 
@@ -209,6 +222,31 @@ mod tests {
         assert_eq!(errors.protection_code(), 5);
         errors.push(Call { error: 22, ..denied });
         assert_eq!(errors.protection_code(), 0);
+    }
+
+    #[cfg(feature = "source-origin")]
+    #[test]
+    fn primary_policy_uses_only_the_last_visible_main_denial() {
+        use crate::memory::ProtectionDenial::*;
+        let files = History::default();
+        let mut tail = Tail::default();
+        for (i, why) in [WritableCode, NoExec, SharedCeiling, ReadOnly, Filter].into_iter().enumerate() {
+            tail.protection = Some(why);
+            tail.push(10, true, true, Some(13));
+            for (leader, primary) in [(false, true), (true, false), (false, false)] {
+                tail.protection = Some(Filter);
+                tail.push(10, leader, primary, Some(13));
+            }
+            assert!(tail.outcome(&files).to_string().ends_with(&alloc::format!(" mp={}", i + 1)));
+            tail.push(10, true, true, Some(13));
+            assert!(!tail.outcome(&files).to_string().contains(" mp="));
+        }
+        tail.protection = Some(WritableCode);
+        tail.push(10, true, true, Some(13));
+        for n in 40..47 { tail.push(n, true, true, Some(2)); }
+        assert!(tail.outcome(&files).to_string().ends_with(" mp=1"));
+        tail.push(47, true, true, Some(2));
+        assert!(!tail.outcome(&files).to_string().contains(" mp="));
     }
 
     #[test]

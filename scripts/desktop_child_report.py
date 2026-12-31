@@ -16,7 +16,7 @@ EXIT = _pattern("exit", "pid seq exec kept code signal threads")
 SUMMARY = _pattern("summary", "pid children threads overflow")
 
 
-PROTECTION = (None, "writable_code", "no_exec", "shared_ceiling", "read_only", "filter")
+PROTECTION = detail.PROTECTION
 
 
 LOADING = "usb-loading:"

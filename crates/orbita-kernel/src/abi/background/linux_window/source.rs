@@ -176,24 +176,39 @@ pub(crate) fn start_mounted(
     let profile = Timing::disk(began, boundaries, micros(), program.system_bytes());
     #[cfg(all(feature = "desktop-source-reader-root", feature = "desktop-usb-profile"))]
     let profile = profile.with_private_reader(completed);
-    // Only the exact browser + verified helper may enter this comparison.
-    // Preserve all explicit arguments and all other programs unchanged.
-    #[cfg(feature = "desktop-usb-jitless")]
-    let diagnostic = (args.is_empty() && program.has_source_tool()
-        && path.strip_prefix("/programs/") == Some(orbita_compat::native::image::source::crashpad::OWNER))
+    // Preserve explicit arguments and ordinary launches in both comparisons.
+    #[cfg(any(feature = "desktop-usb-jitless", feature = "desktop-usb-origin-jitless"))]
+    let diagnostic = (args.is_empty() && compare_jitless(path, &program))
         .then(|| [String::from("--js-flags=--jitless")]);
-    #[cfg(feature = "desktop-usb-jitless")]
+    #[cfg(any(feature = "desktop-usb-jitless", feature = "desktop-usb-origin-jitless"))]
     let args = diagnostic.as_ref().map_or(args, |values| values.as_slice());
     let pid = queue_desktop(
         path, program, args, uid, fs, grant,
         #[cfg(feature = "desktop-usb-profile")]
         Some(Box::new(profile)),
     )?;
-    #[cfg(feature = "desktop-usb-jitless")]
+    #[cfg(any(feature = "desktop-usb-jitless", feature = "desktop-usb-origin-jitless"))]
     if diagnostic.is_some() {
         orbita_platform::log_record_fmt(format_args!("usb-jitless: pid={pid}"));
     }
     Ok(pid)
+}
+
+#[cfg(any(feature = "desktop-usb-jitless", feature = "desktop-usb-origin-jitless"))]
+fn compare_jitless(path: &str, program: &SourceWindow) -> bool {
+    #[cfg(feature = "desktop-usb-jitless")]
+    if path.strip_prefix("/programs/") == Some(orbita_compat::native::image::source::crashpad::OWNER)
+        && program.has_source_tool()
+    {
+        return true;
+    }
+    #[cfg(feature = "desktop-usb-origin-jitless")]
+    if path == orbita_compat::native::image::source::origin::OWNER_PATH
+        && program.origin_library().is_some()
+    {
+        return true;
+    }
+    false
 }
 
 #[cfg(any(feature = "test-source-desktop", feature = "desktop-usb-files"))]

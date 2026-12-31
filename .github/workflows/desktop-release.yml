@@ -48,6 +48,10 @@ on:
         type: boolean
         description: Allow the active process to exec the exact selected USB file again
         default: false
+      client_jitless:
+        type: boolean
+        description: Ask the pinned Discord client to run V8 without JIT (requires resources and reexec)
+        default: false
       resource_table:
         type: boolean
         description: Share the verified data directory for multiple opens (requires resources)
@@ -94,6 +98,9 @@ jobs:
           fi
           if [[ "${{ inputs.tool_reads }}" == true ]]; then
             [[ "${{ inputs.tools }}" == true && "$RETAIN_RESOURCES" == true && "${{ inputs.tool_network }}" == false ]]
+          fi
+          if [[ "${{ inputs.client_jitless }}" == true ]]; then
+            [[ "${{ inputs.app }}" == discord-client && "${{ inputs.resources }}" == true && "${{ inputs.reexec }}" == true ]]
           fi
           if [[ "${{ inputs.resource_table }}" == true ]]; then
             [[ "${{ inputs.resources }}" == true ]]
@@ -222,6 +229,7 @@ jobs:
                 export ORBITA_ORIGIN_OWNER_PAGES="$bin/owner.pages"
                 export ORBITA_ORIGIN_LIBRARY_PAGES="$bin/library.pages"
                 features+=,desktop-usb-origin
+                if [[ "${{ inputs.client_jitless }}" == true ]]; then features+=,desktop-usb-origin-jitless; fi
               fi
               if [[ "${{ inputs.crashpad }}" == true ]]; then
                 bin="$RUNNER_TEMP/browser-release"
@@ -307,7 +315,7 @@ jobs:
           if [[ "${{ inputs.crashpad }}" == true ]]; then options+=(--crashpad-root "$RUNNER_TEMP/browser-release"); fi
           if [[ "${{ inputs.first_run }}" == true ]]; then options+=(--first-run); fi
           if [[ "${{ inputs.offline_page }}" != false ]]; then options+=(--offline-page); fi
-          if [[ "${{ inputs.offline_page }}" == jitless* ]]; then options+=(--jitless); fi
+          if [[ "${{ inputs.offline_page }}" == jitless* || "${{ inputs.client_jitless }}" == true ]]; then options+=(--jitless); fi
           if [[ "${{ inputs.offline_page }}" == jitless-widget* || "${{ inputs.offline_page }}" == widget-stack ]]; then options+=(--widget); fi
           if [[ "${{ inputs.offline_page }}" == jitless-widget-* || "${{ inputs.offline_page }}" == widget-stack ]]; then options+=(--widget-file); fi
           if [[ "${{ inputs.offline_page }}" == jitless-widget-map || "${{ inputs.offline_page }}" == *widget-stack ]]; then options+=(--widget-map); fi
