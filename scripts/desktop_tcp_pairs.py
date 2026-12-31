@@ -23,11 +23,12 @@ REUSE = ("pair", "reuse")
 PAGES = ("pair", "pages")
 VERIFIED = ("pair", "verified")
 CPU_SMP = ("pair", "cpu")
+QUAD_SMP = ("pair", "quad")
 RETAIN = ("pages", "retain")
 DISPATCH = ("pages", "dispatch")
 METERED = (RETAIN, DISPATCH)
 PAGED = frozenset(p for comparison in METERED for p in comparison) | {"verified"}
-COMPARISONS = (POLICIES, OVERLAP, RETENTION, REUSE, PAGES, VERIFIED, CPU_SMP, *METERED)
+COMPARISONS = (POLICIES, OVERLAP, RETENTION, REUSE, PAGES, VERIFIED, CPU_SMP, QUAD_SMP, *METERED)
 RANKS = ("first", "second", "third")
 FRAMES = ("action_to_welcome", "start_release_to_form")
 SOCKET = ("action_to_first_syn_ns", "action_to_first_payload_ns")
@@ -35,7 +36,7 @@ SOCKET = ("action_to_first_syn_ns", "action_to_first_payload_ns")
 
 def processor_count(policies):
     # Both sides must use identical firmware topology, including denials.
-    return 2 if policies == CPU_SMP else 1
+    return 2 if policies in (CPU_SMP, QUAD_SMP) else 1
 
 
 def schedule(policies=POLICIES):
@@ -188,7 +189,7 @@ def summary(root, hashes, policies=POLICIES):
             raise ValueError("different USB allocation")
         fat = actual
         if online:
-            if policies in (RETENTION, REUSE, PAGES, VERIFIED, CPU_SMP, *METERED):
+            if policies in (RETENTION, REUSE, PAGES, VERIFIED, CPU_SMP, QUAD_SMP, *METERED):
                 # checked() has verified the next owner, fresh timing and absent network grant.
                 second = report["runs"][1]
                 values.update({"reopen_" + key: second["host_observed_ns"][key] for key in FRAMES})
@@ -209,6 +210,7 @@ def summary(root, hashes, policies=POLICIES):
 def main():
     parser = tcp.arguments(__doc__)
     variant = parser.add_mutually_exclusive_group(required=True)
+    variant.add_argument("--quad-efi", type=Path, help="Compare 128 and 256 KiB scans on two CPUs")
     variant.add_argument("--cpu-efi", type=Path, help="Compare CPU admission on two vCPUs with the full file check")
     variant.add_argument("--pair-efi", type=Path, help="Compare paired reads with the ordinary --efi")
     variant.add_argument("--work-efi", type=Path, help="Compare USB work with paired reads in --efi")
@@ -223,7 +225,9 @@ def main():
     args = parser.parse_args()
     if args.cpu_accelerator != "kvm" or args.program.name != "Telegram":
         parser.error("requires KVM and the original Telegram")
-    if args.cpu_efi is not None:
+    if args.quad_efi is not None:
+        policies, paths = QUAD_SMP, dict(pair=args.efi, quad=args.quad_efi)
+    elif args.cpu_efi is not None:
         policies, paths = CPU_SMP, dict(pair=args.efi, cpu=args.cpu_efi)
     elif args.dispatch_efi is not None:
         policies, paths = DISPATCH, dict(pages=args.efi, dispatch=args.dispatch_efi)

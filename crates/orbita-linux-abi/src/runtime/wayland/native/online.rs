@@ -23,6 +23,8 @@ const DENIED: &str = "network application identity unavailable";
 const CHUNK: usize = 64 << 10;
 #[cfg(feature = "source-tcp-pair")]
 const PAIR: usize = 2 * CHUNK;
+#[cfg(all(feature = "source-tcp-quad", not(feature = "source-tcp-work")))]
+const QUAD: usize = 2 * PAIR;
 const MAX_BYTES: usize = 1 << 20;
 const MAX_US: u64 = 4_000;
 
@@ -169,6 +171,13 @@ impl SourceTcp {
     }
 
     fn reserve_buffer(&mut self) -> Result<(), &'static str> {
+        // Overlap owns two independent pair buffers. Leave it unchanged
+        // if both experiments are requested in a single build.
+        #[cfg(all(feature = "source-tcp-quad", not(feature = "source-tcp-work")))]
+        if self.profile.len >= QUAD && self.buffer.try_reserve_exact(QUAD).is_ok() {
+            self.buffer.resize(QUAD, 0);
+            return Ok(());
+        }
         // Failure to get the optional second half does not disqualify a
         // file. Keep the original bound when only a normal buffer fits.
         #[cfg(feature = "source-tcp-pair")]
@@ -189,8 +198,16 @@ impl SourceTcp {
         // The immutable source owns adjacency and media checks. Only a
         // refusal *before* I/O allows a normal read. No partial pair or
         // transport error can reach the digest or cause another command.
+        #[cfg(all(feature = "source-tcp-quad", not(feature = "source-tcp-work")))]
+        if remaining >= QUAD && self.buffer.len() == QUAD {
+            match self.file.try_read_quad_at(self.read, &mut self.buffer) {
+                Ok(Some(QUAD)) => return Ok(QUAD),
+                Ok(None) if self.source_live() => {}
+                _ => return Err(DENIED),
+            }
+        }
         #[cfg(feature = "source-tcp-pair")]
-        if remaining >= PAIR && self.buffer.len() == PAIR {
+        if remaining >= PAIR && self.buffer.len() >= PAIR {
             #[cfg(feature = "source-tcp-work")]
             let result = self.prior.read(
                 self.file.as_ref(),
@@ -199,7 +216,7 @@ impl SourceTcp {
                 &mut self.hash,
             );
             #[cfg(not(feature = "source-tcp-work"))]
-            let result = self.file.try_read_pair_at(self.read, &mut self.buffer);
+            let result = self.file.try_read_pair_at(self.read, &mut self.buffer[..PAIR]);
             match result {
                 Ok(Some(PAIR)) => return Ok(PAIR),
                 Ok(None) if self.source_live() => {}

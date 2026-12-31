@@ -212,9 +212,16 @@ class Pairs(unittest.TestCase):
                 series.summary(self.root, self.hashes, policies)
 
     def test_cpu_admission_uses_two_cores_and_full_verification_in_every_boot(self):
-        policies = series.CPU_SMP
+        self.check_full_smp(series.CPU_SMP)
+
+    def test_quad_scan_keeps_the_same_full_digest_and_topology(self):
+        self.check_full_smp(series.QUAD_SMP)
+
+    def check_full_smp(self, policies):
+        self.assertEqual(series.processor_count(policies), 2)
+        self.assertFalse(set(policies) & series.PAGED)
         paths = {p: self.root / p for p in policies}
-        paths["cpu"].write_text("admission")
+        paths[policies[1]].write_text(policies[1])
         self.hashes = series.images(paths, policies)
         for sample, policy, online in series.schedule(policies):
             report = self.record(sample, policy, online)
@@ -223,7 +230,7 @@ class Pairs(unittest.TestCase):
             folder.mkdir()
             (folder / "results.json").write_text(json.dumps(report))
         result = series.summary(self.root, self.hashes, policies)
-        self.assertEqual(result["order"][:2], ["cancel-pair", "cancel-cpu"])
+        self.assertEqual(result["order"][:2], ["cancel-pair", "cancel-" + policies[1]])
         self.assertEqual(result["paired_median"]["reopen_action_to_welcome"], 0)
         for sample in result["order"]:
             path = self.root / sample / "results.json"
@@ -498,6 +505,16 @@ class Pairs(unittest.TestCase):
         self.assertIn("cargo desktop-usb --features desktop-sha-admission", build)
         self.assertIn("--efi target/desktop-files-tcp-pair.efi --cpu-efi target/desktop-files-tcp-cpu.efi", trial)
         self.assertIn("policies=(pair cpu)", trial)
+        self.assertEqual([s for s in flow if "inputs.release_pair == 'files-tcp-quad-smp'" in s],
+                         [build, trial, convert, failed, save])
+        self.assertEqual(kernel["desktop-tcp-quad"], [
+            "desktop-tcp-pair", "orbita-hw/protected-read-quad", "orbita-fs/protected-file-quad",
+            "orbita-linux-abi/source-tcp-quad"])
+        self.assertNotIn("desktop-tcp-quad", kernel["desktop-usb-release"])
+        self.assertIn("cargo desktop-usb --features desktop-tcp-quad", build)
+        self.assertIn("feature=quad", build)
+        self.assertIn("--efi target/desktop-files-tcp-pair.efi --quad-efi target/desktop-files-tcp-quad.efi", trial)
+        self.assertIn("policies=(pair quad)", trial)
         for feature in ("desktop-tcp-meter", "desktop-tcp-retain", "desktop-tcp-dispatch"):
             self.assertNotIn(feature, kernel["desktop-usb-release"])
         self.assertIn("--efi target/desktop-files-tcp-pages.efi --retain-efi target/desktop-files-tcp-retain.efi", trial)
@@ -524,6 +541,7 @@ class Pairs(unittest.TestCase):
                 self.assertIn("inputs.release_pair != 'files-tcp-dispatch'", group)
                 self.assertIn("inputs.release_pair != 'files-tcp-verified'", group)
                 self.assertIn("inputs.release_pair != 'files-tcp-cpu-smp'", group)
+                self.assertIn("inputs.release_pair != 'files-tcp-quad-smp'", group)
 
 
 if __name__ == "__main__":

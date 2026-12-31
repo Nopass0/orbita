@@ -1,6 +1,9 @@
 //! The same digest and time budget apply on both sides of a chunk boundary.
 use super::*;
 
+#[cfg(all(feature = "source-tcp-quad", not(feature = "source-tcp-work")))]
+mod quad;
+
 #[derive(Clone, Copy)]
 enum Pair {
     Complete,

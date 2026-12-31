@@ -26,7 +26,8 @@ impl Reads {
         }
         let sectors = u16::from_be_bytes([cbw[22], cbw[23]]);
         let bytes = usize::from(sectors) * 512;
-        if !(1..=256).contains(&sectors) || cbw[8..12] != (bytes as u32).to_le_bytes() {
+        let program = cfg!(feature = "desktop-tcp-quad") && sectors == 512;
+        if (!program && !(1..=256).contains(&sectors)) || cbw[8..12] != (bytes as u32).to_le_bytes() {
             return false;
         }
         *self = Self::First(bytes);
@@ -44,7 +45,13 @@ impl Reads {
             }
             // Work belongs only to the first data buffer. Disk checks the
             // count, signature, tag, residue and status before publication.
-            Self::Tail(left) if size == left && !work => Self::Status,
+            Self::Tail(left) if size == left.min(65536) && !work => {
+                if left == size {
+                    Self::Status
+                } else {
+                    Self::Tail(left - size)
+                }
+            }
             Self::Status if size == 13 && !work => Self::Idle,
             _ => return false,
         };

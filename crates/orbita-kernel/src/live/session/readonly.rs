@@ -204,7 +204,7 @@ fn physical_pair(first: u32, sectors: u32, lba: u32, len: usize) -> Option<u32> 
     Some(head)
 }
 
-#[cfg(feature = "desktop-usb-quad")]
+#[cfg(any(feature = "desktop-usb-quad", feature = "desktop-tcp-quad"))]
 fn physical_quad(first: u32, sectors: u32, lba: u32, len: usize) -> Option<u32> {
     let head = physical_pair(first, sectors, lba, 131072)?;
     let next = lba.checked_add(256)?;
@@ -221,6 +221,8 @@ fn physical_quad(first: u32, sectors: u32, lba: u32, len: usize) -> Option<u32> 
 impl orbita_fs::fat::frozen::PairedReadPartition for Partition {
     #[cfg(feature = "desktop-usb-quad")]
     const ARCHIVE_QUADS: bool = true;
+    #[cfg(feature = "desktop-tcp-quad")]
+    const PROGRAM_QUADS: bool = true;
 
     fn read_pair_with_work(
         &mut self,
@@ -233,7 +235,7 @@ impl orbita_fs::fat::frozen::PairedReadPartition for Partition {
         let active = || current(bsp) && live(&self.epoch);
         let mut read = || {
             let (first, sectors) = (self.boot.first, self.boot.sectors);
-            #[cfg(feature = "desktop-usb-quad")]
+            #[cfg(any(feature = "desktop-usb-quad", feature = "desktop-tcp-quad"))]
             if dst.len() > 131072 {
                 return physical_quad(first, sectors, lba, dst.len()).is_some_and(|at| {
                     self.disk.read_quad_with_work(at, dst, work, &active).is_ok()
@@ -269,7 +271,7 @@ mod tests {
         assert_eq!(physical_pair(u32::MAX - 128, 256, 0, 131072), None);
     }
 
-    #[cfg(feature = "desktop-usb-quad")]
+    #[cfg(any(feature = "desktop-usb-quad", feature = "desktop-tcp-quad"))]
     #[test]
     fn every_stage_must_fit_one_boot_partition_before_a_quad_command() {
         use super::physical_quad;
