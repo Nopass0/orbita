@@ -193,7 +193,7 @@ def _exercise(phone, command, read, arm, level, providers=False):
     time.sleep(0.7)
     tap(phone, *review.BACK, 2)
     phone.frame("catalog-return", lambda f: delta(stopped, f, android["CARD"]) > 0.07)
-    phone.swipe(236, 1035, 237, 650)
+    phone.swipe_home()
     mobile = android["mobile"]
     phone.frame("home-return", lambda f: delta(home, f, mobile["GRID"]) < 0.035)
     mobile["developer_page"](phone, enable=True, prefix="contract-")

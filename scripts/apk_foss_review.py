@@ -129,7 +129,7 @@ def exercise(phone, key, command, read, android, apk, *, arm):
     tap(phone, *BACK, 2)
     phone.frame("back", lambda f: difference(card, f, area) > 0.07
                 and difference(index, f, area) < 0.02)
-    phone.swipe(236, 1035, 237, 650)
+    phone.swipe_home()
     phone.frame("home-return", lambda f: difference(f, home, mobile["GRID"]) < 0.035)
     mobile["developer_page"](phone, enable=True, prefix="review-")
     tap(phone, 175, 298, 2)

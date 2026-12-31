@@ -126,6 +126,19 @@ class Phone:
         self.move(xx, yy)
         self.button(False)
 
+    def swipe_home(self):
+        """Lift and release in one report, with no stationary Recents hold."""
+        self.move(236, 1035)
+        self.button(True)
+        self.settle()
+        # A separate round trip and host-side sleep after the last motion
+        # can outlast the 260 ms hold threshold on a busy runner.
+        self.qmp.call("input-send-event", events=[
+            dict(type="abs", data=dict(axis="x", value=round(237 * 32767 / WIDTH))),
+            dict(type="abs", data=dict(axis="y", value=round(650 * 32767 / HEIGHT))),
+            dict(type="btn", data=dict(button="left", down=False)),
+        ])
+
     def frame(self, name, check=lambda frame: True, *, timeout=20):
         path = self.out / f"{name}.ppm"
         deadline = time.monotonic() + timeout

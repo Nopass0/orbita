@@ -3,6 +3,7 @@ from pathlib import Path
 import runpy
 import sys
 import unittest
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 try:
@@ -24,6 +25,22 @@ def paint(rgb, region, *levels):
 
 
 class MobileTests(unittest.TestCase):
+    def test_home_release_shares_one_report_with_the_lift(self):
+        device = object.__new__(phone["Phone"])
+        device.qmp = Mock()
+        device.settle = Mock()
+        with patch("time.sleep"):
+            device.swipe_home()
+        device.settle.assert_called_once_with()
+        calls = device.qmp.call.call_args_list
+        self.assertEqual(len(calls), 3)
+        self.assertTrue(all(call.args == ("input-send-event",) for call in calls))
+        self.assertEqual(calls[1].kwargs["events"][0]["data"], {"button": "left", "down": True})
+        events = calls[2].kwargs["events"]
+        self.assertEqual([event["type"] for event in events], ["abs", "abs", "btn"])
+        self.assertEqual(events[1]["data"], {"axis": "y", "value": round(650 * 32767 / 1040)})
+        self.assertEqual(events[-1]["data"], {"button": "left", "down": False})
+
     def test_brightness_uses_fill_position_and_the_independent_sound_rail(self):
         for top, base, volume, backdrop, full, dim in (
             (239, 238, 234, 70, True, False),
