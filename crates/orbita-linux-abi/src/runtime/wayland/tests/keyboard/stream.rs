@@ -103,3 +103,72 @@ fn sustained_mixed_text_arrives_in_order_at_the_local_socket_with_every_key_up()
     }
     assert!(events.next().is_none());
 }
+
+#[test]
+fn keymap_burst_preserves_each_descriptor_position_across_short_writes() {
+    for available in [0, 1, 11, 12, 13, 172, 173, 1035, 1036] {
+        let mut fs = Store::new();
+        let (mut m, stream, _, _) = setup(&mut fs);
+        let _ = receive(&mut m, &stream, 13);
+        let client = &mut m.display.as_mut().unwrap().clients[0];
+        // A plain event precedes the maximum number of distinct keymap
+        // events. Exercise both sides of a boundary and a mid-event stop.
+        event(&mut client.output, 1, 1, &[Word(90)]).unwrap();
+        for i in 0..MAX_RIGHTS {
+            client.get_keyboard(4, 100 + i as u32).unwrap();
+        }
+        let expected = client.output.clone();
+        assert_eq!(expected.len(), 12 + 32 * MAX_RIGHTS);
+        assert_eq!(client.get_keyboard(4, 200), Err("too many keymap requests"));
+        let mut padding = vec![0; MAX_QUEUED - available];
+        assert_eq!(
+            client.socket.enqueue(&padding, vec![], 1),
+            Ok(padding.len() as u64)
+        );
+        for _ in 0..2 {
+            client.flush().unwrap();
+            assert_eq!(client.output, expected[available..]);
+            let mut remaining = client.outgoing.iter().map(|(at, _)| *at);
+            for i in 0..MAX_RIGHTS {
+                if let Some(relative) = (12 + 32 * i).checked_sub(available) {
+                    assert_eq!(remaining.next(), Some(relative));
+                }
+            }
+            assert_eq!(remaining.next(), None);
+        }
+        assert_eq!(stream.recv(&mut padding, false), Ok(padding.len()));
+        client.flush().unwrap();
+        assert!(client.outgoing.is_empty() && client.output.is_empty());
+        let mut bytes = vec![0; expected.len()];
+        let mut offset = 0;
+        let mut files = 0;
+        while offset < bytes.len() {
+            let (n, mut rights) = stream.receive_service(&mut bytes[offset..]).unwrap();
+            assert!(n > 0);
+            if !rights.is_empty() {
+                assert_eq!(rights.len(), 1);
+                assert_eq!(offset, 12 + 32 * files);
+                assert!(rights.pop().unwrap().into_display_file().is_ok());
+                files += 1;
+            }
+            offset += n;
+        }
+        assert_eq!(files, MAX_RIGHTS);
+        assert_eq!(bytes, expected);
+        assert_eq!(stream.recv(&mut [0; 1], false), Err(11));
+    }
+}
+
+#[test]
+fn closed_display_reader_does_not_consume_the_pending_keymap() {
+    let mut fs = Store::new();
+    let (mut m, mut stream, _, _) = setup(&mut fs);
+    let _ = receive(&mut m, &stream, 13);
+    let client = &mut m.display.as_mut().unwrap().clients[0];
+    client.get_keyboard(4, 14).unwrap();
+    assert_eq!(stream.shutdown(0), Ok(0));
+    assert_eq!(client.flush(), Err("stream send failed"));
+    assert_eq!(client.output.len(), 32);
+    assert_eq!(client.outgoing.len(), 1);
+    assert_eq!(client.outgoing[0].0, 0);
+}

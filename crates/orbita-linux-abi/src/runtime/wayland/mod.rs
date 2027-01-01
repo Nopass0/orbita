@@ -524,30 +524,43 @@ impl Client {
     /// writes after that byte must not duplicate the file, and EAGAIN
     /// must keep the original file alive until the socket accepts it.
     fn flush(&mut self) -> Result<()> {
+        // Keep offsets relative to the original buffer for this whole burst.
+        // A successful enqueue owns a copy, so only the unsent suffix needs
+        // moving, once, even if several replies carry separate files.
+        let mut sent = 0;
+        let mut result = Ok(());
         for _ in 0..=MAX_RIGHTS {
-            if self.output.is_empty() {
+            if sent == self.output.len() {
                 break;
             }
             let mut attached = Vec::new();
-            if let Some((0, file)) = self.outgoing.front() {
+            if let Some((at, file)) = self.outgoing.front()
+                && *at == sent
+            {
                 attached.push(file.clone());
             }
             let index = attached.len();
             let limit = self.outgoing.get(index).map_or(self.output.len(), |item| item.0);
-            let n = match self.socket.enqueue(&self.output[..limit], attached, 1) {
+            let n = match self.socket.enqueue(&self.output[sent..limit], attached, 1) {
                 Ok(0) | Err(11 | 109) => break,
                 Ok(n) => n as usize,
-                Err(_) => return Err("stream send failed"),
+                Err(_) => {
+                    result = Err("stream send failed");
+                    break;
+                }
             };
             if index != 0 {
                 self.outgoing.pop_front();
             }
-            for (at, _) in &mut self.outgoing {
-                *at -= n;
-            }
-            self.output.drain(..n);
+            sent += n;
         }
-        Ok(())
+        if sent != 0 {
+            for (at, _) in &mut self.outgoing {
+                *at -= sent;
+            }
+            self.output.drain(..sent);
+        }
+        result
     }
 }
 
