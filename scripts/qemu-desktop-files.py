@@ -14,6 +14,7 @@ With --win-paths the PE writes an absolute UTF-8 path, reads the same
 file by its relative UTF-16 name and can share it with the Linux reader.
 With --win-args pass the fresh challenge, a quoted pair and an empty word
 to the file-only control or a program with the chosen import route.
+The tabs route also reads a tab-separated word written by the Linux program.
 """
 import json
 import re
@@ -177,13 +178,17 @@ ARGUMENTS = {
     "wide": (b" line W", ["GetCommandLineW"]),
     "argv": (b" argv 4", ["GetCommandLineW", "CommandLineToArgvW"]),
     "both": (b" lines A W", ["GetCommandLineA", "GetCommandLineW"]),
+    "tabs": (b" tab A W 5", ["GetCommandLineA", "GetCommandLineW", "CommandLineToArgvW"]),
 }
 
 
-def argument_command(program, seed):
+def argument_command(program, seed, route=None):
     if not re.fullmatch(r"[0-9a-f]{16}", seed):
         raise ValueError("expected a fresh terminal challenge")
-    return f'{program} {seed} "two words" ""'
+    # Tab is completion in the terminal. The inner cat supplies a literal
+    # tab inside a single quoted argument without changing keyboard handling.
+    extra = ' "$(cat lintab)"' if route == "tabs" else ""
+    return f'{program} {seed} "two words"{extra} ""'
 
 
 def path_marker(route, module, find):
@@ -228,8 +233,10 @@ def path_results(results, seed, saved, report, *, timestamps, resize, tree, offs
     if find:
         win.update(utf8_search_names=["файл.txt", "файл2.txt"], find_record_bytes=320)
     if args:
-        win.update(argument_imports=imports, sent_arguments=[seed.decode("ascii"), "two words", ""],
-                   checked_arguments=bool(imports))
+        words = [seed.decode("ascii"), "two words"]
+        if args == "tabs":
+            words.append("two\twords")
+        win.update(argument_imports=imports, sent_arguments=words + [""], checked_arguments=bool(imports))
     win.update(current_directory="C:\\тест", utf8_leaf_offset=12, utf16_leaf_offset_bytes=16)
     for row in (win, reader):
         if row is not None:
@@ -338,6 +345,8 @@ def exercise(qmp, out, root, verifier, *, windows, pe_bytes, search=False, stack
     def send(*codes, hold):
         if codes == (";",):
             codes = ("semicolon",)
+        elif codes == ("$",):
+            codes = ("shift", "4")
         elif codes == ('"',):
             codes = ("shift", "apostrophe")
         qmp.call("send-key", keys=[dict(type="qcode", data=k) for k in codes],
@@ -362,6 +371,8 @@ def exercise(qmp, out, root, verifier, *, windows, pe_bytes, search=False, stack
             raise AssertionError("missing challenge from the previous boot")
         seed = data.decode("ascii")
         persisted("deskseed", data)
+        if win_args == "tabs":
+            persisted("lintab", b"two\twords")
         data = b"linux:" + data
         persisted("linresult", data)
         if win_info:
@@ -409,7 +420,7 @@ def exercise(qmp, out, root, verifier, *, windows, pe_bytes, search=False, stack
         # Redirection captures only the program's status line. Each result
         # file is created by the program itself, and copied by Orbita's cat.
         if win_args and tag == "win":
-            program = argument_command(program, seed)
+            program = argument_command(program, seed, win_args)
         command(f"{program} > {tag}report; cat {tag}report; "
                 f"cat {tag}result > {tag}copy; cat {tag}copy")
         capture(tag)
@@ -418,6 +429,8 @@ def exercise(qmp, out, root, verifier, *, windows, pe_bytes, search=False, stack
         verify(f"{tag}result", data)
         verify(f"{tag}copy", data)
         verify(f"{tag}report", None if win_info and tag == "win" else report)
+        if win_args == "tabs" and tag == "lin":
+            verify("lintab", b"two\twords")
         if win_tree:
             if tag == "lin":
                 verify("prior/cache", seed.encode("ascii"), output="prior-cache")

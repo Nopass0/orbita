@@ -11,7 +11,12 @@ API const unsigned short *GetCommandLineW(void);
 #define COMMAND_REPORT " lines A W"
 API const char *GetCommandLineA(void);
 #else
+#if WIN_ARGUMENT_PROBE == 5
+#define COMMAND_REPORT " tab A W 5"
+API const char *GetCommandLineA(void);
+#else
 #define COMMAND_REPORT " argv 4"
+#endif
 API unsigned short **CommandLineToArgvW(const unsigned short *, int *);
 
 static int same_word(const unsigned short *word, const char *text) {
@@ -25,7 +30,11 @@ static int same_word(const unsigned short *word, const char *text) {
 
 static DWORD check_arguments(const char *input, DWORD n) {
     static const char prefix[] = "winhome.exe ";
+#if WIN_ARGUMENT_PROBE == 5
+    static const char suffix[] = " \"two words\" \"two\twords\" \"\"";
+#else
     static const char suffix[] = " \"two words\" \"\"";
+#endif
     if (n != 22) return 152;
     const char *seed = input + 6;
 #if WIN_ARGUMENT_PROBE == 1
@@ -41,19 +50,24 @@ static DWORD check_arguments(const char *input, DWORD n) {
         if (line[cursor++] != seed[i]) return 155;
     for (DWORD i = 0; i < sizeof(suffix); ++i)
         if (line[cursor++] != suffix[i]) return 156;
-#if WIN_ARGUMENT_PROBE == 4
+#if WIN_ARGUMENT_PROBE == 4 || WIN_ARGUMENT_PROBE == 5
     // The live challenge is ASCII. Both buffers must contain every
     // character, separator, quote and terminator of the same command.
     const char *narrow = GetCommandLineA();
     if (!narrow || (const void *)narrow == (const void *)line) return 174;
     for (DWORD i = 0; i < cursor; ++i)
         if ((unsigned char)narrow[i] != line[i]) return 175;
-#elif WIN_ARGUMENT_PROBE == 3
+#endif
+#if WIN_ARGUMENT_PROBE == 3 || WIN_ARGUMENT_PROBE == 5
     int count = 0;
     unsigned short **words = CommandLineToArgvW(line, &count);
-    if (!words || count != 4 || words[4] || !words[1]) return 157;
+    enum { argc = WIN_ARGUMENT_PROBE == 5 ? 5 : 4 };
+    if (!words || count != argc || words[argc] || !words[1]) return 157;
     if (!same_word(words[0], "winhome.exe") || !same_word(words[2], "two words") ||
-        !same_word(words[3], "")) return 158;
+        !same_word(words[argc-1], "")) return 158;
+#if WIN_ARGUMENT_PROBE == 5
+    if (!same_word(words[3], "two\twords")) return 176;
+#endif
     for (DWORD i = 0; i < 16; ++i)
         if (words[1][i] != (unsigned char)seed[i]) return 159;
     if (words[1][16]) return 160;

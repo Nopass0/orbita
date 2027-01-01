@@ -29,7 +29,7 @@ def main():
                         help="compare Win64 handle information with Linux fstat, requires --win-times")
     parser.add_argument("--win-tree", action="store_true",
                         help="create and remove entries shared with both Linux commands, requires --win-info")
-    parser.add_argument("--win-args", choices=("files", "narrow", "wide", "argv", "both"),
+    parser.add_argument("--win-args", choices=("files", "narrow", "wide", "argv", "both", "tabs"),
                         help="test a Win64 command line import with --win-paths, or leave the PE unchanged with files")
     parser.add_argument("--win-find", action="store_true",
                         help="exercise UTF-8 directory search on the --win-paths disk")
@@ -101,6 +101,8 @@ def main():
             linux.append("lincheck")
         for program in linux:
             extra = ["-DALLOCATION_PROBE"] if args.allocate and program == "linhome" else []
+            if args.win_args == "tabs" and program == "linhome":
+                extra.append("-DWIN_TAB_PROBE")
             run(args.clang, "--target=x86_64-linux-gnu", *flags, *extra, "-fno-pic", "-mstackrealign",
                 HERE / f"{program}.c", "-o", f"{program}.o")
             run("ld", "-m", "elf_x86_64", "-static", "-z", "noexecstack", "-e", "_start",
@@ -108,7 +110,7 @@ def main():
         if args.win_info:
             flags.append("-DWIN_INFO_PROBE")
         if args.win_args and args.win_args != "files":
-            route = {"narrow": 1, "wide": 2, "argv": 3, "both": 4}[args.win_args]
+            route = {"narrow": 1, "wide": 2, "argv": 3, "both": 4, "tabs": 5}[args.win_args]
             flags.append(f"-DWIN_ARGUMENT_PROBE={route}")
         if args.win_find:
             flags.append("-DWIN_FIND_PROBE")
@@ -127,7 +129,7 @@ def main():
         run(args.link, "/lib", "/machine:x64", f"/def:{HERE / 'kernel32.def'}",
             "/out:kernel32.lib")
         libraries = ["kernel32.lib"]
-        if args.win_args == "argv":
+        if args.win_args in ("argv", "tabs"):
             run(args.link, "/lib", "/machine:x64", f"/def:{HERE / 'shell32.def'}",
                 "/out:shell32.lib")
             libraries.append("shell32.lib")

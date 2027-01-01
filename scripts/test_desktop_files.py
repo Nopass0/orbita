@@ -72,6 +72,8 @@ class DesktopFilesTest(unittest.TestCase):
         command = probe["argument_command"]
         self.assertEqual(command("/pkg/winhome.exe", "f3bbbc24798cedac"),
                          '/pkg/winhome.exe f3bbbc24798cedac "two words" ""')
+        self.assertEqual(command("/pkg/winhome.exe", "f3bbbc24798cedac", "tabs"),
+                         '/pkg/winhome.exe f3bbbc24798cedac "two words" "$(cat lintab)" ""')
         for token in ("", "a"*17, "0"*15, "0"*15+" "):
             with self.assertRaises(ValueError):
                 command("/pkg/winhome.exe", token)
@@ -85,6 +87,7 @@ class DesktopFilesTest(unittest.TestCase):
             ("wide", b" line W", ["GetCommandLineW"]),
             ("argv", b" argv 4", ["GetCommandLineW", "CommandLineToArgvW"]),
             ("both", b" lines A W", ["GetCommandLineA", "GetCommandLineW"]),
+            ("tabs", b" tab A W 5", ["GetCommandLineA", "GetCommandLineW", "CommandLineToArgvW"]),
         ]:
             flags = dict(timestamps=False, resize=False, tree=False, offsets=False, args=name)
             report = b"windows saved UTF-8 cwd" + suffix + b"\r\n"
@@ -92,7 +95,8 @@ class DesktopFilesTest(unittest.TestCase):
             rows = dict(Windows=dict(direct=True, calls=calls))
             check(rows, seed, seed, report, **flags)
             self.assertEqual(rows["Windows"]["argument_imports"], imports)
-            self.assertEqual(rows["Windows"]["sent_arguments"], [seed.decode(), "two words", ""])
+            words = ["two words", "two\twords"] if name == "tabs" else ["two words"]
+            self.assertEqual(rows["Windows"]["sent_arguments"], [seed.decode(), *words, ""])
             self.assertIs(rows["Windows"]["checked_arguments"], bool(imports))
             for count, line in [(calls-1, report), (calls, report+b" line W"),
                                 (calls, report.replace(b" cwd", b" cwd line A"))]:
@@ -101,7 +105,7 @@ class DesktopFilesTest(unittest.TestCase):
                     check(candidate, seed, seed, line, **flags)
                 self.assertNotIn("checked_arguments", candidate["Windows"])
             if suffix:
-                for wrong in (b"", b" line A", b" line W", b" argv 4", b" lines A W"):
+                for wrong in (b"", b" line A", b" line W", b" argv 4", b" lines A W", b" tab A W 5"):
                     if wrong != suffix:
                         with self.assertRaises(AssertionError):
                             check(rows, seed, seed, report.replace(suffix, wrong), **flags)

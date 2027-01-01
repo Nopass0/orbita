@@ -113,6 +113,14 @@ static int save(void) {
     long n = invoke(0, fd, (long)bytes, capacity);
     if (n <= 0 || n == capacity) return 12;
     if (invoke(3, fd, 0, 0)) return 13;
+#ifdef WIN_TAB_PROBE
+    /* The terminal's Tab key requests completion. Supply an actual tab
+     * through a regular file and the shell's quoted command substitution. */
+    static const char text[] = "two\twords";
+    fd = invoke(2, (long)"lintab", 1 | 64 | 128, 0600);
+    if (fd < 0 || invoke(1, fd, (long)text, sizeof(text)-1) != sizeof(text)-1 ||
+        invoke(3, fd, 0, 0)) return 43;
+#endif
 #ifdef WIN_TREE_PROBE
     if (n != 16 || invoke(83, (long)"prior", 0700, 0)) return 41;
     fd = invoke(2, (long)"prior/cache", 1 | 64 | 128, 0600);
