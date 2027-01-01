@@ -613,6 +613,41 @@ fn phone_stream_scan_cancels_during_a_slow_read_without_fetching_the_next_page()
 #[cfg(feature = "stream-launch")]
 #[test]
 #[ignore = "requires original ORBITA_TELEGRAM_FOSS_APK"]
+fn phone_stream_cancel_during_dex_read_releases_without_another_page() {
+    use std::{sync::mpsc::sync_channel, time::Duration};
+    let (mut fs, source) = volume();
+    let mut card = preview(&fs, PATH).unwrap();
+    while !card.advance() {}
+    let mut review = stream_review(&mut fs, PATH, &mut card).unwrap().unwrap();
+    let revision = fs.revision();
+    let before = source.calls.load(Ordering::Relaxed);
+    let (began, wait) = sync_channel(1);
+    let (resume, paused) = sync_channel(1);
+    *source.pause.lock().unwrap() = Some((began, paused));
+    let ticket = Arc::new(());
+    let live = Arc::downgrade(&ticket);
+    let thread = std::thread::spawn(move || {
+        let result = review.verify_dex_until_cancelled(|| live.strong_count() == 0);
+        (review, result)
+    });
+    wait.recv_timeout(Duration::from_secs(45)).unwrap();
+    drop(ticket);
+    resume.send(()).unwrap();
+    let (mut review, result) = thread.join().unwrap();
+    assert_eq!(result, Err(Error::Changed));
+    assert_eq!(source.calls.load(Ordering::Relaxed) - before, 1);
+    assert!(!review.current(PATH));
+    assert_eq!(
+        review.apply(&mut fs, StreamAction::Install),
+        Err(Error::Changed)
+    );
+    assert!(stream_catalog(&mut fs).unwrap().is_empty());
+    assert_eq!(fs.revision(), revision);
+}
+
+#[cfg(feature = "stream-launch")]
+#[test]
+#[ignore = "requires original ORBITA_TELEGRAM_FOSS_APK"]
 fn phone_stream_login_change_during_the_first_worker_read_revokes_publication() {
     use std::{sync::mpsc::sync_channel, time::Duration};
     let (mut fs, source) = volume();

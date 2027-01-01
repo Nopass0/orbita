@@ -183,6 +183,13 @@ impl StreamReview {
     /// process, grants file access, or publishes anything to the desktop.
     /// Only a subsequent apply on the owning thread may do that.
     pub fn verify_dex(&mut self) -> Result<()> {
+        self.verify_dex_until_cancelled(|| false)
+    }
+
+    /// Verify the confirmed source while its owner still wants the result.
+    /// Cancellation discards the in-progress proof. In particular a blocked
+    /// page may return, but the decoder must not ask for another page.
+    pub fn verify_dex_until_cancelled(&mut self, cancelled: impl Fn() -> bool) -> Result<()> {
         if !self.current(&self.source.path) {
             return Err(Error::Changed);
         }
@@ -199,11 +206,23 @@ impl StreamReview {
             path: path.clone(),
             size: self.source.size,
         };
-        let (plan, seal) = Bootstrap::from_review(origin, proof, |at, out| input.read(at, out))
-            .map_err(|error| match error {
-                SignatureError::Input(error) => error,
-                SignatureError::Rejected(_) => Error::Integrity,
-            })?;
+        let mut stopped = false;
+        let checked = Bootstrap::from_review(origin, proof, |at, out| {
+            if stopped || cancelled() {
+                stopped = true;
+                return None;
+            }
+            let n = input.read(at, out);
+            stopped = cancelled();
+            if stopped { None } else { n }
+        });
+        if stopped || cancelled() {
+            return Err(Error::Changed);
+        }
+        let (plan, seal) = checked.map_err(|error| match error {
+            SignatureError::Input(error) => error,
+            SignatureError::Rejected(_) => Error::Integrity,
+        })?;
         if plan.package != self.id
             || plan.version_code != self.version
             || plan.loader()?.files != self.files

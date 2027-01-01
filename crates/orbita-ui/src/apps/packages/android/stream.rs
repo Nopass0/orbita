@@ -10,30 +10,41 @@ struct Pending {
     action: StreamAction,
     started_ms: Option<u64>,
     card: Option<Box<StreamReview>>,
-    ticket: Option<Box<dyn ThumbnailTicket<Verified>>>,
+    request: ThumbnailRequest<Verified>,
     shown: bool,
 }
 
 impl Pending {
+    fn start(
+        action: StreamAction,
+        started_ms: Option<u64>,
+        mut card: Option<Box<StreamReview>>,
+        sys: &mut dyn SystemPort,
+    ) -> Self {
+        // The explicit touch has already passed focus and source checks.
+        // Only offer work here. Never verify inline on the input frame.
+        let request = sys.android_stream_verify(&mut card, false);
+        Self {
+            action,
+            started_ms,
+            card,
+            request,
+            shown: false,
+        }
+    }
+
     fn poll(&mut self, sys: &mut dyn SystemPort) -> Poll<Verified> {
-        // Also present one busy frame before a single-core backend runs.
-        if !self.shown {
-            self.shown = true;
-            return Poll::Pending;
+        if matches!(self.request, ThumbnailRequest::Busy) {
+            // Present one busy frame before running on the calling CPU.
+            let allow_inline = core::mem::replace(&mut self.shown, true);
+            self.request = sys.android_stream_verify(&mut self.card, allow_inline);
         }
-        if let Some(ticket) = self.ticket.as_mut() {
-            return ticket
-                .poll()
-                .map(|result| result.unwrap_or(Err(Error::Storage)));
-        }
-        match sys.android_stream_verify(&mut self.card) {
+        match &mut self.request {
             ThumbnailRequest::Busy => Poll::Pending,
-            ThumbnailRequest::Pending(ticket) => {
-                self.ticket = Some(ticket);
-                Poll::Pending
-            }
-            ThumbnailRequest::Ready(result) => Poll::Ready(result.unwrap_or(Err(Error::Storage))),
+            ThumbnailRequest::Pending(ticket) => ticket.poll(),
+            ThumbnailRequest::Ready(result) => Poll::Ready(result.take()),
         }
+        .map(|result| result.unwrap_or(Err(Error::Storage)))
     }
 }
 
@@ -252,13 +263,12 @@ impl Android {
                 };
                 let started_ms = cx.sys.android_uptime_ms();
                 if action != StreamAction::Remove && review.needs_dex() {
-                    self.stream.pending = Some(Pending {
+                    self.stream.pending = Some(Pending::start(
                         action,
                         started_ms,
-                        card: self.stream.review.take(),
-                        ticket: None,
-                        shown: false,
-                    });
+                        self.stream.review.take(),
+                        cx.sys,
+                    ));
                     cx.ui.anims.mark_active();
                 } else if let Err(e) = self.apply_stream(cx, action, started_ms) {
                     self.set(Page::Failed(e));
@@ -442,6 +452,40 @@ impl Card {
 
 #[cfg(test)]
 #[test]
+fn a_local_dex_check_still_presents_one_busy_frame() {
+    let mut sys = crate::system::NullSystem;
+    let mut job = Pending::start(StreamAction::Install, Some(7), None, &mut sys);
+    assert!(matches!(job.request, ThumbnailRequest::Busy));
+    assert!(job.poll(&mut sys).is_pending());
+    // The empty request fails only when the port is allowed to run inline.
+    assert!(matches!(
+        job.poll(&mut sys),
+        Poll::Ready(Err(Error::Storage))
+    ));
+}
+
+#[cfg(test)]
+#[test]
+fn an_offloaded_dex_result_is_polled_on_the_first_frame_without_resubmission() {
+    struct Finished;
+    impl ThumbnailTicket<Verified> for Finished {
+        fn poll(&mut self) -> Poll<Option<Verified>> {
+            Poll::Ready(Some(Err(Error::Changed)))
+        }
+    }
+    let mut job = Pending {
+        action: StreamAction::Open,
+        started_ms: Some(8),
+        card: None,
+        request: ThumbnailRequest::Pending(Box::new(Finished)),
+        shown: false,
+    };
+    let result = job.poll(&mut crate::system::NullSystem);
+    assert!(matches!(result, Poll::Ready(Err(Error::Changed))));
+}
+
+#[cfg(test)]
+#[test]
 fn switching_focus_and_returning_before_the_next_poll_cancels_a_pending_confirmation() {
     use core::sync::atomic::{AtomicBool, Ordering};
 
@@ -462,7 +506,7 @@ fn switching_focus_and_returning_before_the_next_poll_cancels_a_pending_confirma
         action: StreamAction::Install,
         started_ms: Some(7),
         card: None,
-        ticket: Some(Box::new(Waiting(dropped.clone()))),
+        request: ThumbnailRequest::Pending(Box::new(Waiting(dropped.clone()))),
         shown: true,
     });
     window.revoke_drop();

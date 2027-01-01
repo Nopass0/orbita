@@ -829,11 +829,19 @@ pub trait SystemPort {
         Ok(ThumbnailRequest::Ready(None))
     }
     /// Verify only DEX from one confirmed source. Dropping a pending
-    /// ticket must never edit storage or enter a native process.
+    /// ticket must never edit storage or enter a native process. During
+    /// the confirmation frame only a nonblocking offer is allowed. Busy
+    /// leaves the review untouched for the next frame.
     #[cfg(feature = "stream-launch")]
-    fn android_stream_verify(&mut self, review: &mut Option<Box<orbita_apk::storage::StreamReview>>)
+    fn android_stream_verify(
+        &mut self, review: &mut Option<Box<orbita_apk::storage::StreamReview>>,
+        allow_inline: bool,
+    )
         -> ThumbnailRequest<Result<Box<orbita_apk::storage::StreamReview>, orbita_apk::Error>>
     {
+        if !allow_inline {
+            return ThumbnailRequest::Busy;
+        }
         ThumbnailRequest::Ready(review.take().map(|mut r| r.verify_dex().map(|()| r)))
     }
     /// Apply one explicit touch on that exact card. Installation and opening are separate.

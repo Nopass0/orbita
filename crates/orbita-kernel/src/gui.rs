@@ -731,10 +731,13 @@ impl SystemPort for KernelPort {
     #[cfg(feature = "phone")]
     fn android_stream_verify(
         &mut self, review: &mut Option<alloc::boxed::Box<orbita_apk::storage::StreamReview>>,
+        allow_inline: bool,
     ) -> orbita_ui::system::ThumbnailRequest<Result<alloc::boxed::Box<orbita_apk::storage::StreamReview>, orbita_apk::Error>> {
         // A worker receives only revocable read access to the selected
         // version. The GUI checks ownership again before publication.
-        thumbnails::schedule_owned("APK DEX", review, |mut r| Some(r.verify_dex().map(|()| r)))
+        thumbnails::schedule_revocable("APK DEX", review, allow_inline, |mut r, cancelled| {
+            Some(r.verify_dex_until_cancelled(cancelled).map(|()| r))
+        })
     }
 
     #[cfg(feature = "phone")]
