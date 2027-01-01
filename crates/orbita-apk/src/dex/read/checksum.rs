@@ -1,14 +1,19 @@
 //! DEX file-format checksum, independent from signer authentication.
 
-// Match the target's enabled CPU features. In particular the Orbita
-// XMM-preserving x86-64 desktop profile has SSE2. No runtime probe,
-// target flags or extra instruction-set assumptions are needed here.
-#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+// Match the target baseline. Both the XMM-preserving desktop profile
+// and the AArch64 handset already enable the corresponding registers.
+#[cfg(any(
+    all(target_arch = "x86_64", target_feature = "sse2"),
+    all(target_arch = "aarch64", target_feature = "neon")
+))]
 pub(super) fn adler(bytes: &[u8]) -> u32 {
     simd_adler32::adler32(&bytes)
 }
 
-#[cfg(not(all(target_arch = "x86_64", target_feature = "sse2")))]
+#[cfg(not(any(
+    all(target_arch = "x86_64", target_feature = "sse2"),
+    all(target_arch = "aarch64", target_feature = "neon")
+)))]
 pub(super) use adler2::adler32_slice as adler;
 
 #[cfg(test)]

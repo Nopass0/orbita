@@ -31,9 +31,12 @@ orbita-fs = { path = "../orbita-fs", optional = true }
 # backend on stock soft-float UEFI, ARM and every other architecture.
 [target.'cfg(all(target_arch = "x86_64", target_feature = "sse2"))'.dependencies]
 sha1 = { version = "0.10.6", default-features = false }
-simd-adler32 = { version = "0.3.10", default-features = false }
 [target.'cfg(not(all(target_arch = "x86_64", target_feature = "sse2")))'.dependencies]
 sha1 = { version = "0.10.6", default-features = false, features = ["force-soft"] }
+
+# Use the SIMD Adler-32 path only when the target already enables it.
+[target.'cfg(any(all(target_arch = "x86_64", target_feature = "sse2"), all(target_arch = "aarch64", target_feature = "neon")))'.dependencies]
+simd-adler32 = { version = "0.3.10", default-features = false }
 
 # Bind app-local state to the exact code and resources that saved it.
 # Use the same RustCrypto implementation and CPU policy as orbita-ui.
