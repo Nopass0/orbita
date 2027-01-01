@@ -4318,6 +4318,39 @@ flowchart TD
     E -->|Нет| G[Учесть сигналы и заданное время ожидания]
 ```
 
+#### Назначение имени на частной шине уведомлений
+
+После первого успешного `Hello` [локальная служба](../crates/orbita-linux-abi/src/runtime/notifications/session.rs)
+возвращает уникальное имя соединения и отправляет этому же клиенту
+адресный сигнал `org.freedesktop.DBus.NameAcquired`. В теле обоих сообщений
+передаётся одно и то же имя. Для адресного сигнала не требуется
+`AddMatch`. Если приветствие не принято или уже обработано, имя
+повторно не назначается. Другие соединения сигнал не получают.
+
+Такой же порядок сообщений выдаёт `dbus-daemon` в изолированном
+сеансе Linux, в том числе с флагом `NO_REPLY_EXPECTED` на первом
+`Hello`. Для обычных вызовов этот флаг по-прежнему подавляет ответ.
+
+```mermaid
+sequenceDiagram
+    participant C as Клиент
+    participant B as Частная шина Orbita
+    C->>B: Hello после подтверждения личности
+    B-->>C: Уникальное имя соединения
+    B-->>C: NameAcquired с тем же именем
+```
+
+[Проверка GLib](../crates/orbita-linux-abi/src/runtime/notifications/interop.rs)
+требует Linux с UID 1000 и `/usr/bin/gdbus`. Клиент подключается
+к одноразовому локальному сокету тестового приёмника.
+Уведомления на рабочем столе хоста не появляются.
+
+```bash
+cargo test --locked --lib -p orbita-linux-abi --features tools runtime::notifications::
+cargo test --locked --lib -p orbita-linux-abi --features tools \
+  runtime::notifications::tests::interop:: -- --ignored --test-threads=1
+```
+
 #### Дубликаты дескрипторов в epoll
 
 [Регистрация](../crates/orbita-linux-abi/src/runtime/events/identity.rs)

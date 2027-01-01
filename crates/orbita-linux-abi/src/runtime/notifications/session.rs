@@ -135,7 +135,8 @@ impl Session {
         let mut body = Writer::default();
         let mut closed = None;
         let from_bus = msg.dest == BUS && msg.path == BUS_PATH;
-        if self.state == State::Hello && !(from_bus && msg.member == "Hello") {
+        let greeting = self.state == State::Hello;
+        if greeting && !(from_bus && msg.member == "Hello") {
             return Err(());
         }
         let (sender, result) = if from_bus {
@@ -153,7 +154,11 @@ impl Session {
         } else {
             (BUS, Err(Error::Missing))
         };
-        if !msg.silent {
+        // The first successful Hello assigns this connection's own name.
+        // dbus-daemon returns it before NameAcquired even if the caller set
+        // NO_REPLY_EXPECTED on Hello. Ordinary silent calls stay silent.
+        let acquired = greeting && self.state == State::Running;
+        if acquired || !msg.silent {
             let mut out = self.header(if result.is_ok() { 2 } else { 3 }, sender);
             out.reply(msg.serial);
             match result {
@@ -166,6 +171,17 @@ impl Session {
                     self.output.extend(out.finish("s", reason));
                 }
             }
+        }
+        if acquired {
+            // This is a directed signal. It neither depends on AddMatch
+            // nor publishes the connection to other private clients.
+            let mut signal = self.header(4, BUS);
+            signal.field(1, BUS_PATH);
+            signal.field(2, BUS);
+            signal.field(3, "NameAcquired");
+            let mut body = Writer::default();
+            body.string(&self.name);
+            self.output.extend(signal.finish("s", body));
         }
         if let Some(id) = closed {
             let mut signal = self.header(4, notice::ID);

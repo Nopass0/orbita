@@ -80,10 +80,52 @@ fn connected(center: &mut TestCenter) -> Session {
         center,
         &call(1, "Hello", "", Writer::default()),
     );
-    let reply = Message::parse(&session.output).unwrap();
-    assert_eq!((reply.kind, reply.reply, reply.signature), (2, 1, "s"));
-    assert_eq!(Reader::new(reply.body).string(), Ok(":1.1"));
+    assert_acquired(&session.output, 1, ":1.1");
     session
+}
+
+fn assert_acquired(output: &[u8], serial: u32, own: &str) {
+    let n = wire::length(output).unwrap().unwrap();
+    let reply = Message::parse(&output[..n]).unwrap();
+    let signal = Message::parse(&output[n..]).unwrap();
+    assert_eq!((reply.kind, reply.reply, reply.signature), (2, serial, "s"));
+    assert_eq!((signal.kind, signal.reply, signal.signature), (4, 0, "s"));
+    assert_eq!(signal.serial, reply.serial + 1);
+    assert_eq!(signal.path, "/org/freedesktop/DBus");
+    assert_eq!(signal.interface, "org.freedesktop.DBus");
+    assert_eq!(signal.member, "NameAcquired");
+    for message in [reply, signal] {
+        assert_eq!(message.dest, own);
+        let mut body = Reader::new(message.body);
+        assert_eq!(body.string(), Ok(own));
+        assert!(body.done());
+    }
+}
+
+#[test]
+fn only_an_accepted_hello_acquires_its_own_name_once() {
+    let mut center = TestCenter::default();
+    let mut client = Session::new(25);
+    handle(&mut client, &mut center, AUTH);
+    let mut invalid = Writer::default();
+    invalid.string("unrelated");
+    handle(&mut client, &mut center, &call(2, "Hello", "s", invalid));
+    assert_eq!(Message::parse(&client.output).unwrap().kind, 3);
+    let mut hello = call(3, "Hello", "", Writer::default());
+    hello[2] = 1;
+    handle(&mut client, &mut center, &hello);
+    assert_acquired(&client.output, 3, ":1.25");
+    handle(
+        &mut client,
+        &mut center,
+        &call(4, "Hello", "", Writer::default()),
+    );
+    assert_eq!(Message::parse(&client.output).unwrap().kind, 3);
+    let mut silent = call(5, "GetCapabilities", "", Writer::default());
+    silent[2] = 1;
+    handle(&mut client, &mut center, &silent);
+    assert!(client.output.is_empty());
+    assert!(center.posted.is_empty());
 }
 
 #[test]
