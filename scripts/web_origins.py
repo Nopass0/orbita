@@ -176,7 +176,7 @@ FIRST_HEADER = re.compile(r"web-online: request-first-header ([1-9][0-9]{0,19}) 
 HEADER_GROUPS = (None, "accept", "range", "content_type", "language", "client", "cache",
                  "request_metadata", "session", "device", "authorization", "cookie",
                  "routing", "content", "integrity", "other")
-HEADER_ERRORS = (None, "value", "field_count", "byte_count", "method", "blocked")
+HEADER_ERRORS = (None, "value", "field_count", "byte_count", "method", "blocked", "insecure", "missing_token")
 POST_OUTCOMES = re.compile(
     r"web-online: post-outcomes ([1-9][0-9]{0,19})((?: (?:0|[1-9][0-9]{0,9})){5})")
 POST_FIELDS = ("delivered_2xx", "delivered_other", "body_rejected", "policy_rejected", "transport_failed")
@@ -746,7 +746,7 @@ def header_detail(code, mask):
     if not (0 < kind < len(HEADER_GROUPS) and mask & (1 << (min(kind, 5) - 1))):
         return None
     allowed = ((1, 4) if kind == 2 else (4,) if kind == 3 else
-               (1, 2, 3) if kind < 8 else (5,))
+               (1, 2, 3) if kind < 8 else (1, 2, 3, 5, 6, 7) if kind == 10 else (5,))
     if reason in allowed:
         return dict(group=HEADER_GROUPS[kind], reason=HEADER_ERRORS[reason])
     return None

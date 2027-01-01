@@ -57,7 +57,7 @@ fn first_reason_requires_a_matching_group_call_and_constructor() {
         (7, &[1, 2, 3]),
         (8, &[5]),
         (9, &[5]),
-        (10, &[5]),
+        (10, &[1, 2, 3, 5, 6, 7]),
         (11, &[5]),
         (12, &[5]),
         (13, &[5]),

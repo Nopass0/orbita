@@ -14,7 +14,7 @@ let requestCounters=null,requestDirty=false;
 let codecRefusals=null,headerRefusals=null,firstHeader=null;
 // The agreed extra number describes only the first header rejection of
 // this document. Strict matching never reads a field value or calls user
-// code. Classes 8..15 are always unavailable, regardless of their values.
+// code. In groups 8..15 only an explicit Authorization field may pass.
 // Keep the combinations in sync with refusal_sample and web_origins.py.
 function headerClass(name) {
     switch(name) {
@@ -49,7 +49,7 @@ function rejectedHeader(name,error,reason=1) {
             name==="accept-language" || name==="content-language"?8:16;
         if(firstHeader===0) {
             const kind=headerClass(name);
-            firstHeader=(kind<<3)|(kind>=8?5:reason);
+            firstHeader=(kind<<3)|(kind>=8 && name!=="authorization"?5:reason);
         }
     }
     return rejectedRequest(5,error);

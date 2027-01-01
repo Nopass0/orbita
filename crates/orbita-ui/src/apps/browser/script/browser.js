@@ -308,9 +308,13 @@ Object.defineProperty(Request.prototype,Symbol.toStringTag,{value:"Request",conf
 // a new header snapshot for every dispatch, including edits and overrides.
 // Reject ordinary mistakes locally, before queuing an operation or consuming
 // the body. The native FetchHeaders parser enforces these rules independently.
-function requestField(name,value,req) {
-    if(name==="authorization")
-        return bodyInfo(req).secure && value.length<=768 && /^(?:Bearer|OAuth) [a-z0-9._~+\/-]+=*$/i.test(value);
+function authorizationRefusal(value,req) {
+    if(!bodyInfo(req).secure) return 6;
+    if(value.length>768) return 3;
+    if(/^(?:Bearer|OAuth)$/i.test(value)) return 7;
+    return /^(?:Bearer|OAuth) [a-z0-9._~+\/-]+=*$/i.test(value)?0:1;
+}
+function requestField(name,value) {
     if(!value || value.length>128 || /[^ -~]/.test(value)) return false;
     const weight=/^(?:0(?:\.[0-9]{0,3})?|1(?:\.0{0,3})?)$/;
     const token=/^[!#$%&'*+.^_|~A-Za-z0-9-]+$/;
@@ -380,8 +384,9 @@ function requestPayload(req) {
         } else {
             // Record the branch that actually denied this request. Do not
             // inspect subsequent names or re-read any value for diagnostics.
-            const denied=!requestField(name,value,req)?(name==="range" || name==="content-type"?4:1):
-                fields && fields.length>=8?2:(bytes+=name.length+value.length+4)>768?3:0;
+            const invalid=name==="authorization"?authorizationRefusal(value,req):
+                requestField(name,value)?0:(name==="range" || name==="content-type"?4:1);
+            const denied=invalid || (fields && fields.length>=8?2:(bytes+=name.length+value.length+4)>768?3:0);
             if(denied) throw rejectedHeader(name,TypeError("Unsupported request header"),denied);
             (fields??=[]).push([name,value]);
         }

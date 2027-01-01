@@ -74,11 +74,19 @@ class RequestRefusalTests(TestCase):
                 reason = header_detail(code, mask)
                 permitted = ((kind in [1, 4, 5, 6, 7] and why in [1, 2, 3]) or
                              (kind == 2 and why in [1, 4]) or (kind == 3 and why == 4) or
-                             (8 <= kind <= 15 and why == 5))
+                             (8 <= kind <= 15 and why == 5) or
+                             (kind == 10 and why in [1, 2, 3, 6, 7]))
                 expected = permitted and mask == 1 << (min(kind, 5) - 1)
                 self.assertEqual(bool(reason), expected, (mask, code))
                 if reason:
                     self.assertEqual(set(reason), {"group", "reason"})
+
+    def test_explicit_authorization_refines_only_its_own_anonymous_group(self):
+        for code, reason in [(81, "value"), (82, "field_count"), (83, "byte_count"),
+                             (85, "blocked"), (86, "insecure"), (87, "missing_token")]:
+            self.assertEqual(header_detail(code, 16), {"group": "authorization", "reason": reason})
+            self.assertIsNone(header_detail(code, 8))
+        self.assertIsNone(header_detail(84, 16))
 
     def test_twitch_shape_with_three_post_outcomes_and_no_names_or_values(self):
         # Reproduce only the document counts, never infer these new reasons
