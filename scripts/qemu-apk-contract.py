@@ -52,7 +52,7 @@ def counts(arm, providers=False):
     image = base["totals"](arm, True)[0]
     calls, steps = sum(m[3] for m in ROUTE), sum(m[4] for m in ROUTE)
     if providers:
-        return image + (19132 if arm else 14052), calls + 739, steps + 1045
+        return image + (19308 if arm else 14176), calls + 793, steps + 1116
     return image, calls, steps
 
 
@@ -64,7 +64,7 @@ def expected(arm, level, providers=False):
           for m, at, units, n, k, owner, name in ROUTE),
         "interface=Landroidx/core/app/CoreComponentFactory$CompatWrapped; getter=696 implemented=false",
         *("field=" + item for item in base["STORES"]),
-        f"diagnostic attach API={level} minSdk=19 platform_sdk=0 sdk_reads={7 if providers else 3}",
+        f"diagnostic attach API={level} minSdk=19 platform_sdk=0 sdk_reads={9 if providers else 3}",
         "diagnostic monitor_held=false",
         f"ApplicationInfo.sourceDir=/data/app/{PACKAGE}/base.apk",
         f"ApplicationInfo.dataDir=/data/user/0/{PACKAGE}",
@@ -129,7 +129,7 @@ def expected(arm, level, providers=False):
             "instance=12875 monitor_held=false",
             "provider constructor=24712 calls=11 steps=11 context=12872 set=12873 map=12874 invoking=3/24713 "
             "Landroidx/startup/AppInitializer;->discoverAndInitialize()V",
-            f"provider trace=24744 calls=6 steps=10 sdk={level} bridge=24754 calls=4 steps=4 "
+            f"provider trace=24744 calls=9 steps=15 sdk={level} bridge=24754 calls=6 steps=6 "
             "section=Startup started_step=975 end_pending=24747",
             "provider lookup=24713 calls=17 steps=18 getProviderInfo=758 flags=128 field=56 entries=2 "
             "invoking=3/24714 discoverAndInitialize(Landroid/os/Bundle;)V",
@@ -139,15 +139,21 @@ def expected(arm, level, providers=False):
             "provider forName=3/2994 androidx.lifecycle.ProcessLifecycleInitializer constants=0 assignable=true selected=false",
             "provider initializer=3/2662 visiting=0 invoking=3/24716 "
             "doInitialize(Ljava/lang/Class;Ljava/util/Set;)Ljava/lang/Object;",
-            "provider recursive=24716 calls=33 steps=42 invoking=3/24749 cache_field=12883 calls=6 steps=7",
+            "provider recursive=24716 calls=57 steps=73 invoking=3/24749 cache_field=12883 calls=10 steps=13",
             "provider trace_missing=2319 NoSuchMethodError caught_op=8 invoking=3/24750 isEnabledFallback()Z",
-            "provider reflection=24750 calls=29 steps=35 tag_field=12885 tag=4096 invoke=63871 enabled=true",
+            "provider reflection=24750 calls=44 steps=56 tag_field=12885 tag=4096 invoke=63871 enabled=true",
             "provider section=EmojiCompatInitializer started_step=1114 nested=true",
+            "provider section=ProcessLifecycleInitializer started_step=1196 nested=true",
             "provider getDeclaredConstructor=63413 newInstance=63832 visiting=1 constructor=3/18881 "
             "calls=2 steps=2 base=63621 published=true",
             "provider interface=24730 dependencies=3/18885 calls=4 steps=4 collection=64361 size=1",
-            "provider dependency=3/2994 androidx.lifecycle.ProcessLifecycleInitializer waiting=3/24716 "
+            "provider dependency=3/2994 androidx.lifecycle.ProcessLifecycleInitializer invoking=3/24716 "
             "doInitialize(Ljava/lang/Class;Ljava/util/Set;)Ljava/lang/Object;",
+            "provider getDeclaredConstructor=63413 newInstance=63832 visiting=2 constructor=3/21508 "
+            "calls=2 steps=2 base=63621 published=true",
+            "provider interface=24730 dependencies=3/21511 calls=3 steps=3 collection=64350 size=0",
+            "provider interface=24729 bridge=3/21510 calls=1 steps=1 waiting=3/21509 "
+            "(Landroid/content/Context;)Landroidx/lifecycle/LifecycleOwner;",
             ATTACHED,
         ]
     return rows + [
@@ -193,11 +199,11 @@ def validate(text, arm, level, providers=False):
             "certificate_sha256": CERT, "platform_sdk": 0, "ordinary_attach_api": 19,
             "ordinary_pending_providers": len(PROVIDERS), "ordinary_guest_open_ms": timings[1],
             "diagnostic_attach_api": level, "code_bytes": event[0], "calls": event[1], "steps": event[2],
-            "completed_methods": len(ROUTE) + (34 if providers else 0),
+            "completed_methods": len(ROUTE) + (36 if providers else 0),
             "pending_providers": len(PROVIDERS) - (3 if providers else 0),
             "provider_xml": "res/xml/provider_paths.xml", "declared_roots": 4,
-            "provider_methods_compiled": 40 if providers else 3,
-            "provider_code_bytes": (19132 if arm else 14052) if providers else (568 if arm else 400),
+            "provider_methods_compiled": 42 if providers else 3,
+            "provider_code_bytes": (19308 if arm else 14176) if providers else (568 if arm else 400),
             "provider_invoked": providers, "provider_attached": providers, "provider_published": False, "provider_on_create": providers,
             "provider_super_bound": providers, "pending_provider_method": 24726 if providers else None,
             "next_provider_constructed": providers,
@@ -222,7 +228,9 @@ def validate(text, arm, level, providers=False):
             "initializer_constructor": [3, 18881] if providers else None,
             "initializer_dependencies": [3, 18885] if providers else None,
             "initializer_dependency": [3, 2994] if providers else None,
-            "pending_initializer_method": [3, 24716] if providers else None,
+            "dependency_constructor": [3, 21508] if providers else None,
+            "dependency_bridge": [3, 21510] if providers else None,
+            "pending_initializer_method": [3, 21509] if providers else None,
             "provider_metadata_entries": 2 if providers else None,
             "pending_trace_section": "Startup" if providers else None,
             "pending_static_target": None,

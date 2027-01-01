@@ -167,7 +167,7 @@ impl Event<'_> {
             .ok_or(Bad)?;
         let init = bundle.initialize.as_ref().ok_or(Bad)?;
         let r = state.discovery.as_mut().ok_or(Bad)?;
-        let current = r.bundle.selected.ok_or(Bad)?;
+        let current = r.probe.current(r.bundle.selected.ok_or(Bad)?);
         let binding = init
             .delegates
             .as_ref()
@@ -177,6 +177,33 @@ impl Event<'_> {
             return Err(Bad);
         }
         let receiver = &mut r.probe.receiver;
+        if slot == 12 + 2 * bundle.classes.len() + current {
+            let bridge = init
+                .bridges
+                .as_ref()
+                .and_then(|bridges| bridges.get(current))
+                .ok_or(Bad)?;
+            let Op::Invoke {
+                target: Call::Local(target),
+                argc: 2,
+                args,
+            } = op
+            else {
+                return Err(Bad);
+            };
+            receiver.check(current, Phase::Returned)?;
+            if frame.ip != 1
+                || target != usize::from(bridge.target)
+                || frame.get(args[0])? != receiver.object()
+                || frame.get(args[1])? != Value::Application
+                || receiver.returned(current)?.child.is_some()
+                || r.calls[slot] != 1
+            {
+                return Err(Bad);
+            }
+            r.waiting = Some(bridge.target);
+            return Ok(true);
+        }
         match (slot.checked_sub(12 + current * 2), op) {
             (
                 Some(0),
@@ -247,7 +274,7 @@ impl Event<'_> {
         let init = bundle.initialize.as_ref().ok_or(Bad)?;
         let sites = &init.launch;
         let r = state.discovery.as_mut().ok_or(Bad)?;
-        let current = r.bundle.selected.ok_or(Bad)?;
+        let current = r.probe.current(r.bundle.selected.ok_or(Bad)?);
         let binding = init
             .delegates
             .as_ref()
@@ -317,7 +344,22 @@ impl Event<'_> {
                         {
                             return Err(Bad);
                         }
-                        r.waiting = Some(id);
+                        // The metadata pass ran Class.forName for these
+                        // classes. Stop at this invoke if a separate class
+                        // initialization or cycle handler is still required.
+                        if !r.helper.discovered.as_ref().ok_or(Bad)?.contains(&child)
+                            || r.bundle.visiting.as_ref().ok_or(Bad)?.contains(&child)
+                        {
+                            r.waiting = Some(id);
+                            return Ok(true);
+                        }
+                        r.probe.descend(current, child)?;
+                        self.provider_frame(
+                            state,
+                            start,
+                            link.slot + 9,
+                            &[HELPER, token(child)?, VISITING],
+                        )?;
                         return Ok(true);
                     }
                     2 if id == sites.create
@@ -325,7 +367,16 @@ impl Event<'_> {
                         && frame.get(args[1])? == Value::Application
                         && list.child.is_none() =>
                     {
-                        r.waiting = Some(binding.create);
+                        if init.bridges.is_some() {
+                            self.provider_frame(
+                                state,
+                                start,
+                                link.slot + 12 + 2 * bundle.classes.len() + current,
+                                &[object, Value::Application],
+                            )?;
+                        } else {
+                            r.waiting = Some(binding.create);
+                        }
                         return Ok(true);
                     }
                     _ => return Err(Error::Framework),
@@ -351,7 +402,7 @@ impl Runtime {
         if init.reflect.is_none() {
             return Ok(init.wrapper.fallback);
         }
-        let current = self.bundle.selected.ok_or(Bad)?;
+        let current = self.probe.current(self.bundle.selected.ok_or(Bad)?);
         let Some(bindings) = &init.delegates else {
             return bundle
                 .classes
@@ -369,6 +420,8 @@ impl Runtime {
         if let Some(child) = list.child {
             list.selected(token(child)?)?;
             Ok(bundle.sites.target)
+        } else if let Some(bridges) = &init.bridges {
+            Ok(bridges.get(current).ok_or(Bad)?.target)
         } else {
             Ok(binding.create)
         }
@@ -381,37 +434,71 @@ impl Runtime {
             .and_then(|t| t.bundle.as_ref())
             .ok_or(Bad)?;
         let init = bundle.initialize.as_ref().ok_or(Bad)?;
-        let current = self.bundle.selected.ok_or(Bad)?;
-        let binding = init
-            .delegates
-            .as_ref()
-            .and_then(|v| v.get(current))
-            .ok_or(Bad)?;
-        let constructor = bundle
-            .classes
-            .get(current)
-            .and_then(|c| c.constructor)
-            .ok_or(Bad)?;
-        let offset = 12 + 2 * current;
-        if self.calls.get(offset..offset + 2).ok_or(Bad)?.contains(&0)
-            || self.calls[12..]
-                .iter()
-                .enumerate()
-                .any(|(n, &count)| n / 2 != current && count != 0)
+        let first = self.bundle.selected.ok_or(Bad)?;
+        let visiting = self.bundle.visiting.as_ref().ok_or(Bad)?;
+        if !self.probe.visiting(first, visiting) {
+            return Err(Bad);
+        }
+        let bindings = init.delegates.as_ref().ok_or(Bad)?;
+        let bridges = 12 + 2 * bindings.len();
+        if self
+            .calls
+            .get(12..bridges)
+            .ok_or(Bad)?
+            .iter()
+            .enumerate()
+            .any(|(n, &count)| visiting.contains(&(n / 2)) != (count != 0))
         {
             return Err(Bad);
         }
-        writeln!(out,"APK prologue provider getDeclaredConstructor={} newInstance={} visiting={} constructor={}/{} calls={} steps={} base={} published=true",
-            init.launch.constructor,init.launch.invoke,self.bundle.visiting.as_ref().ok_or(Bad)?.len(),link.file,constructor,self.calls[offset],self.steps[offset],binding.base).map_err(|_|Bad)?;
-        writeln!(out,"APK prologue provider interface={} dependencies={}/{} calls={} steps={} collection={} size={}",
-            init.launch.dependencies,link.file,binding.dependencies,self.calls[offset+1],self.steps[offset+1],binding.collection,usize::from(binding.child.is_some())).map_err(|_|Bad)?;
-        if let Some(index) = binding.child {
-            let class = bundle.classes.get(index).ok_or(Bad)?;
-            writeln!(out,"APK prologue provider dependency={}/{} {} waiting={}/{} {}(Ljava/lang/Class;Ljava/util/Set;)Ljava/lang/Object;",
-                link.file,class.ty,class.name.escape_default(),link.file,self.pending_method(link)?,bundle.sites.name.escape_default()).map_err(|_|Bad)?;
-        } else {
-            writeln!(out,"APK prologue provider interface={} waiting={}/{} (Landroid/content/Context;)Ljava/lang/Object;",
-                init.launch.create,link.file,self.pending_method(link)?).map_err(|_|Bad)?;
+        for depth in 0..=self.probe.parents.len() {
+            let (current, receiver, _) = self.probe.activation(first, depth)?;
+            let binding = bindings.get(current).ok_or(Bad)?;
+            let constructor = bundle
+                .classes
+                .get(current)
+                .and_then(|c| c.constructor)
+                .ok_or(Bad)?;
+            let offset = 12 + 2 * current;
+            receiver.check(current, Phase::Returned)?;
+            let list = receiver.list.as_ref().ok_or(Bad)?;
+            if list.child != binding.child {
+                return Err(Bad);
+            }
+            writeln!(out,"APK prologue provider getDeclaredConstructor={} newInstance={} visiting={} constructor={}/{} calls={} steps={} base={} published=true",
+                init.launch.constructor,init.launch.invoke,depth+1,link.file,constructor,self.calls[offset],self.steps[offset],binding.base).map_err(|_|Bad)?;
+            writeln!(out,"APK prologue provider interface={} dependencies={}/{} calls={} steps={} collection={} size={}",
+                init.launch.dependencies,link.file,binding.dependencies,self.calls[offset+1],self.steps[offset+1],binding.collection,usize::from(binding.child.is_some())).map_err(|_|Bad)?;
+            if let Some(index) = binding.child {
+                list.selected(token(index)?)?;
+                let class = bundle.classes.get(index).ok_or(Bad)?;
+                let action = if depth < self.probe.parents.len() {
+                    if self.probe.parents.get(depth).ok_or(Bad)?.child != index {
+                        return Err(Bad);
+                    }
+                    "invoking"
+                } else {
+                    "waiting"
+                };
+                writeln!(out,"APK prologue provider dependency={}/{} {} {action}={}/{} {}(Ljava/lang/Class;Ljava/util/Set;)Ljava/lang/Object;",
+                    link.file,class.ty,class.name.escape_default(),link.file,bundle.sites.target,bundle.sites.name.escape_default()).map_err(|_|Bad)?;
+            } else if let Some(targets) = &init.bridges {
+                if depth != self.probe.parents.len()
+                    || self.calls[bridges..]
+                        .iter()
+                        .enumerate()
+                        .any(|(n, &count)| count != usize::from(n == current))
+                {
+                    return Err(Bad);
+                }
+                let target = targets.get(current).ok_or(Bad)?;
+                let slot = bridges + current;
+                writeln!(out,"APK prologue provider interface={} bridge={}/{} calls={} steps={} waiting={}/{} (Landroid/content/Context;){}",
+                    init.launch.create,link.file,binding.create,self.calls[slot],self.steps[slot],link.file,target.target,target.result.escape_default()).map_err(|_|Bad)?;
+            } else {
+                writeln!(out,"APK prologue provider interface={} waiting={}/{} (Landroid/content/Context;)Ljava/lang/Object;",
+                    init.launch.create,link.file,self.pending_method(link)?).map_err(|_|Bad)?;
+            }
         }
         Ok(())
     }

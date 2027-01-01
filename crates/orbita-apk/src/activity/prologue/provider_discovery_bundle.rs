@@ -338,7 +338,7 @@ impl Runtime {
                     .as_ref()
                     .is_some_and(|i| i.reflect.is_some())
                 {
-                    v.len() == 1 && v.contains(&first)
+                    self.probe.visiting(first, v)
                 } else {
                     v.is_empty()
                 }

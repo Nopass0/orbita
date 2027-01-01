@@ -12,6 +12,7 @@ mod initialize;
 #[path = "provider_discovery_trace.rs"]
 mod trace;
 
+const MAX_ACTIVE: usize = 4;
 const LOCK: Value = Value::Object(usize::MAX - 16);
 const HELPER: Value = Value::Object(usize::MAX - 17);
 const SET: Value = Value::Object(usize::MAX - 18);
@@ -73,7 +74,7 @@ impl Event<'_> {
             .len()
             .checked_sub(link.slot)
             .ok_or(Bad)?;
-        if !(5..=44).contains(&count) {
+        if !(5..=60).contains(&count) {
             return Err(Error::Limit);
         }
         runtime.calls = vec![0; count.max(12)];
@@ -210,7 +211,7 @@ impl Event<'_> {
                 r.waiting = Some(link.start);
                 return Ok(true);
             }
-            (9..=43, _) => return self.initialize_service(state, start, slot, op, frame),
+            (9..=59, _) => return self.initialize_service(state, start, slot, op, frame),
             (8, _) => return self.bundle_service(state, start, op, frame),
             (5..=7, _) => return self.lookup_service(state, start, slot, op, frame),
             (2..=4, _) => return self.helper_service(state, start, slot, op, frame),

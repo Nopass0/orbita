@@ -31,7 +31,7 @@ def lines(arm, level, providers=False):
         event(arm, 7, (8932 if arm else 6561, 88, 113)),
         "APK stream Open elapsed_ms=Some(3) result=Ok(Some(Providers { count: 4 }))",
         "APK prologue refused File unavailable in this home",
-        event(arm, 8, (28064 if arm else 20613, 827, 1158) if providers else (8932 if arm else 6561, 88, 113)),
+        event(arm, 8, (28240 if arm else 20737, 881, 1229) if providers else (8932 if arm else 6561, 88, 113)),
     ]
     return records + ["APK prologue " + line for line in probe["expected"](arm, level, providers)]
 
@@ -94,17 +94,17 @@ class Contract(unittest.TestCase):
                 text = "\n".join(lines(arm, level, True))
                 with redirect_stdout(StringIO()):
                     result = probe["validate"](text, arm, level, True)
-                self.assertEqual(result["completed_methods"], 47)
-                self.assertEqual(result["calls"], 827)
-                self.assertEqual(result["steps"], 1158)
-                self.assertEqual(result["provider_code_bytes"], 19132 if arm else 14052)
+                self.assertEqual(result["completed_methods"], 49)
+                self.assertEqual(result["calls"], 881)
+                self.assertEqual(result["steps"], 1229)
+                self.assertEqual(result["provider_code_bytes"], 19308 if arm else 14176)
                 self.assertTrue(result["provider_invoked"])
                 self.assertTrue(result["provider_attached"])
                 self.assertFalse(result["provider_published"])
                 self.assertEqual(result["pending_providers"], 1)
                 self.assertTrue(result["provider_on_create"])
                 self.assertTrue(result["provider_super_bound"])
-                self.assertEqual(result["provider_methods_compiled"], 40)
+                self.assertEqual(result["provider_methods_compiled"], 42)
                 self.assertEqual(result["pending_provider_method"], 24726)
                 self.assertTrue(result["next_provider_constructed"])
                 self.assertEqual(result["next_provider_static_target"], [1, 12747])
@@ -131,7 +131,9 @@ class Contract(unittest.TestCase):
                 self.assertEqual(result["initializer_constructor"], [3, 18881])
                 self.assertEqual(result["initializer_dependencies"], [3, 18885])
                 self.assertEqual(result["initializer_dependency"], [3, 2994])
-                self.assertEqual(result["pending_initializer_method"], [3, 24716])
+                self.assertEqual(result["dependency_constructor"], [3, 21508])
+                self.assertEqual(result["dependency_bridge"], [3, 21510])
+                self.assertEqual(result["pending_initializer_method"], [3, 21509])
                 self.assertEqual(result["provider_metadata_entries"], 2)
                 self.assertEqual(result["pending_trace_section"], "Startup")
                 self.assertTrue(result["provider_path_built"])
@@ -145,7 +147,7 @@ class Contract(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     probe["validate"](text, arm, level)
                 for a, b in [
-                    ("calls=827", "calls=673"), ("steps=1158", "steps=968"),
+                    ("calls=881", "calls=673"), ("steps=1229", "steps=968"),
                     ("next=4/5487", "next=4/6279"), ("fields=3 uid=1000", "fields=2 uid=1000"),
                     ("inherited_attach=true", "inherited_attach=false"), ("init=29653", "init=29661"),
                     ("onCreate=29661", "onCreate=12757"), ("invoking=4/31331", "invoking=1/31331"),
@@ -197,7 +199,7 @@ class Contract(unittest.TestCase):
                     ("cache_field=12883", "cache_field=0"), ("trace_missing=2319", "trace_missing=2318"),
                     ("NoSuchMethodError", "NoClassDefFoundError"), ("caught_op=8", "caught_op=6"),
                     ("invoking=3/24750", "returned=3/24750"),
-                    ("reflection=24750", "reflection=24749"), ("calls=29 steps=35", "calls=29 steps=34"),
+                    ("reflection=24750", "reflection=24749"), ("calls=44 steps=56", "calls=29 steps=34"),
                     ("tag_field=12885", "tag_field=12883"), ("tag=4096", "tag=0"),
                     ("invoke=63871", "invoke=63872"), ("enabled=true", "enabled=false"),
                     ("section=EmojiCompatInitializer", "section=other"), ("started_step=1114", "started_step=1115"),
@@ -207,7 +209,13 @@ class Contract(unittest.TestCase):
                     ("base=63621", "base=0"), ("published=true", "published=false"),
                     ("interface=24730", "interface=24729"), ("dependencies=3/18885", "dependencies=3/21511"),
                     ("collection=64361 size=1", "collection=64350 size=0"),
-                    ("dependency=3/2994", "dependency=3/2662"), ("waiting=3/24716", "returned=3/24716"),
+                    ("dependency=3/2994", "dependency=3/2662"), ("visiting=2", "visiting=1"),
+                    ("started_step=1196", "started_step=1195"),
+                    ("constructor=3/21508", "constructor=3/18881"),
+                    ("dependencies=3/21511", "dependencies=3/18885"),
+                    ("collection=64350 size=0", "collection=64361 size=1"),
+                    ("bridge=3/21510", "bridge=3/18883"), ("waiting=3/21509", "returned=3/21509"),
+                    ("LifecycleOwner;", "Boolean;"),
                     ("discoverAndInitialize()V", "onCreate()Z"),
                     ("inherited=4/6279", "inherited=3/6279"),
                     ("init=33787", "init=29653"), ("onCreate=33791", "onCreate=29661"),
@@ -233,7 +241,7 @@ class Contract(unittest.TestCase):
                     ("addRoot=12739", "addRoot=12746"), ("invoked=12739", "invoked=12746"),
                     ("file_returned=true", "file_returned=false"), ("addRoot", "buildPath"),
                     ("builder=12746", "builder=12739"), ("calls=20 steps=52", "calls=15 steps=39"),
-                    ("buildPath", "getPathStrategy"), ("sdk_reads=7", "sdk_reads=5"),
+                    ("buildPath", "getPathStrategy"), ("sdk_reads=9", "sdk_reads=5"),
                     ("next=958", "next=957"), ("events=12", "events=5"), ("names=5", "names=3"),
                     ("attrs=10", "attrs=6"), ("equals=15", "equals=12"), ("external=1", "external=0"),
                     ("cache=12751", "cache=12757"), ("parsePathStrategy", "getPathStrategy"),

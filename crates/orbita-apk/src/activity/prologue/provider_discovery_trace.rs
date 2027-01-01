@@ -20,7 +20,7 @@ struct Section {
 pub(super) struct Lookup {
     tag: Option<(u16, String)>,
     section: Option<Section>,
-    child: Option<Section>,
+    children: Vec<Section>,
     pending: Option<String>,
     reading: bool,
     label: bool,
@@ -44,7 +44,7 @@ impl Lookup {
     }
     pub(super) fn request_child(&mut self, name: &str) -> Result<()> {
         if self.pending.is_some()
-            || self.child.is_some()
+            || self.children.len() >= MAX_ACTIVE
             || self.section.is_none()
             || name.is_empty()
             || name.encode_utf16().count() > 127
@@ -55,8 +55,10 @@ impl Lookup {
         self.pending = Some(name.into());
         Ok(())
     }
-    pub(super) fn child(&self) -> Option<(&str, usize)> {
-        self.child.as_ref().map(|s| (s.name.as_str(), s.started))
+    pub(super) fn child(&self, depth: usize) -> Option<(&str, usize)> {
+        self.children
+            .get(depth)
+            .map(|s| (s.name.as_str(), s.started))
     }
     fn next_label(&self) -> Value {
         if self.pending.is_some() {
@@ -67,10 +69,17 @@ impl Lookup {
     }
     fn begin(&mut self, label: Value, name: &str, step: usize) -> Result<()> {
         if label == CHILD_LABEL {
-            if !self.enabled(APP_TAG) || self.child.is_some() || self.section.is_none() {
+            if !self.enabled(APP_TAG)
+                || self.children.len() >= MAX_ACTIVE
+                || self.section.is_none()
+                || self
+                    .children
+                    .last()
+                    .is_some_and(|last| last.started >= step)
+            {
                 return Err(Bad);
             }
-            self.child = Some(Section {
+            self.children.push(Section {
                 name: self.pending.take().ok_or(Bad)?,
                 started: step,
             });
@@ -476,7 +485,16 @@ fn provider_initialization_trace_query_uses_the_event_tag_and_nested_section() {
     t.request_child("Example").unwrap();
     assert!(t.request_child("other").is_err());
     t.begin(CHILD_LABEL, "unused", 43).unwrap();
-    assert_eq!(t.child(), Some(("Example", 43)));
+    assert_eq!(t.child(0), Some(("Example", 43)));
+    for depth in 1..MAX_ACTIVE {
+        t.request_child("Child").unwrap();
+        assert!(t.begin(CHILD_LABEL, "Startup", 43).is_err());
+        t.begin(CHILD_LABEL, "Startup", depth + 43).unwrap();
+        assert_eq!(t.child(depth), Some(("Child", depth + 43)));
+        assert_eq!(t.child(0), Some(("Example", 43)));
+    }
+    assert!(t.request_child("Overflow").is_err());
+    assert!(t.child(MAX_ACTIVE).is_none());
     assert_eq!(t.section.as_ref().unwrap().started, 41);
     assert!(!Lookup::default().enabled(APP_TAG));
 }

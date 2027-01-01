@@ -24,6 +24,7 @@ pub(crate) struct Initialize {
     pub launch: recursive::Launch,
     pub reflect: Option<reflection::Binding>,
     pub delegates: Option<Vec<delegates::Binding>>,
+    pub bridges: Option<Vec<delegates::Bridge>>,
     pub wrapper: enabled::Guard,
 }
 pub(super) struct Draft {
@@ -65,6 +66,7 @@ impl Draft {
                 launch,
                 reflect: None,
                 delegates: None,
+                bridges: None,
             },
             body,
             probe,

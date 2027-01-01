@@ -14,7 +14,13 @@ pub(crate) struct Binding {
     pub create: u16,
 }
 
+pub(crate) struct Bridge {
+    pub target: u16,
+    pub result: String,
+}
+
 pub(super) struct Draft {
+    bridges: Option<Vec<(Method, Bridge)>>,
     bindings: Vec<Binding>,
     methods: Vec<Method>,
 }
@@ -70,6 +76,55 @@ fn constructor(symbols: &mut Symbols<'_, '_>, class: &DexClass, id: u16) -> Resu
     }
     cursor.ops.push(Op::Return(None));
     Ok((cursor.finish(1)?, base))
+}
+
+fn result_type(signature: &str) -> Result<&str> {
+    let result = signature
+        .strip_prefix("(Landroid/content/Context;)")
+        .ok_or(Bad)?;
+    if result == OBJECT || !valid_class(result) {
+        return Err(Error::Framework);
+    }
+    Ok(result)
+}
+
+// A synthetic bridge has no locals. The return register may overwrite a
+// parameter only after the virtual call has consumed both arguments.
+fn bridge(d: &File<'_>, owner: &DexClass, id: u16) -> Result<(Method, Bridge)> {
+    let method = declared(owner, id, &[0x1041, 0x1051])?;
+    let at = method.code_offset.ok_or(Bad)?;
+    if method.direct
+        || method.signature != "(Landroid/content/Context;)Ljava/lang/Object;"
+        || method.code_units != 5
+        || d.word(at + 12)? != 5
+        || d.u16(at)? != 2
+        || d.u16(at + 2)? != 2
+        || d.u16(at + 4)? != 2
+        || d.u16(at + 6)? != 0
+    {
+        return Err(Error::Framework);
+    }
+    isolated(owner, method, at + 26)?;
+    let mut cursor = Cursor {
+        words: d.at(at + 16, 10)?.as_chunks::<2>().0,
+        pc: 0,
+        ops: Vec::new(),
+        registers: 2,
+        outs: 2,
+        this: 0,
+    };
+    let target = cursor.invoke(0x6e, &[0, 1])?;
+    let callee = declared(owner, target, &[1, 0x11])?;
+    if callee.direct || callee.name != method.name {
+        return Err(Error::Framework);
+    }
+    let result = result_type(&callee.signature)?.into();
+    let dst = cursor.take(0x0c)?;
+    if dst >= 2 || cursor.take(0x11)? != dst {
+        return Err(Bad);
+    }
+    cursor.ops.extend([Op::Result(dst), Op::Return(Some(dst))]);
+    Ok((cursor.finish(2)?, Bridge { target, result }))
 }
 
 fn literal(classes: &[candidates::Candidate], ty: usize) -> Result<usize> {
@@ -166,7 +221,17 @@ impl Draft {
                 create,
             });
         }
-        Ok(Self { bindings, methods })
+        let bridges = definitions
+            .iter()
+            .zip(&bindings)
+            .map(|(owner, binding)| bridge(symbols.d, owner, binding.create))
+            .collect::<Result<Vec<_>>>()
+            .ok();
+        Ok(Self {
+            bindings,
+            methods,
+            bridges,
+        })
     }
     pub(super) fn finish(
         self,
@@ -184,13 +249,40 @@ impl Draft {
             }
         }
         start.methods.extend(self.methods.into_iter().map(Some));
+        let offset = 12 + 2 * self.bindings.len();
         link.delegates = Some(self.bindings);
+        if let Some(bridges) = self.bridges {
+            for (i, (method, _)) in bridges.iter().enumerate() {
+                if trace.edges.trace(offset + i, &method.ops, None).is_err() {
+                    return;
+                }
+            }
+            let (methods, targets): (Vec<_>, Vec<_>) = bridges.into_iter().unzip();
+            start.methods.extend(methods.into_iter().map(Some));
+            link.bridges = Some(targets);
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn provider_initialization_bridge_keeps_the_context_and_a_narrower_reference_result() {
+        for invalid in [
+            "()Lapp/Result;",
+            "(Landroid/content/Context;)V",
+            "(Landroid/content/Context;)Ljava/lang/Object;",
+            "(Landroid/content/Context;I)Lapp/Result;",
+            "(Landroid/content/Context;)Lapp/Result;I",
+        ] {
+            assert!(result_type(invalid).is_err());
+        }
+        assert_eq!(
+            result_type("(Landroid/content/Context;)Lapp/Result;"),
+            Ok("Lapp/Result;")
+        );
+    }
     #[test]
     fn provider_initialization_list_literal_requires_a_linked_implementation() {
         let candidate = |ty, implements| candidates::Candidate {

@@ -10,7 +10,7 @@ const PRIMITIVE: Value = Value::Class(ClassId::Defined(21));
 const METHOD_NAME: Value = Value::Object(usize::MAX - 82);
 const FIELD_NAME: Value = Value::Object(usize::MAX - 83);
 const FIELD: Value = Value::Object(usize::MAX - 84);
-const METHOD: Value = Value::Object(usize::MAX - 85);
+pub(super) const METHOD: Value = Value::Object(usize::MAX - 85);
 const PARAMS: Value = Value::Object(usize::MAX - 86);
 const ARGS: Value = Value::Object(usize::MAX - 87);
 const LONG: Value = Value::Object(usize::MAX - 88);
@@ -28,6 +28,23 @@ pub(super) struct Reflection {
 }
 
 impl Reflection {
+    // The tag and the resolved Method are static fields of this event.
+    // The next invocation allocates a new argument array and boxed values.
+    pub(super) fn reenter(&mut self, cached: Option<Value>, tag: Option<i64>) -> Result<()> {
+        if !self.resolved
+            || cached != Some(METHOD)
+            || tag.is_none()
+            || self.long != tag
+            || self.arguments != Some(Some(LONG))
+            || self.boolean.is_none()
+        {
+            return Err(Bad);
+        }
+        self.arguments = None;
+        self.long = None;
+        self.boolean = None;
+        Ok(())
+    }
     fn array(&mut self, cached: Value, size: Value) -> Result<Value> {
         if size != Value::Int(1) {
             return Err(Bad);
@@ -256,5 +273,15 @@ mod tests {
         assert!(r.invoke(METHOD, NULL, PARAMS, &trace).is_err());
         assert_eq!(r.invoke(METHOD, NULL, ARGS, &trace), Ok(BOOLEAN));
         assert_eq!(r.boolean, Some(false));
+        assert!(r.reenter(Some(NULL), Some(APP_TAG)).is_err());
+        assert!(r.reenter(Some(METHOD), Some(APP_TAG + 1)).is_err());
+        r.reenter(Some(METHOD), Some(APP_TAG)).unwrap();
+        assert!(r.reenter(Some(METHOD), Some(APP_TAG)).is_err());
+        assert!(r.invoke(METHOD, NULL, ARGS, &trace).is_err());
+        assert!(r.get_method(TRACE, METHOD_NAME, PARAMS).is_err());
+        assert_eq!(r.array(METHOD, Value::Int(1)), Ok(ARGS));
+        r.long = Some(APP_TAG);
+        r.put(ARGS, NULL, LONG).unwrap();
+        assert_eq!(r.invoke(METHOD, NULL, ARGS, &trace), Ok(BOOLEAN));
     }
 }

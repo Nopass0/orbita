@@ -78,7 +78,7 @@ impl Event<'_> {
         let init = bundle.initialize.as_ref().ok_or(Bad)?;
         let sites = &init.launch;
         let runtime = state.discovery.as_mut().ok_or(Bad)?;
-        let current = runtime.bundle.selected.ok_or(Bad)?;
+        let current = runtime.probe.current(runtime.bundle.selected.ok_or(Bad)?);
         let token = token(current)?;
         let candidate = bundle.classes.get(current).ok_or(Bad)?;
         let visiting = runtime.bundle.visiting.as_mut().ok_or(Bad)?;
@@ -193,31 +193,37 @@ impl Runtime {
             || probe.tag.is_none()
             || probe.returns.is_some()
             || probe.tag != probe.reflected.long
-            || probe.launch.pending
-                != bundle
-                    .classes
-                    .get(self.bundle.selected.ok_or(Bad)?)
-                    .ok_or(Bad)?
-                    .constructor
-            || probe.launch.pending.is_none()
+            || probe.parents.len() >= MAX_ACTIVE
         {
             return Err(Bad);
         }
         let enabled = probe.reflected.boolean.ok_or(Bad)?;
         writeln!(out,"APK prologue provider reflection={} calls={} steps={} tag_field={} tag={} invoke={} enabled={}",
             init.wrapper.fallback,self.calls[11],self.steps[11],binding.tag,probe.tag.ok_or(Bad)?,binding.invoke,enabled).map_err(|_|Bad)?;
-        if let Some((name, step)) = self.trace.child() {
-            if !enabled || probe.launch.label.as_deref() != Some(name) {
+        let root = self.bundle.selected.ok_or(Bad)?;
+        for depth in 0..=probe.parents.len() {
+            let (index, _, launch) = probe.activation(root, depth)?;
+            if launch.pending.is_none()
+                || launch.pending != bundle.classes.get(index).ok_or(Bad)?.constructor
+            {
                 return Err(Bad);
             }
-            writeln!(
-                out,
-                "APK prologue provider section={} started_step={} nested=true",
-                name.escape_default(),
-                step
-            )
-            .map_err(|_| Bad)?;
-        } else if enabled {
+            if let Some((name, step)) = self.trace.child(depth) {
+                if !enabled || launch.label.as_deref() != Some(name) {
+                    return Err(Bad);
+                }
+                writeln!(
+                    out,
+                    "APK prologue provider section={} started_step={} nested=true",
+                    name.escape_default(),
+                    step
+                )
+                .map_err(|_| Bad)?;
+            } else if enabled {
+                return Err(Bad);
+            }
+        }
+        if self.trace.child(probe.parents.len() + 1).is_some() {
             return Err(Bad);
         }
         if init.delegates.is_some() {

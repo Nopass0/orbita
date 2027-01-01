@@ -15,8 +15,15 @@ enum Fault {
     NoSuchMethod { service: u16, handler: usize },
 }
 
+struct Parent {
+    index: usize,
+    child: usize,
+    receiver: delegates::Receiver,
+    launch: launch::Launch,
+}
 #[derive(Default)]
 pub(super) struct Probe {
+    parents: Vec<Parent>,
     cached: Option<Value>,
     tag: Option<i64>,
     returns: Option<Value>,
@@ -27,6 +34,54 @@ pub(super) struct Probe {
     caught: Option<Fault>,
 }
 impl Probe {
+    fn current(&self, root: usize) -> usize {
+        self.parents.last().map_or(root, |p| p.child)
+    }
+    fn activation(
+        &self,
+        root: usize,
+        depth: usize,
+    ) -> Result<(usize, &delegates::Receiver, &launch::Launch)> {
+        if let Some(parent) = self.parents.get(depth) {
+            Ok((parent.index, &parent.receiver, &parent.launch))
+        } else if depth == self.parents.len() {
+            Ok((self.current(root), &self.receiver, &self.launch))
+        } else {
+            Err(Bad)
+        }
+    }
+    pub(super) fn visiting(&self, root: usize, active: &BTreeSet<usize>) -> bool {
+        let mut next = root;
+        for parent in &self.parents {
+            if parent.index != next || !active.contains(&next) {
+                return false;
+            }
+            next = parent.child;
+        }
+        active.len() == self.parents.len() + 1 && active.contains(&next)
+    }
+    fn descend(&mut self, current: usize, child: usize) -> Result<()> {
+        if self.parents.len() + 1 >= MAX_ACTIVE {
+            return Err(Error::Limit);
+        }
+        if self.raised.is_some()
+            || self.caught.is_none()
+            || self.returns.is_some()
+            || current == child
+            || self.parents.iter().any(|p| p.index == child)
+            || self.parents.last().is_some_and(|p| p.child != current)
+        {
+            return Err(Bad);
+        }
+        self.reflected.reenter(self.cached, self.tag)?;
+        self.parents.push(Parent {
+            index: current,
+            child,
+            receiver: core::mem::take(&mut self.receiver),
+            launch: core::mem::take(&mut self.launch),
+        });
+        Ok(())
+    }
     fn return_boolean(&mut self, value: Value) -> Result<()> {
         if !matches!(value, Value::Int(0 | 1)) || self.returns.is_some() {
             return Err(Bad);
@@ -35,7 +90,10 @@ impl Probe {
         Ok(())
     }
     fn load(&mut self) -> Result<Value> {
-        if self.caught.is_some() || self.raised.is_some() {
+        if self.raised.is_some()
+            || (self.caught.is_some()
+                && (self.parents.is_empty() || self.cached != Some(reflection::METHOD)))
+        {
             return Err(Bad);
         }
         // The linked class has one encoded String and no <clinit>.
@@ -89,7 +147,7 @@ impl Event<'_> {
             .ok_or(Bad)?;
         let guard = &init.wrapper;
         let r = state.discovery.as_mut().ok_or(Bad)?;
-        let current = r.bundle.selected.ok_or(Bad)?;
+        let current = r.probe.current(r.bundle.selected.ok_or(Bad)?);
         if !r.helper.connected(link)?
             || !r
                 .helper
@@ -107,7 +165,13 @@ impl Event<'_> {
                     argc: 0,
                     ..
                 },
-            ) if id == usize::from(init.enabled) && r.calls[9] == 1 && r.calls[10] == 0 => {
+            ) if id == usize::from(init.enabled)
+                && frame.ip == 1
+                && ((r.calls[9] == 1 && r.calls[10] == 0)
+                    || (!r.probe.parents.is_empty()
+                        && !r.probe.receiver.started()
+                        && r.probe.handled(guard.service, guard.handler))) =>
+            {
                 self.provider_frame(state, start, link.slot + 10, &[])?;
                 if init.reflect.is_none() {
                     return Ok(true);
@@ -182,7 +246,7 @@ impl Event<'_> {
                 r.probe.return_boolean(frame.get(src)?)?;
                 return Ok(true);
             }
-            (12..=43, _) if init.delegates.is_some() => {
+            (12..=59, _) if init.delegates.is_some() => {
                 return self.delegate_body(state, start, slot, op, frame);
             }
             (9, _) if init.delegates.is_some() && r.probe.receiver.started() => {
@@ -243,6 +307,35 @@ impl Runtime {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn provider_initialization_recursive_call_keeps_ancestor_identity_and_bounds() {
+        let mut probe = Probe::default();
+        assert_eq!(probe.current(3), 3);
+        assert!(probe.descend(3, 1).is_err());
+        assert!(probe.parents.is_empty());
+        let mut active = BTreeSet::new();
+        active.insert(3);
+        for depth in 0..MAX_ACTIVE - 1 {
+            let index = probe.current(3);
+            let child = depth + 5;
+            probe.parents.push(Parent {
+                index,
+                child,
+                receiver: delegates::Receiver::default(),
+                launch: launch::Launch::default(),
+            });
+            assert_eq!(probe.current(3), child);
+            assert!(!probe.visiting(3, &active));
+            active.insert(child);
+            assert!(probe.visiting(3, &active));
+            assert!(!probe.visiting(4, &active));
+            assert_eq!(probe.activation(3, depth).unwrap().0, index);
+            assert_eq!(probe.activation(3, depth + 1).unwrap().0, child);
+            assert!(probe.activation(3, depth + 2).is_err());
+        }
+        assert_eq!(probe.descend(probe.current(3), 12), Err(Error::Limit));
+        assert!(probe.visiting(3, &active));
+    }
     #[test]
     fn provider_initialization_trace_linkage_failure_is_owned_by_one_api_method_and_handler() {
         let mut probe = Probe::default();
