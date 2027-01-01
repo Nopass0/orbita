@@ -46,6 +46,47 @@ class ChildReport(unittest.TestCase):
         with self.assertRaises(ValueError):
             report.startup(base.split(" phase=")[0] + suffix, dict(pid=2, mapping_ms=0))
 
+    def test_advice_rejections_use_only_bounded_categories_from_the_original_group(self):
+        def sample(turn, calls, status):
+            return (f"usb-loading: pid=2 turns={turn} calls={calls + 2} timers=0 unsupported=0 children=0 clients=0"
+                    " protocol=0 commits=0 read=0 mapped=0 phase=1 free_bytes=32 free_blocks=2 used_frames=3"
+                    " origin=1/0/0 waits=2/1/0/0/1/0/0/0/0/0/0/0/1"
+                    f" seen={calls + 2} leader={calls + 2} recent=1/28/22/1 errors=1/28/22/1 files=-"
+                    f" epolls=12/1{status} assets=1/1/0/0/0")
+
+        first = " advice=1/1/0/Anonymous/R"
+        latest = " advice=3/32769/0/Anonymous/R"
+        job = dict(pid=2, mapping_ms=0)
+        report.startup(sample(0, 1, first), job)
+        report.startup(sample(1, 3, latest), job)
+        primary = job["startup"][-1]["activity"]["primary"]
+        self.assertEqual(primary["rejected_advice"], dict(
+            count=3, requests=["dontneed", "other"], first="dontneed",
+            source="Anonymous", access="R"))
+        self.assertEqual(primary["origin_assets"]["open"], ["app_archive"])
+        self.assertEqual(primary["poll_epoll"], dict(checks=12, ready=1))
+        for bad in ("", first, latest.replace("/R", "/Rw"), latest.replace("69/0/", "69/15/"),
+                    latest.replace("=3/", "=5/"), latest.replace("=3/", "=2/"),
+                    latest.replace("32769", "1"), latest.replace("32769", "32771")):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                report.startup(sample(2, 4, bad), job)
+        report.startup(sample(2, 4, latest), job)
+
+        for bad in ("0/0/0/Anonymous/R", "1/3/0/Private/R", "1/1/1/Private/R",
+                    "1/65536/16/Shared/None", "2/1/4294967295/NoExec/None",
+                    "1/1/0/Empty/R", "1/1/0/Unmapped/Rx", "1/1/0/Private/Wx",
+                    "01/1/0/Private/R", "1/2/1/path/None", "6/2/1/Private/R",
+                    "1/1/0/Empty/Unknown/0", "1/1/0/Empty/Unknown advice=1"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                report.startup(sample(0, 3, " advice=" + bad), dict(pid=2, mapping_ms=0))
+        for shape in ("Empty", "Unaligned", "Unmapped"):
+            legacy = dict(pid=2, mapping_ms=0)
+            report.startup(sample(0, 1, ""), legacy)
+            record = f" advice=1/32768/15/{shape}/Unknown"
+            with self.assertRaises(ValueError):
+                report.startup(sample(1, 1, record), legacy)
+            report.startup(sample(1, 2, record), legacy)
+
     def test_poll_of_epoll_counts_only_scans_and_never_identifies_descriptors(self):
         sample = ("usb-loading: pid=2 turns=0 calls=1 timers=0 unsupported=0 children=0 clients=0"
                   " protocol=0 commits=0 read=0 mapped=0 phase=1 free_bytes=32 free_blocks=2 used_frames=3"

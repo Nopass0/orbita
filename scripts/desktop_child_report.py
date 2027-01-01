@@ -76,6 +76,7 @@ def startup(line, job):
         if observed:
             current["services"] = desktop_origin_progress.services(counters, fields, previous)
         if prior and current["primary"] is not None and previous["primary"] is not None:
+            desktop_origin_progress.advice_history(current["primary"], previous["primary"])
             if (("clock" in current) != ("clock" in previous) or "clock" in current
                     and current["clock"]["elapsed_ms"] < previous["clock"]["elapsed_ms"]):
                 raise ValueError("inconsistent startup clock")

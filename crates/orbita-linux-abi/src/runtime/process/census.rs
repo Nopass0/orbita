@@ -180,6 +180,8 @@ impl core::fmt::Display for Startup<'_> {
             write!(f, " epolls={checks}/{ready}")?;
         }
         #[cfg(not(target_os = "orbita"))]
+        self.tail.advice.write(f)?;
+        #[cfg(not(target_os = "orbita"))]
         self.tail.origin.write(f)?;
         Ok(())
     }

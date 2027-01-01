@@ -849,7 +849,15 @@ impl<'a> Machine<'a> {
             272 => self.unshare(a),
             273 => self.set_robust_list(a, b),
             274 => self.get_robust_list(a as i32, b, c),
-            28 => self.vm.advise(a, b, c as u32),
+            28 => {
+                let result = self.vm.advise(a, b, c as u32);
+                #[cfg(all(feature = "source-key-proof", feature = "source-origin",
+                          not(any(feature = "tools", target_os = "orbita"))))]
+                if result == Err(22) && self.family.pid() == 1 && self.fs.pending.origin.is_some() {
+                    self.tail.advice.reject(&self.vm, a, b, c as u32);
+                }
+                result
+            }
             // Orbita does not allocate x86 protection keys or enable PKRU.
             // The raw syscall checks both argument words before reporting
             // exhaustion. Bits 0 and 1 disable access and writes, respectively.

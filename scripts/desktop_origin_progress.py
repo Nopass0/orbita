@@ -8,6 +8,42 @@ POLL_SOURCES = ("eventfd", "pipe_read", "pipe_write", "socket", "timerfd",
 LIMIT = (1 << 32) - 1
 
 
+# The request integer is never decoded as a number from the guest.
+# Each fixed category covers one or more Linux advice values.
+ADVICE = ("dontneed", "free", "remove", "fork", "merge", "hugepage",
+          "dontdump", "dodump", "wipe", "cold", "pageout", "populate",
+          "dontneed_locked", "collapse", "pattern", "other")
+
+
+def _advice(text, seen):
+    total, bits, first, source, access = text.split("/")
+    total, bits, first = (detail.number(n, LIMIT) for n in (total, bits, first))
+    invalid = ("Empty", "Unaligned", "Unmapped")
+    if (not bits.bit_count() <= total <= seen or bits >= 1 << len(ADVICE)
+            or first >= len(ADVICE) or not bits & (1 << first)
+            or source not in (*invalid, "Anonymous", "Private", "Shared", "NoExec", "Mixed")
+            or access not in ("Unknown", "None", "R", "W", "Rw", "X", "Rx", "Mixed")
+            or source in invalid and access != "Unknown"):
+        raise ValueError("invalid rejected advice observation")
+    labels = [name for i, name in enumerate(ADVICE) if bits & (1 << i)]
+    return dict(count=total, requests=labels, first=ADVICE[first],
+                source=source, access=access)
+
+
+def advice_history(current, previous):
+    prior = previous.get("rejected_advice")
+    observed = current.get("rejected_advice")
+    if not prior and not observed:
+        return
+    if not observed or prior and any(observed[k] != prior[k] for k in ("first", "source", "access")):
+        raise ValueError("inconsistent first advice rejection")
+    old = set(prior["requests"]) if prior else set()
+    labels = set(observed["requests"])
+    delta = observed["count"] - (prior["count"] if prior else 0)
+    if not old <= labels or not len(labels - old) <= delta <= current["seen"] - previous["seen"]:
+        raise ValueError("inconsistent rejected advice totals")
+
+
 def _values(text):
     return [detail.number(n, LIMIT) for n in text.split("/")]
 
@@ -278,6 +314,7 @@ def parse(value, calls):
     if fields == "-":
         return dict(result, primary=None)
     body, marker, masks = fields.partition(" assets=")
+    body, rejected, advice = body.partition(" advice=")
     body, polled, counts_text = body.partition(" epolls=")
     body, tracked, interests = body.partition(" interests=")
     body, measured, times = body.partition(" clock=")
@@ -314,6 +351,8 @@ def parse(value, calls):
         if not checks or ready > checks:
             raise ValueError("inconsistent epoll readiness")
         primary["poll_epoll"] = dict(checks=checks, ready=ready)
+    if rejected:
+        primary["rejected_advice"] = _advice(advice, primary["seen"])
     if marker:
         primary["origin_assets"] = detail.origin_assets(masks, calls)
     return dict(result, primary=primary)

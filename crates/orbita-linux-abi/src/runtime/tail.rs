@@ -9,6 +9,9 @@ mod outcome;
 #[cfg(all(feature = "source-origin", feature = "source-outcome",
           not(any(feature = "tools", target_os = "orbita"))))]
 mod origin;
+#[cfg(all(feature = "source-key-proof", feature = "source-origin",
+          not(any(feature = "tools", target_os = "orbita"))))]
+mod advice;
 mod activity;
 pub(super) use activity::Activity;
 #[cfg(all(feature = "source-outcome", not(feature = "tools")))]
@@ -101,6 +104,9 @@ pub(super) struct Tail {
     #[cfg(all(feature = "source-origin", feature = "source-outcome",
               not(any(feature = "tools", target_os = "orbita"))))]
     pub(super) origin: origin::Assets,
+    #[cfg(all(feature = "source-key-proof", feature = "source-origin",
+              not(any(feature = "tools", target_os = "orbita"))))]
+    pub(super) advice: advice::Advice,
     calls: Recent<32>,
     errors: Recent<16>,
     stream: files::Stream,
