@@ -10,6 +10,8 @@ home disk. With --win-info the independent Linux reader runs after reboot.
 With --win-tree the PE removes a persisted Linux file and its directory
 before the Linux reader verifies the new directory tree. Without --win-info
 only the Linux writer runs in the first boot of a --reboot test.
+With --win-paths the PE writes an absolute UTF-8 path, reads the same
+file by its relative UTF-16 name and can share it with the Linux reader.
 """
 import json
 import re
@@ -163,13 +165,36 @@ def timestamp_results(results, allocate):
 
 
 OFFSET_REPORT = b" offsets 4294967297"
+PATH_REPORT = b" UTF-8 cwd"
+PATH_FILE = "тест/файл.txt"
+
+
+def file_call_minimum(timestamps, resize, info, tree):
+    baseline = 55 if tree else 27 if info else 12 if timestamps else 11
+    return baseline + (9 if resize else 0)
+
+
+def path_results(results, seed, saved, report, *, timestamps, resize, tree, offsets):
+    # Count both current-directory encodings, two pointer checks, a failed
+    # change, an absolute write, a relative read and the return to C:\.
+    win = results["Windows"]
+    reader = results.get("LinuxReader")
+    base = file_call_minimum(timestamps, resize, reader is not None, tree)
+    minimum = base + 19 + (13 if offsets else 0)
+    if (not win.get("direct") or win["calls"] < minimum or report.count(PATH_REPORT) != 1
+            or not re.fullmatch(rb"[0-9a-f]{16}", seed) or saved != seed
+            or (reader is not None and reader["calls"] < (17 if tree else 12))):
+        raise AssertionError("missing UTF-8 path operations or incorrect relative read")
+    win.update(current_directory="C:\\тест", utf8_leaf_offset=12, utf16_leaf_offset_bytes=16)
+    for row in (win, reader):
+        if row is not None:
+            row.update(shared_file=f"/home/user/{PATH_FILE}", shared_bytes=len(saved))
 
 
 def offset_results(windows, report, length, *, timestamps, resize, info, tree):
     # The PE checks the ambiguous sentinel, the high-word carry, its Ex
     # cursor and a byte from the fresh challenge. These are 13 extra calls.
-    baseline = 55 if tree else 27 if info else 12 if timestamps else 11
-    minimum = baseline + (9 if resize else 0) + 13
+    minimum = file_call_minimum(timestamps, resize, info, tree) + 13
     suffix = OFFSET_REPORT + (b" resized 8193 and restored" if resize else b"") + b"\r\n"
     if (not windows.get("direct") or windows["calls"] < minimum
             or not report.endswith(suffix) or report.count(OFFSET_REPORT) != 1
@@ -230,13 +255,16 @@ def tree_results(results, seed, cache, receipt, listing, resize, allocate):
                              removed_directories=["/home/user/prior", "/home/user/tree/stage"])
 
 
-def info_results(results, win_report, linux_report, resize, tree=False, offsets=False):
+def info_results(results, win_report, linux_report, resize, tree=False, offsets=False, paths=False):
     # The two applications independently encode the allocated byte count
     # and metadata change time. Compare all bits, including after a reboot.
-    suffix = OFFSET_REPORT if offsets else b""
+    suffix = PATH_REPORT if paths else b""
+    suffix += OFFSET_REPORT if offsets else b""
     suffix += b" resized 8193 and restored" if resize else b""
     win_tree = rb"windows verified tree cleanup\r\n" if tree else b""
     linux_tree = b"linux verified tree receipt and cleanup\n" if tree else b""
+    if paths:
+        linux_tree += b"linux verified UTF-8 file\n"
     match = re.fullmatch(rb"([0-9a-f]{16}) ([0-9a-f]{16})\n" + win_tree
                          + rb"windows verified FILETIME basic and standard" + suffix + rb"\r\n",
                          win_report)
@@ -253,7 +281,7 @@ def info_results(results, win_report, linux_report, resize, tree=False, offsets=
 
 def exercise(qmp, out, root, verifier, *, windows, pe_bytes, search=False, stack_profile=None,
              allocate=False, timestamps=False, win_resize=False, win_tree=False,
-             phase=None, reader_bytes=None, win_offsets=False):
+             phase=None, reader_bytes=None, win_offsets=False, win_paths=False):
     serial = root / "serial.log"
     reading = phase == "read"
     win_info = reader_bytes is not None
@@ -292,6 +320,8 @@ def exercise(qmp, out, root, verifier, *, windows, pe_bytes, search=False, stack
             persisted("winreport", (out / "winreport.txt").read_bytes())
             if win_tree:
                 persisted("tree/kept/receipt", seed.encode("ascii")[::-1])
+            if win_paths:
+                persisted(PATH_FILE, seed.encode("ascii"))
     else:
         seed = secrets.token_hex(8)
         command(f"echo {seed} > deskseed")
@@ -304,6 +334,8 @@ def exercise(qmp, out, root, verifier, *, windows, pe_bytes, search=False, stack
         linux_report = (b"linux reserved and verified timestamps\n" if allocate
                         else b"linux verified timestamps\n")
         windows_report = b"windows verified FILETIME\r\n"
+    if win_paths:
+        windows_report = windows_report.removesuffix(b"\r\n") + PATH_REPORT + b"\r\n"
     if win_offsets:
         windows_report = windows_report.removesuffix(b"\r\n") + OFFSET_REPORT + b"\r\n"
     if win_resize:
@@ -340,6 +372,8 @@ def exercise(qmp, out, root, verifier, *, windows, pe_bytes, search=False, stack
                 verify("prior/cache", seed.encode("ascii"), output="prior-cache")
             else:
                 verify("tree/kept/receipt", seed.encode("ascii")[::-1], output="receipt")
+        if win_paths and tag == "win":
+            verify(PATH_FILE, seed.encode("ascii"), output="path-proof")
         if phase == "write" and (not win_info or tag == "win"):
             if win_tree:
                 synced_tree(verifier, root / "disk.img")
@@ -368,7 +402,11 @@ def exercise(qmp, out, root, verifier, *, windows, pe_bytes, search=False, stack
                        len((out / "winresult.txt").read_bytes()), timestamps)
     if win_info:
         info_results(results, (out / "winreport.txt").read_bytes(),
-                     (out / "checkreport.txt").read_bytes(), win_resize, win_tree, win_offsets)
+                     (out / "checkreport.txt").read_bytes(), win_resize, win_tree, win_offsets, win_paths)
+    if win_paths:
+        path_results(results, seed.encode("ascii"), (out / "path-proof.txt").read_bytes(),
+                     (out / "winreport.txt").read_bytes(), timestamps=timestamps,
+                     resize=win_resize, tree=win_tree, offsets=win_offsets)
     if win_tree:
         listing = synced_tree(verifier, root / "disk.img")
         tree_results(results, seed.encode("ascii"), (out / "prior-cache.txt").read_bytes(),
@@ -398,6 +436,8 @@ if __name__ == "__main__":
                         help="compare Win64 file information with a final Linux fstat")
     parser.add_argument("--win-tree", action="store_true",
                         help="verify Win64 directory creation and cleanup from Linux, requires --win-info")
+    parser.add_argument("--win-paths", action="store_true",
+                        help="check UTF-8 and UTF-16 paths from the original PE on the home disk")
     parser.add_argument("--win-offsets", action="store_true",
                         help="require split size and seek checks on the original PE")
     parser.add_argument("--win-resize", action="store_true",
@@ -409,6 +449,8 @@ if __name__ == "__main__":
         parser.error("--timestamps and --search need different Win64 readers")
     if options.search and not options.raw_pe:
         parser.error("--search requires --raw-pe")
+    if options.win_paths and (options.search or not options.raw_pe):
+        parser.error("--win-paths requires --raw-pe without --search")
     if options.win_offsets and (options.search or not options.raw_pe):
         parser.error("--win-offsets requires --raw-pe without --search")
     if options.win_resize and (options.search or not options.raw_pe):
@@ -424,7 +466,8 @@ if __name__ == "__main__":
                                      search=options.search, stack_profile=options.stack_profile,
                                      allocate=options.allocate, timestamps=options.timestamps,
                                      win_resize=options.win_resize, win_tree=options.win_tree,
-                                     reader_bytes=reader_bytes, win_offsets=options.win_offsets)
+                                     reader_bytes=reader_bytes, win_offsets=options.win_offsets,
+                                     win_paths=options.win_paths)
 
     run(options, scenario("write" if options.reboot else None),
         reboot=scenario("read") if options.reboot else None,

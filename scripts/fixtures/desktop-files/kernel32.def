@@ -31,3 +31,9 @@ DeleteFileA
 DeleteFileW
 GetFileSize
 SetFilePointer
+SetCurrentDirectoryA
+SetCurrentDirectoryW
+GetCurrentDirectoryA
+GetCurrentDirectoryW
+GetFullPathNameA
+GetFullPathNameW

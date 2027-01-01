@@ -12,6 +12,9 @@ static int check(void) {
 #ifdef WIN_TREE_PROBE
         "linux verified tree receipt and cleanup\n"
 #endif
+#ifdef WIN_PATH_PROBE
+        "linux verified UTF-8 file\n"
+#endif
         "linux verified Win64 dates and size\n";
     unsigned char seed[17], data[31];
     long st[18];
@@ -44,6 +47,13 @@ static int check(void) {
         invoke(3, fd, 0, 0)) return 44;
     for (int i = 0; i < 16; ++i)
         if (data[i] != seed[15-i]) return 45;
+#endif
+#ifdef WIN_PATH_PROBE
+    fd = invoke(2, (long)"/home/user/тест/файл.txt", 0, 0);
+    if (fd < 0 || invoke(0, fd, (long)data, sizeof(data)) != 16 ||
+        invoke(3, fd, 0, 0)) return 46;
+    for (int i = 0; i < 16; ++i)
+        if (data[i] != seed[i]) return 47;
 #endif
     info_report(message, st[8] * 512UL,
                 116444736000000000ULL + st[13] * 10000000ULL + st[14] / 100);

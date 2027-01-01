@@ -53,6 +53,39 @@ flowchart TD
 на расстоянии 17 байт от начала буфера A и 26 байт от начала буфера W.
 Этот путь можно сразу передать в соответствующий вариант `CreateFile`.
 
+#### Проверка файла с русским именем
+
+Соберите ядро с `test-kit`. Параметр `--win-paths` включает проверку
+[исходного PE32+](../scripts/fixtures/desktop-files/path_probe.h)
+без преобразования файла при установке. В каталог `тест` программа
+переходит через `SetCurrentDirectoryA`. Попытка перейти в отсутствующую
+папку возвращает ошибку, после чего `GetCurrentDirectoryW` подтверждает
+прежний путь. В строке `C:\тест\файл.txt` имя файла начинается
+на смещении 12 байт в UTF-8 и 16 байт в UTF-16LE.
+
+~~~sh
+python3 scripts/fixtures/desktop-files/build.py \
+  --builder target/release/orbita-build --out target/win-paths \
+  --raw-pe --win-paths
+python3 scripts/qemu-desktop-files.py \
+  --pkg target/win-paths/desktop-pe.img --out target/win-paths-log \
+  --raw-pe --win-paths
+~~~
+
+Программа проверяет длину, указатель и содержимое буфера обеих
+кодировок. Затем открывает абсолютное имя через `CreateFileA`
+и записывает 16 байт из результата Linux. Закрыв дескриптор, она
+повторно читает те же данные через `CreateFileW` по относительному
+имени. Стенд независимо сверяет `/home/user/тест/файл.txt` на томе
+OrbitaFS и сохраняет содержимое в `path-proof.txt`.
+
+Чтобы независимо открыть этот файл из Linux после перезагрузки,
+добавьте к обеим командам `--timestamps --win-info`. При сборке
+передайте также `--win-times`, а при запуске `--reboot`. В отчёте
+`desktop-files.json` сопоставьте поля `shared_file` и `shared_bytes`
+строк `Windows` и `LinuxReader`. Проверка пути добавляет 19 вызовов
+из Windows и три из Linux при наличии второго читателя.
+
 ### Даты общего документа
 
 И в исходном Linux-приложении с доступом к домашней папке, и в

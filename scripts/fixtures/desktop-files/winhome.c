@@ -38,7 +38,7 @@ typedef struct {
 _Static_assert(sizeof(BasicInfo) == 40 && sizeof(StandardInfo) == 24, "Win64 ABI");
 #endif
 
-#if defined(WIN_TIME_PROBE) || defined(WIN_OFFSET_PROBE)
+#if defined(WIN_TIME_PROBE) || defined(WIN_OFFSET_PROBE) || defined(WIN_PATH_PROBE)
 API DWORD GetLastError(void);
 #endif
 
@@ -139,6 +139,9 @@ static int write_bytes(HANDLE file, const char *data, DWORD length) {
 #ifdef WIN_TREE_PROBE
 #include "tree_probe.h"
 #endif
+#ifdef WIN_PATH_PROBE
+#include "path_probe.h"
+#endif
 
 static DWORD save(void) {
     static const char prefix[] = "windows:";
@@ -155,6 +158,9 @@ static DWORD save(void) {
 #else
         "windows saved"
 #endif
+#endif
+#ifdef WIN_PATH_PROBE
+        " UTF-8 cwd"
 #endif
 #ifdef WIN_OFFSET_PROBE
         " offsets 4294967297"
@@ -223,6 +229,10 @@ static DWORD save(void) {
 #ifdef WIN_TREE_PROBE
     DWORD tree = check_tree(bytes, n);
     if (tree) return tree;
+#endif
+#ifdef WIN_PATH_PROBE
+    DWORD paths = check_paths(bytes, n);
+    if (paths) return paths;
 #endif
     return write_bytes(GetStdHandle(-11), message, sizeof(message)-1) ? 0 : 29;
 }

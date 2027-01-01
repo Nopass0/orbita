@@ -68,6 +68,57 @@ class DesktopFilesTest(unittest.TestCase):
             self.assertEqual(result["Windows"]["checked_filetime"],
                              [116444735999999999, 133644748341234567])
 
+    def test_shared_path_needs_both_encodings_the_live_seed_and_the_full_calls(self):
+        check = probe["path_results"]
+        seed = b"0123456789abcdef"
+        report = b"windows saved UTF-8 cwd\r\n"
+        for tree, offsets, calls, reader in [
+            (False, False, 30, 0), (False, True, 43, 0),
+            (False, False, 46, 12), (True, True, 96, 17),
+        ]:
+            flags = dict(timestamps=bool(reader), resize=tree, tree=tree, offsets=offsets)
+            rows = dict(Windows=dict(direct=True, calls=calls))
+            if reader:
+                rows["LinuxReader"] = dict(calls=reader)
+            check(rows, seed, seed, report, **flags)
+            for row in rows.values():
+                self.assertEqual(row["shared_file"], "/home/user/тест/файл.txt")
+                self.assertEqual(row["shared_bytes"], 16)
+            self.assertEqual(rows["Windows"]["utf8_leaf_offset"], 12)
+            self.assertEqual(rows["Windows"]["utf16_leaf_offset_bytes"], 16)
+            variants = [
+                (False, calls, seed, seed, report, reader),
+                (True, calls-1, seed, seed, report, reader),
+                (True, calls, seed, seed[::-1], report, reader),
+                (True, calls, b"", b"", report, reader),
+                (True, calls, seed, seed, b"windows saved\r\n", reader),
+                (True, calls, seed, seed, report*2, reader),
+            ]
+            if reader:
+                variants.append((True, calls, seed, seed, report, reader-1))
+            for direct, n, challenge, file, text, reads in variants:
+                candidate = dict(Windows=dict(direct=direct, calls=n))
+                if reader:
+                    candidate["LinuxReader"] = dict(calls=reads)
+                with self.assertRaises(AssertionError):
+                    check(candidate, challenge, file, text, **flags)
+                self.assertNotIn("shared_file", candidate["Windows"])
+
+    def test_linux_reader_must_confirm_its_own_unicode_open(self):
+        check = probe["info_results"]
+        fields = b"0000000000001000 01daccd901234567\n"
+        win = fields + b"windows verified FILETIME basic and standard UTF-8 cwd\r\n"
+        dates = b"linux verified Win64 dates and size\n"
+        linux = fields + b"linux verified UTF-8 file\n" + dates
+        rows = dict(Windows=dict(calls=46), LinuxReader=dict(calls=12))
+        for w, l, paths in [(win, fields + dates, True),
+                            (win.replace(b" UTF-8 cwd", b""), linux, True),
+                            (win, linux, False)]:
+            with self.assertRaises(AssertionError):
+                check(rows, w, l, False, paths=paths)
+        check(rows, win, linux, False, paths=True)
+        self.assertEqual(rows["LinuxReader"]["allocation_bytes"], 4096)
+
     def test_split_offsets_require_the_original_pe_a_fresh_tail_and_full_call_count(self):
         check = probe["offset_results"]
         mark = b" offsets 4294967297"
