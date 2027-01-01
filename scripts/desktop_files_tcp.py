@@ -89,6 +89,19 @@ def reopen_row(serial, owner, online):
     return row
 
 
+def removal_row(serial, owner, online, cache):
+    """A collector can leave one numeric receipt for an empty offline slot."""
+    row = measurement(serial, owner, "usb-pruned", ("age_ms", "reset", "free_mib"))
+    if row is None:
+        return None
+    if (online or not cache or cache["bytes"] or cache["matched"] or cache["bound"]
+            or row["reset"] > 1 or row["free_mib"] > 3072 or row["age_ms"] >= 1 << 63
+            or row["reset"] and row["age_ms"]
+            or not row["reset"] and row["age_ms"] < 30000 and row["free_mib"] >= 192):
+        raise ValueError("inconsistent program removal measurement")
+    return row
+
+
 def page_row(serial, owner):
     return measurement(serial, owner, "usb-pages", PAGE_FIELDS)
 
@@ -227,6 +240,9 @@ def launch(qmp, serial, out, key, capture, target, counters, *, online, previous
     cache = reopen_row(session, pid, online)
     if cache is not None:
         row["program_cache"] = cache
+    removal = removal_row(session, pid, online, cache)
+    if removal is not None:
+        row["cache_removal"] = removal
     meter = page_row(finished[len(before):], pid)
     held = retained_row(finished[len(before):], pid)
     if (meter is None) != (held is None):

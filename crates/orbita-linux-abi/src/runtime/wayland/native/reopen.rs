@@ -55,12 +55,15 @@ impl RecentProgram {
         self.blocks.retained_bytes()
     }
 
+    /// Elapsed time since the first frame. A clock reset has no valid age.
+    pub fn age_ms(&self, now_ms: u64) -> Option<u64> {
+        now_ms.checked_sub(self.saved_ms)
+    }
+
     /// Check age and available heap. A clock reset is a miss.
     pub fn expired(&self, now_ms: u64, free: usize) -> bool {
         Startup::under_pressure(free)
-            || now_ms
-                .checked_sub(self.saved_ms)
-                .is_none_or(|ms| ms >= MAX_AGE_MS)
+            || self.age_ms(now_ms).is_none_or(|ms| ms >= MAX_AGE_MS)
     }
 
     /// Compare only the weak handle. No file access is performed under

@@ -90,6 +90,9 @@ fn reopens_only_used_blocks_without_another_program_read() {
 #[test]
 fn short_lifetime_and_free_heap_checked_before_reuse() {
     let (_, file, recent) = saved();
+    assert_eq!(recent.age_ms(122), None);
+    assert_eq!(recent.age_ms(123), Some(0));
+    assert_eq!(recent.age_ms(123 + MAX_AGE_MS), Some(MAX_AGE_MS));
     assert!(recent.expired(122, usize::MAX));
     assert!(!recent.expired(123, usize::MAX));
     assert!(!recent.expired(122 + MAX_AGE_MS, usize::MAX));

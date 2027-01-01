@@ -7,7 +7,17 @@ use orbita_linux_abi::runtime::{
 };
 use spin::Mutex;
 
-static RECENT: Mutex<Option<RecentProgram>> = Mutex::new(None);
+struct Removal {
+    age: Option<u64>,
+    free_mib: usize,
+}
+
+struct Slot {
+    saved: Option<RecentProgram>,
+    removal: Option<Removal>,
+}
+
+static RECENT: Mutex<Slot> = Mutex::new(Slot { saved: None, removal: None });
 
 // The source-desktop comparison exports numbers only. "bound" says a
 // reference was handed over. USB counters independently measure actual I/O.
@@ -29,7 +39,7 @@ pub(super) fn accepted(bytes: Option<ReadBlocks>, epoch: (usize, u64)) {
     let size = bytes.retained_bytes();
     let next = bytes.save(epoch, monotonic_ms(), free);
     let bound = next.is_some();
-    let previous = core::mem::replace(&mut *RECENT.lock(), next);
+    let previous = core::mem::replace(&mut *RECENT.lock(), Slot { saved: next, removal: None });
     drop(previous);
     evidence(true, size, true, bound, free);
 }
@@ -41,16 +51,13 @@ pub(super) fn open(
 ) -> Result<Desktop<'static>, String> {
     // The normal per-user path, execution and source checks have already
     // completed. Only an exact immutable handle can consume these bytes.
-    let mut bytes = 0;
-    let candidate = program.disk_source().and_then(|file| {
+    let file = program.disk_source();
+    let (bytes, candidate, removal) = {
         let mut slot = RECENT.lock();
-        bytes = slot.as_ref()?.retained_bytes();
-        if slot.as_ref()?.same_file(file) {
-            slot.take()
-        } else {
-            None
-        }
-    });
+        let bytes = slot.saved.as_ref().map_or(0, RecentProgram::retained_bytes);
+        let candidate = slot.saved.take_if(|saved| file.is_some_and(|f| saved.same_file(f)));
+        (bytes, candidate, slot.removal.take())
+    };
     let matched = candidate.is_some();
     let free = crate::ALLOCATOR.stats().free_bytes;
     let desktop = match candidate {
@@ -58,13 +65,28 @@ pub(super) fn open(
         None => Desktop::open_source(program, args),
     }?;
     evidence(false, bytes, matched, desktop.has_startup_bytes(), free);
+    if let Some(record) = removal && let Some(pid) = port(|b| b.owner) {
+        orbita_platform::log_record_fmt(format_args!(
+            "usb-pruned: pid={pid} age_ms={} reset={} free_mib={}",
+            record.age.unwrap_or(0), u8::from(record.age.is_none()), record.free_mib,
+        ));
+    }
     Ok(desktop)
 }
 
 /// Drop stale or excessive retained bytes on the shell's existing collection turn.
 pub(crate) fn collect_recent_program() {
-    let now = monotonic_ms();
     let free = crate::ALLOCATOR.stats().free_bytes;
-    let old = RECENT.lock().take_if(|saved| saved.expired(now, free));
+    let old = {
+        let mut slot = RECENT.lock();
+        // Sample after acquiring the slot. The accepting CPU could have
+        // installed a new program between the heap sample and this lock.
+        let now = monotonic_ms();
+        let old = slot.saved.take_if(|saved| saved.expired(now, free));
+        if let Some(saved) = &old {
+            slot.removal = Some(Removal { age: saved.age_ms(now), free_mib: free >> 20 });
+        }
+        old
+    };
     drop(old);
 }

@@ -113,6 +113,26 @@ class FilesNetwork(unittest.TestCase):
         with self.assertRaises(ValueError):
             tcp.reopen_row(offered.replace("matched=1", "matched=0"), 2, True)
 
+    def test_only_an_empty_offline_owner_can_report_one_expired_or_pressured_slot(self):
+        first = "usb-pruned: pid=5 age_ms=29999 reset=0 free_mib=191"
+        empty = dict(bytes=0, matched=0, bound=0)
+        self.assertIsNone(tcp.removal_row("unrelated", 5, False, empty))
+        self.assertEqual(tcp.removal_row(first, 5, False, empty)["free_mib"], 191)
+        late = first.replace("191", "192").replace("29999", "30000")
+        self.assertEqual(tcp.removal_row(late, 5, False, empty)["age_ms"], 30000)
+        reset = late.replace("30000", "0").replace("reset=0", "reset=1")
+        self.assertEqual(tcp.removal_row(reset, 5, False, empty)["reset"], 1)
+        for invalid in (first.replace("191", "192"), late.replace("192", "3073"),
+                        first + "\n" + first, late.replace("reset=0", "reset=1"),
+                        first.replace("reset=0", "reset=2"), first + " extra=0", first.replace("pid=5", "pid=6")):
+            with self.assertRaises(ValueError):
+                tcp.removal_row(invalid, 5, False, empty)
+        for bad in (None, dict(empty, bytes=1), dict(empty, matched=1), dict(empty, bound=1)):
+            with self.assertRaises(ValueError):
+                tcp.removal_row(first, 5, False, bad)
+        with self.assertRaises(ValueError):
+            tcp.removal_row(first, 5, True, empty)
+
     def test_consent_defaults_to_cancel(self):
         for online in (False, True):
             key, capture = Mock(), Mock()
