@@ -513,7 +513,7 @@ impl Event<'_> {
                 }
                 _ => return Err(Bad),
             }
-            if frame.ip != body.ops.len() {
+            if !ProviderStart::valid_return(index, &body.ops, frame.ip) {
                 return Err(Bad);
             }
             return Ok(());

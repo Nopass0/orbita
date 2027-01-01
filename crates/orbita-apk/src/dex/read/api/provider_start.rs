@@ -644,6 +644,30 @@ impl ProviderStart {
         &self.methods[..2]
     }
 
+    // A synchronized predicate returns after monitor-exit. Its trailing
+    // catch-all is reached only on exceptions and must still rethrow the
+    // same cause after releasing the same monitor.
+    #[cfg(any(test, feature = "startup-probe"))]
+    pub(crate) fn valid_return(index: usize, ops: &[Op], next: usize) -> bool {
+        use crate::dex::StartupOp;
+        if index != 21 {
+            return next == ops.len();
+        }
+        let Some(start) = next.checked_sub(2) else {
+            return false;
+        };
+        matches!(
+            ops.get(start..),
+            Some([
+                Op::Monitor { register: normal, enter: false },
+                Op::Return(Some(_)),
+                Op::Startup(StartupOp::Catch(error)),
+                Op::Monitor { register: cleanup, enter: false },
+                Op::Startup(StartupOp::Throw(cause, _)),
+            ]) if normal == cleanup && error == cause && normal != error
+        )
+    }
+
     pub(crate) fn ids(&self) -> ([u16; 2], u16) {
         ([self.ids[0], self.ids[1]], self.attach)
     }

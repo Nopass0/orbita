@@ -248,3 +248,51 @@ impl ProviderStart {
         id as u16
     }
 }
+
+#[test]
+fn provider_initialization_synchronized_return_stops_before_the_verified_catch_all() {
+    use crate::dex::StartupOp;
+    let unlock = Op::Monitor {
+        register: 0,
+        enter: false,
+    };
+    let method = [
+        Op::Const(1, 0),
+        unlock,
+        Op::Return(Some(1)),
+        Op::Startup(StartupOp::Catch(1)),
+        unlock,
+        Op::Startup(StartupOp::Throw(1, 14)),
+    ];
+    for next in 0..=method.len() + 1 {
+        assert_eq!(ProviderStart::valid_return(21, &method, next), next == 3);
+        assert_eq!(
+            ProviderStart::valid_return(20, &method, next),
+            next == method.len()
+        );
+    }
+    for (i, op) in [
+        (1, Op::Nop),
+        (2, Op::Return(None)),
+        (3, Op::Startup(StartupOp::Catch(0))),
+        (
+            4,
+            Op::Monitor {
+                register: 1,
+                enter: false,
+            },
+        ),
+        (
+            4,
+            Op::Monitor {
+                register: 0,
+                enter: true,
+            },
+        ),
+        (5, Op::Startup(StartupOp::Throw(2, 14))),
+    ] {
+        let mut bad = method;
+        bad[i] = op;
+        assert!(!ProviderStart::valid_return(21, &bad, 3));
+    }
+}

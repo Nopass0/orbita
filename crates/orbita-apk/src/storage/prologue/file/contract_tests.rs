@@ -165,6 +165,10 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         let full=plan.native_image()?;
         assert!(full.code().starts_with(original.code()));
         assert_eq!(initial.process_methods().len(),32);
+        let predicate=&initial.process_methods()[21].as_ref().unwrap().ops;
+        let end=predicate.len()-3;
+        assert!(crate::dex::bootstrap::ProviderStart::valid_return(21,predicate,end));
+        assert!(!crate::dex::bootstrap::ProviderStart::valid_return(21,predicate,predicate.len()));
         let next=initial.following.as_ref().expect("private provider using inherited attachInfo");
         assert_eq!((next.file,next.ty,next.init,next.create),(4,5487,29653,29661));
         assert_eq!((next.reference,next.target),(0x7a63,12747));
