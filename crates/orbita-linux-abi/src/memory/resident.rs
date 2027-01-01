@@ -60,7 +60,7 @@ mod tests {
         vm.protect(AT, 3 * PAGE, 3).unwrap();
         vm.protect(AT + PAGE, PAGE, 0).unwrap();
         check(&vm, 3, 3);
-        vm.discard(AT, 3 * PAGE).unwrap();
+        vm.advise(AT, 3 * PAGE, 4).unwrap();
         check(&vm, 2, 3);
         vm.protect(AT, 4 * PAGE, 1).unwrap();
         check(&vm, 4, 4);

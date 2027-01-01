@@ -410,11 +410,11 @@ fn temporarily_hidden_pages_stay_backed_but_anonymous_replacements_start_zeroed(
     );
     assert_eq!(m.vm.read(at, 1).unwrap(), [0]);
     m.vm.write(at, b"x").unwrap();
-    m.vm.discard(at, PAGE).unwrap();
+    m.vm.advise(at, PAGE, 4).unwrap();
     assert_eq!(m.vm.read(at, 1).unwrap(), [0]);
     assert_eq!(fixed(&mut m, at, PAGE, 5, fd, PAGE)[0].0, RELEASE);
     assert_eq!(m.vm.read(at, 1).unwrap(), [2]);
-    assert_eq!(m.vm.discard(at, PAGE), Err(22));
+    assert_eq!(m.vm.advise(at, PAGE, 4), Err(22));
 }
 
 #[test]

@@ -853,7 +853,7 @@ impl Memory {
         // to process a hint, or partially apply a flag across a hole.
         let end = self.checked(at, bytes, 0).map_err(|_| ENOMEM)?;
         match advice {
-            4 => self.discard(at, len)?,
+            4 => self.discard_checked(at, end)?,
             8 => {
                 // MADV_FREE is lazy and restricted to private anonymous
                 // mappings. Contents may remain until the OS reclaims them.
@@ -910,26 +910,25 @@ impl Memory {
         Ok(0)
     }
 
-    /// MADV_DONTNEED on private allocator pages. Visible writable pages
-    /// must stay mapped because this ABI has no demand-fault handler.
-    /// Inaccessible reservations may release their backing immediately.
-    pub(super) fn discard(&mut self, at: u64, len: u64) -> Result<()> {
-        if self.parked != 0 || at % PAGE != 0 {
-            return Err(EINVAL);
+    // MADV_DONTNEED on the full range already checked by advise.
+    // Only a backed PROT_NONE region changes its backing metadata.
+    // Clearing live writable pages can leave the VMA table untouched.
+    fn discard_checked(&mut self, at: u64, end: u64) -> Result<()> {
+        let start = self.first_for_copy(at);
+        let mut stop = start;
+        let mut releasing = false;
+        for area in self.areas[start..].iter().take_while(|a| a.lo < end) {
+            if !area.anonymous || area.prot != 0 && area.prot & 2 == 0 {
+                return Err(EINVAL);
+            }
+            releasing |= area.backed && area.prot == 0;
+            stop += 1;
         }
-        if len == 0 {
-            return Ok(());
-        }
-        let end = extent(at, len)?;
-        self.checked(at, end - at, 0).map_err(|_| ENOMEM)?;
-        if self.areas[self.first(at)..]
-            .iter()
-            .take_while(|a| a.lo < end)
-            .any(|a| !a.anonymous || a.prot != 0 && a.prot & 2 == 0)
-        {
-            return Err(EINVAL);
-        }
-        let (first, last) = self.split_range(at, end)?;
+        let (first, last) = if releasing {
+            self.split_range(at, end)?
+        } else {
+            (start, stop)
+        };
         for i in first..last {
             let a = self.areas[i];
             if !a.backed {
@@ -941,20 +940,24 @@ impl Memory {
                 self.resident.remove(a.hi - a.lo);
                 continue;
             }
+            let lo = a.lo.max(at);
+            let hi = a.hi.min(end);
             #[cfg(target_os = "uefi")]
-            if !context::clear(a.lo, (a.hi - a.lo) as usize) { return Err(EFAULT); }
+            if !context::clear(lo, (hi - lo) as usize) { return Err(EFAULT); }
             #[cfg(target_os = "orbita")]
             // SAFETY: the range is a committed, writable, private guest
             // mapping. All of its guest threads are stopped during this call.
             unsafe {
-                core::ptr::write_bytes(a.lo as *mut u8, 0, (a.hi - a.lo) as usize);
+                core::ptr::write_bytes(lo as *mut u8, 0, (hi - lo) as usize);
             }
             #[cfg(not(any(target_os = "orbita", target_os = "uefi")))]
-            for (_, bytes) in self.pages.range_mut(a.lo..a.hi) {
+            for (_, bytes) in self.pages.range_mut(lo..hi) {
                 bytes.borrow_mut().fill(0);
             }
         }
-        self.merge(first, last);
+        if releasing {
+            self.merge(first, last);
+        }
         Ok(())
     }
     // Called only for an actual EACCES from protect. Inspect metadata
@@ -1413,14 +1416,14 @@ mod tests {
         }
         assert_eq!(m.areas.len(), 3);
         m.protect(p + 17 * PAGE, 3 * PAGE, 0).unwrap();
-        m.discard(p + 18 * PAGE, PAGE).unwrap();
+        m.advise(p + 18 * PAGE, PAGE, 4).unwrap();
         canonical(&m);
         assert_eq!(m.areas.len(), 7);
         m.protect(p, 256 * PAGE, 3).unwrap();
         canonical(&m);
         assert_eq!(m.areas.len(), 3);
         assert_eq!(m.pages.len(), 256);
-        assert_eq!(m.discard(p, 17 * PAGE), Err(EINVAL));
+        assert_eq!(m.advise(p, 17 * PAGE, 4), Err(EINVAL));
     }
 
     #[test]
@@ -1465,7 +1468,7 @@ mod tests {
         m.write(out, &[9; 4102]).unwrap();
         m.protect(base + 4098 * PAGE, 3 * PAGE, 3).unwrap();
         m.protect(base + 4098 * PAGE, 2 * PAGE, 0).unwrap();
-        m.discard(base + 4099 * PAGE, PAGE).unwrap();
+        m.advise(base + 4099 * PAGE, PAGE, 4).unwrap();
         let committed = m.pages.len();
         assert_eq!(m.mincore(base, 4100 * PAGE + 1, out), Ok(0));
         assert_eq!(m.read(out, 4098).unwrap(), vec![0; 4098]);
@@ -1556,19 +1559,58 @@ mod tests {
     }
 
     #[test]
+    fn discard_clips_writable_edges_without_growing_a_full_area_table() {
+        let mut m = Memory::default();
+        let p = m.allocate_as(8 * PAGE, PAGE, 3, true).unwrap();
+        m.protect(p + 4 * PAGE, 4 * PAGE, 2).unwrap();
+        for i in 0..8 {
+            m.put(p + i * PAGE, i + 1).unwrap();
+        }
+        m.areas = core::mem::take(&mut m.areas).into_boxed_slice().into_vec();
+        assert_eq!(m.areas.capacity(), 2);
+        let resident = m.resident_kib();
+        assert_eq!(m.advise(p + PAGE, 4 * PAGE + 1, 4), Ok(0));
+        assert_eq!((m.areas.len(), m.areas.capacity()), (2, 2));
+        assert_eq!(m.resident_kib(), resident);
+        for i in 0..8 {
+            let expected = if (1..6).contains(&i) { 0 } else { i + 1 };
+            assert_eq!(m.word(p + i * PAGE), Ok(expected));
+        }
+        canonical(&m);
+    }
+
+    #[test]
+    fn discard_releases_only_the_requested_part_of_a_hidden_mapping() {
+        let mut m = Memory::default();
+        let p = m.allocate_as(4 * PAGE, PAGE, 3, true).unwrap();
+        for i in 0..4 {
+            m.put(p + i * PAGE, i + 1).unwrap();
+        }
+        m.protect(p, 4 * PAGE, 0).unwrap();
+        assert_eq!(m.advise(p + PAGE, PAGE + 1, 4), Ok(0));
+        assert_eq!(m.resident_kib(), 2 * PAGE / 1024);
+        assert_eq!(m.word(p), Err(EFAULT));
+        m.protect(p, 4 * PAGE, 3).unwrap();
+        for (i, expected) in [1, 0, 0, 4].into_iter().enumerate() {
+            assert_eq!(m.word(p + i as u64 * PAGE), Ok(expected));
+        }
+        canonical(&m);
+    }
+
+    #[test]
     fn private_discard_resets_only_selected_pages_and_preserves_reservations() {
         let mut m = Memory::default();
         let p = m.allocate(PAGE * 4, PAGE, 3).unwrap();
-        assert_eq!(m.discard(p, 1), Err(EINVAL));
+        assert_eq!(m.advise(p, 1, 4), Err(EINVAL));
         m.anonymous(p, PAGE * 3).unwrap();
         for i in 0..4 {
             m.put(p + PAGE * i, 42).unwrap();
         }
-        assert_eq!(m.discard(p + 1, 1), Err(EINVAL));
-        assert_eq!(m.discard(p + PAGE * 2, PAGE * 2), Err(EINVAL));
+        assert_eq!(m.advise(p + 1, 1, 4), Err(EINVAL));
+        assert_eq!(m.advise(p + PAGE * 2, PAGE * 2, 4), Err(EINVAL));
         assert_eq!(m.word(p + PAGE * 2), Ok(42));
         m.protect(p + PAGE * 2, PAGE, 0).unwrap();
-        m.discard(p + PAGE, PAGE + 1).unwrap();
+        m.advise(p + PAGE, PAGE + 1, 4).unwrap();
         assert_eq!(m.pages.len(), 3);
         assert_eq!(m.word(p + PAGE * 2), Err(EFAULT));
         m.protect(p + PAGE * 2, PAGE, 3).unwrap();
