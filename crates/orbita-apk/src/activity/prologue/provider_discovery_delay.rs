@@ -100,6 +100,25 @@ impl Delay {
 }
 
 impl Deferred {
+    pub(in super::super) fn query_monitor(
+        &self,
+        current: usize,
+        slot: usize,
+        resolve: impl FnOnce() -> Option<(usize, usize)>,
+    ) -> Result<bool> {
+        if !matches!(self.delay.phase, Phase::Held | Phase::Found) {
+            return Ok(false);
+        }
+        let (base, child) = resolve().ok_or(Bad)?;
+        if self.index != Some(current)
+            || self.delay.child != Some(child)
+            || current == child
+            || base.checked_add(2) != Some(slot)
+        {
+            return Err(Bad);
+        }
+        Ok(true)
+    }
     pub(in super::super) fn borrowing(&self) -> bool {
         self.delay.phase == Phase::Borrowing
     }
@@ -401,6 +420,27 @@ impl Runtime {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn provider_initialization_query_holds_the_monitor_between_enter_and_exit_only() {
+        let mut d = Deferred::default();
+        d.index = Some(0);
+        d.delay.start(1, 31, &mut 200, &mut 120).unwrap();
+        let binding = || Some((81, 1));
+        d.delay.phase = Phase::Lookup;
+        assert_eq!(d.query_monitor(0, 83, binding), Ok(false));
+        d.delay.advance(Phase::Lookup, Phase::Held).unwrap();
+        assert_eq!(d.query_monitor(0, 83, binding), Ok(true));
+        assert!(d.query_monitor(0, 82, binding).is_err());
+        assert!(d.query_monitor(1, 83, binding).is_err());
+        assert!(d.query_monitor(0, 83, || None).is_err());
+        assert!(d.query_monitor(0, 83, || Some((81, 2))).is_err());
+        let object = Value::Object(15);
+        let map = BTreeMap::from([(1, object)]);
+        assert_eq!(d.delay.find(token(1).unwrap(), &map, object), Ok(object));
+        assert_eq!(d.query_monitor(0, 83, binding), Ok(true));
+        d.delay.advance(Phase::Found, Phase::Released).unwrap();
+        assert_eq!(d.query_monitor(0, 83, binding), Ok(false));
+    }
     #[test]
     fn provider_initialization_cached_dependency_needs_monitor_class_and_same_published_owner() {
         let mut p = Delay::default();

@@ -63,9 +63,12 @@ impl Helper {
         Ok(self.connected(link)? && self.discovered.as_ref().is_some_and(BTreeSet::is_empty))
     }
     pub(super) fn connected(&self, link: &Discovery) -> Result<bool> {
+        self.connected_for(link, false)
+    }
+    pub(super) fn connected_for(&self, link: &Discovery, expect_monitor: bool) -> Result<bool> {
         Ok(self.ready
             && self.constructed
-            && !self.held
+            && self.held == expect_monitor
             && self.result.is_none()
             && self.pending.is_none()
             && self.section.as_ref() == Some(&link.section)

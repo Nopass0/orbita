@@ -242,7 +242,20 @@ impl Event<'_> {
         let guard = &init.wrapper;
         let r = state.discovery.as_mut().ok_or(Bad)?;
         let current = r.probe.current(r.bundle.selected.ok_or(Bad)?);
-        if !r.helper.connected(link)?
+        // During a cached lookup the signed doInitialize body already
+        // entered the helper monitor. Every other body requires it free.
+        let held = r.probe.deferred.query_monitor(current, slot, || {
+            let query = init
+                .bridges
+                .as_ref()?
+                .get(current)?
+                .deferred
+                .as_ref()?
+                .resume
+                .as_ref()?;
+            Some((query.slot, query.child))
+        })?;
+        if !r.helper.connected_for(link, held)?
             || !r
                 .helper
                 .discovered
