@@ -140,6 +140,17 @@ def checked(report, expected, sample, online, *, paged=False, cpus=1):
     return fat, values
 
 
+def guest_times(row):
+    """Validate cumulative and interval clocks before taking any medians."""
+    values = row["guest_window_ms"]
+    keys = ("prepare_to_load", "load_to_window", "prepare_to_window")
+    if (type(values) is not dict or set(values) != set(keys)
+            or any(type(v) is not int or not 0 <= v < 10**19 for v in values.values())
+            or values[keys[0]] + values[keys[1]] != values[keys[2]]):
+        raise ValueError("invalid guest window times")
+    return {"guest_" + key + "_ms": values[key] for key in keys}
+
+
 def page_counters(row, *, cold):
     counts = row.get("page_meter")
     if (type(counts) is not dict or set(counts) != set(tcp.PAGE_FIELDS)
@@ -171,11 +182,21 @@ def summary(root, hashes, policies=POLICIES, *, scsi=False):
         raise ValueError("missing distinct kernel pair")
     cpus = processor_count(policies)
     samples, fat = {}, None
-    has_retention = None
+    has_retention = has_guest_times = None
     for sample, policy, online in schedule(policies):
         report = json.loads((root / sample / "results.json").read_text())
         actual, values = checked(report, hashes[policy], sample, online, paged=policy in PAGED, cpus=cpus)
         first = report["runs"][0]
+        # Old series have only host frame bounds. Never fill gaps with zeros.
+        if has_guest_times is None:
+            has_guest_times = "guest_window_ms" in first
+        if any(("guest_window_ms" in r) != has_guest_times for r in report["runs"]):
+            raise ValueError("incomplete guest window times")
+        if has_guest_times:
+            times = [guest_times(run) for run in report["runs"]]
+            if online:
+                values.update(times[0])
+                values.update({"reopen_" + k: v for k, v in times[1].items()})
         if ("scsi" in first) != (scsi and online) or any("scsi" in row for row in report["runs"][1:]):
             raise ValueError("unexpected or missing cold command profile")
         if scsi and online:

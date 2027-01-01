@@ -16,7 +16,7 @@ BOOT = """Orbita OS: UEFI entry reached
 usb: protected BOT capacity=921600 partition=2048 sectors=917504 lun=0 fixed=true wp=true
 desktop-volume: programs=1 deferred=true
 """
-OPEN = """desktop: load wayland pid=2 mapping+image=8ms sdk_pages=0
+OPEN = """desktop: load wayland pid=2 mapping+image=2ms sdk_pages=0
 desktop: native window opened wayland pid=2 mount_ms=4
 """
 

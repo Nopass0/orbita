@@ -81,16 +81,27 @@ def retained_row(serial, owner):
     return measurement(serial, owner, "usb-held", HELD_FIELDS)
 
 
-def owner(before, after, previous):
+def guest_launch(before, after, previous):
+    """Time only messages written by the same Orbita background job."""
     check_boot(after, previous)
     if not after.startswith(before):
         raise ValueError("guest changed while launching Telegram")
     rows = [line for line in after[len(before):].splitlines() if line.startswith((LOAD, WINDOW))]
-    admitted = re.fullmatch(LOAD + r"pid=([1-9]\d*) mapping\+image=\d+ms sdk_pages=0", rows[0]) if len(rows) == 2 else None
-    if (not admitted or int(admitted[1]) == previous
-            or not re.fullmatch(WINDOW + rf"pid={admitted[1]} mount_ms=\d+", rows[1])):
+    count = r"(0|[1-9][0-9]{0,18})"
+    admitted = re.fullmatch(LOAD + r"pid=([1-9][0-9]*) mapping\+image=" + count +
+                            "ms sdk_pages=0", rows[0]) if len(rows) == 2 else None
+    if not admitted or int(admitted[1]) == previous:
         raise ValueError("missing distinct application and window owner")
-    return int(admitted[1])
+    opened = re.fullmatch(WINDOW + rf"pid={admitted[1]} mount_ms=" + count, rows[1])
+    if not opened or int(opened[1]) < int(admitted[2]):
+        raise ValueError("missing or out-of-order native window")
+    load, window = int(admitted[2]), int(opened[1])
+    return int(admitted[1]), dict(prepare_to_load=load, load_to_window=window-load,
+                                  prepare_to_window=window)
+
+
+def owner(before, after, previous):
+    return guest_launch(before, after, previous)[0]
 
 
 def consent(qmp, target, key, capture, online):
@@ -180,7 +191,7 @@ def launch(qmp, serial, out, key, capture, target, counters, *, online, previous
             break
         time.sleep(.1)
     finished = current()
-    pid = owner(before, finished, previous)
+    pid, durations = guest_launch(before, finished, previous)
     after, count = CLIENT["media_stats"](qmp, operations=True)
     if trace is not None:
         trace.finish()
@@ -190,7 +201,8 @@ def launch(qmp, serial, out, key, capture, target, counters, *, online, previous
         raise ValueError("missing original program reads")
     peer = transport(counters.copy(), start, time.monotonic_ns()) if online else None
     events = dict(action_to_welcome=first, start_release_to_form=login)
-    row = dict(pid=pid, network=online, tcp=peer, read_bytes=reads, read_operations=operations,
+    row = dict(pid=pid, network=online, tcp=peer, guest_window_ms=durations,
+               read_bytes=reads, read_operations=operations,
                action="allow_once" if online else "double_click",
                host_observed_ns={key: event["upper_ns"] for key, event in events.items()})
     meter = page_row(finished[len(before):], pid)

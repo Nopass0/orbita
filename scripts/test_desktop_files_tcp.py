@@ -51,6 +51,19 @@ class FilesNetwork(unittest.TestCase):
         with self.assertRaises(ValueError):
             tcp.quiet(peer.totals, baseline)
 
+    def test_native_window_elapsed_time_uses_one_guest_clock_and_pid(self):
+        pid, times = tcp.guest_launch(BOOT, BOOT+OPEN, None)
+        self.assertEqual(pid, 2)
+        self.assertEqual(times, dict(prepare_to_load=2, load_to_window=2, prepare_to_window=4))
+        same = OPEN.replace("mount_ms=4", "mount_ms=2")
+        self.assertEqual(tcp.guest_launch(BOOT, BOOT+same, None)[1]["load_to_window"], 0)
+        prior = BOOT+OPEN+CLOSE
+        second = OPEN.replace("pid=2", "pid=7").replace("mount_ms=4", "mount_ms=90")
+        self.assertEqual(tcp.guest_launch(prior, prior+second, 2)[1]["load_to_window"], 88)
+        for field in ("01", "1", "-1", "2.0", "0"*19, "8"*20, "4 extra"):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                tcp.guest_launch(BOOT, BOOT+OPEN.replace("mount_ms=4", "mount_ms="+field), None)
+
     def test_second_open_requires_earlier_owner_exit_and_new_window(self):
         self.assertEqual(tcp.owner(BOOT, BOOT+OPEN, None), 2)
         second = OPEN.replace("pid=2", "pid=7")

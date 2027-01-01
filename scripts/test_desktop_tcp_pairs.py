@@ -72,6 +72,36 @@ class Pairs(unittest.TestCase):
         with self.assertRaises(ValueError):
             series.summary(self.root, self.hashes)
 
+    def test_window_intervals_checked_before_independent_pair_medians(self):
+        for sample, policy, online in series.schedule():
+            directory = self.root / sample
+            directory.mkdir()
+            report = self.record(sample, policy, online)
+            for i, row in enumerate(report["runs"]):
+                delta = (16 - i) if policy == "pair" else 20
+                row["guest_window_ms"] = dict(prepare_to_load=3, load_to_window=delta,
+                                              prepare_to_window=3+delta)
+            (directory / "results.json").write_text(json.dumps(report))
+        changes = series.summary(self.root, self.hashes)["paired_median"]
+        self.assertEqual(changes["guest_load_to_window_ms"], -4)
+        self.assertEqual(changes["guest_prepare_to_load_ms"], 0)
+        self.assertEqual(changes["reopen_guest_prepare_to_window_ms"], -5)
+        for key, bad in [("cancel-pair", None), ("first-release", {"load_to_window": False}),
+                         ("third-pair", {"unknown": 0}), ("second-pair", {"prepare_to_window": 91}),
+                         ("third-release", {"prepare_to_load": -1, "load_to_window": 24})]:
+            path = self.root / key / "results.json"
+            original = path.read_text()
+            report = json.loads(original)
+            row = report["runs"][-1]
+            if bad is None:
+                del row["guest_window_ms"]
+            else:
+                row["guest_window_ms"].update(bad)
+            path.write_text(json.dumps(report))
+            with self.subTest(sample=key, bad=bad), self.assertRaises(ValueError):
+                series.summary(self.root, self.hashes)
+            path.write_text(original)
+
     def test_hold_measures_both_starts_and_rechecks_ownership(self):
         policies = series.RETENTION
         paths = {p: self.root / p for p in policies}
