@@ -1245,6 +1245,7 @@ impl Machine<'_> {
         match n {
             #[cfg(not(feature = "tools"))]
             137 | 138 => self.statfs(n, a, b),
+            303 => self.name_to_handle_at(fd, b, c, d, e as u32),
             332 => self.statx(fd, b, c as u32, d as u32, e),
             319 => self.memfd_create(a, b),
             436 => self.close_range(a as u32, b as u32, c as u32),

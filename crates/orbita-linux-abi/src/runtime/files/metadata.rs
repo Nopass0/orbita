@@ -3,17 +3,36 @@
 use super::{CWD, Machine, Result};
 use alloc::string::String;
 
+mod handle;
+
 const NOFOLLOW: u32 = 0x100;
 const NO_AUTOMOUNT: u32 = 0x800;
 const EMPTY: u32 = 0x1000;
 const SYNC: u32 = 0x6000;
 const BASIC: u32 = 0x7ff;
 
-fn expanded(stat: &[u8; 144]) -> [u8; 256] {
+const MOUNT: u32 = 0x1000;
+const UNIQUE_MOUNT: u32 = 0x4000;
+
+// The private tree and the bound desktop volume each occupy one fixed
+// mount for the lifetime of this family. Their device tags are 1 and 2.
+// Keep the 64-bit mount namespace distinct without exporting a volume UUID.
+fn mount_id(stat: &[u8; 144], unique: bool) -> [u8; 8] {
+    let mut id = [0; 8];
+    id[..4].copy_from_slice(&stat[..4]);
+    id[4] = u8::from(unique);
+    id
+}
+
+fn expanded(stat: &[u8; 144], mask: u32) -> [u8; 256] {
     let mut out = [0; 256];
-    // This volume has an epoch value for untouched times. No birth or
-    // mount ID is advertised. Zero the 32-bit padding after each nsec.
-    out[..4].copy_from_slice(&BASIC.to_le_bytes());
+    // The two mount values share one field. Linux gives the unique ID
+    // priority when both are requested. Birth time remains unavailable.
+    let mount = if mask & UNIQUE_MOUNT != 0 { UNIQUE_MOUNT } else { mask & MOUNT };
+    if mount != 0 {
+        out[144..152].copy_from_slice(&mount_id(stat, mount == UNIQUE_MOUNT));
+    }
+    out[..4].copy_from_slice(&(BASIC | mount).to_le_bytes());
     for (dst, src, size) in [
         (4, 56, 4),
         (16, 16, 4),
@@ -138,7 +157,7 @@ impl Machine<'_> {
         }
         let name = self.at_name(fd, path, flags)?;
         let stat = self.stat_record(fd, &name, flags & NOFOLLOW == 0)?;
-        self.vm.write(dst, &expanded(&stat))?;
+        self.vm.write(dst, &expanded(&stat, mask))?;
         Ok(0)
     }
 }

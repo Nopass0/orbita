@@ -3,6 +3,7 @@
 use super::*;
 
 mod allocation;
+mod handle;
 mod timestamps;
 mod rename;
 mod reopen;

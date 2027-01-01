@@ -196,6 +196,8 @@ fn every_path_route_and_inherited_directory_are_closed_after_narrowing() {
         "/proc/self/fd/0",
     ] {
         assert_eq!(open(&mut m, p, name, 0), Err(2));
+        // File identities are never exported across a narrowed root.
+        assert_eq!(call(&mut m, 303, [tmp, p, p + 512, p + 768, 0, 0]), Err(38));
         for nr in [4, 6, 21, 80, 89] {
             assert_eq!(
                 call(&mut m, nr, [p, 0, 0, 0, 0, 0]),
