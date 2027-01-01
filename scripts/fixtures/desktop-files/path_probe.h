@@ -17,6 +17,30 @@ static int equal_bytes(const void *left, const void *right, DWORD bytes) {
     return 1;
 }
 
+#ifdef WIN_MODULE_PROBE
+API DWORD GetModuleFileNameA(HANDLE, char *, DWORD);
+API DWORD GetModuleFileNameW(HANDLE, unsigned short *, DWORD);
+
+/* The image is still rooted at C: after changing into a subdirectory.
+ * Short outputs include the NUL and leave the next code unit alone. */
+static DWORD check_module(int changed) {
+    static const char name[] = "C:\\winhome.exe";
+    static const unsigned short wide[] = L"C:\\winhome.exe";
+    char a[sizeof(name)];
+    unsigned short w[sizeof(wide)/2];
+    if (GetModuleFileNameA(0, a, sizeof(a)) != sizeof(a)-1 ||
+        !equal_bytes(a, name, sizeof(name))) return 161;
+    if (GetModuleFileNameW(0, w, sizeof(w)/2) != sizeof(w)/2-1 ||
+        !equal_bytes(w, wide, sizeof(wide))) return 162;
+    if (!changed) return 0;
+    if (GetModuleFileNameA(0, a, 4) != 4 || GetLastError() != 122 ||
+        !equal_bytes(a, "C:\\", 4) || a[4] != name[4]) return 163;
+    if (GetModuleFileNameW(0, w, 4) != 4 || GetLastError() != 122 ||
+        !equal_bytes(w, L"C:\\", 8) || w[4] != wide[4]) return 164;
+    return 0;
+}
+#endif
+
 static DWORD check_paths(const char *input, DWORD length) {
     static const char cwd[] = "C:\\тест";
     static const char path[] = "C:\\тест\\файл.txt";
@@ -27,6 +51,10 @@ static DWORD check_paths(const char *input, DWORD length) {
     _Static_assert(sizeof(cwd) == 12 && units == 8, "UTF-8 and UTF-16LE");
     char a[sizeof(path)], *leaf = a;
     unsigned short w[count], *part = w;
+#ifdef WIN_MODULE_PROBE
+    DWORD module = check_module(0);
+    if (module) return module;
+#endif
     if (length != 22 || !CreateDirectoryA("тест", 0) ||
         !SetCurrentDirectoryA("тест")) return 141;
     if (GetCurrentDirectoryA(0, 0) != sizeof(cwd) ||
@@ -35,6 +63,11 @@ static DWORD check_paths(const char *input, DWORD length) {
     if (SetCurrentDirectoryA("missing") || GetLastError() != 2) return 143;
     if (GetCurrentDirectoryW(units, w) != units-1 ||
         !equal_bytes(w, dir, sizeof(dir))) return 144;
+
+#ifdef WIN_MODULE_PROBE
+    module = check_module(1);
+    if (module) return module;
+#endif
 
     /* A short buffer leaves both the caller's data and file pointer alone. */
     if (GetFullPathNameA("файл.txt", sizeof(a)-1, a, &leaf) != sizeof(a) ||

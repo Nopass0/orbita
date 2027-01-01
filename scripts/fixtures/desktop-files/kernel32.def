@@ -39,3 +39,5 @@ GetFullPathNameA
 GetFullPathNameW
 GetCommandLineA
 GetCommandLineW
+GetModuleFileNameA
+GetModuleFileNameW

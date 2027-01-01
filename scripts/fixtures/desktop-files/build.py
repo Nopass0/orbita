@@ -31,6 +31,8 @@ def main():
                         help="create and remove entries shared with both Linux commands, requires --win-info")
     parser.add_argument("--win-args", choices=("files", "narrow", "wide", "argv"),
                         help="test a Win64 command line import with --win-paths, or leave the PE unchanged with files")
+    parser.add_argument("--win-module", action="store_true",
+                        help="test both module name encodings before and after --win-paths changes directory")
     parser.add_argument("--win-paths", action="store_true",
                         help="share the UTF-8 working directory and a UTF-16 relative file on the original PE")
     parser.add_argument("--win-offsets", action="store_true",
@@ -55,6 +57,8 @@ def main():
         parser.error("--win-info requires --win-times")
     if args.win_times and not (args.timestamps and args.raw_pe):
         parser.error("--win-times requires --timestamps and --raw-pe")
+    if args.win_module and not args.win_paths:
+        parser.error("--win-module requires --win-paths")
     if args.win_args and not args.win_paths:
         parser.error("--win-args requires --win-paths")
     if args.win_paths and (not args.raw_pe or args.search):
@@ -102,6 +106,8 @@ def main():
         if args.win_args and args.win_args != "files":
             route = {"narrow": 1, "wide": 2, "argv": 3}[args.win_args]
             flags.append(f"-DWIN_ARGUMENT_PROBE={route}")
+        if args.win_module:
+            flags.append("-DWIN_MODULE_PROBE")
         if args.win_offsets:
             flags.append("-DWIN_OFFSET_PROBE")
         if args.win_resize:

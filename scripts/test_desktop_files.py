@@ -119,7 +119,33 @@ class DesktopFilesTest(unittest.TestCase):
             with self.assertRaises(AssertionError):
                 check(rows, win, linux, args=mode, **flags)
         check(rows, win, linux, args="argv", **flags)
+        marked = win.replace(b" argv 4", b" argv 4 module A W")
+        rows["Windows"]["calls"] += 8
+        check(rows, marked, linux, args="argv", module=True, **flags)
+        with self.assertRaises(AssertionError):
+            check(rows, marked, linux, args="argv", **flags)
+        with self.assertRaises(AssertionError):
+            check(rows, win, linux, args="argv", module=True, **flags)
         self.assertEqual(rows["Windows"]["allocation_bytes"], 4096)
+
+    def test_module_name_checks_both_imports_after_changing_the_directory(self):
+        check = probe["path_results"]
+        seed = b"0123456789abcdef"
+        flags = dict(timestamps=False, resize=False, tree=False, offsets=False)
+        for mode, suffix, calls in [(None, b"", 38), ("argv", b" argv 4", 40)]:
+            label = b" module A W"
+            line = b"windows saved UTF-8 cwd" + suffix + label + b"\r\n"
+            rows = dict(Windows=dict(direct=True, calls=calls))
+            check(rows, seed, seed, line, args=mode, module=True, **flags)
+            self.assertEqual(rows["Windows"]["module_file"], r"C:\winhome.exe")
+            self.assertEqual(rows["Windows"]["module_imports"], ["GetModuleFileNameA", "GetModuleFileNameW"])
+            for enabled, count, data in [(False, calls, line), (True, calls-1, line),
+                                         (True, calls, line.replace(label, b"")),
+                                         (True, calls, line + label)]:
+                candidate = dict(Windows=dict(direct=True, calls=count))
+                with self.assertRaises(AssertionError):
+                    check(candidate, seed, seed, data, args=mode, module=enabled, **flags)
+                self.assertNotIn("module_file", candidate["Windows"])
 
     def test_shared_path_needs_both_encodings_the_live_seed_and_the_full_calls(self):
         check = probe["path_results"]
