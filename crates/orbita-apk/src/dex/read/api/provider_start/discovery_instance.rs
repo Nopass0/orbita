@@ -40,9 +40,9 @@ pub(crate) struct Instance {
     pub delay: u16,
 }
 
-struct Fields(Vec<(u16, usize, u16)>);
+pub(super) struct Fields(Vec<(u16, usize, u16)>);
 impl Fields {
-    fn read(s: &mut Symbols<'_, '_>, class: &DexClass, def: usize) -> Result<Self> {
+    pub(super) fn read(s: &mut Symbols<'_, '_>, class: &DexClass, def: usize) -> Result<Self> {
         let d = s.d;
         let mut p = d.word(def + 24)?;
         if p == 0
@@ -83,7 +83,13 @@ impl Fields {
         }
         Ok(Self(fields))
     }
-    fn take(&mut self, s: &mut Symbols<'_, '_>, id: u16, access: usize, ty: &str) -> Result<u16> {
+    pub(super) fn take(
+        &mut self,
+        s: &mut Symbols<'_, '_>,
+        id: u16,
+        access: usize,
+        ty: &str,
+    ) -> Result<u16> {
         let index = self
             .0
             .iter()

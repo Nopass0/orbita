@@ -243,6 +243,17 @@ impl Draft {
             .ok();
         let mut eager = Vec::new();
         if let Some(bridges) = &mut bridges {
+            // Resolve concrete owners before dependants, regardless of class order.
+            for (index, (owner, (_, target))) in definitions.iter().zip(bridges.iter()).enumerate()
+            {
+                if bindings[index].child.is_none()
+                    && let Ok(draft) = eager::Draft::capture(
+                        symbols, owner, index, target, helper, layout, launch, locate,
+                    )
+                {
+                    eager.push(draft);
+                }
+            }
             for (index, (owner, (_, target))) in definitions.iter().zip(bridges).enumerate() {
                 if let Some(child) = bindings[index].child {
                     target.deferred = eager::Deferred::capture(
@@ -251,15 +262,12 @@ impl Draft {
                         classes[index].ty,
                         target,
                         (child, classes.get(child).ok_or(Bad)?.ty),
+                        &eager,
                         helper,
                         layout,
                         locate,
                     )
                     .ok();
-                } else if let Ok(draft) = eager::Draft::capture(
-                    symbols, owner, index, target, helper, layout, launch, locate,
-                ) {
-                    eager.push(draft);
                 }
             }
         }

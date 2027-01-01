@@ -2,6 +2,8 @@
 //! dependency under its own monitor, without recreating its lifecycle.
 use super::*;
 use bundle::token;
+#[path = "provider_discovery_observer.rs"]
+mod observer;
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 enum Phase {
@@ -19,6 +21,15 @@ enum Phase {
     Read,
     Returned,
     Cast,
+    Getter,
+    Fetched,
+    Loaded,
+    Allocated,
+    Constructing,
+    Outer,
+    Captured,
+    Base,
+    Ready,
     Waiting,
 }
 
@@ -27,6 +38,7 @@ pub(super) struct Delay {
     phase: Phase,
     value: Option<Value>,
     child: Option<usize>,
+    observer: observer::Observer,
 }
 
 impl Delay {
@@ -146,6 +158,16 @@ impl Event<'_> {
         d.gate
             .completed(f.constructor, d.construction.finished.ok_or(Bad)?)?;
         let progress = &mut d.delay;
+        if a.observer.is_some()
+            && (slot >= a.slot + 3
+                || slot == a.slot
+                    && matches!(
+                        progress.phase,
+                        Phase::Cast | Phase::Loaded | Phase::Allocated | Phase::Ready
+                    ))
+        {
+            return self.deferred_observer_service(state, start, slot, op, frame);
+        }
         match (slot.checked_sub(a.slot).ok_or(Bad)?, op) {
             (
                 0,
@@ -346,7 +368,7 @@ impl Runtime {
         let i = b.instance.as_ref().ok_or(Bad)?;
         let a = b.resume.as_ref().ok_or(Bad)?;
         let value = self.probe.deferred.pending_delay()?;
-        if self.waiting != Some(a.getter)
+        if self.waiting != Some(a.pending())
             || !self.helper.connected(link)?
             || self.helper.resolved.as_ref().and_then(|m| m.get(&a.child)) != Some(&value)
         {
@@ -359,6 +381,9 @@ impl Runtime {
         }
         writeln!(out,"APK prologue provider defer_resume={}/{} calls={} steps={} component={} calls={} steps={} query={} calls={} steps={} map_get={} dependency={} interface={}",
                  link.file,i.delay,calls[0],steps[0],a.component,calls[1],steps[1],a.query,calls[2],steps[2],a.get,a.child,a.interface).map_err(|_|Bad)?;
+        if a.observer.is_some() {
+            return self.report_observer(link, current, out);
+        }
         writeln!(
             out,
             "APK prologue provider waiting={}/{} {}->{}{}",

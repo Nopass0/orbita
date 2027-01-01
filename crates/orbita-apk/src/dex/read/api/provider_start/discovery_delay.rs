@@ -2,6 +2,8 @@
 //! A cache hit is obtained by executing the original synchronized method.
 //! Both the miss branch and monitor cleanup must be intact in the DEX.
 use super::*;
+#[path = "discovery_observer.rs"]
+mod observer;
 
 const LOOKUP: &str = "(Ljava/lang/Class;)Ljava/lang/Object;";
 const GET: &str = "(Ljava/lang/Object;)Ljava/lang/Object;";
@@ -22,6 +24,7 @@ pub(crate) struct Delay {
     pub owner: String,
     pub name: String,
     pub signature: String,
+    pub observer: Option<observer::Observer>,
 }
 
 fn cached(
@@ -123,11 +126,17 @@ fn component(s: &mut Symbols<'_, '_>, helper: &DexClass, id: u16) -> Result<(Met
 }
 
 impl Delay {
+    pub(crate) fn pending(&self) -> u16 {
+        self.observer
+            .as_ref()
+            .map_or(self.getter, |o| o.implementation)
+    }
     pub(super) fn capture(
         s: &mut Symbols<'_, '_>,
         caller: &DexClass,
         method: &DexMethod,
         dependency: (usize, usize),
+        action: Option<&activation::Binding>,
         helper: &DexClass,
         layout: &fields::Layout,
         locate: &impl Fn(&str) -> Option<usize>,
@@ -181,7 +190,7 @@ impl Delay {
             return Err(Bad);
         }
         let ctor = c.invoke(0x70, &[dst, c.this, target])?;
-        let (_, local, listener) = open(s, caller, ctor, true, locate)?;
+        let (def, local, listener) = open(s, caller, ctor, true, locate)?;
         let init = declared(&listener, ctor, &[0x10000, 0x10001, 0x10004])?;
         if local.ty != kind
             || listener.interfaces.len() != 1
@@ -211,6 +220,23 @@ impl Delay {
             return Err(Bad);
         }
         c.ops.push(Op::Return(None));
+        let observer = action.and_then(|action| {
+            observer::Observer::capture(
+                s,
+                caller,
+                action,
+                &class,
+                declaration,
+                &listener,
+                def,
+                init,
+                kind,
+                add,
+                param,
+                locate,
+            )
+            .ok()
+        });
         let mut classes = vec![local];
         for (owner, ty, access) in owners {
             classes.push(Local {
@@ -233,6 +259,7 @@ impl Delay {
             get,
             interface,
             getter,
+            observer,
             owner: class.descriptor,
             name: declaration.name.clone(),
             signature: declaration.signature.clone(),
@@ -264,6 +291,12 @@ impl Delay {
         self.allowance = methods.iter().map(|m| m.ops.len()).sum();
         self.slot = slot;
         start.methods.extend(methods.map(Some));
+        if let Some(mut observer) = self.observer.take()
+            && observer.install(start, slot + 3, edges, lookup).is_some()
+        {
+            self.allowance += observer.allowance;
+            self.observer = Some(observer);
+        }
         Some(())
     }
 }

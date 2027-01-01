@@ -115,6 +115,7 @@ impl Binding {
         ty: usize,
         target: &Bridge,
         dependency: (usize, usize),
+        eager: &[super::super::Draft],
         helper: &DexClass,
         layout: &fields::Layout,
         locate: &impl Fn(&str) -> Option<usize>,
@@ -250,7 +251,11 @@ impl Binding {
             .ok()
         });
         let resume = instance.as_ref().filter(|i| i.publishes()).and_then(|_| {
-            delay::Delay::capture(s, caller, delay, dependency, helper, layout, locate).ok()
+            let action = eager
+                .iter()
+                .find(|d| d.link.index == dependency.0)
+                .and_then(|d| d.link.activation.as_ref());
+            delay::Delay::capture(s, caller, delay, dependency, action, helper, layout, locate).ok()
         });
         let bodies = [body, c.finish(2)?, loader_body];
         let mut classes = vec![local];

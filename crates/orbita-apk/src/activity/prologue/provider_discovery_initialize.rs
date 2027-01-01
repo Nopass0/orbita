@@ -363,7 +363,9 @@ impl Event<'_> {
                     .and_then(|v| v.get(current))
                     .and_then(|b| b.deferred.as_ref())
                     .and_then(|b| b.resume.as_ref())
-                    .is_some_and(|a| inside(a.slot, 3))
+                    .is_some_and(|a| {
+                        inside(a.slot, 3) || a.observer.as_ref().is_some_and(|o| inside(o.slot, 2))
+                    })
                 {
                     return self.delay_service(state, start, slot, op, frame);
                 }

@@ -153,7 +153,7 @@ impl Event<'_> {
                     link.slot + a.slot,
                     &[frame.get(args[0])?, frame.get(args[1])?],
                 )?;
-                if state.discovery.as_ref().ok_or(Bad)?.waiting != Some(a.getter) {
+                if state.discovery.as_ref().ok_or(Bad)?.waiting != Some(a.pending()) {
                     return Err(Bad);
                 }
             } else {

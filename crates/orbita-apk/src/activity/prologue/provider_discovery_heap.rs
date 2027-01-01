@@ -363,6 +363,25 @@ impl Heap {
         Ok(())
     }
 
+    // The initializer was allocated by reflection, outside the object
+    // graph. Admit only that exact receiver on the first synthetic store.
+    pub(super) fn capture_initializer(
+        &mut self,
+        object: Value,
+        field: u16,
+        receiver: &delegates::Receiver,
+        current: usize,
+    ) -> Result<()> {
+        if self.active.last().and_then(|(_, v)| *v) != Some(object) {
+            return Err(Bad);
+        }
+        let target = self.get_mut(object)?;
+        if !matches!(target.body, Body::Fresh) || !target.fields.is_empty() {
+            return Err(Bad);
+        }
+        target.fields.push((field, receiver.captured(current)?));
+        Ok(())
+    }
     pub(super) fn put(&mut self, object: Value, field: u16, value: Value) -> Result<()> {
         if self.active.last().and_then(|(_, v)| *v) != Some(object) {
             return Err(Bad);

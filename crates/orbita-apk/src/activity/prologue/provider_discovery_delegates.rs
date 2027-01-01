@@ -128,6 +128,10 @@ impl Receiver {
         self.phase = to;
         Ok(())
     }
+    pub(super) fn captured(&self, owner: usize) -> Result<Value> {
+        self.check(owner, Phase::Returned)?;
+        Ok(self.object())
+    }
     pub(super) fn published(&self, owner: usize) -> Result<Value> {
         self.check(owner, Phase::Published)?;
         Ok(self.object())
@@ -610,7 +614,7 @@ impl Runtime {
                                 f.constructor,
                                 if let Some(a) = b.resume.as_ref() {
                                     self.probe.deferred.pending_delay()?;
-                                    Some(a.getter)
+                                    Some(a.pending())
                                 } else {
                                     b.instance.as_ref().map(|i| i.pending())
                                 },
@@ -778,6 +782,51 @@ impl Runtime {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn provider_initialization_listener_captures_only_the_completed_receiver_during_its_constructor()
+     {
+        let mut heap = heap::Heap::default();
+        let mut receiver = Receiver {
+            owner: 3,
+            phase: Phase::Invoked,
+            ..Receiver::default()
+        };
+        let listener = heap.allocate(16).unwrap();
+        assert!(
+            heap.capture_initializer(listener, 10, &receiver, 3)
+                .is_err()
+        );
+        heap.enter(30, Some(listener)).unwrap();
+        assert!(
+            heap.capture_initializer(listener, 10, &receiver, 3)
+                .is_err()
+        );
+        receiver.phase = Phase::Returned;
+        assert!(
+            heap.capture_initializer(listener, 10, &receiver, 4)
+                .is_err()
+        );
+        heap.capture_initializer(listener, 10, &receiver, 3)
+            .unwrap();
+        assert!(
+            heap.capture_initializer(listener, 11, &receiver, 3)
+                .is_err()
+        );
+        assert!(heap.value(listener, 10).is_err());
+        heap.platform(16, "Ljava/lang/Object;", &[listener])
+            .unwrap();
+        assert_eq!(heap.value(listener, 10), Ok(receiver.object()));
+        assert!(
+            heap.capture_initializer(listener, 11, &receiver, 3)
+                .is_err()
+        );
+        heap.finish(30).unwrap();
+        assert!(
+            heap.capture_initializer(listener, 11, &receiver, 3)
+                .is_err()
+        );
+    }
+
     #[test]
     fn provider_initialization_report_counts_all_bridge_returns_and_the_resumed_caller() {
         let mut map = BTreeMap::new();

@@ -36,6 +36,17 @@ pub(super) struct Active {
 }
 
 impl Active {
+    pub(super) fn verify_registry(&self, owner: Value, registry: Value) -> Result<()> {
+        if !self.attached
+            || !self.finished
+            || self.owner != Some(owner)
+            || self.registry != Some(registry)
+            || self.getter.is_none()
+        {
+            return Err(Bad);
+        }
+        Ok(())
+    }
     pub(super) fn listener_waiting(&self) -> Option<u16> {
         self.getter.or(self.listener.as_ref()?.constructor)
     }

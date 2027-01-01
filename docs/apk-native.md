@@ -2724,8 +2724,15 @@ Telegram FOSS вызывается `LifecycleDispatcher.init(Context)`.
 из таблицы инициализированных компонентов.
 [Проверка результата](../crates/orbita-apk/src/activity/prologue/provider_discovery_delay.rs)
 сопоставляет ключ, тип и идентичность объекта с завершённым вызовом
-инициализатора. После освобождения монитора следующий запрос направлен
-к `LifecycleOwner.getLifecycle`.
+инициализатора. После освобождения монитора
+[`LifecycleOwner.getLifecycle`](../crates/orbita-apk/src/dex/read/api/provider_start/discovery_observer.rs)
+исполняется для ранее созданного `ProcessLifecycleOwner` и читает его
+`LifecycleRegistry`. Цепочка интерфейсов от `DefaultLifecycleObserver` до
+`LifecycleObserver` проверяется в том же подписанном DEX.
+[Конструктор наблюдателя](../crates/orbita-apk/src/activity/prologue/provider_discovery_observer.rs)
+сохраняет ссылку на инициализатор и ссылку на реестр в двух неизменяемых
+полях. Публикация до вызова `Object.<init>` запрещена. Следующий вызов —
+`LifecycleRegistry.addObserver`.
 Загрузка шрифтов и проверка отдельных глифов здесь не запускались.
 Четвёртый `onCreate` ещё не вернул результат. До его завершения
 `Application.onCreate` и Activity не вызываются.
