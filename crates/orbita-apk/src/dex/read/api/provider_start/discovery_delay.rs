@@ -127,9 +127,11 @@ fn component(s: &mut Symbols<'_, '_>, helper: &DexClass, id: u16) -> Result<(Met
 
 impl Delay {
     pub(crate) fn pending(&self) -> u16 {
-        self.observer
-            .as_ref()
-            .map_or(self.getter, |o| o.implementation)
+        self.observer.as_ref().map_or(self.getter, |o| {
+            o.registration
+                .as_ref()
+                .map_or(o.implementation, |site| site.constructor)
+        })
     }
     pub(super) fn capture(
         s: &mut Symbols<'_, '_>,

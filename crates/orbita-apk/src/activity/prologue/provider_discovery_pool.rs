@@ -97,7 +97,10 @@ impl Event<'_> {
             .and_then(|b| b.initialize.as_ref())
             .ok_or(Bad)?;
         let r = state.discovery.as_mut().ok_or(Bad)?;
-        let current = r.probe.current(r.bundle.selected.ok_or(Bad)?);
+        let current = r
+            .probe
+            .guard_owner
+            .unwrap_or(r.probe.current(r.bundle.selected.ok_or(Bad)?));
         let pool = init
             .eager
             .iter()

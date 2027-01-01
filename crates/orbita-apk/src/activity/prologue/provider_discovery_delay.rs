@@ -30,6 +30,7 @@ enum Phase {
     Captured,
     Base,
     Ready,
+    Registering,
     Waiting,
 }
 

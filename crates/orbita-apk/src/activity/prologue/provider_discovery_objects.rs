@@ -168,10 +168,13 @@ impl Runtime {
         if calls.contains(&0) || steps.contains(&0) {
             return Err(Bad);
         }
-        let (objects, fields, constants) =
-            self.probe
-                .heap
-                .verify(root, binding.owner, binding.singleton, &binding.labels)?;
+        let (objects, fields, constants) = self.probe.heap.verify(
+            root,
+            binding.owner,
+            binding.singleton,
+            &binding.labels,
+            self.probe.deferred.pending_wrapper(),
+        )?;
         writeln!(out,"APK prologue provider singleton={}/{} clinit={} methods={} calls={} steps={} objects={} fields={} defaults={} enum={} field={}",
             link.file,binding.owner,root,binding.ids.len(),calls.iter().sum::<usize>(),steps.iter().sum::<usize>(),objects,fields,binding.constants.len(),constants,binding.singleton).map_err(|_|Bad)
     }

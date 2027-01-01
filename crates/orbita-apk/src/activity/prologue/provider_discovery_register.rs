@@ -1,0 +1,271 @@
+//! Registration must pass the registry's own thread guard again. Its
+//! executor has already completed class initialization, so the signed
+//! volatile getter can now take its warm branch.
+use super::*;
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    #[default]
+    Idle,
+    Begun,
+    Labeled,
+    Checking,
+    Checked,
+    Current,
+    Comparing,
+    Initial,
+    Allocated,
+    Pending,
+}
+
+#[derive(Default)]
+pub(super) struct Registration {
+    stage: Stage,
+    prior: Option<Value>,
+    destroyed: Option<Value>,
+    initial: Option<Value>,
+    wrapper: Option<(Value, u16)>,
+}
+
+impl Registration {
+    pub(super) fn start(
+        &mut self,
+        cost: usize,
+        capacity: &mut usize,
+        fuel: &mut usize,
+    ) -> Result<()> {
+        if self.stage != Stage::Idle
+            || !(1..=128).contains(&cost)
+            || *capacity > STEPS
+            || *fuel > *capacity
+        {
+            return Err(Bad);
+        }
+        let grant = cost.min(STEPS - *capacity);
+        *capacity += grant;
+        *fuel += grant;
+        self.stage = Stage::Begun;
+        Ok(())
+    }
+    fn advance(&mut self, from: Stage, to: Stage) -> Result<()> {
+        if self.stage != from {
+            return Err(Bad);
+        }
+        self.stage = to;
+        Ok(())
+    }
+}
+
+impl Deferred {
+    pub(in super::super::super::super) fn pending_wrapper(&self) -> Option<(Value, u16)> {
+        let state = &self.delay.observer.registration;
+        if state.stage == Stage::Pending {
+            state.wrapper
+        } else {
+            None
+        }
+    }
+}
+
+impl Event<'_> {
+    pub(super) fn resume_registration(
+        &mut self,
+        state: &mut State,
+        start: &ProviderStart,
+        slot: usize,
+        op: Op,
+        frame: &mut Frame,
+    ) -> Result<bool> {
+        let link = start.discovery.as_ref().ok_or(Bad)?;
+        let r = state.discovery.as_mut().ok_or(Bad)?;
+        let current = r.probe.current(r.bundle.selected.ok_or(Bad)?);
+        let init = link
+            .trace
+            .as_ref()
+            .and_then(|t| t.bundle.as_ref())
+            .and_then(|b| b.initialize.as_ref())
+            .ok_or(Bad)?;
+        let a = init
+            .bridges
+            .as_ref()
+            .and_then(|v| v.get(current))
+            .and_then(|v| v.deferred.as_ref())
+            .and_then(|b| b.resume.as_ref())
+            .ok_or(Bad)?;
+        let o = a.observer.as_ref().ok_or(Bad)?;
+        let site = o.registration.as_ref().ok_or(Bad)?;
+        let guard = init
+            .eager
+            .iter()
+            .find(|v| v.index == a.child)
+            .and_then(|v| v.activation.as_ref())
+            .and_then(|a| a.guard.as_ref())
+            .ok_or(Bad)?;
+        let transition = guard.transition.as_ref().ok_or(Bad)?;
+        let info = guard
+            .selection
+            .as_ref()
+            .and_then(|s| s.values.get(1))
+            .ok_or(Bad)?;
+        let d = &mut r.probe.deferred.delay;
+        let heap = &mut r.probe.heap;
+        let (registry, listener) = d.observer.verified(
+            heap,
+            o.fields,
+            r.probe.receiver.captured(current)?,
+            o.registry,
+        )?;
+        if slot != site.slot
+            || d.phase != Phase::Registering
+            || r.probe.guard_owner.is_some()
+            || r.waiting.is_some()
+        {
+            return Err(Bad);
+        }
+        let p = &mut d.observer.registration;
+        match op {
+            Op::Label(dst, label) if label == site.label => {
+                p.advance(Stage::Begun, Stage::Labeled)?;
+                frame.put(dst, Value::String(label));
+            }
+            Op::Invoke {
+                target: Call::Local(id),
+                argc: 2,
+                args,
+            } if id == usize::from(guard.check)
+                && frame.get(args[0])? == registry
+                && frame.get(args[1])? == Value::String(site.label) =>
+            {
+                p.advance(Stage::Labeled, Stage::Checking)?;
+                r.probe.thread.check_again(registry)?;
+                r.probe.affinity.resample()?;
+                r.probe.guard_owner = Some(a.child);
+                let outcome = self.provider_frame(
+                    state,
+                    start,
+                    link.slot + guard.slot + 1,
+                    &[registry, frame.get(args[1])?],
+                );
+                let probe = &mut state.discovery.as_mut().ok_or(Bad)?.probe;
+                if probe.guard_owner.take() != Some(a.child) {
+                    return Err(Bad);
+                }
+                outcome?;
+                probe.thread.checked_again(registry)?;
+                probe.affinity.verify(Value::Int(1))?;
+                probe
+                    .deferred
+                    .delay
+                    .observer
+                    .registration
+                    .advance(Stage::Checking, Stage::Checked)?;
+            }
+            Op::Startup(StartupOp::ReadMember {
+                dst,
+                receiver,
+                field,
+            }) if field == transition.state && frame.get(receiver)? == registry => {
+                let prior = heap.value(registry, field)?;
+                if prior != r.probe.selection.selected()? || !r.probe.sync.finished {
+                    return Err(Bad);
+                }
+                p.advance(Stage::Checked, Stage::Current)?;
+                p.prior = Some(prior);
+                frame.put(dst, prior);
+            }
+            Op::Startup(StartupOp::ReadStatic {
+                dst,
+                field,
+                opcode: 0x62,
+            }) if field == transition.destroyed && p.stage == Stage::Current => {
+                let destroyed = heap.constant(info.init, field, info.ty)?.0;
+                p.destroyed = Some(destroyed);
+                p.stage = Stage::Comparing;
+                frame.put(dst, destroyed);
+            }
+            Op::Startup(StartupOp::ReadStatic {
+                dst,
+                field,
+                opcode: 0x62,
+            }) if field == transition.initial || field == transition.destroyed => {
+                let same = p.prior.ok_or(Bad)? == p.destroyed.ok_or(Bad)?;
+                if same != (field == transition.destroyed) {
+                    return Err(Bad);
+                }
+                p.advance(Stage::Comparing, Stage::Initial)?;
+                let value = heap.constant(info.init, field, info.ty)?.0;
+                p.initial = Some(value);
+                frame.put(dst, value);
+            }
+            Op::Startup(StartupOp::Allocate { dst, kind }) if kind == site.wrapper => {
+                p.advance(Stage::Initial, Stage::Allocated)?;
+                let object = heap.allocate(kind)?;
+                p.wrapper = Some((object, kind));
+                frame.put(dst, object);
+            }
+            Op::Invoke {
+                target: Call::Local(id),
+                argc: 3,
+                args,
+            } if id == usize::from(site.constructor)
+                && p.wrapper == Some((frame.get(args[0])?, site.wrapper))
+                && frame.get(args[1])? == listener
+                && p.initial == Some(frame.get(args[2])?) =>
+            {
+                p.advance(Stage::Allocated, Stage::Pending)?;
+                d.phase = Phase::Waiting;
+                r.waiting = Some(site.constructor);
+                return Ok(true);
+            }
+            _ => return Err(Error::Framework),
+        }
+        Ok(false)
+    }
+}
+
+impl Runtime {
+    pub(super) fn report_resume_registration(
+        &self,
+        link: &Discovery,
+        current: usize,
+        out: &mut dyn core::fmt::Write,
+    ) -> Result<()> {
+        let o = link
+            .trace
+            .as_ref()
+            .and_then(|t| t.bundle.as_ref())
+            .and_then(|b| b.initialize.as_ref())
+            .and_then(|i| i.bridges.as_ref())
+            .and_then(|v| v.get(current))
+            .and_then(|v| v.deferred.as_ref())
+            .and_then(|b| b.resume.as_ref())
+            .and_then(|a| a.observer.as_ref())
+            .ok_or(Bad)?;
+        let site = o.registration.as_ref().ok_or(Bad)?;
+        let p = &self.probe.deferred.delay.observer.registration;
+        let (_, ty) = self.probe.deferred.pending_wrapper().ok_or(Bad)?;
+        if ty != site.wrapper
+            || self.waiting != Some(site.constructor)
+            || p.initial.is_none()
+            || self.probe.guard_owner.is_some()
+        {
+            return Err(Bad);
+        }
+        let calls = *self.calls.get(site.slot).ok_or(Bad)?;
+        let steps = *self.steps.get(site.slot).ok_or(Bad)?;
+        if calls == 0 || steps == 0 {
+            return Err(Bad);
+        }
+        writeln!(out,"APK prologue provider registry_add={}/{} calls={} steps={} label={} destroyed={} observer_state={}",
+            link.file,o.implementation,calls,steps,site.label,p.prior.ok_or(Bad)?==p.destroyed.ok_or(Bad)?,site.wrapper).map_err(|_|Bad)?;
+        writeln!(
+            out,
+            "APK prologue provider waiting={}/{} {}-><init>{}",
+            link.file,
+            site.constructor,
+            site.owner.escape_default(),
+            site.signature.escape_default()
+        )
+        .map_err(|_| Bad)
+    }
+}

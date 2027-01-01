@@ -435,6 +435,10 @@ impl ProviderStart {
                                     | Op::If { .. }
                                     | Op::Case { .. }
                                     | Op::Move(..)
+                                    | Op::Math {
+                                        operation: 0 | 1,
+                                        ..
+                                    }
                                     | Op::Literal {
                                         operation: 0,
                                         right: 1,

@@ -2731,8 +2731,15 @@ Telegram FOSS вызывается `LifecycleDispatcher.init(Context)`.
 `LifecycleObserver` проверяется в том же подписанном DEX.
 [Конструктор наблюдателя](../crates/orbita-apk/src/activity/prologue/provider_discovery_observer.rs)
 сохраняет ссылку на инициализатор и ссылку на реестр в двух неизменяемых
-полях. Публикация до вызова `Object.<init>` запрещена. Следующий вызов —
-`LifecycleRegistry.addObserver`.
+полях. Публикация до вызова `Object.<init>` запрещена. В методе
+[`LifecycleRegistry.addObserver`](../crates/orbita-apk/src/dex/read/api/provider_start/discovery_register.rs)
+проверяются пути с существующим слушателем, утраченным владельцем, вложенной
+регистрацией и возвратом к циклу синхронизации. Повторная проверка главного
+потока выполняет исходные методы чтения уже опубликованного исполнителя
+и сравнения потока с владельцем очереди. После чтения текущего состояния
+[регистрация](../crates/orbita-apk/src/activity/prologue/provider_discovery_register.rs)
+доходит до конструктора `ObserverWithState`. Незавершённая оболочка
+остаётся приватной, в таблицу наблюдателей она пока не внесена.
 Загрузка шрифтов и проверка отдельных глифов здесь не запускались.
 Четвёртый `onCreate` ещё не вернул результат. До его завершения
 `Application.onCreate` и Activity не вызываются.

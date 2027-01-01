@@ -519,6 +519,7 @@ impl Heap {
         ty: u16,
         field: u16,
         labels: &[(u16, String)],
+        pending: Option<(Value, u16)>,
     ) -> Result<(usize, usize, usize)> {
         let singleton = self.get(self.read(id, field)?)?;
         if !self.active.is_empty()
@@ -530,9 +531,20 @@ impl Heap {
         let mut fields = 0;
         let mut constants = 0;
         let mut arrays = 0;
-        for obj in &self.items {
+        if let Some((object, ty)) = pending {
+            let item = self.get(object)?;
+            if item.ty != ty
+                || !matches!(item.body, Body::Fresh)
+                || !item.fields.is_empty()
+                || self.index(object)? + 1 != self.items.len()
+            {
+                return Err(Bad);
+            }
+        }
+        for (index, obj) in self.items.iter().enumerate() {
             fields += obj.fields.len();
             match &obj.body {
+                Body::Fresh if pending.is_some() && index + 1 == self.items.len() => {}
                 Body::Instance => {}
                 Body::Constant { label, .. } if labels.iter().any(|(v, _)| v == label) => {
                     constants += 1
@@ -640,7 +652,15 @@ mod tests {
         assert!(h.read(9, 4).is_err());
         assert_eq!(h.read(2, 3), Ok(Value::Long(700)));
         assert_eq!(h.read(2, 4), Ok(object));
-        assert_eq!(h.verify(2, 9, 4, &[]), Ok((2, 1, 0)));
+        assert_eq!(h.verify(2, 9, 4, &[], None), Ok((2, 1, 0)));
+        let fresh = h.allocate(14).unwrap();
+        assert!(h.verify(2, 9, 4, &[], None).is_err());
+        assert!(h.verify(2, 9, 4, &[], Some((object, 9))).is_err());
+        assert!(h.verify(2, 9, 4, &[], Some((fresh, 13))).is_err());
+        assert_eq!(h.verify(2, 9, 4, &[], Some((fresh, 14))), Ok((3, 1, 0)));
+        let second = h.allocate(14).unwrap();
+        assert!(h.verify(2, 9, 4, &[], Some((fresh, 14))).is_err());
+        assert!(h.verify(2, 9, 4, &[], Some((second, 14))).is_err());
         assert!(h.enter(2, None).is_err());
         assert!(Heap::default().read(2, 4).is_err());
     }

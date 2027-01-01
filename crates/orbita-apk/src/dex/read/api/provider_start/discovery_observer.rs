@@ -2,6 +2,8 @@
 //! registry that completed the lifecycle initializer. No names or DEX
 //! indexes of application methods are assumed.
 use super::*;
+#[path = "discovery_register.rs"]
+mod register;
 
 pub(crate) struct Observer {
     methods: Option<[Method; 2]>,
@@ -21,6 +23,7 @@ pub(crate) struct Observer {
     pub target: String,
     pub name: String,
     pub signature: String,
+    pub registration: Option<register::Registration>,
 }
 
 fn definition(
@@ -231,6 +234,15 @@ impl Observer {
         let owner_id = owner_local.ty;
         let mut classes = vec![owner_local, registry_local, base_local];
         assignable(s, listener, parameter, &mut classes, locate)?;
+        let registration = register::Registration::capture(
+            s,
+            &registry,
+            implementation,
+            action,
+            parameter,
+            locate,
+        )
+        .ok();
         Ok(Self {
             methods: Some([c.finish(1)?, ctor]),
             classes,
@@ -246,6 +258,7 @@ impl Observer {
             object_init,
             add,
             implementation: implementation.id,
+            registration,
             target: registry.descriptor.clone(),
             name: implementation.name.clone(),
             signature: implementation.signature.clone(),
@@ -274,6 +287,13 @@ impl Observer {
         self.allowance = methods.iter().map(|m| m.ops.len()).sum();
         self.slot = slot;
         start.methods.extend(methods.map(Some));
+        if let Some(mut registration) = self.registration.take()
+            && registration
+                .install(start, slot + 2, edges, lookup)
+                .is_some()
+        {
+            self.registration = Some(registration);
+        }
         Some(())
     }
 }

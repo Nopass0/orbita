@@ -1,11 +1,14 @@
 //! Bind the shared lifecycle owner to its registry and build the capturing
 //! listener. Its references are not observable until Object.<init> returns.
 use super::*;
+#[path = "provider_discovery_register.rs"]
+mod register;
 
 #[derive(Default)]
 pub(super) struct Observer {
     registry: Option<Value>,
     listener: Option<Value>,
+    registration: register::Registration,
 }
 
 impl Observer {
@@ -59,6 +62,12 @@ impl Event<'_> {
             .ok_or(Bad)?;
         let a = b.resume.as_ref().ok_or(Bad)?;
         let o = a.observer.as_ref().ok_or(Bad)?;
+        if o.registration
+            .as_ref()
+            .is_some_and(|site| site.slot == slot)
+        {
+            return self.resume_registration(state, start, slot, op, frame);
+        }
         let binding = init.eager.iter().find(|v| v.index == a.child).ok_or(Bad)?;
         let graph = binding.objects.as_ref().ok_or(Bad)?;
         let action = binding.activation.as_ref().ok_or(Bad)?;
@@ -233,8 +242,26 @@ impl Event<'_> {
                 {
                     return Err(Bad);
                 }
-                progress.phase = Phase::Waiting;
-                r.waiting = Some(o.implementation);
+                if let Some(site) = o.registration.as_ref() {
+                    status.registration.start(
+                        site.allowance,
+                        &mut self.capacity,
+                        &mut self.fuel,
+                    )?;
+                    progress.phase = Phase::Registering;
+                    self.provider_frame(
+                        state,
+                        start,
+                        link.slot + site.slot,
+                        &[frame.get(args[0])?, frame.get(args[1])?],
+                    )?;
+                    if state.discovery.as_ref().ok_or(Bad)?.waiting != Some(a.pending()) {
+                        return Err(Bad);
+                    }
+                } else {
+                    progress.phase = Phase::Waiting;
+                    r.waiting = Some(o.implementation);
+                }
                 return Ok(true);
             }
             _ => return Err(Error::Framework),
@@ -273,11 +300,14 @@ impl Runtime {
             .verify_registry(self.probe.deferred.pending_delay()?, registry)?;
         let calls = self.calls.get(o.slot..o.slot + 2).ok_or(Bad)?;
         let steps = self.steps.get(o.slot..o.slot + 2).ok_or(Bad)?;
-        if calls.contains(&0) || steps.contains(&0) || self.waiting != Some(o.implementation) {
+        if calls.contains(&0) || steps.contains(&0) || self.waiting != Some(a.pending()) {
             return Err(Bad);
         }
         writeln!(out,"APK prologue provider registry_get={}/{} target={} calls={} steps={} field={} listener={} ctor={} calls={} steps={} captures={},{} add={}",
             link.file,a.getter,o.getter,calls[0],steps[0],o.field,o.listener,o.constructor,calls[1],steps[1],o.fields[0],o.fields[1],o.add).map_err(|_|Bad)?;
+        if o.registration.is_some() {
+            return self.report_resume_registration(link, current, out);
+        }
         writeln!(
             out,
             "APK prologue provider waiting={}/{} {}->{}{}",

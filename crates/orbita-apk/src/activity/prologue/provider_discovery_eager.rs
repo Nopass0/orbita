@@ -242,7 +242,7 @@ impl Event<'_> {
                     r.probe.heap.begin(id, &objects.constants)?;
                     self.provider_frame(state, start, link.slot + objects.slot, &[])?;
                     let heap = &state.discovery.as_ref().ok_or(Bad)?.probe.heap;
-                    heap.verify(id, objects.owner, objects.singleton, &objects.labels)?;
+                    heap.verify(id, objects.owner, objects.singleton, &objects.labels, None)?;
                 }
                 if let Some(action) = &binding.activation {
                     if action.entry != hooks.next {

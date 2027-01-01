@@ -16,6 +16,15 @@ pub(super) struct Affinity {
 }
 
 impl Affinity {
+    pub(super) fn resample(&mut self) -> Result<()> {
+        self.verify(Value::Int(1))?;
+        if self.returned.is_some() || self.delegate.is_none() {
+            return Err(Bad);
+        }
+        self.current = None;
+        self.delegate = None;
+        Ok(())
+    }
     fn main(&self) -> Result<Value> {
         self.owner.map(|_| MAIN).ok_or(Error::Framework)
     }
@@ -61,7 +70,10 @@ impl Event<'_> {
             .and_then(|b| b.initialize.as_ref())
             .ok_or(Bad)?;
         let r = state.discovery.as_mut().ok_or(Bad)?;
-        let current = r.probe.current(r.bundle.selected.ok_or(Bad)?);
+        let current = r
+            .probe
+            .guard_owner
+            .unwrap_or(r.probe.current(r.bundle.selected.ok_or(Bad)?));
         let site = init
             .eager
             .iter()

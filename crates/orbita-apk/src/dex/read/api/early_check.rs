@@ -812,7 +812,11 @@ impl Edges {
                 } else {
                     // Record destinations on this path only. A register
                     // skipped by a branch must keep its original value.
-                    if let Op::Const(dst, _) | Op::Move(dst, _) | Op::Literal { dst, .. } = op {
+                    if let Op::Const(dst, _)
+                    | Op::Move(dst, _)
+                    | Op::Literal { dst, .. }
+                    | Op::Math { dst, .. } = op
+                    {
                         if usize::from(dst) >= MAX_REGISTERS {
                             return Err(Bad);
                         }
@@ -839,6 +843,10 @@ fn scalar(op: Op) -> bool {
             | Op::Goto(_)
             | Op::If { .. }
             | Op::Case { .. }
+            | Op::Math {
+                operation: 0 | 1,
+                ..
+            }
             | Op::Literal {
                 operation: 0,
                 right: 1,

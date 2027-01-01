@@ -72,6 +72,7 @@ pub(super) struct Probe {
     activation: activation::Active,
     executors: heap::Heap,
     thread: thread::Check,
+    guard_owner: Option<usize>,
     factory: pool::Singleton,
     affinity: affinity::Affinity,
     selection: target::Selection,
@@ -351,7 +352,10 @@ impl Event<'_> {
             (12..=91, _) => {
                 // Resolve the active initializer once per trap. All nested
                 // method ranges are assigned by the linker in this event.
-                let entry = init.eager.iter().find(|b| b.index == current);
+                let entry = init
+                    .eager
+                    .iter()
+                    .find(|b| b.index == r.probe.guard_owner.unwrap_or(current));
                 let action = entry.and_then(|b| b.activation.as_ref());
                 let guard = action.and_then(|a| a.guard.as_ref());
                 let pool = guard.and_then(|g| g.pool.as_ref());
@@ -364,7 +368,13 @@ impl Event<'_> {
                     .and_then(|b| b.deferred.as_ref())
                     .and_then(|b| b.resume.as_ref())
                     .is_some_and(|a| {
-                        inside(a.slot, 3) || a.observer.as_ref().is_some_and(|o| inside(o.slot, 2))
+                        inside(a.slot, 3)
+                            || a.observer.as_ref().is_some_and(|o| {
+                                inside(o.slot, 2)
+                                    || o.registration
+                                        .as_ref()
+                                        .is_some_and(|site| site.slot == slot)
+                            })
                     })
                 {
                     return self.delay_service(state, start, slot, op, frame);

@@ -36,6 +36,27 @@ pub(super) struct Check {
 }
 
 impl Check {
+    pub(super) fn check_again(&mut self, registry: Value) -> Result<()> {
+        if self.phase != Phase::Dispatched
+            || self.registry != Some(registry)
+            || self.event.is_none()
+            || self.enabled != Some(true)
+        {
+            return Err(Bad);
+        }
+        self.phase = Phase::Checking;
+        Ok(())
+    }
+    pub(super) fn checked_again(&mut self, registry: Value) -> Result<()> {
+        if self.phase != Phase::Returned
+            || self.registry != Some(registry)
+            || self.enabled != Some(true)
+        {
+            return Err(Bad);
+        }
+        self.phase = Phase::Dispatched;
+        Ok(())
+    }
     pub(super) fn start(
         &mut self,
         registry: Value,
@@ -98,7 +119,10 @@ impl Event<'_> {
             .and_then(|b| b.initialize.as_ref())
             .ok_or(Bad)?;
         let r = state.discovery.as_mut().ok_or(Bad)?;
-        let current = r.probe.current(r.bundle.selected.ok_or(Bad)?);
+        let current = r
+            .probe
+            .guard_owner
+            .unwrap_or(r.probe.current(r.bundle.selected.ok_or(Bad)?));
         let guard = init
             .eager
             .iter()
@@ -167,8 +191,15 @@ impl Event<'_> {
             ) if id == guard.factory as usize => {
                 let graph = &guard.executor;
                 let clinit = *graph.ids.first().ok_or(Bad)?;
-                r.probe.executors.begin_executors(clinit)?;
-                self.provider_frame(state, start, link.slot + graph.slot, &[])?;
+                if r.probe.guard_owner.is_some() {
+                    if !r.probe.executors.ready(clinit) {
+                        return Err(Bad);
+                    }
+                    r.probe.factory.checked()?;
+                } else {
+                    r.probe.executors.begin_executors(clinit)?;
+                    self.provider_frame(state, start, link.slot + graph.slot, &[])?;
+                }
                 let r = state.discovery.as_mut().ok_or(Bad)?;
                 r.probe.executors.wrappers(clinit, guard.fields)?;
                 if let Some(pool) = &guard.pool {
@@ -380,6 +411,26 @@ impl Runtime {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn provider_initialization_repeated_thread_guard_requires_prior_dispatch_and_the_same_registry()
+    {
+        let owner = Value::Object(20);
+        let other = Value::Object(21);
+        let mut check = Check::default();
+        assert!(check.check_again(owner).is_err());
+        check.registry = Some(owner);
+        check.event = Some(other);
+        check.phase = Phase::Dispatched;
+        assert!(check.check_again(owner).is_err());
+        check.enabled = Some(true);
+        assert!(check.check_again(other).is_err());
+        check.check_again(owner).unwrap();
+        assert!(check.checked_again(owner).is_err());
+        check.phase = Phase::Returned;
+        assert!(check.checked_again(other).is_err());
+        check.checked_again(owner).unwrap();
+        assert!(check.checked_again(owner).is_err());
+    }
     #[test]
     fn provider_initialization_thread_reserves_once_and_preserves_fuel_spent() {
         let mut c = Check::default();
