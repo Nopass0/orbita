@@ -307,6 +307,12 @@ fn exact_sizes_include_escaped_quotes_and_trailing_slashes_at_both_input_limits(
     args.push_str(&"\\".repeat(tail));
     args.push('\0');
     let stack = Stack::windows(args.as_bytes(), &imports).unwrap();
+    let params = stack.1.as_ref().unwrap();
+    assert_eq!(params.word_count, 1025);
+    assert_eq!(
+        usize::from(params.literal_units),
+        args["/pkg/".len()..].encode_utf16().count()
+    );
     let command = alloc::format!(
         "run.exe{} \"a{}\"🪐\t{}\"",
         " \"\"".repeat(1023),

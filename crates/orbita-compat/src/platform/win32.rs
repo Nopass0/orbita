@@ -18,9 +18,10 @@ fn utf16(value: &str) -> Vec<u8> {
 
 #[derive(Default)]
 pub(super) struct Arguments {
-    line: Box<[u8]>,
+    // The unmodified command and packed UTF-16 words share one allocation.
+    data: Box<[u8]>,
+    line_len: usize,
     starts: Box<[usize]>,
-    words: Box<[u8]>,
 }
 
 const MAX_MODULE: usize = 128;
@@ -133,36 +134,68 @@ impl Console {
 
     #[cfg(not(any(target_os = "uefi", target_os = "none")))]
     pub fn prepare_argv(&mut self, argv: &[String]) {
-        self.prepare_argv_with_line(argv.iter().map(String::as_str), utf16(&windows_line(argv)));
+        let line = utf16(&windows_line(argv));
+        // Only the explicit terminator ends a word on this path.
+        let units = argv.iter().flat_map(|word| {
+            word.encode_utf16()
+                .map(|unit| (unit, false))
+                .chain([(0, true)])
+        });
+        self.store_argv(&line, argv.len(), line.len() / 2, units);
     }
 
     /// Retain the original command for the immutable CommandLineToArgvW check.
-    pub(crate) fn prepare_argv_with_line<'a>(
+    /// Native literals contain NUL separators and no final terminator.
+    pub(crate) fn prepare_argv_with_line(
         &mut self,
-        words: impl Iterator<Item = &'a str> + Clone,
-        line: Vec<u8>,
+        literal: &str,
+        line: &[u8],
+        word_count: u16,
+        literal_units: u16,
     ) {
-        // The quoted line contains at least one separator or terminator
-        // per argument. Its size bounds all unquoted, terminated words.
-        let mut starts = Vec::with_capacity(words.clone().count());
-        let mut bytes = Vec::with_capacity(line.len());
-        for word in words {
-            starts.push(bytes.len());
-            for unit in word.encode_utf16().chain([0]) {
-                bytes.extend_from_slice(&unit.to_le_bytes());
+        let units = literal
+            .encode_utf16()
+            .chain([0])
+            .map(|unit| (unit, unit == 0));
+        self.store_argv(
+            line,
+            usize::from(word_count),
+            usize::from(literal_units),
+            units,
+        );
+    }
+
+    fn store_argv(
+        &mut self,
+        line: &[u8],
+        count: usize,
+        capacity: usize,
+        units: impl Iterator<Item = (u16, bool)>,
+    ) {
+        let mut starts = Vec::with_capacity(count);
+        let mut data = Vec::with_capacity(line.len() + capacity * 2);
+        data.extend_from_slice(line);
+        let mut start = 0;
+        for (unit, end) in units {
+            data.extend_from_slice(&unit.to_le_bytes());
+            if end {
+                starts.push(start);
+                start = data.len() - line.len();
             }
         }
+        debug_assert_eq!(starts.len(), count);
+        debug_assert_eq!(line.len() + start, data.len());
         self.arguments = Arguments {
-            line: line.into_boxed_slice(),
+            data: data.into_boxed_slice(),
+            line_len: line.len(),
             starts: starts.into_boxed_slice(),
-            words: bytes.into_boxed_slice(),
         };
     }
 
     // Only GetCommandLineW's unmodified command is supported. Preserve
     // literal arguments, including embedded quotes and empty words.
     pub(super) fn argv(&mut self, mem: &mut Memory, source: u64, count: u64) -> Result<Reply> {
-        let line = self.arguments.line.as_ref();
+        let (line, words) = self.arguments.data.split_at(self.arguments.line_len);
         if source != self.unicode
             || source == 0
             || count == 0
@@ -173,13 +206,13 @@ impl Console {
         }
         let starts = &self.arguments.starts;
         let header = mem.word * (starts.len() + 1);
-        let size = header + self.arguments.words.len();
+        let size = header + words.len();
         let base = match mem.allocate(size as u64) {
             Err(Error::Limit) => return self.failure(8), // ERROR_NOT_ENOUGH_MEMORY
             result => result?,
         };
         let data = base + header as u64;
-        mem.write(data, &self.arguments.words)?;
+        mem.write(data, words)?;
         for (i, &offset) in starts.iter().enumerate() {
             mem.store(base + (mem.word * i) as u64, mem.word, data + offset as u64)?;
         }
@@ -353,6 +386,39 @@ mod tests {
     }
 
     #[test]
+    fn nul_separated_literals_keep_empty_words_and_utf16_offsets_in_one_buffer() {
+        let args = ["путь.exe", "", "🪐", "two\twords", "a\"\\", ""].map(String::from);
+        let literal = args.join("\0");
+        let line = utf16(&windows_line(&args));
+        let mut native = Console::default();
+        native.prepare_argv_with_line(
+            &literal,
+            &line,
+            args.len() as u16,
+            (literal.encode_utf16().count() + 1) as u16,
+        );
+        let mut regular = Console::default();
+        regular.prepare_argv(&args);
+        assert_eq!(native.arguments.data, regular.arguments.data);
+        assert_eq!(native.arguments.starts, regular.arguments.starts);
+        let (saved, packed) = native.arguments.data.split_at(native.arguments.line_len);
+        assert_eq!(saved, line);
+        assert_eq!(packed, utf16(&literal));
+        let mut offset = 0;
+        for (i, value) in args.iter().enumerate() {
+            assert_eq!(native.arguments.starts[i], offset);
+            offset += utf16(value).len();
+        }
+        assert_eq!(offset, packed.len());
+        // The other entry point takes explicit words, not a NUL-delimited string.
+        regular.prepare_argv(&["a\0b", "", "c"].map(String::from));
+        assert_eq!(&*regular.arguments.starts, &[0, 8, 10]);
+        regular.prepare_argv(&[]);
+        assert!(regular.arguments.starts.is_empty());
+        assert_eq!(regular.arguments.data.len(), regular.arguments.line_len);
+    }
+
+    #[test]
     fn packed_argument_strings_cross_pages_with_native_pointer_width() {
         for source in [
             include_bytes!("../../tests/examples/hello.exe").as_slice(),
@@ -383,6 +449,19 @@ mod tests {
                 cursor += data.len() as u64;
             }
             assert_eq!(mem.number(table + 4 * word, mem.word), Ok(0));
+            // A caller may edit its own copy. Repeating the call must
+            // still use the original packed words and a separate table.
+            let old = mem.number(table, mem.word).unwrap();
+            mem.write(old, &[b'!', 0]).unwrap();
+            let Reply::Value(again) = c.argv(&mut mem, ptr, count).unwrap() else {
+                panic!()
+            };
+            assert_ne!(again, table);
+            let fresh = mem.number(again, mem.word).unwrap();
+            let name = utf16(&args[0]);
+            assert_eq!(mem.read(fresh, name.len()).unwrap(), name);
+            assert_eq!(mem.read(old, 2).unwrap(), [b'!', 0]);
+            assert_eq!(mem.number(again + 4 * word, mem.word), Ok(0));
         }
     }
 

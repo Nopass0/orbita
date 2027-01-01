@@ -161,7 +161,11 @@ impl WinCall {
 pub(super) struct Parameters {
     // Basename plus literal words, separated by NUL. No final terminator:
     // a final separator therefore stands for an explicit empty argument.
-    words: String,
+    pub(super) words: String,
+    // The name plus up to 1024 arguments occupy at most 32768 input
+    // bytes. Both the word count and terminated UTF-16 units fit u16.
+    pub(super) word_count: u16,
+    pub(super) literal_units: u16,
     // UTF-8 starts directly after the frame when requested. A nonempty
     // range is the terminated UTF-16 line, without alignment padding.
     pub(super) narrow: bool,
@@ -205,9 +209,12 @@ impl Parameters {
         // Count escapes while checking the word limit. Leave the next
         // argument unconsumed so we can reject an overlong list before
         // allocating either the literal copy or the launch frame.
+        let mut word_count = 0u16;
         let extra = if narrow || wide {
             let added = windows_words(
-                core::iter::once(name).chain(fields.by_ref().take(1024)),
+                core::iter::once(name)
+                    .chain(fields.by_ref().take(1024))
+                    .inspect(|_| word_count += 1),
                 |_| {},
             );
             if fields.next().is_some() {
@@ -228,6 +235,8 @@ impl Parameters {
         words.push_str(literal);
         let mut params = Self {
             words,
+            word_count,
+            literal_units: 0,
             narrow,
             wide: 0..0,
         };
@@ -239,7 +248,9 @@ impl Parameters {
         // literal so no emitted fragments need decoding on the sizing pass.
         let bytes_a = if narrow { literal.len() + extra } else { 0 };
         let units_w = if wide {
-            literal.encode_utf16().count() + extra
+            let units = literal.encode_utf16().count();
+            params.literal_units = u16::try_from(units + 1).map_err(|_| Error::Arguments)?;
+            units + extra
         } else {
             0
         };

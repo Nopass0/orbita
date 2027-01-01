@@ -109,7 +109,12 @@ impl Services {
                         .data()
                         .get(params.wide.clone())
                         .ok_or(Error::Arguments)?;
-                    console.prepare_argv_with_line(params.arguments(), line.to_vec());
+                    console.prepare_argv_with_line(
+                        &params.words,
+                        line,
+                        params.word_count,
+                        params.literal_units,
+                    );
                 }
             }
             if imports
