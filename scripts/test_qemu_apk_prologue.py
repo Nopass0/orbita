@@ -286,6 +286,12 @@ class Prologue(unittest.TestCase):
             for n, end in enumerate((0, 1, 3, 5, 6)):
                 part = "\n".join(records[:len(boot) + end])
                 self.assertEqual(stream.trace(part, arm, totals, n), [100, 3, 3, 0][:n])
+            with self.assertRaises(RuntimeError) as failure:
+                stream.trace(text.replace(f"code={code}", "code=7"), arm, totals, 4)
+            self.assertEqual(str(failure.exception),
+                             f"APK code bytes, calls, steps: observed {(7, calls, steps)}, expected {totals}")
+            with self.assertRaisesRegex(RuntimeError, "^malformed (EL0|ring 3) event$"):
+                stream.trace(text.replace("code=", "code=private"), arm, totals, 4)
             for k in range(len(records)):
                 for changed in (records[:k] + records[k+1:], records[:k] + [records[k]] + records[k:]):
                     with self.assertRaises(RuntimeError):

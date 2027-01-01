@@ -43,14 +43,18 @@ def trace(text, arm, totals, count):
                     "process outside the two confirmed openings")
             if arm:
                 event = arm_fixture.EVENT.fullmatch(line)
-                require(event and tuple(map(int, event.groups())) == totals, "unexpected EL0 code")
+                require(event, "malformed EL0 event")
+                observed = tuple(map(int, event.groups()))
             else:
                 require(x86.PREFIX in line, "foreign process")
                 event = x86.ENTRY.fullmatch(line[line.index(x86.PREFIX):].rstrip())
-                require(event and tuple(map(int, event.groups()[1:4])) == totals, "unexpected ring 3 code")
+                require(event, "malformed ring 3 event")
+                observed = tuple(map(int, event.groups()[1:4]))
                 pid = int(event[1])
                 require(0 < pid < 2**32 and pid not in pids, "reused process")
                 pids.add(pid)
+            require(observed == totals,
+                    f"APK code bytes, calls, steps: observed {observed}, expected {totals}")
             pending = True
         elif MARK in line:
             match = re.fullmatch(r"APK stream (Install|Open|Remove) elapsed_ms=Some\(([0-9]{1,10})\) result=(.+)",
