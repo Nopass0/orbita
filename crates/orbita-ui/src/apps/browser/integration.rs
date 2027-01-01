@@ -1630,6 +1630,49 @@ fn first_header_and_post_outcomes_follow_the_real_queue() {
 }
 
 #[test]
+fn cors_fetch_explicit_tokens_respect_permissions_and_do_not_leak_between_requests() {
+    let _slot = JS_SLOT.lock().unwrap();
+    let html = r#"<script>
+        async function check() {
+            const url="https://static.example.net/summary";
+            let denied=0;
+            for(const value of ["Bearer", "Bearer a b", "Basic demo", "Bearer a=b", "Bearer "+"x".repeat(745)]) {
+                const request=new Request(url,{method:"POST",body:"{}",headers:{Authorization:value}});
+                try {await fetch(request)} catch {if(!request.bodyUsed)denied++}
+            }
+            try {
+                const headers=new Headers({Authorization:"Bearer page-value"});
+                const first=fetch(url,{headers});
+                headers.set("Authorization","OAuth next-value");
+                const reply=await first;
+                const next=await fetch(url,{method:"POST",body:"{}",headers});
+                headers.delete("Authorization");
+                headers.set("Client-Id","plain");
+                const last=await fetch(url,{headers});
+                document.title=[denied,reply.type,(await next.json()).ok,(await last.json()).ok].join("/");
+            } catch {document.title=denied+"/refused"}
+        }
+        check();
+    </script>"#;
+    for (external, expected) in [(true, "5/cors/1/1"), (false, "5/refused")] {
+        let mut tab = secure_page(html, external);
+        let mut sys = Broker::default();
+        drain(&mut tab, &mut sys);
+        assert_eq!(tab.session.fault, None);
+        assert_eq!(tab.session.errors, 0);
+        assert_eq!(tab.document.title, expected);
+        assert_eq!(sys.requests.len(), if external { 3 } else { 0 });
+        assert_eq!(sys.headers.len(), sys.requests.len());
+        if external {
+            assert_eq!(sys.headers[0].get("authorization"), Some("Bearer page-value"));
+            assert_eq!(sys.headers[1].get("authorization"), Some("OAuth next-value"));
+            assert_eq!(sys.headers[2].get("authorization"), None);
+            assert_eq!(sys.headers[2].get("client-id"), Some("plain"));
+        }
+    }
+}
+
+#[test]
 fn cors_fetch_fields_follow_permissions_for_fetch_clone_and_xhr() {
     let _slot = JS_SLOT.lock().unwrap();
     let html = r#"<script>

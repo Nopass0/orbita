@@ -244,6 +244,12 @@ impl NetworkStack {
                     return Err(DENIED);
                 }
                 let origin = checked_origin(document, anonymous)?;
+                if headers.get("authorization").is_some() {
+                    let (owner, destination) = pair(document, DENIED)?;
+                    if !owner.secure() || !destination.secure() {
+                        return Err(DENIED);
+                    }
+                }
                 match origin {
                     Some(owner) if body.is_some() || headers.preflight().next().is_some() => {
                         Scope::Preflight(owner, super::preflight::Deferred { body, headers, range })

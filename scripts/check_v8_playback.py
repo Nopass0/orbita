@@ -389,6 +389,50 @@ def check_fetch_fields(worker):
     ], "unsupported field crossed the port or approved field missing")
 
 
+def check_explicit_tokens(worker):
+    """Synthetic values only. No networking or application credentials."""
+    from check_v8_timing import URL, packet
+    clear = "http://example.test/"
+    outside = "https://api.example.test/"
+    source = r"""
+        const here="https://example.test/";
+        let refused=0;
+        const reject=(url,v)=>fetch(url,{headers:{Authorization:v}}).catch(()=>refused++);
+        reject("http://example.test/","Bearer cleartext-marker");
+        reject(here,"Basic password-marker");
+        reject(here,"OAuth duplicate-marker, Bearer duplicate-marker");
+        reject(here,"Bearer a=b");
+        reject(here,"OAuth ===");
+        reject(here,"Bearer "+"x".repeat(745));
+        fetch(here,{headers:{Authorization:"Bearer "+"x".repeat(744)}});
+        fetch("https://api.example.test/",{method:"POST",body:"{}",
+            headers:{Authorization:"oAuTh page-example._~+/=="}});
+        const xhr=new XMLHttpRequest();
+        xhr.open("GET",here);
+        xhr.setRequestHeader("Authorization","Bearer local-example");
+        xhr.send();
+        fetch(here);
+    """
+    urls = [clear] + [URL]*6 + [outside, URL, URL]
+    boot = BOOT + [(0, source), (4, "[2]"), (0, "if(refused!==6)throw Error()")]
+    data = request(1, FLUSH, boot) + REPLY + b"".join(packet(144, b"\x01"+u.encode()) for u in urls)
+    out = run(worker, data)
+    expected = LOOKUP + b"".join(
+        packet(16, struct.pack("<I", len(u))+u.encode()+URL.encode()) for u in urls)
+    require(out.startswith(expected) and b"-marker" not in out, "unexpected token URL or rejected field")
+    raw = out[len(expected):]
+    size, magic, seq, kind, errors = struct.unpack_from("<I4sIBI", raw)
+    require(size == len(raw)-4 and magic == b"OBV1" and seq == 1 and not kind and not errors,
+            "unexpected token reply")
+    frame = json.loads(raw[17:])
+    require(not frame[7] and frame[2] == [
+        [1, URL, None, None, True, [["authorization", "Bearer "+"x"*744]]],
+        [2, outside, "text/plain;charset=UTF-8", "{}", True, [["authorization", "oAuTh page-example._~+/=="]]],
+        [3, URL, None, None, True, [["authorization", "Bearer local-example"]]],
+        [4, URL, None, True],
+    ], "incorrect per-request token scope")
+
+
 def check_first_header(worker):
     """No transport. One normalized URL per request. Denied fields never cross."""
     from check_v8_timing import URL, packet
@@ -450,6 +494,18 @@ def pointer_commands():
         function requirePointer(value) { if(!value) throw Error("pointer"); }
         function denied() { media.muted=false;requirePointer(media.muted); }
         requirePointer("onpointerdown" in window && "onpointerup" in target);
+        const define=Object.defineProperty;
+        try {
+            Object.prototype.writable=true;
+            Object.prototype.value=true;
+            Object.defineProperty=()=>{throw Error("page override")};
+            const msg=new MessageEvent("message",{isTrusted:true});
+            requirePointer(!msg.isTrusted && !Reflect.set(msg,"isTrusted",true));
+        } finally {
+            Object.defineProperty=define;
+            delete Object.prototype.writable;
+            delete Object.prototype.value;
+        }
         const synthetic=new PointerEvent("click",{isTrusted:true,pointerType:"touch",pointerId:8});
         requirePointer(synthetic instanceof MouseEvent && !synthetic.isTrusted &&
                        !Reflect.set(synthetic,"isTrusted",true));
@@ -593,6 +649,7 @@ if __name__ == "__main__":
     check_request_abort(binary)
     check_anonymous_post(binary)
     check_fetch_fields(binary)
+    check_explicit_tokens(binary)
     check_first_header(binary)
     check_pointer(binary)
     check_cdata(binary)

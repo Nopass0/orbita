@@ -1,5 +1,6 @@
 //! Additional Fetch fields are a closed set. Never accept a page-supplied
-//! name for framing, credentials, device identity, origin or routing.
+//! name for framing, device identity, origin or routing. Explicit HTTP
+//! tokens require separate HTTPS and CORS checks in the transport.
 use alloc::{string::String, vec::Vec};
 use zeroize::Zeroizing;
 
@@ -8,7 +9,7 @@ const MAX_BYTES: usize = 768;
 const MAX_FIELDS: usize = 8;
 const MAX_VALUE: usize = 128;
 
-/// A bounded set of validated, non-authorizing HTTP fields for one Fetch.
+/// Validated HTTP fields for one Fetch. These fields do not grant access.
 /// No implicit defaults, tracking ids or values from persistent storage.
 /// Values are excluded from Debug and cleared on drop.
 #[derive(Default)]
@@ -34,7 +35,8 @@ impl FetchHeaders {
         if self.fields.len() >= MAX_FIELDS
             || name.len() > 32
             || value.is_empty()
-            || value.len() > MAX_VALUE
+            || value.len() > MAX_BYTES
+            || name != "authorization" && value.len() > MAX_VALUE
             || value.trim() != value
             || !value.bytes().all(|c| (0x20..=0x7e).contains(&c))
         {
@@ -100,11 +102,11 @@ impl FetchHeaders {
     }
 }
 
-// Only public client/application metadata, cache directives, language and
-// media preferences. In particular, a prefix such as X- is never sufficient.
+// Only exact, known names. A prefix such as X- is never sufficient.
 const NAMES: &[&str] = &[
     "accept",
     "accept-language",
+    "authorization",
     "cache-control",
     "client-id",
     "client-version",
@@ -142,12 +144,27 @@ fn valid(name: &str, v: &str) -> bool {
         // language safelist's alphabet. Require a language range per item.
         "accept-language" => v.split(',').all(|s| language_range(s).is_some()),
         "content-language" => v.split(',').all(|s| language(s.trim())),
+        "authorization" => explicit_token(v),
         "cache-control" => cache_directives(v),
         "pragma" => v.eq_ignore_ascii_case("no-cache"),
         _ => v
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)),
     }
+}
+
+// A single token68 after one SP. No challenges, parameters, duplicate
+// fields joined by commas, passwords or proxy credentials.
+fn explicit_token(value: &str) -> bool {
+    let Some((scheme, data)) = value.split_once(' ') else {
+        return false;
+    };
+    let token = data.trim_end_matches('=');
+    (scheme.eq_ignore_ascii_case("Bearer") || scheme.eq_ignore_ascii_case("OAuth"))
+        && !token.is_empty()
+        && token
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-._~+/".contains(&b))
 }
 
 // Header names remain unique. A list value may result from appending
@@ -293,6 +310,41 @@ mod tests {
         for value in ["de;q=.", "de;Q=1.0001", "de;Q=1.1", "de;q=.1", "de;Q =1"] {
             assert!(!FetchHeaders::default().insert("accept-language", value));
         }
+    }
+
+    #[test]
+    fn explicit_http_tokens_stay_single_bounded_and_redacted() {
+        for token in ["Bearer example-token._~+/==", "oAUth example-token"] {
+            let mut h = FetchHeaders::default();
+            assert!(h.insert("authorization", token));
+            assert!(!h.insert("authorization", token));
+            assert_eq!(h.get("authorization"), Some(token));
+            assert_eq!(h.preflight().collect::<Vec<_>>(), ["authorization"]);
+            assert!(!alloc::format!("{h:?}").contains("example-token"));
+        }
+        let at_limit = alloc::format!("Bearer {}", "x".repeat(744));
+        let mut h = FetchHeaders::default();
+        assert!(h.insert("authorization", &at_limit));
+        assert!(!h.insert("client-id", "x"));
+        assert!(!FetchHeaders::default().insert("authorization", &(at_limit + "x")));
+        for bad in [
+            "OAuth",
+            "Basic c2FtcGxl",
+            "Bearer",
+            "Bearer =",
+            "Bearer  sample",
+            "Bearer sam=ple",
+            "OAuth test, OAuth other",
+            "Bearer \tvalue",
+            "OAuth x\r\nOther: y",
+            "OAuth \u{a0}text",
+            "Bearer sample:port",
+            "Bearer demo?",
+            "Bearer \"value\"",
+        ] {
+            assert!(!FetchHeaders::default().insert("authorization", bad));
+        }
+        assert!(!FetchHeaders::default().insert("proxy-authorization", "Bearer x"));
     }
 
     #[test]

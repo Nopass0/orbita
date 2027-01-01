@@ -117,6 +117,105 @@ fn only_names_cross_options_and_the_granted_values_are_sent_once() {
     }
 }
 
+fn with_token(document: &'static str, anonymous: bool, post: bool) -> BrowserRequest<'static> {
+    let mut headers = fields(false);
+    assert!(headers.insert("authorization", "Bearer page-value"));
+    BrowserRequest::Fetch {
+        document,
+        anonymous,
+        headers,
+        body: post.then(|| body("application/json")),
+        range: None,
+    }
+}
+
+#[test]
+fn a_script_token_requires_explicit_named_cors_approval_for_each_fetch() {
+    let mut net = start();
+    for post in [false, true] {
+        for grant in [
+            "*",
+            "*,content-type",
+            "Authorization-Extra,content-type",
+            "X-Authorization,*",
+        ] {
+            net.fetch_browser(TARGET, client(), with_token(OWNER, true, post), port())
+                .unwrap();
+            let mut job = pending(&mut net);
+            let options = core::str::from_utf8(&job.request).unwrap();
+            assert!(options.starts_with("OPTIONS /data HTTP/1.1\r\n"));
+            assert!(options.contains("Access-Control-Request-Headers: authorization"));
+            assert!(!options.contains("page-value") && !options.contains("body-marker"));
+            assert!(!format!("{:?}", job.scope).contains("page-value"));
+            let response = format!(
+                "HTTP/1.1 204 No Content\r\n{ALLOW}{METHOD}Access-Control-Allow-Headers: {grant}\r\n\r\n"
+            );
+            assert!(job.decoder.feed(response.as_bytes(), true).is_err());
+            assert_eq!(net.submit_preflighted(job).unwrap_err(), scope::DENIED);
+            assert!(net.fetch.jobs.is_empty());
+        }
+        let ticket = net
+            .fetch_browser(TARGET, client(), with_token(OWNER, true, post), port())
+            .unwrap();
+        let mut job = pending(&mut net);
+        let grant = format!(
+            "HTTP/1.1 204 No Content\r\n{ALLOW}{METHOD}Access-Control-Allow-Headers: *,AuThOrIzAtIoN\r\n\r\n"
+        );
+        assert!(job.decoder.feed(grant.as_bytes(), false).unwrap());
+        net.submit_preflighted(job).unwrap();
+        let mut sent = pending(&mut net);
+        assert_eq!(ticket, sent.ticket);
+        let wire = core::str::from_utf8(&sent.request).unwrap();
+        assert!(wire.starts_with(if post { "POST " } else { "GET " }));
+        assert_eq!(
+            wire.matches("\r\nauthorization: Bearer page-value\r\n")
+                .count(),
+            1
+        );
+        assert!(!wire.contains("Cookie") && !wire.contains("Referer"));
+        assert!(!format!("{:?}", sent.scope).contains("page-value"));
+        let dest = Address::parse(TARGET).unwrap();
+        assert!(!sent.scope.allows_redirect(&dest, &dest));
+        assert!(
+            sent.decoder
+                .feed(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok", true)
+                .is_err()
+        );
+        assert!(sent.decoder.body.is_empty());
+    }
+}
+
+#[test]
+fn a_same_origin_token_is_for_one_secure_request_without_ambient_state() {
+    let mut net = start();
+    let clear = "http://read.example.org/data";
+    assert!(
+        net.fetch_browser(clear, client(), with_token(clear, false, false), port())
+            .is_err()
+    );
+    assert!(
+        net.fetch_browser(TARGET, client(), with_token(clear, true, false), port())
+            .is_err()
+    );
+    assert!(
+        net.fetch_browser(TARGET, client(), with_token(OWNER, false, false), port())
+            .is_err()
+    );
+    assert!(net.fetch.jobs.is_empty() && net.fetch.udp.is_empty());
+    net.fetch_browser(TARGET, client(), with_token(TARGET, false, false), port())
+        .unwrap();
+    let first = pending(&mut net);
+    let text = core::str::from_utf8(&first.request).unwrap();
+    assert!(text.starts_with("GET ") && text.contains("\r\nauthorization: Bearer page-value\r\n"));
+    let dest = Address::parse(TARGET).unwrap();
+    assert!(!first.scope.allows_redirect(&dest, &dest));
+    net.fetch_browser(TARGET, client(), BrowserRequest::Resource(TARGET), port())
+        .unwrap();
+    let second = pending(&mut net);
+    let text = core::str::from_utf8(&second.request).unwrap();
+    assert!(!text.contains("page-value") && !text.to_ascii_lowercase().contains("authorization"));
+}
+
 #[test]
 fn a_partial_grant_never_dispatches_a_secret_or_reuses_another_ticket() {
     let mut net = start();

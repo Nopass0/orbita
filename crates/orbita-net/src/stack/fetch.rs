@@ -431,6 +431,7 @@ impl NetworkStack {
                 let needs_grant = origin.is_some()
                     && (post.is_some() || headers.preflight().next().is_some());
                 if needs_grant != *granted || post.is_some() && range.is_some()
+                    || headers.get("authorization").is_some() && !target.url.secure()
                     || client.is_none_or(|c| c.document == 0)
                 {
                     return Err(scope::DENIED);

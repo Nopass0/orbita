@@ -163,6 +163,36 @@ fn window_posts_yield_to_microtasks_and_ports_and_only_run_in_the_sending_realm(
 }
 
 #[test]
+fn event_trust_accessor_survives_page_defined_descriptor_defaults() {
+    let mut eval = document();
+    eval(
+        Mode::Script,
+        r#"
+        const define=Object.defineProperty;
+        const facts=[];
+        try {
+            Object.prototype.writable=true;
+            Object.prototype.value=true;
+            Object.defineProperty=()=>{throw Error("page override")};
+            for(const event of [new Event("ready"),new MessageEvent("message")]) {
+                const d=Object.getOwnPropertyDescriptor(event,"isTrusted");
+                facts.push(event.isTrusted,Reflect.set(event,"isTrusted",true),
+                           d.enumerable,d.configurable,typeof d.get,typeof d.set);
+            }
+        } finally {
+            Object.defineProperty=define;
+            delete Object.prototype.writable;
+            delete Object.prototype.value;
+        }
+        "#,
+    );
+    assert_eq!(
+        eval(Mode::Value, "facts.join()"),
+        "false,false,true,false,function,undefined,false,false,true,false,function,undefined"
+    );
+}
+
+#[test]
 fn window_origin_is_independent_of_location_history_and_author_prototypes() {
     let mut eval = document();
     eval(

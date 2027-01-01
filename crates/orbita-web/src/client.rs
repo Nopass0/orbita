@@ -77,9 +77,10 @@ pub enum BrowserRequest<'a> {
     Fetch {
         /// Issuing document URL.
         document: &'a str,
-        /// Use anonymous cross-origin HTTPS, otherwise require same origin.
+        /// Use cross-origin HTTPS without ambient credentials, otherwise require same origin.
         anonymous: bool,
-        /// A bounded, non-empty set of validated fields.
+        /// Validated fields. Explicit tokens require HTTPS and, across origins,
+        /// a server grant naming the authorization header.
         headers: crate::FetchHeaders,
         /// POST when present. Mutually exclusive with a range.
         body: Option<Post>,

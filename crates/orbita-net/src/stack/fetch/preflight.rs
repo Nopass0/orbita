@@ -75,7 +75,11 @@ impl Permit {
                 .is_some_and(|v| names(v).any(|name| name == *method))
             || !required.iter().all(|key| {
                 grants.headers.is_some_and(|v| {
-                    names(v).any(|name| name == "*" || name.eq_ignore_ascii_case(key))
+                    // Fetch calls Authorization a CORS non-wildcard request
+                    // header. Even requests without cookies need an explicit grant.
+                    names(v).any(|name| {
+                        name.eq_ignore_ascii_case(key) || name == "*" && *key != "authorization"
+                    })
                 })
             })
         {

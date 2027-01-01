@@ -276,7 +276,8 @@ class Request {
         }
         if(original && replacement==null && copy!==copyRequestBody) transferRequestBody(original);
         const cors=this.mode==="cors" && !localOnly;
-        requestBodies.set(this,{text:body,stream:null,used:false,foreign,cors,cancellation});
+        const secure=target?.protocol==="https:" && doc.location.origin.startsWith("https://");
+        requestBodies.set(this,{text:body,stream:null,used:false,foreign,cors,cancellation,secure});
     }
     get body(){return requestStream(bodyInfo(this));}
     get bodyUsed(){return bodyRead(bodyInfo(this));}
@@ -307,7 +308,9 @@ Object.defineProperty(Request.prototype,Symbol.toStringTag,{value:"Request",conf
 // a new header snapshot for every dispatch, including edits and overrides.
 // Reject ordinary mistakes locally, before queuing an operation or consuming
 // the body. The native FetchHeaders parser enforces these rules independently.
-function requestField(name,value) {
+function requestField(name,value,req) {
+    if(name==="authorization")
+        return bodyInfo(req).secure && value.length<=768 && /^(?:Bearer|OAuth) [a-z0-9._~+\/-]+=*$/i.test(value);
     if(!value || value.length>128 || /[^ -~]/.test(value)) return false;
     const weight=/^(?:0(?:\.[0-9]{0,3})?|1(?:\.0{0,3})?)$/;
     const token=/^[!#$%&'*+.^_|~A-Za-z0-9-]+$/;
@@ -354,10 +357,9 @@ function requestPayload(req) {
     let range=null,kind=null,fields=null,bytes=0;
     for(const [name,value] of req.headers) {
         if(name==="accept" && value==="*/*") continue;
-        // This transport has no ambient credentials. Some public clients
-        // leave an empty placeholder on anonymous requests. Omit only an
-        // empty field, without modifying the caller's Headers. Any scheme,
-        // duplicate, token or proxy credential still fails admission.
+        // Omit only an empty placeholder, without modifying Headers.
+        // Explicit tokens are checked again on the native side. There
+        // are no ambient credentials or automatic authorization retries.
         if(name==="authorization" && value==="") continue;
         // Elide a restatement of the default. Native code limits an
         // anonymous language override to the primary subtag too.
@@ -378,7 +380,7 @@ function requestPayload(req) {
         } else {
             // Record the branch that actually denied this request. Do not
             // inspect subsequent names or re-read any value for diagnostics.
-            const denied=!requestField(name,value)?(name==="range" || name==="content-type"?4:1):
+            const denied=!requestField(name,value,req)?(name==="range" || name==="content-type"?4:1):
                 fields && fields.length>=8?2:(bytes+=name.length+value.length+4)>768?3:0;
             if(denied) throw rejectedHeader(name,TypeError("Unsupported request header"),denied);
             (fields??=[]).push([name,value]);

@@ -139,7 +139,11 @@ function safe(fn,site=6,eventKey=null) {
 // script cannot enable dispatch by assigning to a public property.
 const uninitializedEvents = new WeakSet();
 const trustedEvents = new WeakSet();
+// Reuse a private descriptor. Event creation can run after a page has
+// installed writable or value on Object.prototype or replaced defineProperty.
+const defineEventField=Object.defineProperty;
 function trustedFlag() { return trustedEvents.has(this); }
+const trustedDescriptor={__proto__:null,get:trustedFlag,enumerable:true};
 class Event {
     constructor(type, init = {}) {
         init ??= {};
@@ -152,7 +156,7 @@ class Event {
         this.timeStamp = now;
         this.target = this.currentTarget = null;
         this.eventPhase = 0;
-        Object.defineProperty(this,"isTrusted",{get:trustedFlag,enumerable:true});
+        defineEventField(this,"isTrusted",trustedDescriptor);
         this.cancelBubble = this.immediate = false;
     }
     preventDefault() { if (this.cancelable) this.defaultPrevented = true; }
