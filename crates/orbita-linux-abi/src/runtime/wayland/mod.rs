@@ -75,11 +75,16 @@ pub const REPEAT_HANDOFF: bool = (cfg!(feature = "repeat-handoff")
 #[cfg(all(feature = "worker-budget", not(feature = "tools")))]
 pub(super) const SPLIT_BUDGET: bool = REPEAT_HANDOFF && !cfg!(feature = "repeat-profile");
 
-// After a full batch one short handoff has always been possible here.
-// The separate series experiment earns up to two more. An interrupted
-// series cannot spend the unused opportunities on another worker.
+// A single number earns one return. Only alternating pairs may
+// continue the same offer. An interruption always ends the series.
 #[cfg(all(feature = "worker-budget", not(feature = "tools")))]
-pub(super) const EXTRA_RETURNS: u8 = if cfg!(feature = "worker-series") { 2 } else { 0 };
+pub(super) const EXTRA_RETURNS: u8 = if cfg!(feature = "worker-balance") {
+    6
+} else if cfg!(feature = "worker-series") {
+    2
+} else {
+    0
+};
 
 /// A packed RGB display buffer for the command-line tools.
 #[cfg(any(test, feature = "tools"))]
@@ -155,6 +160,12 @@ impl Display {
         self.interactive && !self.clients.is_empty()
             && self.frame.metrics.as_deref().is_some_and(|stats| {
                 if stats.initial_configure || stats.commits != 0 {
+                    return false;
+                }
+                // Redistribute at most the original 128 + 384 turns.
+                // The full-batch limit still bounds interrupted series.
+                #[cfg(feature = "worker-balance")]
+                if SPLIT_BUDGET && stats.batch_handoffs.saturating_add(stats.short_handoffs) >= 512 {
                     return false;
                 }
                 // The last full handoff can still earn its short returns.

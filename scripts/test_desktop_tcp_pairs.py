@@ -226,6 +226,36 @@ class Pairs(unittest.TestCase):
     def test_wide_keeps_the_same_devices_and_the_full_file_check(self):
         self.check_full_smp(series.WIDE)
 
+    def test_worker_comparison_requires_full_identity_and_256k_on_both_images(self):
+        policies = series.BALANCE
+        self.check_full_smp(policies)
+        paths = {}
+        for sample, policy, online in series.schedule(policies):
+            if online:
+                path = self.root / sample / "results.json"
+                paths[policy] = path
+                report = json.loads(path.read_text())
+                report["runs"][0]["scsi"] = dict(
+                    commands=3008, program_commands=1408, program_bytes=1408 << 18,
+                    program_64k=0, program_128k=0, program_256k=1408)
+                path.write_text(json.dumps(report))
+
+        def compare():
+            return series.summary(self.root, self.hashes, policies, scsi=True)
+
+        result = compare()
+        self.assertEqual((result["control"], result["variant"]), ("cache", "balance"))
+        self.assertEqual(result["paired_median"]["scsi_program_256k"], 0)
+        for path in paths.values():
+            saved = path.read_text()
+            report = json.loads(saved)
+            report["runs"][0]["scsi"].update(commands=4416, program_commands=2816,
+                                              program_128k=2816, program_256k=0)
+            path.write_text(json.dumps(report))
+            with self.assertRaisesRegex(ValueError, "256 KiB"):
+                compare()
+            path.write_text(saved)
+
     def check_full_smp(self, policies):
         self.assertEqual(series.processor_count(policies), 2)
         self.assertFalse(set(policies) & series.PAGED)

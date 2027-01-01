@@ -129,6 +129,8 @@ desktop-local-profile = ["desktop-usb-work"]
 desktop-worker-budget = ["desktop-usb-files", "orbita-linux-abi/worker-budget"]
 # Bound consecutive worker handoffs to one observed alternating series.
 desktop-worker-series = ["desktop-worker-budget", "orbita-linux-abi/worker-series"]
+# Trade full batches for short returns only during continuous alternation.
+desktop-worker-balance = ["desktop-worker-series", "orbita-linux-abi/worker-balance"]
 # The measurement is identical across both variants of the group comparison.
 desktop-group-profile = ["desktop-usb-work", "orbita-linux-abi/launch-groups"]
 desktop-rx32 = ["desktop-usb-files", "orbita-linux-abi/source-rx32"]

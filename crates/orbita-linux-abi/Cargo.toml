@@ -155,6 +155,8 @@ repeat-handoff = ["repeat-profile"]
 worker-budget = []
 # Allow two further FIFO returns on an exact continuing alternating pair.
 worker-series = ["worker-budget"]
+# Spend the same 512 handoffs in longer, strictly alternating runs.
+worker-balance = ["worker-series"]
 tools = ["dep:orbita-sdk", "dep:flate2", "dep:getrandom"]
 v8-worker = ["tools"]
 
