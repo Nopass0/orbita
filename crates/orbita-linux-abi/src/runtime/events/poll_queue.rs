@@ -187,6 +187,63 @@ fn deliver(m: &mut Machine<'_>, p: u64, ep: u64, flags: u32) {
 }
 
 #[test]
+fn pipe_timer_and_inotify_rearm_without_mutating_any_epoll_queue_during_io() {
+    let mut store = Store::new();
+    store.mkdir_all("/watch");
+    let mut m = Machine::new(&mut store, false);
+    let p = m.vm.allocate(4096 + PIPE_SIZE as u64, 4096, 3).unwrap();
+    m.start = Instant::now().checked_sub(Duration::from_secs(2)).unwrap();
+    m.vm.write(p + 128, b"/watch\0").unwrap();
+    m.vm.write(p + 160, b"/watch/entry\0").unwrap();
+    let (read, write, r, w) = endpoints(&mut m, p);
+    let timer = m.event_syscall(283, [1, 0x800, 0, 0, 0, 0]).unwrap();
+    let changes = m.event_syscall(294, [0x800, 0, 0, 0, 0, 0]).unwrap();
+    m.event_syscall(254, [changes, p + 128, 0x100, 0, 0, 0])
+        .unwrap();
+    let readers = queue(&mut m, p, read, EDGE);
+    let writers = queue(&mut m, p, write, EDGE | OUT);
+    let timers = queue(&mut m, p, timer, EDGE);
+    let notices = queue(&mut m, p, changes, EDGE);
+    let queues = [readers, writers, timers, notices].map(|fd| {
+        let Some(Source::Queue(q)) = m.events.0.get(&(fd as i32)).cloned() else {
+            panic!("missing epoll queue")
+        };
+        q
+    });
+    m.vm.put(p + 256 + 24, 1).unwrap();
+    let full = alloc::vec![42;PIPE_SIZE];
+    deliver(&mut m, p, writers, OUT);
+    for _ in 0..2 {
+        m.event_syscall(286, [timer, 1, p + 256, 0, 0, 0]).unwrap();
+        let file = m.files(2, [p + 160, 0xc1, 0o600, 0, 0, 0]).unwrap();
+        assert!(m.close_fd(file as i32));
+        {
+            let _held = queues.each_ref().map(|q| q.borrow());
+            assert_eq!(m.events.write(w, &full, 1), Ok(PIPE_SIZE as u64));
+        }
+        deliver(&mut m, p, readers, IN);
+        deliver(&mut m, p, timers, IN);
+        deliver(&mut m, p, notices, IN);
+        probe(&mut m, p, writers, IN, 0);
+        {
+            let _held = queues.each_ref().map(|q| q.borrow());
+            assert_eq!(m.files(0, [timer, p + 320, 8, 0, 0, 0]), Ok(8));
+            assert_eq!(m.vm.word(p + 320), Ok(1));
+            assert_eq!(m.files(0, [changes, p + 384, 256, 0, 0, 0]), Ok(32));
+            assert_eq!(
+                m.events.read(&mut m.vm, r, p + 4096, PIPE_SIZE),
+                Ok(PIPE_SIZE as u64)
+            );
+        }
+        deliver(&mut m, p, writers, OUT);
+        assert_eq!(m.files(87, [p + 160, 0, 0, 0, 0, 0]), Ok(0));
+        for fd in [readers, timers, notices] {
+            probe(&mut m, p, fd, IN, 0);
+        }
+    }
+}
+
+#[test]
 fn pipe_writes_wake_an_edge_even_before_draining_but_preserve_one_shot() {
     for mode in [EDGE, EDGE | ONESHOT] {
         let mut store = Store::new();

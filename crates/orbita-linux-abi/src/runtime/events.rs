@@ -461,10 +461,7 @@ impl Events {
                 vm.put(p, v)?;
                 count.value -= v;
                 count.reads = count.reads.wrapping_add(1);
-                // A consumed counter can only become readable again on a
-                // write. Its shared generation re-arms every alias and
-                // nested watch without scanning all epoll queues here.
-                return Ok(8);
+                8
             }
             Source::Pipe {
                 buf,
@@ -480,7 +477,9 @@ impl Events {
             }
             _ => return Err(9),
         };
-        self.reset_edge(fd);
+        // Counters, pipes and inotify queues publish the next arrival in
+        // their shared generation. A timer advances its epoch on consume
+        // or rearm. No successful local read needs an eager epoll scan.
         Ok(size as u64)
     }
     pub(super) fn write(&mut self, fd: i32, bytes: &[u8], pid: impl Into<Actor>) -> Result<u64> {
@@ -503,9 +502,7 @@ impl Events {
                     .filter(|&v| v != u64::MAX)
                     .ok_or(11)?;
                 count.writes = count.writes.wrapping_add(1);
-                // Likewise only a read can restore space after saturation.
-                // Poll still samples the current value for both directions.
-                return Ok(8);
+                8
             }
             Source::Pipe {
                 buf,
@@ -520,7 +517,8 @@ impl Events {
             }
             _ => return Err(9),
         };
-        self.reset_edge(fd);
+        // Only a read can restore capacity after saturation. Its epoch
+        // covers every duplicate and nested watch of the same endpoint.
         Ok(n as u64)
     }
     fn control(&mut self, vm: &Memory, ep: i32, op: u64, fd: i32, p: u64) -> Result<u64> {
