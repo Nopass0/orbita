@@ -17,6 +17,7 @@ import desktop_tcp_reads
 import desktop_usb
 import desktop_usb_reads
 import desktop_usb_profile as profile
+import desktop_usb_work as work
 import desktop_usb_index as layout
 import desktop_usb_pairs as cases
 import elf_telegram as tg
@@ -108,6 +109,19 @@ def page_row(serial, owner):
 
 def retained_row(serial, owner):
     return measurement(serial, owner, "usb-held", HELD_FIELDS)
+
+
+def launch_counters(session, pid):
+    """Restrict both records to the interval since the last user action."""
+    if profile.TAG not in session:
+        if work.TAG in session:
+            raise ValueError("USB activity without startup measurement")
+        return {}
+    start = profile.read("", session, pid, 1, CLIENT["SYSTEM"][0], expected=True)
+    counters = dict(guest_start=start)
+    if work.TAG in session:
+        counters["guest_work"] = work.read("", session, start, expected=True)
+    return counters
 
 
 def guest_launch(before, after, previous):
@@ -235,8 +249,7 @@ def launch(qmp, serial, out, key, capture, target, counters, *, online, previous
                action="allow_once" if online else "double_click",
                host_observed_ns={key: event["upper_ns"] for key, event in events.items()})
     session = finished[len(before):]
-    if profile.TAG in session:
-        row["guest_start"] = profile.read("", session, pid, 1, CLIENT["SYSTEM"][0], expected=True)
+    row.update(launch_counters(session, pid))
     cache = reopen_row(session, pid, online)
     if cache is not None:
         row["program_cache"] = cache

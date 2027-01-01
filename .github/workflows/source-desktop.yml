@@ -306,7 +306,7 @@ jobs:
               wayland::native::online:: sockets::client:: profile::tests::public_tcp \
               store::desktop::file::reuse:: memory::desktop::tests::file::
             if [[ "$RELEASE_PAIR" == files-tcp-burst ]]; then
-              RUSTFLAGS="-D warnings" cargo desktop-usb --features desktop-usb-profile
+              RUSTFLAGS="-D warnings" cargo desktop-usb --features desktop-usb-work
               cp target/x86_64-orbita-uefi/release/orbita-kernel.efi target/desktop-files-tcp-cache.efi
             elif [[ "$RELEASE_PAIR" == files-tcp-512k || "$RELEASE_PAIR" == files-tcp-balance || "$RELEASE_PAIR" == files-tcp-progress || "$RELEASE_PAIR" == files-tcp-archive || "$RELEASE_PAIR" == files-tcp-memory || "$RELEASE_PAIR" == files-tcp-reopen ]]; then
               RUSTFLAGS="-D warnings" cargo desktop-usb
@@ -322,7 +322,7 @@ jobs:
             if [[ "$RELEASE_PAIR" == files-tcp-burst ]]; then
               cargo test --locked -p orbita-linux-abi --lib --features "desktop-profile,source-desktop-volume,source-system,private-fork,source-r128-seq,worker-series,source-tcp-cache" -- \
                 wayland::native::online::
-              RUSTFLAGS="-D warnings" cargo desktop-usb --features desktop-tcp-burst
+              RUSTFLAGS="-D warnings" cargo desktop-usb --features desktop-tcp-burst,desktop-usb-work
               cp target/x86_64-orbita-uefi/release/orbita-kernel.efi target/desktop-files-tcp-burst.efi
             elif [[ "$RELEASE_PAIR" == files-tcp-memory ]]; then
               cargo test --locked -p orbita-linux-abi --lib --features "desktop-profile,source-desktop-volume,source-system,private-fork,source-r128-seq,worker-series,source-cache-r256" -- \
@@ -738,7 +738,7 @@ jobs:
           bash scripts/qemu-ci-cpu.sh kvm
           if [[ "$RELEASE_PAIR" == files-tcp-burst ]]; then
             policies=(cache burst)
-            kernels=(--efi target/desktop-files-tcp-cache.efi --burst-efi target/desktop-files-tcp-burst.efi)
+            kernels=(--efi target/desktop-files-tcp-cache.efi --burst-efi target/desktop-files-tcp-burst.efi --measure-work)
           elif [[ "$RELEASE_PAIR" == files-tcp-memory ]]; then
             policies=(cache memory)
             kernels=(--efi target/desktop-files-tcp-cache.efi --memory-efi target/desktop-files-tcp-memory.efi)

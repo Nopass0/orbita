@@ -188,7 +188,18 @@ def retained_counters(row, policy, previous):
     return {"held_" + k: held[k] for k in tcp.HELD_FIELDS} | {"held_resident": remaining}
 
 
-def summary(root, hashes, policies=POLICIES, *, scsi=False):
+def work_counters(row, start):
+    """Keep device wait and syscall rankings separate from disjoint CPU intervals."""
+    work = tcp.work
+    counters = work.check(row.get("guest_work"), start)
+    result = {key: counters[key] for key in (*work.TIMES, *work.IO, "forks")}
+    result["unattributed_us"] = start["active_us"] - sum(counters[k] for k in work.TIMES)
+    return result
+
+
+def summary(root, hashes, policies=POLICIES, *, scsi=False, activity=False):
+    if activity and policies != BURST:
+        raise ValueError("activity requires paired burst profiles")
     if scsi and policies not in SCSI:
         raise ValueError("unexpected command comparison")
     if len(set(hashes.values())) != 2 or set(hashes) != set(policies):
@@ -213,7 +224,11 @@ def summary(root, hashes, policies=POLICIES, *, scsi=False):
         if policies == BURST:
             for index, row in enumerate(report["runs"]):
                 start = tcp.profile.check(row.get("guest_start"), row["pid"], 1, CLIENT["SYSTEM"][0])
+                work = work_counters(row, start) if activity else None
                 if online:
+                    if work is not None:
+                        prefix = "reopen_work_" if index else "work_"
+                        values.update({prefix + k: v for k, v in work.items()})
                     prefix = "reopen_client_" if index else "client_"
                     values.update({prefix + k: start[k] for k in (*tcp.profile.DURATIONS, "turns")})
         if ("scsi" in first) != (scsi and online) or any("scsi" in row for row in report["runs"][1:]):
@@ -308,11 +323,15 @@ def main():
     variant.add_argument("--verified-efi", type=Path, help="Compare sealed reads and CPU admission with --efi")
     variant.add_argument("--pages-efi", type=Path, help="Compare a sealed release with full-file verification")
     variant.add_argument("--hold-efi", type=Path, help="Compare short system archive retention with --efi")
+    parser.add_argument("--measure-work", action="store_true",
+                        help="Require per-process activity in both burst kernels")
     parser.add_argument("--program", required=True, type=Path)
     parser.add_argument("--system", required=True, type=Path)
     args = parser.parse_args()
     if args.cpu_accelerator != "kvm" or args.program.name != "Telegram":
         parser.error("requires KVM and the original Telegram")
+    if args.measure_work and args.burst_efi is None:
+        parser.error("--measure-work requires --burst-efi")
     if args.burst_efi is not None:
         policies, paths = BURST, dict(cache=args.efi, burst=args.burst_efi)
     elif args.memory_efi is not None:
@@ -360,7 +379,7 @@ def main():
     for sample, policy, online in schedule(policies):
         boot(args, paths[policy], digests[policy], sample, online, paged=policy in PAGED, cpus=cpus,
              scsi=scsi and online, archive=archive_plan(policies, policy) if online else None)
-    stats = summary(args.out, digests, policies, scsi=scsi)
+    stats = summary(args.out, digests, policies, scsi=scsi, activity=args.measure_work)
     dest = args.out / "summary"
     dest.mkdir()
     (dest / "results.json").write_text(json.dumps(stats, indent=2) + "\n")

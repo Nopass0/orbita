@@ -278,6 +278,42 @@ class Pairs(unittest.TestCase):
                 series.summary(self.root, self.hashes, series.BURST, scsi=True)
             path.write_text(saved)
 
+    def test_activity_is_complete_per_process_and_file_wait_stays_nested(self):
+        self.check_cache_control(series.BURST)
+
+        def summary():
+            return series.summary(self.root, self.hashes, series.BURST, scsi=True, activity=True)
+
+        with self.assertRaises(ValueError):
+            summary()
+        work = series.tcp.work
+        for name, _, _ in series.schedule(series.BURST):
+            path = self.root / name / "results.json"
+            report = json.loads(path.read_text())
+            for row in report["runs"]:
+                activity = dict.fromkeys(work.NUMERIC, 0)
+                activity.update(pid=row["pid"], dispatch_us=1, reads=1, bytes=4096, commands=1,
+                                sectors=8, wait_ns=900, samples=dict.fromkeys(work.GROUPS, 0),
+                                top=[[9, 1]] + [[0, 0]] * 7)
+                row["guest_work"] = activity
+            path.write_text(json.dumps(report))
+        stats = summary()
+        self.assertEqual(stats["paired_median"]["work_dispatch_us"], 0)
+        median = stats["policy_median"]["burst"]
+        self.assertEqual(median["reopen_work_wait_ns"], 900)
+        self.assertEqual(median["work_unattributed_us"], 0)
+        self.assertEqual(median["reopen_work_bytes"], 4096)
+        for name, index in (("cancel-cache", 0), ("second-burst", 0), ("first-cache", 1)):
+            path = self.root / name / "results.json"
+            saved = path.read_text()
+            for key, bad in (("pid", 9001), ("timer_us", 1), ("wait_ns", 4001), ("extra", 99)):
+                report = json.loads(saved)
+                report["runs"][index]["guest_work"][key] = bad
+                path.write_text(json.dumps(report))
+                with self.assertRaises(ValueError):
+                    summary()
+            path.write_text(saved)
+
     def test_memory_only_widening_keeps_the_full_256k_program_scan_in_both_images(self):
         self.check_cache_control(series.MEMORY)
 
@@ -617,6 +653,10 @@ class Pairs(unittest.TestCase):
         self.assertIn("cargo desktop-usb-tcp128 --features desktop-usb-hold", build)
         self.assertIn("--efi target/desktop-files-tcp-pair.efi --hold-efi target/desktop-files-tcp-hold.efi", trial)
         self.assertIn("policies=(pair hold)", trial)
+        self.assertNotIn("desktop-usb-work", kernel["desktop-usb-release"])
+        self.assertIn("cargo desktop-usb --features desktop-usb-work\n", build)
+        self.assertIn("cargo desktop-usb --features desktop-tcp-burst,desktop-usb-work\n", build)
+        self.assertIn("target/desktop-files-tcp-burst.efi --measure-work)", trial)
         self.assertNotIn("desktop-tcp-work", kernel["desktop-usb-release"])
         self.assertEqual(kernel["desktop-tcp-work"], [flag, "orbita-linux-abi/source-tcp-work"])
         self.assertEqual(abi["source-tcp-work"], ["source-tcp-pair", "orbita-fs/protected-file-work"])

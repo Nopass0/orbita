@@ -17,6 +17,23 @@ CLOSE = "desktop job wayland exit=0 slices=19 pid=2 ap_ticks=0 ap_calls=0\n"
 
 
 class FilesNetwork(unittest.TestCase):
+    def test_activity_requires_the_current_native_window_and_the_right_process(self):
+        start = dict.fromkeys(tcp.profile.FIELDS, 1)
+        start.update(pid=4, system_bytes=tcp.CLIENT["SYSTEM"][0], transfer_us=0,
+                     accepted_us=10, submitted_us=11)
+        prefix = ("desktop: native window opened wayland pid=4 mount_ms=1\nusb-open:" +
+                  "".join(f" {k}={start[k]}" for k in tcp.profile.FIELDS) + "\n")
+        row = ("usb-work: pid=4" + "".join(f" {k}=0" for k in tcp.work.NUMERIC[1:]) +
+               " samples=1,0,0,0,0,0,0 top=0/0" + ",0/0" * 7 + "\n")
+        self.assertEqual(tcp.launch_counters("", 4), {})
+        self.assertEqual(tcp.launch_counters(prefix, 4), dict(guest_start=start))
+        result = tcp.launch_counters(prefix + row, 4)
+        self.assertEqual(result["guest_work"]["samples"]["client"], 1)
+        for broken in (row, row + prefix, prefix + row * 2, prefix + row[:-1],
+                       prefix + row.replace("pid=4", "pid=3")):
+            with self.assertRaises(ValueError):
+                tcp.launch_counters(broken, 4)
+
     def test_local_peer_timestamps_first_attempt_and_payload_exactly_once(self):
         frames = test_elf_ready.DesktopLink()
         frames.setUp()
