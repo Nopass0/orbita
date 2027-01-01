@@ -303,6 +303,28 @@ class DesktopFilesTest(unittest.TestCase):
                     check(result, msg, size, timestamps)
                 self.assertEqual(result, {"calls": count})
 
+    def test_plain_commands_require_one_untouched_group_or_the_eager_stack(self):
+        check = probe["check"]
+        for mode, size in [("plain-eager", 2097152), ("plain-demand", 32768)]:
+            rows = list(self.lines)
+            for i in (1, 0):
+                rows.insert(3 + 3 * i, f"v2-stack: pid={i+1} initial_bytes={size} "
+                            f"committed_bytes={size} faults=0 install_us=5 setup_us=8")
+            good = "\n".join(rows)
+            result = check(good, 2048, mode)
+            self.assertEqual(result["Linux"]["initial_bytes"], size)
+            self.assertEqual(result["Windows"]["committed_bytes"], size)
+            self.assertEqual(result["Windows"]["faults"], 0)
+            for bad in (good.replace("committed_bytes=", "committed_bytes=9"),
+                        good.replace("initial_bytes=", "initial_bytes=9"),
+                        good.replace("faults=0", "faults=2"),
+                        good.replace("calls=10", "calls=9")):
+                with self.assertRaises(AssertionError):
+                    check(bad, 2048, mode)
+            for wrong in ("eager", "demand", "invalid"):
+                with self.assertRaises(AssertionError):
+                    check(good, 2048, wrong)
+
     def test_stack_report_matches_the_exact_process_and_deep_page_touches(self):
         check = probe["check"]
         for mode, sizes in (("eager", (2097152, 2097152)), ("demand", (425984, 196608))):

@@ -57,24 +57,34 @@ def inspect_packages(disk, raw_pe, win_info):
     return f"/pkg/{windows}", lengths.get("winhome.exe"), lengths.get("lincheck.orbimg")
 
 
+STACK_MODES = ("eager", "demand", "plain-eager", "plain-demand")
+
+
 def stack_results(log, exits, results, mode):
     pattern = (r"v2-stack: pid=(\d+) initial_bytes=(\d+) committed_bytes=(\d+) "
                r"faults=(\d+) install_us=(\d+) setup_us=(\d+)")
     reports = list(re.finditer(pattern, log))
-    expected = [("Linux", 13, 16), ("Windows", 6, 11)]
+    plain = mode in ("plain-eager", "plain-demand")
+    expected = [("Linux", 13, 10 if plain else 16), ("Windows", 6, 11)]
     if "LinuxReader" in results:
         expected.append(("LinuxReader", 3, 9))
-    if (mode not in ("eager", "demand") or len(reports) != len(expected)
+    if (mode not in STACK_MODES or len(reports) != len(expected)
             or log.count("v2-stack:") != len(expected)):
         raise AssertionError("expected one measured x64 stack per process")
     lower = 0
-    # The initial suffix, two user touches, then disjoint kernel reads,
-    # writable checks and copyouts. No user fault may hide a missing copyout.
+    # Plain binaries use only the top group. Probe binaries also perform
+    # two user touches and disjoint kernel reads, writable checks and copyouts.
+    # No user fault may hide a missing copyout.
     for report, end, (name, groups, minimum) in zip(reports, exits, expected):
         row = results[name]
         pid, initial, committed, faults, install, setup = map(int, report.groups())
         actual = (initial, committed, faults)
-        sizes = (32768, groups * 32768, 2) if mode == "demand" else (2 << 20, 2 << 20, 0)
+        if mode == "demand":
+            sizes = (32768, groups * 32768, 2)
+        elif mode == "plain-demand":
+            sizes = (32768, 32768, 0)
+        else:
+            sizes = (2 << 20, 2 << 20, 0)
         if (not lower <= report.start() < end.start() or pid != row["pid"]
                 or row["calls"] < minimum or actual != sizes or install > setup):
             raise AssertionError(f"{end[1]} {mode} stack mismatch: {report[0]}, {row!r}")
@@ -504,8 +514,8 @@ if __name__ == "__main__":
                         help="check signed nanoseconds on Linux and 100 ns FILETIME on the same Win64 inode")
     parser.add_argument("--allocate", action="store_true",
                         help="require --allocate disk, reservation checks and a trimmed result")
-    parser.add_argument("--stack-profile", choices=("eager", "demand"),
-                        help="check a --stack-probe disk with test-v2-stack-profile or test-v2-stack")
+    parser.add_argument("--stack-profile", choices=STACK_MODES,
+                        help="check test-v2-stack-profile or test-v2-stack, use plain-* without --stack-probe")
     parser.add_argument("--win-info", action="store_true",
                         help="compare Win64 file information with a final Linux fstat")
     parser.add_argument("--win-tree", action="store_true",
