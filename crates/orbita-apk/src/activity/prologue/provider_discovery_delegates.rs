@@ -446,6 +446,7 @@ impl Runtime {
                                 g.getter,
                                 g.predicate,
                                 g.update,
+                                self.probe.update.waiting,
                             );
                         }
                         return Ok(target);

@@ -23,6 +23,7 @@ enum Phase {
     TargetReturned,
     TargetLoaded,
     AwaitingTransition,
+    Synchronizing,
 }
 
 #[derive(Default)]
@@ -64,12 +65,14 @@ impl Check {
         getter: u16,
         predicate: u16,
         transition: u16,
+        sync: Option<u16>,
     ) -> Result<u16> {
         match self.phase {
             Phase::AwaitingFactory => Ok(factory),
             Phase::AwaitingPredicate => Ok(predicate),
             Phase::AwaitingTarget => Ok(getter),
             Phase::AwaitingTransition => Ok(transition),
+            Phase::Synchronizing => sync.ok_or(Bad),
             _ => Err(Bad),
         }
     }
@@ -263,6 +266,23 @@ impl Event<'_> {
                 && Some(frame.get(args[0])?) == check.registry
                 && frame.get(args[1])? == r.probe.selection.selected()? =>
             {
+                if let Some(t) = guard.transition.as_ref() {
+                    let registry = frame.get(args[0])?;
+                    r.probe.update.enter(
+                        registry,
+                        &mut self.capacity,
+                        &mut self.fuel,
+                        t.allowance,
+                    )?;
+                    check.phase = Phase::Synchronizing;
+                    self.provider_frame(
+                        state,
+                        start,
+                        link.slot + t.slot,
+                        &[registry, frame.get(args[1])?],
+                    )?;
+                    return Ok(state.discovery.as_ref().ok_or(Bad)?.waiting.is_some());
+                }
                 check.phase = Phase::AwaitingTransition;
                 r.waiting = Some(guard.update);
                 return Ok(true);
@@ -294,10 +314,13 @@ impl Runtime {
             .ok_or(Bad)?;
         let g = action.guard.as_ref().ok_or(Bad)?;
         let enabled = self.probe.thread.enabled.ok_or(Bad)?;
-        let pending = self
-            .probe
-            .thread
-            .pending(g.factory, g.getter, g.predicate, g.update)?;
+        let pending = self.probe.thread.pending(
+            g.factory,
+            g.getter,
+            g.predicate,
+            g.update,
+            self.probe.update.waiting,
+        )?;
         let calls = self.calls.get(g.slot..g.slot + 2).ok_or(Bad)?;
         let steps = self.steps.get(g.slot..g.slot + 2).ok_or(Bad)?;
         writeln!(out,"APK prologue provider event={}/{} {}->{} calls={} steps={} guard={} calls={} steps={} field={} enabled={}",
@@ -362,6 +385,6 @@ mod tests {
         c.start(owner, event, &mut capacity, &mut fuel, 20).unwrap();
         assert_eq!((capacity, fuel), (STEPS, 15));
         assert!(c.start(owner, event, &mut capacity, &mut fuel, 20).is_err());
-        assert!(c.pending(10, 11, 12, 13).is_err());
+        assert!(c.pending(10, 11, 12, 13, None).is_err());
     }
 }

@@ -52,7 +52,7 @@ def counts(arm, providers=False):
     image = base["totals"](arm, True)[0]
     calls, steps = sum(m[3] for m in ROUTE), sum(m[4] for m in ROUTE)
     if providers:
-        return image + (31752 if arm else 23036), calls + 1138, steps + 1515
+        return image + (32960 if arm else 23954), calls + 1146, steps + 1530
     return image, calls, steps
 
 
@@ -176,7 +176,8 @@ def expected(arm, level, providers=False):
             "provider switch=3/21388 calls=69 steps=88 events=7 values=1/746 calls=5 steps=5 "
             "states=5 values=3/21402 calls=5 steps=5",
             "provider target_ref=3/21391 method=1/741 calls=6 steps=7 key=1 field=10974 state=CREATED",
-            "provider waiting=3/21432 Landroidx/lifecycle/LifecycleRegistry;->moveToState(Landroidx/lifecycle/Lifecycle$State;)V",
+            "provider move=3/21432 calls=8 steps=15 state_field=10990 handling=10985 counter=10983 sync_pending=21437",
+            "provider waiting=3/21437 Landroidx/lifecycle/LifecycleRegistry;->sync()V",
             ATTACHED,
         ]
     return rows + [
@@ -226,8 +227,8 @@ def validate(text, arm, level, providers=False):
             "completed_methods": len(ROUTE) + (69 if providers else 0),
             "pending_providers": len(PROVIDERS) - (3 if providers else 0),
             "provider_xml": "res/xml/provider_paths.xml", "declared_roots": 4,
-            "provider_methods_compiled": 79 if providers else 3,
-            "provider_code_bytes": (31752 if arm else 23036) if providers else (568 if arm else 400),
+            "provider_methods_compiled": 80 if providers else 3,
+            "provider_code_bytes": (32960 if arm else 23954) if providers else (568 if arm else 400),
             "provider_invoked": providers, "provider_attached": providers, "provider_published": False, "provider_on_create": providers,
             "provider_super_bound": providers, "pending_provider_method": 24726 if providers else None,
             "next_provider_constructed": providers,
@@ -279,7 +280,9 @@ def validate(text, arm, level, providers=False):
             "lifecycle_enum_maps": [3, 21388] if providers else None,
             "lifecycle_target_getter": [1, 741] if providers else None,
             "lifecycle_target_state": "CREATED" if providers else None,
-            "pending_initializer_method": [3, 21432] if providers else None,
+            "lifecycle_move": [3, 21432] if providers else None,
+            "lifecycle_state_field": 10990 if providers else None,
+            "pending_initializer_method": [3, 21437] if providers else None,
             "provider_metadata_entries": 2 if providers else None,
             "pending_trace_section": "Startup" if providers else None,
             "pending_static_target": None,

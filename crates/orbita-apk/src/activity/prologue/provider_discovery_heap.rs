@@ -61,7 +61,7 @@ impl Heap {
         self.items.get_mut(index).ok_or(Bad)
     }
 
-    pub(super) fn boolean(&self, receiver: Value, field: u16) -> Result<bool> {
+    pub(super) fn value(&self, receiver: Value, field: u16) -> Result<Value> {
         let object = self.get(receiver)?;
         if !matches!(object.body, Body::Instance) {
             return Err(Bad);
@@ -71,7 +71,30 @@ impl Heap {
             .iter()
             .find(|&&(f, _)| f == field)
             .ok_or(Bad)?;
-        match value {
+        Ok(value)
+    }
+    pub(super) fn replace(
+        &mut self,
+        receiver: Value,
+        field: u16,
+        expected: Value,
+        next: Value,
+    ) -> Result<()> {
+        if self.value(receiver, field)? != expected {
+            return Err(Bad);
+        }
+        let object = self.get_mut(receiver)?;
+        let slot = object
+            .fields
+            .iter_mut()
+            .find(|(f, _)| *f == field)
+            .ok_or(Bad)?;
+        slot.1 = next;
+        Ok(())
+    }
+
+    pub(super) fn boolean(&self, receiver: Value, field: u16) -> Result<bool> {
+        match self.value(receiver, field)? {
             Value::Int(0) => Ok(false),
             Value::Int(1) => Ok(true),
             _ => Err(Bad),

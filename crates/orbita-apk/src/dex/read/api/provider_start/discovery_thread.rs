@@ -7,6 +7,8 @@ mod executor;
 mod pool;
 #[path = "discovery_target.rs"]
 mod target;
+#[path = "discovery_transition.rs"]
+mod transition;
 const BUILDER: &str = "Ljava/lang/StringBuilder;";
 const APPEND: &str = "(Ljava/lang/String;)Ljava/lang/StringBuilder;";
 
@@ -27,6 +29,7 @@ pub(crate) struct Binding {
     pub update_name: String,
     pub update_signature: String,
     pub selection: Option<target::Binding>,
+    pub transition: Option<transition::Binding>,
     pub executor: super::super::Binding,
     pub pool: Option<pool::Binding>,
     pub fields: [u16; 2],
@@ -162,6 +165,10 @@ pub(super) fn capture(
         .iter()
         .find(|k| k.class.descriptor == state)
         .and_then(|state| target::capture(s, state, event, locate).ok());
+    let movement = classes
+        .iter()
+        .find(|k| k.class.descriptor == state)
+        .and_then(|state| transition::capture(s, classes, owner, state, transition).ok());
     let mut methods = vec![dispatch, guard];
     methods.extend(draft.methods);
     Ok(Binding {
@@ -181,6 +188,7 @@ pub(super) fn capture(
         update_name: transition.name.clone(),
         update_signature: transition.signature.clone(),
         selection,
+        transition: movement,
         executor: draft.link,
         pool: draft.pool,
         fields: draft.fields,
@@ -246,6 +254,12 @@ impl Binding {
         {
             self.allowance += extra;
             self.selection = Some(binding);
+        }
+        if let Some(mut movement) = self.transition.take()
+            && let Some(site) = self.selection.as_ref()
+            && movement.finish(start, site.slot + 4, edges).is_some()
+        {
+            self.transition = Some(movement);
         }
         Some(())
     }

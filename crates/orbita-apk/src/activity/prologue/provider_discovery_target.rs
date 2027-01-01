@@ -331,6 +331,9 @@ impl Runtime {
             state.arrays[1].entries.len(),link.file,status.entry,calls[3],steps[3]).map_err(|_|Bad)?;
         writeln!(out,"APK prologue provider target_ref={}/{} method=1/{} calls={} steps={} key={} field={} state={}",
             link.file,guard.getter,b.getter,calls[0],steps[0],state.key.ok_or(Bad)?,selected.field,selected.name.escape_default()).map_err(|_|Bad)?;
+        if guard.transition.is_some() {
+            return self.report_transition(link, current, out);
+        }
         writeln!(
             out,
             "APK prologue provider waiting={}/{} {}->{}{}",

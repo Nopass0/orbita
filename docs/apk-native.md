@@ -2621,8 +2621,16 @@ Telegram FOSS вызывается `LifecycleDispatcher.init(Context)`.
 [При выполнении](../crates/orbita-apk/src/activity/prologue/provider_discovery_target.rs)
 инициализатор создаёт и заполняет две таблицы по фактическим `ordinal()`.
 Для `ON_CREATE` команда выбора в `Lifecycle.Event.getTargetState()` приводит
-к полю `CREATED`. Получатель события пока ожидает `moveToState` и состояние
-реестра ещё не изменено.
+к полю `CREATED`.
+
+[Переход реестра](../crates/orbita-apk/src/dex/read/api/provider_start/discovery_transition.rs)
+связан с объявленными полями и локальной процедурой синхронизации.
+В `moveToState` проверяются исходный объект, допустимость перехода,
+признак обработки и счётчик добавляемых наблюдателей.
+[Служба полей](../crates/orbita-apk/src/activity/prologue/provider_discovery_transition.rs)
+заменяет `INITIALIZED` на `CREATED` в экземпляре реестра и сохраняет
+признак обработки до возврата `sync()`. Этот вызов пока ожидает
+связывания.
 Четвёртый `onCreate` ещё не вернул результат. До его завершения
 `Application.onCreate` и Activity не вызываются.
 
