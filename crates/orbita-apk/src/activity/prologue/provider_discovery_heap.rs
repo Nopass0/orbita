@@ -33,25 +33,73 @@ struct Object {
 #[derive(Default)]
 pub(super) struct Heap {
     items: Vec<Object>,
+    partition: usize,
     statics: Vec<(u16, u16, Value)>,
     active: Vec<(u16, Option<Value>)>,
     initialized: Vec<u16>,
 }
 
 impl Heap {
-    fn index(value: Value) -> Result<usize> {
+    fn index(&self, value: Value) -> Result<usize> {
         let Value::Object(id) = value else {
             return Err(Bad);
         };
-        FIRST.checked_sub(id).ok_or(Bad)
+        (FIRST - self.partition).checked_sub(id).ok_or(Bad)
     }
 
     fn get(&self, value: Value) -> Result<&Object> {
-        self.items.get(Self::index(value)?).ok_or(Bad)
+        self.items.get(self.index(value)?).ok_or(Bad)
     }
 
     fn get_mut(&mut self, value: Value) -> Result<&mut Object> {
-        self.items.get_mut(Self::index(value)?).ok_or(Bad)
+        let index = self.index(value)?;
+        self.items.get_mut(index).ok_or(Bad)
+    }
+
+    pub(super) fn begin_primary(&mut self, id: u16) -> Result<()> {
+        if !self.items.is_empty() {
+            return Err(Bad);
+        }
+        self.partition = 64;
+        self.begin(id, &[])
+    }
+    pub(super) fn constant(&self, id: u16, field: u16, ty: u16) -> Result<(Value, u16, usize)> {
+        let value = self.read(id, field)?;
+        let object = self.get(value)?;
+        if object.ty != ty {
+            return Err(Bad);
+        }
+        let Body::Constant { label, ordinal } = object.body else {
+            return Err(Bad);
+        };
+        Ok((value, label, ordinal))
+    }
+    pub(super) fn set_handler(&mut self, receiver: Value, field: u16, value: Value) -> Result<()> {
+        let object = self.get_mut(receiver)?;
+        if !matches!(object.body, Body::Instance)
+            || !matches!(value, Value::Handler(_))
+            || object.fields.iter().any(|&(f, _)| f == field)
+        {
+            return Err(Bad);
+        }
+        object.fields.push((field, value));
+        Ok(())
+    }
+    pub(super) fn member(&self, receiver: Value, field: u16, ty: u16) -> Result<Value> {
+        let object = self.get(receiver)?;
+        let &(_, value) = object
+            .fields
+            .iter()
+            .find(|&&(f, _)| f == field)
+            .ok_or(Bad)?;
+        let next = self.get(value)?;
+        if !matches!(object.body, Body::Instance)
+            || !matches!(next.body, Body::Instance)
+            || next.ty != ty
+        {
+            return Err(Bad);
+        }
+        Ok(value)
     }
 
     pub(super) fn begin(&mut self, id: u16, constants: &[(u16, i64)]) -> Result<()> {
@@ -110,7 +158,7 @@ impl Heap {
         if self.items.len() >= 64 {
             return Err(Error::Limit);
         }
-        let handle = Value::Object(FIRST - self.items.len());
+        let handle = Value::Object(FIRST - self.partition - self.items.len());
         self.items.push(Object {
             ty,
             body: Body::Fresh,
@@ -321,5 +369,10 @@ mod tests {
         h.publish(4, a).unwrap();
         h.finish(1).unwrap();
         assert_eq!(h.read(1, 4), Ok(a));
+        let mut primary = Heap::default();
+        primary.begin_primary(1).unwrap();
+        let other = primary.allocate(2).unwrap();
+        assert!(h.get(other).is_err());
+        assert!(primary.get(values[0]).is_err());
     }
 }

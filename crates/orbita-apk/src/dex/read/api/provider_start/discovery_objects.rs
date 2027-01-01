@@ -1,8 +1,10 @@
-//! Link one bounded allocation graph. A <clinit> is executable only after
+//! Link one bounded allocation graph. A `<clinit>` is executable only after
 //! every constructor, parent, field and class-initialization edge is resolved.
 //! Work is queued by DEX method ID, never driven by an APK instruction pointer.
 use super::*;
 use alloc::rc::Rc;
+#[path = "discovery_activation.rs"]
+pub(super) mod activation;
 #[path = "discovery_constants.rs"]
 mod constants;
 #[path = "discovery_constructors.rs"]
@@ -186,7 +188,7 @@ impl Draft {
 
     pub(super) fn finish(
         mut self,
-        trace: &mut Trace,
+        edges: &mut early::Edges,
         start: &mut ProviderStart,
         slot: usize,
         lookup: &impl Fn(&str) -> Option<(u16, u16, u32)>,
@@ -202,7 +204,7 @@ impl Draft {
             return None;
         }
         for (i, m) in self.methods.iter().enumerate() {
-            trace.edges.trace(slot + i, &m.ops, None).ok()?;
+            edges.trace(slot + i, &m.ops, None).ok()?;
         }
         self.link.slot = slot;
         start.methods.extend(self.methods.into_iter().map(Some));

@@ -365,6 +365,9 @@ impl Runtime {
                 link.file,listener.ty,binding.construct,calls[2],steps[2],binding.parent,calls[3],steps[3],binding.register,listener.events.len()).map_err(|_|Bad)?;
         }
         self.report_objects(link, current, out)?;
+        if entry.activation.is_some() {
+            return self.report_activation(link, current, out);
+        }
         writeln!(
             out,
             "APK prologue provider waiting={}/{} {}->{}(Landroid/content/Context;)V",

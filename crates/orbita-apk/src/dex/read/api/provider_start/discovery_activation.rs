@@ -1,0 +1,341 @@
+//! A static entry calls an instance method on the singleton just published.
+//! Resolve its enum constant in the retained primary DEX by descriptor,
+//! field name and type. The two members have disjoint numeric ID spaces.
+use super::*;
+const HANDLER: &str = "Landroid/os/Handler;";
+const APPLICATION: &str = "Landroid/app/Application;";
+const CONTEXT_VOID: &str = "(Landroid/content/Context;)V";
+
+pub(crate) struct Binding {
+    methods: Vec<Method>,
+    callback: Local,
+    pub event_class: String,
+    field_name: String,
+    pub slot: usize,
+    pub entry: u16,
+    pub attach: u16,
+    pub new_handler: u16,
+    pub handler: u16,
+    pub handler_field: u16,
+    pub registry_field: u16,
+    pub registry: u16,
+    pub event_reference: u16,
+    pub event_field: u16,
+    pub event: Option<super::Binding>,
+    pub dispatch: u16,
+    pub target: String,
+    pub name: String,
+}
+
+impl Draft {
+    pub(in super::super) fn activation(
+        &self,
+        s: &mut Symbols<'_, '_>,
+        entry: &DexMethod,
+        locate: &impl Fn(&str) -> Option<usize>,
+    ) -> Result<Binding> {
+        let owner = self
+            .classes
+            .iter()
+            .find(|c| c.ty == self.link.owner)
+            .ok_or(Bad)?;
+        let d = s.d;
+        let class = &owner.class;
+        let mut c = Cursor::straight(d, class, entry, 1, 2, 6)?;
+        let receiver = c.local(0x62)?;
+        if c.next()? != self.link.singleton {
+            return Err(Bad);
+        }
+        c.ops.push(Op::Startup(StartupOp::ReadStatic {
+            dst: receiver,
+            field: self.link.singleton,
+            opcode: 0x62,
+        }));
+        let attach = c.invoke(0x6e, &[receiver, c.this])?;
+        let method = declared(class, attach, &[0, 1, 0x10, 0x11])?;
+        if method.direct
+            || method.signature != CONTEXT_VOID
+            || !valid_identifier(&method.name)
+            || c.next()? != 0xe
+        {
+            return Err(Bad);
+        }
+        c.ops.push(Op::Return(None));
+        let start = c.finish(1)?;
+        let mut c = Cursor::straight(d, class, method, 2, 2, 32)?;
+        let dst = c.local(0x22)?;
+        let handler = c.next()?;
+        if s.ty(handler as usize)? != HANDLER {
+            return Err(Bad);
+        }
+        c.ops
+            .push(Op::Startup(StartupOp::Allocate { dst, kind: handler }));
+        let new_handler = c.public_call(s, 0x70, &[dst], HANDLER, "<init>", "()V")?;
+        if c.take(0x5b)? != c.this << 4 | dst {
+            return Err(Bad);
+        }
+        let handler_field = c.next()?;
+        let item = owner.field(handler_field)?;
+        if item.ty != handler || item.access != 2 {
+            return Err(Bad);
+        }
+        c.ops.push(Op::Field {
+            store: true,
+            register: dst,
+            actor: c.this,
+            field: handler_field,
+        });
+        let (registry_reg, registry_field) = c.member(0x54, c.this)?;
+        let field = owner.field(registry_field)?;
+        let registry = field.ty;
+        let target = self.classes.iter().find(|k| k.ty == registry).ok_or(Bad)?;
+        if field.access != 0x12 || target.class.access & 0x600 != 0 {
+            return Err(Bad);
+        }
+        let event = c.local(0x62)?;
+        iteration::spare(event, &[registry_reg])?;
+        let event_reference = c.next()?;
+        let row = Table::read(d, 80, 8)?.at(event_reference as usize)?;
+        let event_class = s.ty(d.u16(row)?)?;
+        let field_name = s.symbol(d.word(row + 4)?)?;
+        if !inheritance::valid_base(&event_class)
+            || d.u16(row)? != d.u16(row + 2)?
+            || !valid_identifier(&field_name)
+            || locate(&event_class).is_some()
+        {
+            return Err(Bad);
+        }
+        c.ops.push(Op::Startup(StartupOp::ReadStatic {
+            dst: event,
+            field: event_reference,
+            opcode: 0x62,
+        }));
+        let dispatch = c.invoke(0x6e, &[registry_reg, event])?;
+        let call = declared(&target.class, dispatch, &[1, 0x11])?;
+        if call.direct
+            || call.signature != alloc::format!("({event_class})V")
+            || !valid_identifier(&call.name)
+        {
+            return Err(Bad);
+        }
+        // Check all instructions following dispatch as well. The listener
+        // cannot be created until the dispatch method itself returns.
+        c.public_call(
+            s,
+            0x6e,
+            &[c.this + 1],
+            CONTEXT,
+            "getApplicationContext",
+            "()Landroid/content/Context;",
+        )?;
+        let app = c.result()?;
+        if c.take(0x1f)? != app {
+            return Err(Bad);
+        }
+        let interface = c.next()?;
+        if s.ty(interface as usize)? != APPLICATION {
+            return Err(Bad);
+        }
+        c.ops.push(Op::Startup(StartupOp::Cast {
+            object: app,
+            interface,
+        }));
+        let listener = c.local(0x22)?;
+        iteration::spare(listener, &[app])?;
+        let kind = c.next()?;
+        c.ops.push(Op::Startup(StartupOp::Allocate {
+            dst: listener,
+            kind,
+        }));
+        let ctor = c.invoke(0x70, &[listener, c.this])?;
+        let (def, callback, child) = open(s, class, ctor, false, locate)?;
+        let init = declared(&child, ctor, &[0x10000, 0x10001])?;
+        if callback.ty != kind
+            || init.name != "<init>"
+            || !init.direct
+            || d.word(def + 28)? != 0
+            || init.signature != alloc::format!("({})V", class.descriptor)
+            || !members::accessible_to(init.access, &child.descriptor, &class.descriptor)
+            || child.static_fields != 0
+            || child.methods.iter().any(|m| m.name == "<clinit>")
+        {
+            return Err(Bad);
+        }
+        c.public_call(
+            s,
+            0x6e,
+            &[app, listener],
+            APPLICATION,
+            "registerActivityLifecycleCallbacks",
+            "(Landroid/app/Application$ActivityLifecycleCallbacks;)V",
+        )?;
+        if c.next()? != 0xe {
+            return Err(Bad);
+        }
+        c.ops.push(Op::Return(None));
+        Ok(Binding {
+            methods: vec![start, c.finish(2)?],
+            callback,
+            event_class,
+            field_name,
+            slot: 0,
+            entry: entry.id,
+            attach,
+            new_handler,
+            handler,
+            handler_field,
+            registry_field,
+            registry,
+            event_reference,
+            event_field: 0,
+            event: None,
+            dispatch,
+            target: target.class.descriptor.clone(),
+            name: call.name.clone(),
+        })
+    }
+}
+
+fn resolve_field(fields: &[members::Member], ty: u16, name: &str) -> Result<u16> {
+    fields
+        .iter()
+        .find(|f| f.name == name && f.ty == ty && f.access == 0x4019)
+        .map(|f| f.id)
+        .ok_or(Bad)
+}
+
+impl Binding {
+    fn resolve(
+        &mut self,
+        primary: &DexIndex<'_>,
+        lookup: &impl Fn(&str) -> Option<(u16, u16, u32)>,
+    ) -> Result<Draft> {
+        let callback = &self.callback;
+        if !lookup(&callback.owner).is_some_and(|(f, t, v)| {
+            usize::from(f) == callback.file && t == callback.ty && v as usize == callback.access
+        }) || lookup(HANDLER).is_some()
+            || primary.parts.len() != 1
+        {
+            return Err(Bad);
+        }
+        let (1, ty, 0x4011) = lookup(&self.event_class).ok_or(Bad)? else {
+            return Err(Bad);
+        };
+        let d = File(&primary.parts[0]);
+        let mut work = 32 * 1024;
+        let mut s = Symbols::checked(&d, &mut work)?;
+        let locate = |name: &str| {
+            primary
+                .find(name)
+                .filter(|r| r.file == 0)
+                .map(|r| r.ordinal as usize)
+        };
+        let mut graph = Graph {
+            draft: Draft {
+                link: super::Binding {
+                    owner: ty,
+                    ..Default::default()
+                },
+                methods: Vec::new(),
+                classes: Vec::new(),
+            },
+            jobs: Vec::new(),
+            locate: &locate,
+            file: 1,
+        };
+        let class = graph.class(&mut s, &self.event_class, &self.target)?;
+        if class.ty != ty {
+            return Err(Bad);
+        }
+        let field = resolve_field(&class.fields, ty, &self.field_name)?;
+        let m = class.initializer()?;
+        graph.schedule(&class, m.id)?;
+        let body = graph.enumeration(&mut s, &class, m)?;
+        if graph.jobs.len() != 2 || graph.jobs[1].ty != ty {
+            return Err(Bad);
+        }
+        let constructor = class.constructor(graph.draft.link.ids[1], &self.event_class)?;
+        let init = graph.construct(&mut s, &class, constructor)?;
+        if graph.jobs.len() != 2 {
+            return Err(Bad);
+        }
+        graph.draft.methods.extend([body, init]);
+        graph.draft.depth(0, 0, &mut 16)?;
+        self.event_field = field;
+        Ok(graph.draft)
+    }
+
+    fn install(
+        &mut self,
+        start: &mut ProviderStart,
+        primary: &DexIndex<'_>,
+        edges: &mut early::Edges,
+        slot: usize,
+        lookup: &impl Fn(&str) -> Option<(u16, u16, u32)>,
+    ) -> Option<()> {
+        let event = self.resolve(primary, lookup).ok()?;
+        self.slot = slot + event.methods.len();
+        if self.slot + self.methods.len() > 92 {
+            return None;
+        }
+        for (i, m) in self.methods.iter().enumerate() {
+            edges.trace(self.slot + i, &m.ops, None).ok()?;
+        }
+        self.event = Some(event.finish(edges, start, slot, lookup)?);
+        start.methods.extend(self.methods.drain(..).map(Some));
+        Some(())
+    }
+}
+
+impl Discovery {
+    pub(crate) fn finish_activation(
+        &mut self,
+        start: &mut ProviderStart,
+        primary: &DexIndex<'_>,
+        lookup: &impl Fn(&str) -> Option<(u16, u16, u32)>,
+    ) {
+        let Some(trace) = self.trace.as_mut() else {
+            return;
+        };
+        let Some(init) = trace.bundle.as_mut().and_then(|b| b.initialize.as_mut()) else {
+            return;
+        };
+        for entry in &mut init.eager {
+            let slot = start.methods.len() - self.slot;
+            let mut edges = early::Edges::default();
+            if let Some(mut action) = entry.activation.take()
+                && entry.objects.is_some()
+                && action
+                    .install(start, primary, &mut edges, slot, lookup)
+                    .is_some()
+            {
+                self.extensions.push((slot, edges));
+                entry.activation = Some(action);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn provider_initialization_foreign_enum_link_uses_signed_member_not_local_id() {
+        let field = |id, name: &str, ty, access| members::Member {
+            id,
+            name: name.into(),
+            ty,
+            access,
+        };
+        let fields = [
+            field(77, "OTHER", 4, 0x4019),
+            field(9, "START", 8, 0x4019),
+            field(10, "START", 4, 0x4018),
+            field(12, "START", 4, 0x4019),
+        ];
+        assert_eq!(resolve_field(&fields, 4, "START"), Ok(12));
+        assert!(resolve_field(&fields[..3], 4, "START").is_err());
+        assert!(resolve_field(&fields, 4, "start").is_err());
+        assert!(resolve_field(&fields, 7, "START").is_err());
+    }
+}

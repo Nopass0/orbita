@@ -4,7 +4,7 @@ use super::*;
 
 /// All slots come from the declaring class's static field list, in DEX order.
 /// Debug builds use exactly one register and one constant/store pair per ID.
-/// Release builds put all values in static_values and keep an empty <clinit>.
+/// Release builds put all values in static_values and keep an empty `<clinit>`.
 pub(super) fn decode(
     d: &File<'_>,
     code: usize,

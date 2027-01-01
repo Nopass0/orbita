@@ -1,6 +1,6 @@
 //! Only a public final, capture-free Runnable may own the single,
 //! unencoded field of its own exact type. Keep its private constructor
-//! inaccessible to the host. Its real <clinit> is compiled and entered
+//! inaccessible to the host. Its real `<clinit>` is compiled and entered
 //! lazily on the host Activity's first sget-object.
 use super::*;
 

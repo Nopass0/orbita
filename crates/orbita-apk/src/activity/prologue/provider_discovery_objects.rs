@@ -21,12 +21,19 @@ impl Event<'_> {
         let r = state.discovery.as_mut().ok_or(Bad)?;
         let current = r.probe.current(r.bundle.selected.ok_or(Bad)?);
         let entry = init.eager.iter().find(|b| b.index == current).ok_or(Bad)?;
-        let binding = entry.objects.as_ref().ok_or(Bad)?;
+        let primary = entry
+            .activation
+            .as_ref()
+            .and_then(|a| a.event.as_ref())
+            .filter(|b| (b.slot..b.slot + b.ids.len()).contains(&slot));
+        let (binding, heap) = match primary {
+            Some(e) => (e, &mut r.probe.primary),
+            None => (entry.objects.as_ref().ok_or(Bad)?, &mut r.probe.heap),
+        };
         let method = *binding
             .ids
             .get(slot.checked_sub(binding.slot).ok_or(Bad)?)
             .ok_or(Bad)?;
-        let heap = &mut r.probe.heap;
         let receiver = heap.current(method)?;
         match op {
             Op::Startup(StartupOp::Allocate { dst, kind }) => frame.put(dst, heap.allocate(kind)?),
@@ -78,6 +85,9 @@ impl Event<'_> {
                 field,
                 opcode: 0x62,
             }) => {
+                if primary.is_some() {
+                    return Err(Bad);
+                }
                 let &(_, id) = binding
                     .readers
                     .iter()

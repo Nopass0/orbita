@@ -16,6 +16,7 @@ pub(crate) struct Binding {
     pub dispatch: u16,
     pub hooks: Option<hooks::Binding>,
     pub objects: Option<objects::Binding>,
+    pub activation: Option<objects::activation::Binding>,
     pub owner: String,
     pub name: String,
     pub error: u16,
@@ -244,12 +245,16 @@ impl Draft {
         let objects = hooks
             .as_ref()
             .and_then(|_| objects::Draft::capture(symbols, &second, locate).ok());
+        let activation = objects
+            .as_ref()
+            .and_then(|graph| graph.activation(symbols, then, locate).ok());
         Ok(Self {
             objects,
             hooks,
             link: Binding {
                 hooks: None,
                 objects: None,
+                activation,
                 index,
                 slot: 0,
                 factory,
@@ -297,7 +302,7 @@ impl Draft {
         if self.link.hooks.is_some()
             && let Some(objects) = self.objects
         {
-            self.link.objects = objects.finish(trace, start, slot + 6, lookup);
+            self.link.objects = objects.finish(&mut trace.edges, start, slot + 6, lookup);
         }
         link.eager.push(self.link);
     }

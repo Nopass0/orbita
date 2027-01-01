@@ -1,5 +1,5 @@
 //! Link direct implementations of an application-owned interface. Loading
-//! can initialize constant fields but must never bypass executable <clinit>.
+//! can initialize constant fields but must never bypass executable `<clinit>`.
 use super::*;
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -244,6 +244,18 @@ impl Event<'_> {
                     let heap = &state.discovery.as_ref().ok_or(Bad)?.probe.heap;
                     heap.verify(id, objects.owner, objects.singleton, &objects.labels)?;
                 }
+                if let Some(action) = &binding.activation {
+                    if action.entry != hooks.next {
+                        return Err(Bad);
+                    }
+                    self.provider_frame(
+                        state,
+                        start,
+                        link.slot + action.slot,
+                        &[Value::Application],
+                    )?;
+                    return Ok(true);
+                }
                 state.discovery.as_mut().ok_or(Bad)?.waiting = Some(hooks.next);
                 return Ok(true);
             }

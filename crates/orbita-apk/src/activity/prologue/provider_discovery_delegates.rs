@@ -1,5 +1,5 @@
 //! Construct the exact class selected by the signed bytecode. Publication
-//! requires both Object.<init> and the return of the real constructor.
+//! requires both `Object.<init>` and the return of the real constructor.
 //! Dispatch through the declared interface only after a checked cast.
 use super::*;
 use bundle::{VISITING, token};
@@ -438,6 +438,9 @@ impl Runtime {
                     self.probe
                         .hooks
                         .completed(self.uid, hooks.callback, hooks.events)?;
+                    if let Some(action) = &next.activation {
+                        return self.probe.activation.pending(action.dispatch);
+                    }
                     Ok(hooks.next)
                 } else {
                     Ok(next.dispatch)

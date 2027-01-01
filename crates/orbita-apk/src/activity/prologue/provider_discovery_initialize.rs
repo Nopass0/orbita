@@ -1,6 +1,8 @@
 //! Linkage errors are dispatched to the exact typed handler declared by the
 //! signed method. The synchronous call cannot return without a real result.
 use super::*;
+#[path = "provider_discovery_activation.rs"]
+mod activation;
 #[path = "provider_discovery_delegates.rs"]
 mod delegates;
 #[path = "provider_discovery_eager.rs"]
@@ -41,6 +43,8 @@ pub(super) struct Probe {
     eager: eager::Eager,
     hooks: hooks::Hooks,
     heap: heap::Heap,
+    primary: heap::Heap,
+    activation: activation::Active,
     raised: Option<Fault>,
     caught: Option<Fault>,
 }
@@ -286,6 +290,27 @@ impl Event<'_> {
                 }) =>
             {
                 return self.object_service(state, start, slot, op, frame);
+            }
+            (12..=91, _)
+                if init.eager.iter().any(|b| {
+                    b.index == current
+                        && b.activation
+                            .as_ref()
+                            .and_then(|a| a.event.as_ref())
+                            .is_some_and(|o| (o.slot..o.slot + o.ids.len()).contains(&slot))
+                }) =>
+            {
+                return self.object_service(state, start, slot, op, frame);
+            }
+            (12..=91, _)
+                if init.eager.iter().any(|b| {
+                    b.index == current
+                        && b.activation
+                            .as_ref()
+                            .is_some_and(|o| (o.slot..o.slot + 2).contains(&slot))
+                }) =>
+            {
+                return self.activation_service(state, start, slot, op, frame);
             }
             (12..=59, _) if init.delegates.is_some() => {
                 return self.delegate_body(state, start, slot, op, frame);

@@ -2516,7 +2516,16 @@ Telegram FOSS вызывается `LifecycleDispatcher.init(Context)`.
 перечисления. В нём создаются пять констант с именами и порядковыми
 номерами и заполняется массив `$VALUES`. Поле `sInstance` доступно
 после возврата конструктора и статического инициализатора.
-Следующая граница — тело `ProcessLifecycleOwner.init(Context)`.
+
+Метод [`ProcessLifecycleOwner.init(Context)`](../crates/orbita-apk/src/dex/read/api/provider_start/discovery_activation.rs)
+читает это поле и вызывает `attach` на созданном объекте. Обработчик
+получает идентификатор в главной очереди события. Реестр берётся
+из поля владельца, заполненного при вызове конструктора.
+Ссылка на `Lifecycle.Event.ON_CREATE` из третьего DEX сопоставляется
+с объявлением в первом DEX по классу, имени и типу поля.
+[Обслуживание вызова](../crates/orbita-apk/src/activity/prologue/provider_discovery_activation.rs)
+выполняет инициализатор перечисления и семь вызовов его конструктора.
+Следующий вызов — `LifecycleRegistry.handleLifecycleEvent(ON_CREATE)`.
 Четвёртый `onCreate` ещё не вернул результат. До его завершения
 `Application.onCreate` и Activity не вызываются.
 

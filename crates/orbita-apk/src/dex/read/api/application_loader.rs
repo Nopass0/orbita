@@ -256,7 +256,7 @@ impl SignedClassPath {
                 draft.finish(start, &primary, lookup);
                 start.finish_plain(app.plain, lookup);
                 if let Some(draft) = app.discovery {
-                    draft.finish(start, lookup);
+                    draft.finish(start, &primary, lookup);
                 }
             }
             catalog

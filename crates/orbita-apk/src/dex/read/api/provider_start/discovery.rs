@@ -40,6 +40,8 @@ pub(crate) struct Discovery {
     pub object_init: u16,
     pub trace: Option<trace::Trace>,
     edges: early::Edges,
+    // Optional method groups publish their service edges only as a whole.
+    extensions: Vec<(usize, early::Edges)>,
 }
 
 impl Discovery {
@@ -63,7 +65,14 @@ impl Discovery {
         changed: u64,
     ) -> bool {
         index.checked_sub(self.slot).is_some_and(|key| {
-            if key < 5 {
+            if let Some((_, edges)) = self
+                .extensions
+                .iter()
+                .rev()
+                .find(|(first, _)| key >= *first)
+            {
+                edges.allows(key, from, to, cost, changed)
+            } else if key < 5 {
                 self.edges.allows(key, from, to, cost, changed)
             } else {
                 self.trace
@@ -254,6 +263,7 @@ impl DiscoveryDraft {
                 object_init,
                 trace: None,
                 edges,
+                extensions: Vec::new(),
             },
             methods,
             trace,
@@ -263,6 +273,7 @@ impl DiscoveryDraft {
     pub(crate) fn finish(
         mut self,
         start: &mut ProviderStart,
+        primary: &DexIndex<'_>,
         lookup: impl Fn(&str) -> Option<(u16, u16, u32)>,
     ) {
         if start.discovery.is_some()
@@ -292,8 +303,9 @@ impl DiscoveryDraft {
         self.link.slot = start.methods.len();
         start.methods.extend(self.methods.map(Some));
         if let Some(draft) = self.trace {
-            draft.finish(&mut self.link, start, lookup);
+            draft.finish(&mut self.link, start, &lookup);
         }
+        self.link.finish_activation(start, primary, &lookup);
         start.discovery = Some(self.link);
     }
 }
