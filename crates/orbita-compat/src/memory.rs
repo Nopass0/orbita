@@ -462,19 +462,27 @@ pub(super) fn windows_line(argv: &[String]) -> String {
 }
 
 /// Emit literal text and separators directly into a caller-selected encoding.
-pub(super) fn windows_words<'a>(argv: impl Iterator<Item = &'a str>, mut emit: impl FnMut(&str)) {
+/// Return only the number of extra ASCII units for quoting and escaping.
+/// Original word bytes and the single separator between words are excluded.
+pub(super) fn windows_words<'a>(
+    argv: impl Iterator<Item = &'a str>,
+    mut emit: impl FnMut(&str),
+) -> usize {
+    let mut extra = 0;
     for (i, word) in argv.enumerate() {
         if i != 0 {
             emit(" ");
         }
         // Win32 separates unquoted words at both spaces and horizontal tabs.
-        if !word.is_empty() && !word.contains([' ', '\t', '"']) {
+        if !word.is_empty() && !word.bytes().any(|b| matches!(b, b' ' | b'\t' | b'"')) {
             emit(word);
             continue;
         }
         emit("\"");
+        extra += 2;
         for (index, text) in word.split('"').enumerate() {
             if index != 0 {
+                extra += 1;
                 emit("\\\"");
             }
             if !text.is_empty() {
@@ -483,12 +491,14 @@ pub(super) fn windows_words<'a>(argv: impl Iterator<Item = &'a str>, mut emit: i
                 // quote. Only the run of slashes touching it must double.
                 let tail = text.trim_end_matches('\\').len();
                 if tail != text.len() {
+                    extra += text.len() - tail;
                     emit(&text[tail..]);
                 }
             }
         }
         emit("\"");
     }
+    extra
 }
 
 #[cfg(test)]

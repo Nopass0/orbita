@@ -193,22 +193,39 @@ impl Parameters {
         }
         let text = core::str::from_utf8(&arguments[..arguments.len() - 1])
             .map_err(|_| Error::Arguments)?;
-        let mut words = text.split('\0');
-        let first = words.next().unwrap_or_default();
+        let mut fields = text.split('\0');
+        let first = fields.next().unwrap_or_default();
         let name = first.rsplit('/').next().unwrap_or_default();
-        let count = words.count();
-        if name.is_empty() || name.len() > 255 || count > 1024 {
+        if name.is_empty() || name.len() > 255 {
             return Err(Error::Arguments);
         }
-        // The arguments and separators follow the basename contiguously.
-        // Keep just that suffix for review, module and runtime consumers.
+        // Retain the basename and literal arguments as one suffix.
         let literal = &text[first.len() - name.len()..];
+        let (narrow, wide) = Self::encodings(imports);
+        // Count escapes while checking the word limit. Leave the next
+        // argument unconsumed so we can reject an overlong list before
+        // allocating either the literal copy or the launch frame.
+        let extra = if narrow || wide {
+            let added = windows_words(
+                core::iter::once(name).chain(fields.by_ref().take(1024)),
+                |_| {},
+            );
+            if fields.next().is_some() {
+                return Err(Error::Arguments);
+            }
+            added + 1
+        } else {
+            // Every extra word requires at least one NUL separator.
+            if text.len() - first.len() > 1024 && fields.count() > 1024 {
+                return Err(Error::Arguments);
+            }
+            0
+        };
         let mut words = String::new();
         words
             .try_reserve_exact(literal.len())
             .map_err(|_| Error::Limit)?;
         words.push_str(literal);
-        let (narrow, wide) = Self::encodings(imports);
         let mut params = Self {
             words,
             narrow,
@@ -217,19 +234,15 @@ impl Parameters {
         if !narrow && !wide {
             return Ok((alloc::vec![0; START], Some(params)));
         }
-        // Count only the requested encodings, including their terminators.
-        // At most 32768 input bytes can contribute at most two copies of a
-        // backslash, two quotes per word and the inter-word separators.
-        let mut bytes_a = usize::from(narrow);
-        let mut units_w = usize::from(wide);
-        windows_words(params.arguments(), |part| {
-            if narrow {
-                bytes_a += part.len();
-            }
-            if wide {
-                units_w += part.encode_utf16().count();
-            }
-        });
+        // NUL separators become spaces. Only the extra ASCII escapes and
+        // the terminator increase both lengths. Count UTF-16 on the unsplit
+        // literal so no emitted fragments need decoding on the sizing pass.
+        let bytes_a = if narrow { literal.len() + extra } else { 0 };
+        let units_w = if wide {
+            literal.encode_utf16().count() + extra
+        } else {
+            0
+        };
         let start_w = (START + bytes_a).next_multiple_of(2);
         let end_w = start_w + units_w * 2;
         let len = START + (end_w - START).next_multiple_of(16);
@@ -239,6 +252,19 @@ impl Parameters {
         let mut at_a = START;
         let mut at_w = start_w;
         windows_words(params.arguments(), |part| {
+            // A one-byte UTF-8 fragment is ASCII. Separators and most
+            // escapes take this path. The frame is already zero-filled.
+            if let [b] = part.as_bytes() {
+                if narrow {
+                    bytes[at_a] = *b;
+                    at_a += 1;
+                }
+                if wide {
+                    bytes[at_w] = *b;
+                    at_w += 2;
+                }
+                return;
+            }
             if narrow {
                 bytes[at_a..at_a + part.len()].copy_from_slice(part.as_bytes());
                 at_a += part.len();
@@ -250,6 +276,8 @@ impl Parameters {
                 }
             }
         });
+        debug_assert_eq!(at_a + usize::from(narrow), START + bytes_a);
+        debug_assert_eq!(at_w + 2 * usize::from(wide), end_w);
         if wide {
             params.wide = start_w..end_w;
         }

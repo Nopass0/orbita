@@ -296,3 +296,42 @@ fn tabs_are_quoted_in_both_lines_and_preserved_in_argv() {
         Err(Error::Arguments)
     ));
 }
+
+#[test]
+fn exact_sizes_include_escaped_quotes_and_trailing_slashes_at_both_input_limits() {
+    let imports = [WinCall::CommandA, WinCall::CommandW];
+    let mut args = String::from("/pkg/run.exe\0");
+    args.push_str(&"\0".repeat(1023));
+    args.push_str("a\\\"🪐\t");
+    let tail = 32768 - args.len() - 1;
+    args.push_str(&"\\".repeat(tail));
+    args.push('\0');
+    let stack = Stack::windows(args.as_bytes(), &imports).unwrap();
+    let command = alloc::format!(
+        "run.exe{} \"a{}\"🪐\t{}\"",
+        " \"\"".repeat(1023),
+        "\\".repeat(3),
+        "\\".repeat(2 * tail),
+    );
+    let mut expected = vec![0; 40];
+    expected.extend_from_slice(command.as_bytes());
+    expected.push(0);
+    expected.resize(expected.len().next_multiple_of(2), 0);
+    expected.extend_from_slice(&wide(&command));
+    expected.resize(40 + (expected.len() - 40).next_multiple_of(16), 0);
+    assert_eq!(stack.data().len(), expected.len());
+    assert!(stack.data() == expected);
+
+    // One extra byte or one more argument still fails before encoding.
+    args.insert(args.len() - 1, 'x');
+    assert!(matches!(
+        Stack::windows(args.as_bytes(), &imports),
+        Err(Error::Arguments)
+    ));
+    args.remove(args.len() - 2);
+    args.replace_range(args.len() - 2..args.len() - 1, "\0");
+    assert!(matches!(
+        Stack::windows(args.as_bytes(), &imports),
+        Err(Error::Arguments)
+    ));
+}
