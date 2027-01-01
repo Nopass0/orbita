@@ -2,6 +2,8 @@
 //! executor has already completed class initialization, so the signed
 //! volatile getter can now take its warm branch.
 use super::*;
+#[path = "provider_discovery_wrap.rs"]
+mod wrap;
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 enum Stage {
@@ -15,6 +17,10 @@ enum Stage {
     Comparing,
     Initial,
     Allocated,
+    Constructing,
+    Wrapped,
+    MapReady,
+    Inserting,
     Pending,
 }
 
@@ -25,6 +31,7 @@ pub(super) struct Registration {
     destroyed: Option<Value>,
     initial: Option<Value>,
     wrapper: Option<(Value, u16)>,
+    wrap: wrap::Wrap,
 }
 
 impl Registration {
@@ -94,6 +101,9 @@ impl Event<'_> {
             .ok_or(Bad)?;
         let o = a.observer.as_ref().ok_or(Bad)?;
         let site = o.registration.as_ref().ok_or(Bad)?;
+        if slot != site.slot && site.owns(slot) {
+            return self.resume_wrap_service(state, start, slot, op, frame);
+        }
         let guard = init
             .eager
             .iter()
@@ -212,9 +222,80 @@ impl Event<'_> {
                 && frame.get(args[1])? == listener
                 && p.initial == Some(frame.get(args[2])?) =>
             {
-                p.advance(Stage::Allocated, Stage::Pending)?;
+                if let Some(w) = site.wrap.as_ref() {
+                    p.advance(Stage::Allocated, Stage::Constructing)?;
+                    if !(1..=128).contains(&w.allowance)
+                        || self.capacity > STEPS
+                        || self.fuel > self.capacity
+                    {
+                        return Err(Bad);
+                    }
+                    let grant = w.allowance.min(STEPS - self.capacity);
+                    self.capacity += grant;
+                    self.fuel += grant;
+                    let object = frame.get(args[0])?;
+                    heap.enter(site.constructor, Some(object))?;
+                    self.provider_frame(
+                        state,
+                        start,
+                        link.slot + w.slot,
+                        &[object, listener, frame.get(args[2])?],
+                    )?;
+                    if state
+                        .discovery
+                        .as_ref()
+                        .ok_or(Bad)?
+                        .probe
+                        .deferred
+                        .delay
+                        .observer
+                        .registration
+                        .stage
+                        != Stage::Wrapped
+                    {
+                        return Err(Bad);
+                    }
+                } else {
+                    p.advance(Stage::Allocated, Stage::Pending)?;
+                    d.phase = Phase::Waiting;
+                    r.waiting = Some(site.constructor);
+                    return Ok(true);
+                }
+            }
+            Op::Startup(StartupOp::ReadMember {
+                dst,
+                receiver,
+                field,
+            }) if field == transition.observer_map && frame.get(receiver)? == registry => {
+                p.advance(Stage::Wrapped, Stage::MapReady)?;
+                frame.put(dst, heap.member(registry, field, transition.map)?);
+            }
+            Op::Invoke {
+                target: Call::Local(id),
+                argc: 3,
+                args,
+            } if p.stage == Stage::MapReady => {
+                let w = site.wrap.as_ref().ok_or(Bad)?;
+                let object = p.wrapper.ok_or(Bad)?.0;
+                if id != usize::from(w.put)
+                    || frame.get(args[0])?
+                        != heap.member(registry, transition.observer_map, transition.map)?
+                    || frame.get(args[1])? != listener
+                    || frame.get(args[2])? != object
+                {
+                    return Err(Bad);
+                }
+                p.wrap.verify(
+                    heap,
+                    object,
+                    listener,
+                    p.initial.ok_or(Bad)?,
+                    w.fields,
+                    w.captures,
+                )?;
+                p.stage = Stage::Inserting;
                 d.phase = Phase::Waiting;
-                r.waiting = Some(site.constructor);
+                r.waiting = Some(w.put);
                 return Ok(true);
             }
             _ => return Err(Error::Framework),
@@ -243,9 +324,8 @@ impl Runtime {
             .ok_or(Bad)?;
         let site = o.registration.as_ref().ok_or(Bad)?;
         let p = &self.probe.deferred.delay.observer.registration;
-        let (_, ty) = self.probe.deferred.pending_wrapper().ok_or(Bad)?;
-        if ty != site.wrapper
-            || self.waiting != Some(site.constructor)
+        if p.wrapper.ok_or(Bad)?.1 != site.wrapper
+            || self.waiting != Some(site.wrap.as_ref().map_or(site.constructor, |w| w.put))
             || p.initial.is_none()
             || self.probe.guard_owner.is_some()
         {
@@ -258,6 +338,12 @@ impl Runtime {
         }
         writeln!(out,"APK prologue provider registry_add={}/{} calls={} steps={} label={} destroyed={} observer_state={}",
             link.file,o.implementation,calls,steps,site.label,p.prior.ok_or(Bad)?==p.destroyed.ok_or(Bad)?,site.wrapper).map_err(|_|Bad)?;
+        if site.wrap.is_some() {
+            return self.report_observer_wrap(link, current, out);
+        }
+        if self.probe.deferred.pending_wrapper().is_none() {
+            return Err(Bad);
+        }
         writeln!(
             out,
             "APK prologue provider waiting={}/{} {}-><init>{}",

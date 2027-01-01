@@ -268,6 +268,20 @@ impl Heap {
         self.enter(id, None)
     }
 
+    pub(super) fn begin_caches(&mut self, id: u16, constants: [(u16, i32); 2]) -> Result<()> {
+        if constants[0].0 == constants[1].0
+            || self
+                .statics
+                .iter()
+                .any(|(_, f, _)| constants.iter().any(|(k, _)| k == f))
+        {
+            return Err(Bad);
+        }
+        self.enter(id, None)?;
+        self.statics
+            .extend(constants.map(|(f, v)| (id, f, Value::Int(v))));
+        Ok(())
+    }
     pub(super) fn enter(&mut self, id: u16, receiver: Option<Value>) -> Result<()> {
         if self.active.len() >= 10
             || self.active.iter().any(|(m, _)| *m == id)
@@ -495,6 +509,7 @@ impl Heap {
         match &self.get(object)?.body {
             Body::Instance | Body::Constant { .. } => {}
             Body::ThreadLocal(entries) if entries.is_empty() => {}
+            Body::Map(entries) if entries.is_empty() => {}
             Body::Array { length, items } if items.len() == *length => {}
             _ => return Err(Bad),
         }

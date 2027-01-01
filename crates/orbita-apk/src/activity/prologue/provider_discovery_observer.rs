@@ -62,10 +62,7 @@ impl Event<'_> {
             .ok_or(Bad)?;
         let a = b.resume.as_ref().ok_or(Bad)?;
         let o = a.observer.as_ref().ok_or(Bad)?;
-        if o.registration
-            .as_ref()
-            .is_some_and(|site| site.slot == slot)
-        {
+        if o.registration.as_ref().is_some_and(|site| site.owns(slot)) {
             return self.resume_registration(state, start, slot, op, frame);
         }
         let binding = init.eager.iter().find(|v| v.index == a.child).ok_or(Bad)?;

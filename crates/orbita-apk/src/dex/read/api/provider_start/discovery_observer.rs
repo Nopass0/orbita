@@ -240,6 +240,7 @@ impl Observer {
             implementation,
             action,
             parameter,
+            &classes,
             locate,
         )
         .ok();

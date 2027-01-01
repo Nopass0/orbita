@@ -384,9 +384,7 @@ impl Event<'_> {
                         inside(a.slot, 3)
                             || a.observer.as_ref().is_some_and(|o| {
                                 inside(o.slot, 2)
-                                    || o.registration
-                                        .as_ref()
-                                        .is_some_and(|site| site.slot == slot)
+                                    || o.registration.as_ref().is_some_and(|site| site.owns(slot))
                             })
                     })
                 {

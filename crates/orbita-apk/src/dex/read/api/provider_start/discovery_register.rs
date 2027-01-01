@@ -1,6 +1,8 @@
 //! Validate the complete signed registry insertion method, including
 //! reentrant registration, weak owner loss, upward dispatch and errors.
 use super::*;
+#[path = "discovery_wrap.rs"]
+mod wrap;
 
 const BUILDER: &str = "Ljava/lang/StringBuilder;";
 const ILLEGAL: &str = "Ljava/lang/IllegalStateException;";
@@ -15,6 +17,7 @@ pub(crate) struct Registration {
     pub constructor: u16,
     pub owner: String,
     pub signature: String,
+    pub wrap: Option<wrap::Wrap>,
 }
 
 fn reg(actual: u8, expected: u8) -> Result<()> {
@@ -161,12 +164,20 @@ fn failure(c: &mut Cursor<'_>, s: &mut Symbols<'_, '_>, field: u16) -> Result<()
 }
 
 impl Registration {
+    pub(crate) fn owns(&self, slot: usize) -> bool {
+        self.slot == slot
+            || self
+                .wrap
+                .as_ref()
+                .is_some_and(|w| (w.slot..w.slot + 4).contains(&slot))
+    }
     pub(super) fn capture(
         s: &mut Symbols<'_, '_>,
         owner: &DexClass,
         m: &DexMethod,
         action: &activation::Binding,
         listener: &str,
+        types: &[Local],
         locate: &impl Fn(&str) -> Option<usize>,
     ) -> Result<Self> {
         let guard = action.guard.as_ref().ok_or(Bad)?;
@@ -318,7 +329,12 @@ impl Registration {
         read(&mut c, 0x52, 7, 10, movement.counter)?;
         store_counter(&mut c, 1, movement.counter)?;
         done(&mut c)?;
+        let wrap = wrap::Wrap::capture(
+            s, &class, def, init, &state, field, listener, types, &map, put, locate,
+        )
+        .ok();
         Ok(Self {
+            wrap,
             method: Some(c.finish(2)?),
             classes: [wrapper_local, map_local],
             slot: 0,
@@ -354,6 +370,11 @@ impl Registration {
         self.slot = slot;
         self.allowance = method.ops.len();
         start.methods.push(Some(method));
+        if let Some(mut wrap) = self.wrap.take()
+            && wrap.install(start, slot + 1, edges, lookup).is_some()
+        {
+            self.wrap = Some(wrap);
+        }
         Some(())
     }
 }
