@@ -51,12 +51,12 @@ impl Cpu {
             Platform::Linux => regs[SP] = mem.linux(plan.entry, argv)?,
             Platform::Windows => {
                 (regs[SP], console.narrow, console.unicode) = mem.windows(argv)?;
-                if plan
-                    .imports
-                    .iter()
-                    .any(|(_, a)| matches!(a, Api::GetModuleFileNameW))
-                {
-                    console.prepare_module(argv.first().ok_or(Error::Arguments)?)?;
+                let has = |api| plan.imports.iter().any(|(_, a)| *a == api);
+                let narrow = has(Api::GetModuleFileNameA);
+                let wide = has(Api::GetModuleFileNameW);
+                if narrow || wide {
+                    let name = argv.first().ok_or(Error::Arguments)?;
+                    console.prepare_module(name, narrow, wide)?;
                 }
                 if plan.imports.iter().any(|(_, a)| matches!(a, Api::ArgvW)) {
                     console.prepare_argv(argv);

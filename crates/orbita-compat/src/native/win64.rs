@@ -137,6 +137,7 @@ table! {
     DirectoryA => DirectoryA,
     FullPathA => Process(ProcessCall::FullPathA),
     SetCurrentA => Process(ProcessCall::SetCurrentA),
+    ModuleA => GetModuleFileNameA,
 }
 
 impl WinCall {

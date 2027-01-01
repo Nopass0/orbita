@@ -122,3 +122,79 @@ fn command_line_is_not_rebuilt_and_user_edits_still_fail_the_argv_check() {
     assert_eq!(engine.error, Some(Error::Service));
     assert_eq!(host.allocations, 1);
 }
+
+#[test]
+fn module_paths_share_the_basename_without_splitting_utf8_or_utf16() {
+    let narrow = "C:\\🪐.exe\0".as_bytes();
+    let wide_name = wide("C:\\🪐.exe");
+    let root = wide("C:\\");
+    for word in [4, 8] {
+        for route in [
+            &[WinCall::ModuleA][..],
+            &[WinCall::Module][..],
+            &[WinCall::ModuleA, WinCall::Module][..],
+        ] {
+            let mut imports = route.to_vec();
+            imports.push(WinCall::LastError);
+            let stack = Stack::windows("/pkg/private/🪐.exe\0".as_bytes(), &imports).unwrap();
+            assert_eq!(stack.data(), &[0; 40]);
+            let mut services = Services::windows(&stack, None, &imports, None).unwrap();
+            let mut host = User::new();
+            let sp = LOW + 2 * PAGE;
+            let buffer = LOW + PAGE;
+            let mut invoke = |host: &mut User, api, args: [u64; 4]| {
+                if word == 4 {
+                    for (i, arg) in args.into_iter().enumerate() {
+                        assert!(host.write(sp + 4 * (1 + i as u64), &(arg as u32).to_le_bytes()));
+                    }
+                    services.call32(host, api, sp)
+                } else {
+                    services.call(host, api, args, sp)
+                }
+            };
+            for &api in route {
+                let (path, prefix, unit) = if api == WinCall::ModuleA {
+                    (narrow, b"C:\\\0".as_slice(), 1)
+                } else {
+                    (wide_name.as_slice(), root.as_slice(), 2)
+                };
+                let capacity = (path.len() / unit) as u64;
+                assert!(host.write(buffer, &[0x5a; 40]));
+                assert_eq!(
+                    invoke(&mut host, api, [1, buffer, capacity, 0]),
+                    Action::Resume(0)
+                );
+                assert_eq!(
+                    invoke(&mut host, WinCall::LastError, [0; 4]),
+                    Action::Resume(126)
+                );
+                assert_eq!(invoke(&mut host, api, [0, buffer, 0, 0]), Action::Resume(0));
+                assert_eq!(
+                    invoke(&mut host, WinCall::LastError, [0; 4]),
+                    Action::Resume(122)
+                );
+                assert_eq!(host.read(buffer, 40).unwrap(), &[0x5a; 40]);
+                assert_eq!(invoke(&mut host, api, [0, buffer, 5, 0]), Action::Resume(5));
+                assert_eq!(
+                    invoke(&mut host, WinCall::LastError, [0; 4]),
+                    Action::Resume(122)
+                );
+                assert_eq!(host.read(buffer, prefix.len()).unwrap(), prefix);
+                assert_eq!(
+                    host.read(buffer + prefix.len() as u64, 2).unwrap(),
+                    &[0x5a; 2]
+                );
+                assert_eq!(
+                    invoke(&mut host, api, [0, buffer, capacity, 0]),
+                    Action::Resume(capacity - 1)
+                );
+                assert_eq!(host.read(buffer, path.len()).unwrap(), path);
+                assert_eq!(
+                    host.read(buffer + path.len() as u64, 2).unwrap(),
+                    &[0x5a; 2]
+                );
+            }
+            assert_eq!(host.allocations, 0);
+        }
+    }
+}

@@ -111,8 +111,11 @@ impl Services {
             {
                 services.runtime = Some(params.arguments().map(String::from).collect());
             }
-            if imports.contains(&WinCall::Module) {
-                console.prepare_module(params.arguments().next().ok_or(Error::Arguments)?)?;
+            let narrow = imports.contains(&WinCall::ModuleA);
+            let wide = imports.contains(&WinCall::Module);
+            if narrow || wide {
+                let name = params.arguments().next().ok_or(Error::Arguments)?;
+                console.prepare_module(name, narrow, wide)?;
             }
         } else if imports.iter().any(|call| call.extended()) {
             return Err(Error::Arguments);

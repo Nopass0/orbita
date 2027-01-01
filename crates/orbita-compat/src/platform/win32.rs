@@ -7,6 +7,7 @@ use crate::memory::windows_line;
 use alloc::string::String;
 use alloc::{boxed::Box, vec::Vec};
 
+#[cfg(not(any(target_os = "uefi", target_os = "none")))]
 fn utf16(value: &str) -> Vec<u8> {
     value
         .encode_utf16()
@@ -22,15 +23,85 @@ pub(super) struct Arguments {
     words: Box<[u8]>,
 }
 
+const MAX_MODULE: usize = 128;
+
+/// The requested encodings share one immutable allocation. The split is
+/// measured in bytes, so the UTF-16 half never requires an aligned pointer.
+#[derive(Default)]
+pub(super) struct ModuleName {
+    paths: Box<[u8]>,
+    wide_at: usize,
+}
+
+impl ModuleName {
+    fn path(&self, wide: bool) -> &[u8] {
+        if wide {
+            &self.paths[self.wide_at..]
+        } else {
+            &self.paths[..self.wide_at]
+        }
+    }
+}
+
+// Leave room for NUL while keeping complete UTF-8 and UTF-16 characters.
+// Record ERROR_INSUFFICIENT_BUFFER only once the entire copy succeeds.
+#[cold]
+fn truncated_name(
+    mem: &mut Memory,
+    out: u64,
+    path: &[u8],
+    capacity: usize,
+    unit: usize,
+) -> Result<()> {
+    let mut prefix = [0u8; (MAX_MODULE + 4) * 2];
+    let mut keep = (capacity - 1) * unit;
+    if unit == 1 {
+        while keep > 0 && path[keep] & 0xc0 == 0x80 {
+            keep -= 1;
+        }
+    } else if keep >= 2 {
+        let last = u16::from_le_bytes([path[keep - 2], path[keep - 1]]);
+        if (0xd800..=0xdbff).contains(&last) {
+            keep -= 2;
+        }
+    }
+    prefix[..keep].copy_from_slice(&path[..keep]);
+    mem.write(out, &prefix[..keep + unit])
+}
+
 impl Console {
-    pub fn prepare_module(&mut self, name: &str) -> Result<()> {
+    pub fn prepare_module(&mut self, name: &str, narrow: bool, wide: bool) -> Result<()> {
         if name.is_empty()
-            || name.len() > 128
+            || name.len() > MAX_MODULE
             || name.contains([':', '"', '<', '>', '|', '?', '*', '/', '\\'])
         {
             return Err(Error::Arguments);
         }
-        self.module = utf16(&alloc::format!("C:\\{name}"));
+        let wide_at = if narrow { name.len() + 4 } else { 0 };
+        let wide_bytes = if wide {
+            2 * (name.encode_utf16().count() + 4)
+        } else {
+            0
+        };
+        let mut paths = Vec::new();
+        paths
+            .try_reserve_exact(wide_at + wide_bytes)
+            .map_err(|_| Error::Limit)?;
+        if narrow {
+            paths.extend_from_slice(b"C:\\");
+            paths.extend_from_slice(name.as_bytes());
+            paths.push(0);
+        }
+        if wide {
+            paths.extend_from_slice(b"C\0:\0\\\0");
+            for unit in name.encode_utf16().chain([0]) {
+                paths.extend_from_slice(&unit.to_le_bytes());
+            }
+        }
+        self.module = ModuleName {
+            paths: paths.into_boxed_slice(),
+            wide_at,
+        };
         Ok(())
     }
 
@@ -40,22 +111,23 @@ impl Console {
         module: u64,
         out: u64,
         capacity: u32,
+        wide: bool,
     ) -> Result<Reply> {
-        if module != 0 || self.module.is_empty() {
+        let path = self.module.path(wide);
+        if module != 0 || path.is_empty() {
             return self.failure(126); // ERROR_MOD_NOT_FOUND
         }
         if capacity == 0 {
             return self.failure(122); // ERROR_INSUFFICIENT_BUFFER
         }
-        let count = self.module.len() / 2;
+        let unit = if wide { 2 } else { 1 };
+        let count = path.len() / unit;
         if (capacity as usize) < count {
-            let mut prefix = self.module[..capacity as usize * 2].to_vec();
-            prefix[capacity as usize * 2 - 2..].fill(0);
-            mem.write(out, &prefix)?;
+            truncated_name(mem, out, path, capacity as usize, unit)?;
             self.last_error = 122;
             return Ok(Reply::Value(u64::from(capacity)));
         }
-        mem.write(out, &self.module)?;
+        mem.write(out, path)?;
         Ok(Reply::Value((count - 1) as u64))
     }
 
@@ -145,6 +217,39 @@ mod tests {
     use crate::{image::Plan, memory::STACK_BASE};
 
     #[test]
+    fn maximum_module_paths_keep_only_the_imported_encodings() {
+        let mut c = Console::default();
+        let name = "x".repeat(128);
+        for (a, w) in [(true, false), (false, true), (true, true)] {
+            c.prepare_module(&name, a, w).unwrap();
+            assert_eq!(c.module.path(false).len(), if a { 132 } else { 0 });
+            assert_eq!(c.module.path(true).len(), if w { 264 } else { 0 });
+        }
+        assert_eq!(
+            c.prepare_module(&"x".repeat(129), true, false),
+            Err(Error::Arguments)
+        );
+        let mut mem =
+            Memory::new(&Plan::read(include_bytes!("../../tests/examples/hello.exe")).unwrap())
+                .unwrap();
+        for (api, unit) in [(Api::GetModuleFileNameA, 1), (Api::GetModuleFileNameW, 2)] {
+            let p = mem.stack_base();
+            mem.write(p, &[0x5a; 266]).unwrap();
+            assert_eq!(
+                c.windows(&mut mem, api, [0, p, 131, 0], p),
+                Ok(Reply::Value(131))
+            );
+            assert_eq!(c.last_error, 122);
+            assert_eq!(mem.number(p + 130 * unit, unit as usize).unwrap(), 0);
+            assert_eq!(mem.number(p + 131 * unit, 2).unwrap(), 0x5a5a);
+            assert_eq!(
+                c.windows(&mut mem, api, [0, u64::MAX, 131, 0], p),
+                Err(Error::Address)
+            );
+        }
+    }
+
+    #[test]
     fn module_path_is_a_bounded_name_in_the_virtual_root() {
         let mut mem =
             Memory::new(&Plan::read(include_bytes!("../../tests/examples/hello.exe")).unwrap())
@@ -152,9 +257,12 @@ mod tests {
         let mut console = Console::default();
         let p = STACK_BASE;
         for bad in ["", "../secret", r"C:\\app.exe", "app:more", "app?"] {
-            assert_eq!(console.prepare_module(bad), Err(Error::Arguments));
+            assert_eq!(
+                console.prepare_module(bad, false, true),
+                Err(Error::Arguments)
+            );
         }
-        console.prepare_module("Код.exe").unwrap();
+        console.prepare_module("Код.exe", false, true).unwrap();
         let call = Api::GetModuleFileNameW;
         let full = utf16(r"C:\Код.exe");
         assert_eq!(

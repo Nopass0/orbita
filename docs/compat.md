@@ -866,7 +866,7 @@ Windows GUI. Импорт функций возможен только по им
 | Интерфейс | Доступные операции |
 |---|---|
 | `KERNEL32.dll` | `GetStdHandle`, `ReadFile` только из виртуального stdin или явно выбранной копии, `WriteFile` только синхронно в стандартные потоки, `WriteConsoleA/W`, `GetCommandLineA/W`, `ExitProcess`, `VirtualAlloc` для приватной памяти данных, `GetCurrentDirectoryA/W`, `GetConsoleMode`, `SetConsoleMode` и `GetFileType` |
-| `KERNEL32.dll`, состояние задачи | `GetModuleFileNameW`, `CloseHandle`, `GetEnvironmentVariableW` для локального окружения |
+| `KERNEL32.dll`, состояние задачи | `GetModuleFileNameA/W`, `CloseHandle`, `GetEnvironmentVariableW` для локального окружения |
 | `KERNEL32.dll`, выбранный снимок | `FindFirstFileW`, `FindFirstFileExW`, `FindNextFileW`, `FindClose`, `GetFileAttributesA/W` и `GetFileAttributesExA/W` |
 | `KERNEL32.dll`, кодировки | `MultiByteToWideChar` и `WideCharToMultiByte` для UTF-8 и UTF-16LE |
 | `KERNEL32.dll`, файлы | `CreateFileA/W` только для чтения выбранной копии, `GetFileSize`, `GetFileSizeEx`, `SetFilePointer`, `SetFilePointerEx`, `GetFileInformationByHandle` и `GetFinalPathNameByHandleA/W` для её открытого дескриптора |
@@ -968,8 +968,22 @@ Windows к нему не подключается. `GetConsoleMode` и `SetConso
 `compat run --input sample.bin xxd.exe -p -s 4 -l 6 sample.bin`.
 Ожидаемый вывод — `4f7262697461` (слово `Orbita`).
 
-`GetModuleFileNameW` возвращает путь текущего файла в виртуальном
-корне `C:\`. Передача чужого дескриптора модуля отклоняется.
+`GetModuleFileNameA/W` возвращает имя программы в виртуальном корне
+`C:\`. Например, для `/pkg/проба.exe` обе функции возвращают
+`C:\проба.exe`. Это имя остаётся прежним при смене рабочего каталога.
+Строка не предоставляет доступа к каталогу пакетов. Поддерживается
+только запрос текущего модуля с нулевым первым параметром. Иное
+значение возвращает ноль и код ошибки 126.
+
+[При запуске](../crates/orbita-compat/src/platform/win32.rs)
+создаются только варианты имени, которые программа импортирует.
+Для A размер буфера и результат измеряются в байтах UTF-8, для W
+в кодовых единицах UTF-16. Успешный результат исключает завершающий
+ноль. Если места недостаточно, функция возвращает переданную ёмкость
+и код ошибки 122. В непустой буфер помещаются целые символы и ноль.
+Многобайтный символ и суррогатная пара сохраняются целиком либо
+остаются за границей строки.
+
 `GetEnvironmentVariableW` сообщает об отсутствии переменной. `CloseHandle` для стандартного
 потока закрывает его только в текущей задаче. Следующее обращение
 возвращает ошибку недействительного дескриптора.

@@ -56,6 +56,7 @@ pub(super) enum Api {
     MultiByteToWideChar,
     WideCharToMultiByte,
     CloseHandle,
+    GetModuleFileNameA,
     GetModuleFileNameW,
     GetEnvironmentVariableW,
     FindFirstFileW,
@@ -121,7 +122,8 @@ impl Api {
             | Self::DirectoryW
             | Self::ConsoleMode
             | Self::SetConsoleMode => 2,
-            Self::GetModuleFileNameW
+            Self::GetModuleFileNameA
+            | Self::GetModuleFileNameW
             | Self::MoveFileExA
             | Self::MoveFileExW
             | Self::GetEnvironmentVariableW
@@ -269,6 +271,7 @@ impl Api {
             b"MultiByteToWideChar" => Self::MultiByteToWideChar,
             b"WideCharToMultiByte" => Self::WideCharToMultiByte,
             b"CloseHandle" => Self::CloseHandle,
+            b"GetModuleFileNameA" => Self::GetModuleFileNameA,
             b"GetModuleFileNameW" => Self::GetModuleFileNameW,
             b"GetEnvironmentVariableW" => Self::GetEnvironmentVariableW,
             b"FindFirstFileW" => Self::FindFirstFileW,
@@ -330,6 +333,7 @@ impl Api {
             Self::MultiByteToWideChar => "MultiByteToWideChar",
             Self::WideCharToMultiByte => "WideCharToMultiByte",
             Self::CloseHandle => "CloseHandle",
+            Self::GetModuleFileNameA => "GetModuleFileNameA",
             Self::GetModuleFileNameW => "GetModuleFileNameW",
             Self::GetEnvironmentVariableW => "GetEnvironmentVariableW",
             Self::FindFirstFileW => "FindFirstFileW",
@@ -379,7 +383,7 @@ pub(super) struct Console {
     last_error: u32,
     converted_input: usize,
     symbol_bytes: usize,
-    module: Vec<u8>,
+    module: win32::ModuleName,
     pub narrow: u64,
     pub unicode: u64,
 }
@@ -540,7 +544,9 @@ impl Console {
                 }
                 None => self.failure(6),
             },
-            Api::GetModuleFileNameW => self.module_name(mem, a, b, c as u32),
+            Api::GetModuleFileNameA | Api::GetModuleFileNameW => {
+                self.module_name(mem, a, b, c as u32, api == Api::GetModuleFileNameW)
+            }
             Api::GetEnvironmentVariableW => self.environment_get(mem, a, b, c as u32),
             Api::FindFirstFileW => self.find_first(mem, a, b, None),
             Api::FindFirstFileExW => self.find_first(mem, a, c, Some((b as u32, d as u32, sp))),
@@ -724,6 +730,7 @@ mod tests {
             b"GetConsoleMode",
             b"SetConsoleMode",
             b"GetCurrentDirectoryA",
+            b"GetModuleFileNameA",
             b"GetFullPathNameA",
             b"SetCurrentDirectoryA",
             b"GetLastError",

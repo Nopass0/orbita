@@ -496,6 +496,11 @@ mod tests {
         check_windows_import("SetCurrentDirectoryA", WinCall::SetCurrentA, 102, 4);
     }
 
+    #[test]
+    fn narrow_module_name_appends_a_three_argument_import() {
+        check_windows_import("GetModuleFileNameA", WinCall::ModuleA, 103, 12);
+    }
+
     fn check_windows_import(symbol: &str, call: WinCall, id: u8, cleanup: u16) {
         let win32 = include_bytes!("../../tests/examples/hello32.exe").as_slice();
         for (source, lookup, iat) in [(win32, 0x5c, 0x6c), (WIN64, 0x60, 0x80)] {
