@@ -29,6 +29,8 @@ def main():
                         help="compare Win64 handle information with Linux fstat, requires --win-times")
     parser.add_argument("--win-tree", action="store_true",
                         help="create and remove entries shared with both Linux commands, requires --win-info")
+    parser.add_argument("--win-args", choices=("files", "narrow", "wide", "argv"),
+                        help="test a Win64 command line import with --win-paths, or leave the PE unchanged with files")
     parser.add_argument("--win-paths", action="store_true",
                         help="share the UTF-8 working directory and a UTF-16 relative file on the original PE")
     parser.add_argument("--win-offsets", action="store_true",
@@ -53,6 +55,8 @@ def main():
         parser.error("--win-info requires --win-times")
     if args.win_times and not (args.timestamps and args.raw_pe):
         parser.error("--win-times requires --timestamps and --raw-pe")
+    if args.win_args and not args.win_paths:
+        parser.error("--win-args requires --win-paths")
     if args.win_paths and (not args.raw_pe or args.search):
         parser.error("--win-paths requires --raw-pe without --search")
     if args.win_offsets and (not args.raw_pe or args.search):
@@ -95,6 +99,9 @@ def main():
                 f"{program}.o", "-o", program)
         if args.win_info:
             flags.append("-DWIN_INFO_PROBE")
+        if args.win_args and args.win_args != "files":
+            route = {"narrow": 1, "wide": 2, "argv": 3}[args.win_args]
+            flags.append(f"-DWIN_ARGUMENT_PROBE={route}")
         if args.win_offsets:
             flags.append("-DWIN_OFFSET_PROBE")
         if args.win_resize:
@@ -107,8 +114,13 @@ def main():
             HERE / ("findhome.c" if args.search else "winhome.c"), "-o", "winhome.obj")
         run(args.link, "/lib", "/machine:x64", f"/def:{HERE / 'kernel32.def'}",
             "/out:kernel32.lib")
+        libraries = ["kernel32.lib"]
+        if args.win_args == "argv":
+            run(args.link, "/lib", "/machine:x64", f"/def:{HERE / 'shell32.def'}",
+                "/out:shell32.lib")
+            libraries.append("shell32.lib")
         run(args.link, "/machine:x64", "/nodefaultlib", "/subsystem:console", "/Brepro",
-            "/entry:mainCRTStartup", "/out:winhome.exe", "winhome.obj", "kernel32.lib")
+            "/entry:mainCRTStartup", "/out:winhome.exe", "winhome.obj", *libraries)
 
         disk = root / ("desktop-pe.img" if args.raw_pe else "desktop-v2.img")
         run("mformat", "-C", "-i", disk, "-T", "8192", "-c", "1", "::")

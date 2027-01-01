@@ -142,6 +142,9 @@ static int write_bytes(HANDLE file, const char *data, DWORD length) {
 #ifdef WIN_PATH_PROBE
 #include "path_probe.h"
 #endif
+#ifdef WIN_ARGUMENT_PROBE
+#include "arguments_probe.h"
+#endif
 
 static DWORD save(void) {
     static const char prefix[] = "windows:";
@@ -161,6 +164,9 @@ static DWORD save(void) {
 #endif
 #ifdef WIN_PATH_PROBE
         " UTF-8 cwd"
+#endif
+#ifdef WIN_ARGUMENT_PROBE
+        COMMAND_REPORT
 #endif
 #ifdef WIN_OFFSET_PROBE
         " offsets 4294967297"
@@ -233,6 +239,10 @@ static DWORD save(void) {
 #ifdef WIN_PATH_PROBE
     DWORD paths = check_paths(bytes, n);
     if (paths) return paths;
+#endif
+#ifdef WIN_ARGUMENT_PROBE
+    DWORD arguments = check_arguments(bytes, n);
+    if (arguments) return arguments;
 #endif
     return write_bytes(GetStdHandle(-11), message, sizeof(message)-1) ? 0 : 29;
 }

@@ -68,6 +68,59 @@ class DesktopFilesTest(unittest.TestCase):
             self.assertEqual(result["Windows"]["checked_filetime"],
                              [116444735999999999, 133644748341234567])
 
+    def test_fresh_argument_line_has_an_empty_tail_after_a_quoted_pair(self):
+        command = probe["argument_command"]
+        self.assertEqual(command("/pkg/winhome.exe", "f3bbbc24798cedac"),
+                         '/pkg/winhome.exe f3bbbc24798cedac "two words" ""')
+        for token in ("", "a"*17, "0"*15, "0"*15+" "):
+            with self.assertRaises(ValueError):
+                command("/pkg/winhome.exe", token)
+
+    def test_argument_routes_distinguish_identical_call_counts_and_the_control(self):
+        check = probe["path_results"]
+        seed = b"f3bbbc24798cedac"
+        for name, suffix, imports in [
+            ("files", b"", []),
+            ("narrow", b" line A", ["GetCommandLineA"]),
+            ("wide", b" line W", ["GetCommandLineW"]),
+            ("argv", b" argv 4", ["GetCommandLineW", "CommandLineToArgvW"]),
+        ]:
+            flags = dict(timestamps=False, resize=False, tree=False, offsets=False, args=name)
+            report = b"windows saved UTF-8 cwd" + suffix + b"\r\n"
+            calls = 30 + len(imports)
+            rows = dict(Windows=dict(direct=True, calls=calls))
+            check(rows, seed, seed, report, **flags)
+            self.assertEqual(rows["Windows"]["argument_imports"], imports)
+            self.assertEqual(rows["Windows"]["sent_arguments"], [seed.decode(), "two words", ""])
+            self.assertIs(rows["Windows"]["checked_arguments"], bool(imports))
+            for count, line in [(calls-1, report), (calls, report+b" line W"),
+                                (calls, report.replace(b" cwd", b" cwd line A"))]:
+                candidate = dict(Windows=dict(direct=True, calls=count))
+                with self.assertRaises(AssertionError):
+                    check(candidate, seed, seed, line, **flags)
+                self.assertNotIn("checked_arguments", candidate["Windows"])
+            if suffix:
+                for wrong in (b"", b" line A", b" line W", b" argv 4"):
+                    if wrong != suffix:
+                        with self.assertRaises(AssertionError):
+                            check(rows, seed, seed, report.replace(suffix, wrong), **flags)
+
+    def test_argument_marker_is_checked_before_the_offset_and_resize_reports(self):
+        check = probe["info_results"]
+        fields = b"0000000000001000 01daccd901234567\n"
+        win = (fields + b"windows verified tree cleanup\r\n"
+               + b"windows verified FILETIME basic and standard UTF-8 cwd argv 4"
+               + b" offsets 4294967297 resized 8193 and restored\r\n")
+        linux = (fields + b"linux verified tree receipt and cleanup\n"
+                 + b"linux verified UTF-8 file\nlinux verified Win64 dates and size\n")
+        flags = dict(resize=True, tree=True, offsets=True, paths=True)
+        rows = dict(Windows=dict(calls=98), LinuxReader=dict(calls=17))
+        for mode in (None, "files", "narrow", "wide"):
+            with self.assertRaises(AssertionError):
+                check(rows, win, linux, args=mode, **flags)
+        check(rows, win, linux, args="argv", **flags)
+        self.assertEqual(rows["Windows"]["allocation_bytes"], 4096)
+
     def test_shared_path_needs_both_encodings_the_live_seed_and_the_full_calls(self):
         check = probe["path_results"]
         seed = b"0123456789abcdef"

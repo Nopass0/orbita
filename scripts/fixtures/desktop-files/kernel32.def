@@ -37,3 +37,5 @@ GetCurrentDirectoryA
 GetCurrentDirectoryW
 GetFullPathNameA
 GetFullPathNameW
+GetCommandLineA
+GetCommandLineW
