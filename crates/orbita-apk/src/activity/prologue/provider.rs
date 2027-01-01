@@ -53,8 +53,8 @@ pub(super) struct State {
     detached: bool,
     writes: usize,
     pull: events::Progress,
-    calls: [usize; 15],
-    steps: [usize; 15],
+    calls: [usize; 18],
+    steps: [usize; 18],
     following: Option<next::Instance>,
     canonical: Option<Value>,
     inserted: usize,
@@ -310,7 +310,7 @@ impl Event<'_> {
             self.checked_context()?;
             let cost = budget - self.fuel;
             let changed = changed_registers(&prior, &frame.regs[..n]);
-            if matches!(index, 12..=14) {
+            if matches!(index, 12..=17) {
                 let counter = start
                     .following
                     .as_ref()
@@ -415,8 +415,18 @@ impl Event<'_> {
                     }
                 }
                 13 => {
-                    self.enter_factory(state, start, op, &frame)?;
-                    return Ok(());
+                    if self.count_service(state, start, op, &mut frame)? {
+                        return Ok(());
+                    }
+                    continue;
+                }
+                15..=17 => {
+                    if !self.index_service(state, start, index, op, &mut frame)? {
+                        continue;
+                    }
+                    if index == 17 {
+                        return Ok(());
+                    }
                 }
                 5 => {
                     if !state.strategy_constructor(start, op, &mut frame)? {

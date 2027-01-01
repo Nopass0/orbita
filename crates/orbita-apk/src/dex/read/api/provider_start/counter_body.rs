@@ -5,7 +5,7 @@ use super::*;
 pub(super) struct Sites {
     pub(super) bound: u8,
     pub(super) instance: u16,
-    config: u16,
+    pub(super) config: u16,
     active: u16,
 }
 

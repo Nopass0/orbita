@@ -3,6 +3,8 @@
 //! original class initializers can publish these arrays to their fields.
 use super::*;
 
+#[path = "provider_indexed.rs"]
+mod indexed;
 const FIRST_ARRAY: usize = FIRST + 8;
 
 struct Class {
@@ -89,6 +91,7 @@ impl Class {
 pub(super) struct Progress {
     classes: [Option<Class>; 2],
     index: Option<usize>,
+    factory: indexed::Run,
 }
 
 impl Progress {
@@ -153,7 +156,7 @@ impl Event<'_> {
         self.provider_frame(state, start, 13, &[])
     }
 
-    pub(in crate::activity::prologue::provider) fn enter_factory(
+    fn enter_factory(
         &mut self,
         state: &mut State,
         start: &ProviderStart,
@@ -188,8 +191,6 @@ impl Event<'_> {
         }
         progress.index = Some(index);
         self.initialize_owner(state, start, 1)?;
-        // The actual indexed factory is the next required method. Its
-        // result and the account total remain unavailable to both callers.
         if state.progress()?.ready(1)?.array()?.get(index) != Some(&None) {
             return Err(Bad);
         }
@@ -243,7 +244,7 @@ impl State {
             .ok_or(Bad)?;
         let index = progress.index.ok_or(Bad)?;
         let [first, second] = &counter.layouts;
-        if self.calls[12..].contains(&0) || counter.count != link.target {
+        if self.calls[12..15].contains(&0) || counter.count != link.target {
             return Err(Bad);
         }
         writeln!(out,"APK prologue provider onCreate={} calls={} steps={} invoking={}/{} target=1/{} {}->{}()I",
@@ -254,6 +255,9 @@ impl State {
             first.ty,first.init,self.calls[12],self.steps[12],a.field,a.array()?.len(),a.values.len()-1).map_err(|_|Bad)?;
         writeln!(out,"APK prologue provider count={} calls={} steps={} invoking=1/{} index={} target={}/{} {}->{}",
             counter.count,self.calls[13],self.steps[13],counter.reference,index,link.file,counter.target,counter.class.escape_default(),counter.name.escape_default()).map_err(|_|Bad)?;
+        if counter.factory.is_some() {
+            return self.report_index(link, progress, out);
+        }
         writeln!(out,"APK prologue provider class={}/{} clinit={} calls={} steps={} field={} slots={} integers={} waiting={}/{}",
             link.file,second.ty,second.init,self.calls[14],self.steps[14],b.field,b.array()?.len(),b.values.len()-1,link.file,counter.target).map_err(|_|Bad)?;
         Ok(())

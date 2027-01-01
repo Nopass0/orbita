@@ -164,7 +164,7 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         let original=ordinary.native_image()?;
         let full=plan.native_image()?;
         assert!(full.code().starts_with(original.code()));
-        assert_eq!(initial.process_methods().len(),15);
+        assert_eq!(initial.process_methods().len(),18);
         let next=initial.following.as_ref().expect("private provider using inherited attachInfo");
         assert_eq!((next.file,next.ty,next.init,next.create),(4,5487,29653,29661));
         assert_eq!((next.reference,next.target),(0x7a63,12747));
@@ -181,6 +181,14 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert_eq!((counter.count,counter.reference,counter.target),(12747,0x2343,21186));
         assert_eq!(counter.class,"Lorg/telegram/messenger/AccountInstance;");
         assert_eq!(counter.name,"getInstance");
+        let factory=counter.factory.as_ref().expect("first indexed factory and cross-DEX callback");
+        assert_eq!((factory.constructor,factory.base_init,factory.field),(21178,0x15f1,7259));
+        assert_eq!((factory.config_reference,factory.config),(0x234f,21198));
+        assert_eq!((factory.request,factory.target),(0x7a67,12755));
+        assert_eq!(factory.name,"getUserConfig");
+        assert_eq!(factory.target_name,"getInstance");
+        assert!(counter.allows(15,7,9,3,1));
+        assert!(!counter.allows(15,7,9,3,2));
         assert!(counter.allows(13,0,4,5,7));
         assert!(!counter.allows(13,0,4,4,7));
         assert!(!counter.allows(12,0,4,5,7));
@@ -246,7 +254,7 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert_eq!(binding.strategy,12751);
         assert_eq!(binding.strategy_name,"getPathStrategy");
         assert_eq!(initial.create_id(),12757);
-        assert_eq!(full.code().len()-original.code().len(),6353);
+        assert_eq!(full.code().len()-original.code().len(),6945);
         assert_eq!(full.starts.load(Ordering::Relaxed),0);
         let (ids, pending)=initial.ids();
         assert_eq!(ids,[12742,12743]);
@@ -262,7 +270,7 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert!(plan.checked_attach_contract(19).is_err());
         assert!(ordinary.provider_target()?.is_none());
         assert_eq!(original.starts.load(Ordering::Relaxed),0);
-        std::println!("provider process has {} native bytes, fifteen complete methods appended, no host entry",full.code().len());
+        std::println!("provider process has {} native bytes, eighteen complete methods appended, no host entry",full.code().len());
         Ok((0,String::new()))
     }).unwrap();
     assert!(constructed);

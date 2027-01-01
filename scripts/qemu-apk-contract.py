@@ -52,7 +52,7 @@ def counts(arm, providers=False):
     image = base["totals"](arm, True)[0]
     calls, steps = sum(m[3] for m in ROUTE), sum(m[4] for m in ROUTE)
     if providers:
-        return image + (8568 if arm else 6353), calls + 270, steps + 440
+        return image + (9364 if arm else 6945), calls + 289, steps + 464
     return image, calls, steps
 
 
@@ -108,9 +108,13 @@ def expected(arm, level, providers=False):
             "provider onCreate=29661 calls=1 steps=2 invoking=4/31331 target=1/12747 "
             "Lorg/telegram/messenger/UserConfig;->getActivatedAccountsCount()I",
             "provider class=1/3111 clinit=12740 calls=3 steps=4 field=2449 slots=4 integers=9",
-            "provider count=12747 calls=1 steps=5 invoking=1/9027 index=0 target=4/21186 "
+            "provider count=12747 calls=3 steps=7 invoking=1/9027 index=0 target=4/21186 "
             "Lorg/telegram/messenger/AccountInstance;->getInstance",
-            "provider class=4/3617 clinit=21177 calls=3 steps=4 field=7258 slots=4 integers=0 waiting=4/21186",
+            "provider class=4/3617 clinit=21177 calls=3 steps=4 field=7258 slots=4 integers=0 invoking=4/21186",
+            "provider factory=21186 calls=12 steps=17 constructor=21178 calls=3 steps=3 "
+            "field=7259 index=0 monitor_held=false",
+            "provider invoking=1/9039 target=4/21198 getUserConfig calls=2 steps=2 "
+            "waiting=4/31335 target=1/12755 getInstance",
             ATTACHED,
         ]
     return rows + [
@@ -155,17 +159,18 @@ def validate(text, arm, level, providers=False):
     return {"architecture": "aarch64" if arm else "x86_64", "file_sha256": APK[2],
             "certificate_sha256": CERT, "ordinary_sdk": 0, "ordinary_exception": stream.CAUSE,
             "diagnostic_attach_api": level, "code_bytes": event[0], "calls": event[1], "steps": event[2],
-            "completed_methods": len(ROUTE) + (13 if providers else 0),
+            "completed_methods": len(ROUTE) + (15 if providers else 0),
             "pending_providers": len(PROVIDERS) - int(providers),
             "provider_xml": "res/xml/provider_paths.xml", "declared_roots": 4,
-            "provider_methods_compiled": 15 if providers else 3,
-            "provider_code_bytes": (8568 if arm else 6353) if providers else (568 if arm else 400),
+            "provider_methods_compiled": 18 if providers else 3,
+            "provider_code_bytes": (9364 if arm else 6945) if providers else (568 if arm else 400),
             "provider_invoked": providers, "provider_attached": providers, "provider_published": False, "provider_on_create": providers,
             "provider_super_bound": providers, "pending_provider_method": 29661 if providers else None,
             "next_provider_constructed": providers,
             "next_provider_static_target": [1, 12747] if providers else None,
             "initialized_arrays": [[1, 2449, 4], [4, 7258, 4]] if providers else [],
-            "pending_static_target": [4, 21186] if providers else None,
+            "indexed_constructor": [4, 21178, 0] if providers else None,
+            "pending_static_target": [1, 12755] if providers else None,
             "provider_path_built": providers,
             "provider_xml_returned": providers, "provider_xml_events": 12 if providers else 0,
             "provider_paths_added": 4 if providers else 0,

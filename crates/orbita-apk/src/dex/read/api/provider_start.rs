@@ -230,7 +230,7 @@ pub(crate) struct ProviderStart {
     owner: String,
     // DEX identities are never used as primary method slots.
     ids: [u16; 3],
-    methods: [Option<Method>; 15],
+    methods: [Option<Method>; 18],
     #[cfg(any(test, feature = "startup-probe"))]
     pub(crate) following: Option<Following>,
     #[cfg(any(test, feature = "startup-probe"))]
@@ -567,7 +567,10 @@ impl ProviderStart {
         match (&self.binding, &self.cache) {
             (Some(_), Some(_)) if self.parser.as_ref().is_some_and(|p| p.root.is_some()) => {
                 match &self.following {
-                    Some(next) if next.counter.is_some() => &self.methods,
+                    Some(next) if next.counter.as_ref().is_some_and(|c| c.factory.is_some()) => {
+                        &self.methods
+                    }
+                    Some(next) if next.counter.is_some() => &self.methods[..15],
                     Some(_) => &self.methods[..12],
                     None => &self.methods[..10],
                 }

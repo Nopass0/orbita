@@ -4,6 +4,8 @@
 use super::*;
 #[path = "counter_body.rs"]
 mod body;
+#[path = "indexed.rs"]
+mod indexed;
 
 pub(crate) struct Layout {
     pub ty: u16,
@@ -20,6 +22,7 @@ pub(crate) struct Counter {
     pub class: String,
     pub name: String,
     pub target: u16,
+    pub factory: Option<indexed::Factory>,
     edges: early::Edges,
 }
 
@@ -39,6 +42,7 @@ impl Counter {
 pub(super) struct Draft {
     plan: Counter,
     methods: [Method; 3],
+    factory: Option<Box<indexed::Bodies>>,
 }
 
 impl FollowDraft {
@@ -116,7 +120,25 @@ impl Draft {
         for (i, body) in methods.iter().enumerate() {
             edges.trace(12 + i, &body.ops, None)?;
         }
+        let factory = indexed::Bodies::capture(
+            &mut src,
+            &class,
+            &mut dst,
+            &dependency,
+            other,
+            &b,
+            target,
+            sites.config,
+        )
+        .ok()
+        .map(Box::new);
+        if let Some(methods) = &factory {
+            for (i, m) in methods.methods.iter().enumerate() {
+                edges.trace(15 + i, &m.ops, (i == 0).then_some(16))?;
+            }
+        }
         let plan = Counter {
+            factory: None,
             layouts: [a, b],
             count: method.id,
             reference: sites.instance,
@@ -125,7 +147,11 @@ impl Draft {
             target,
             edges,
         };
-        Ok(Self { plan, methods })
+        Ok(Self {
+            plan,
+            methods,
+            factory,
+        })
     }
 
     pub(super) fn finish(
@@ -134,7 +160,7 @@ impl Draft {
         link: &mut Following,
         lookup: impl Fn(&str) -> Option<(u16, u16, u32)>,
     ) {
-        let plan = self.plan;
+        let mut plan = self.plan;
         let Some((file, ty, flags)) = lookup(&plan.class) else {
             return;
         };
@@ -150,6 +176,13 @@ impl Draft {
         start.methods[12] = Some(init);
         start.methods[13] = Some(count);
         start.methods[14] = Some(setup);
+        if let Some(f) = self.factory {
+            let [get, init, config] = f.methods;
+            start.methods[15] = Some(get);
+            start.methods[16] = Some(init);
+            start.methods[17] = Some(config);
+            plan.factory = Some(f.link);
+        }
         link.counter = Some(Box::new(plan));
     }
 }
