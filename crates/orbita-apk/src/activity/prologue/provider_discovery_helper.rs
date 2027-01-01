@@ -214,7 +214,11 @@ impl Event<'_> {
             ) if field == link.instance && h.held && h.constructed && frame.get(src)? == HELPER => {
                 h.set(field, HELPER)?
             }
-            (3, Op::Return(Some(src))) if frame.get(src)? == HELPER && h.bound(link)? => {
+            (3, Op::Return(Some(src)))
+                if frame.get(src)? == HELPER
+                    && (h.bound(link)?
+                        || (row.looked_up && row.probe.borrowing() && h.connected(link)?)) =>
+            {
                 h.result = Some(HELPER);
                 return Ok(true);
             }

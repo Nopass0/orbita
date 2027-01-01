@@ -25,6 +25,7 @@ pub(crate) struct Initialize {
     pub reflect: Option<reflection::Binding>,
     pub delegates: Option<Vec<delegates::Binding>>,
     pub bridges: Option<Vec<delegates::Bridge>>,
+    pub eager: Vec<delegates::eager::Binding>,
     pub wrapper: enabled::Guard,
 }
 pub(super) struct Draft {
@@ -57,8 +58,17 @@ impl Draft {
         let (def, class) = local(symbols, symbols.d, file, &trace.trace, OBJECT, locate)?;
         let (probe, wrapper, guards) = enabled::read(symbols, &class, def, enabled)?;
         Ok(Self {
-            delegates: delegates::Draft::capture(symbols, interface, classes, definitions, &launch)
-                .ok(),
+            delegates: delegates::Draft::capture(
+                symbols,
+                interface,
+                classes,
+                definitions,
+                &launch,
+                helper,
+                layout,
+                locate,
+            )
+            .ok(),
             reflect: reflection::Draft::capture(symbols, &class, def, &wrapper).ok(),
             link: Initialize {
                 enabled,
@@ -67,6 +77,7 @@ impl Draft {
                 reflect: None,
                 delegates: None,
                 bridges: None,
+                eager: Vec::new(),
             },
             body,
             probe,

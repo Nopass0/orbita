@@ -3,6 +3,8 @@
 use super::*;
 #[path = "provider_discovery_delegates.rs"]
 mod delegates;
+#[path = "provider_discovery_eager.rs"]
+mod eager;
 #[path = "provider_discovery_launch.rs"]
 mod launch;
 #[path = "provider_discovery_reflection.rs"]
@@ -30,10 +32,14 @@ pub(super) struct Probe {
     reflected: reflection::Reflection,
     launch: launch::Launch,
     receiver: delegates::Receiver,
+    eager: eager::Eager,
     raised: Option<Fault>,
     caught: Option<Fault>,
 }
 impl Probe {
+    pub(super) fn borrowing(&self) -> bool {
+        self.eager.borrowing()
+    }
     fn current(&self, root: usize) -> usize {
         self.parents.last().map_or(root, |p| p.child)
     }
@@ -245,6 +251,14 @@ impl Event<'_> {
             (10 | 11, Op::Return(Some(src))) if init.reflect.is_some() => {
                 r.probe.return_boolean(frame.get(src)?)?;
                 return Ok(true);
+            }
+            (12..=91, _)
+                if init
+                    .eager
+                    .iter()
+                    .any(|b| b.index == current && (b.slot..b.slot + 2).contains(&slot)) =>
+            {
+                return self.eager_service(state, start, slot, op, frame);
             }
             (12..=59, _) if init.delegates.is_some() => {
                 return self.delegate_body(state, start, slot, op, frame);

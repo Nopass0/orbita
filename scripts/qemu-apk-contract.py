@@ -52,7 +52,7 @@ def counts(arm, providers=False):
     image = base["totals"](arm, True)[0]
     calls, steps = sum(m[3] for m in ROUTE), sum(m[4] for m in ROUTE)
     if providers:
-        return image + (19308 if arm else 14176), calls + 793, steps + 1116
+        return image + (19892 if arm else 14585), calls + 807, steps + 1132
     return image, calls, steps
 
 
@@ -125,7 +125,7 @@ def expected(arm, level, providers=False):
             f"provider metadata_owner=3/3384 init=24721 calls=2 steps=2 uid=1000 authority={PACKAGE}.androidx-startup "
             "metadata=2 inherited_attach=true",
             "provider onCreate=24726 calls=7 steps=9 getContext=24723 getApplicationContext=590 invoking=3/24717",
-            "provider class=3/3383 clinit=24711 calls=4 steps=4 lock=12876 factory=24717 calls=10 steps=13 "
+            "provider class=3/3383 clinit=24711 calls=4 steps=4 lock=12876 factory=24717 calls=13 steps=17 "
             "instance=12875 monitor_held=false",
             "provider constructor=24712 calls=11 steps=11 context=12872 set=12873 map=12874 invoking=3/24713 "
             "Landroidx/startup/AppInitializer;->discoverAndInitialize()V",
@@ -152,8 +152,11 @@ def expected(arm, level, providers=False):
             "provider getDeclaredConstructor=63413 newInstance=63832 visiting=2 constructor=3/21508 "
             "calls=2 steps=2 base=63621 published=true",
             "provider interface=24730 dependencies=3/21511 calls=3 steps=3 collection=64350 size=0",
-            "provider interface=24729 bridge=3/21510 calls=1 steps=1 waiting=3/21509 "
+            "provider interface=24729 bridge=3/21510 calls=1 steps=1 invoking=3/21509 "
             "(Landroid/content/Context;)Landroidx/lifecycle/LifecycleOwner;",
+            "provider typed=21509 calls=7 steps=8 reused=24717 getClass=63624 membership=24719 "
+            "calls=4 steps=4 discovered=true",
+            "provider waiting=3/21413 Landroidx/lifecycle/LifecycleDispatcher;->init(Landroid/content/Context;)V",
             ATTACHED,
         ]
     return rows + [
@@ -199,11 +202,11 @@ def validate(text, arm, level, providers=False):
             "certificate_sha256": CERT, "platform_sdk": 0, "ordinary_attach_api": 19,
             "ordinary_pending_providers": len(PROVIDERS), "ordinary_guest_open_ms": timings[1],
             "diagnostic_attach_api": level, "code_bytes": event[0], "calls": event[1], "steps": event[2],
-            "completed_methods": len(ROUTE) + (36 if providers else 0),
+            "completed_methods": len(ROUTE) + (37 if providers else 0),
             "pending_providers": len(PROVIDERS) - (3 if providers else 0),
             "provider_xml": "res/xml/provider_paths.xml", "declared_roots": 4,
-            "provider_methods_compiled": 42 if providers else 3,
-            "provider_code_bytes": (19308 if arm else 14176) if providers else (568 if arm else 400),
+            "provider_methods_compiled": 44 if providers else 3,
+            "provider_code_bytes": (19892 if arm else 14585) if providers else (568 if arm else 400),
             "provider_invoked": providers, "provider_attached": providers, "provider_published": False, "provider_on_create": providers,
             "provider_super_bound": providers, "pending_provider_method": 24726 if providers else None,
             "next_provider_constructed": providers,
@@ -230,7 +233,9 @@ def validate(text, arm, level, providers=False):
             "initializer_dependency": [3, 2994] if providers else None,
             "dependency_constructor": [3, 21508] if providers else None,
             "dependency_bridge": [3, 21510] if providers else None,
-            "pending_initializer_method": [3, 21509] if providers else None,
+            "typed_initializer": [3, 21509] if providers else None,
+            "eager_membership": [3, 24719] if providers else None,
+            "pending_initializer_method": [3, 21413] if providers else None,
             "provider_metadata_entries": 2 if providers else None,
             "pending_trace_section": "Startup" if providers else None,
             "pending_static_target": None,

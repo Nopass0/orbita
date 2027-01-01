@@ -3,6 +3,8 @@
 //! to a class from this verified metadata set, in the same DEX.
 use super::*;
 use crate::dex::ClassId;
+#[path = "discovery_eager.rs"]
+pub(super) mod eager;
 
 const COLLECTIONS: &str = "Ljava/util/Collections;";
 
@@ -21,6 +23,7 @@ pub(crate) struct Bridge {
 
 pub(super) struct Draft {
     bridges: Option<Vec<(Method, Bridge)>>,
+    eager: Vec<eager::Draft>,
     bindings: Vec<Binding>,
     methods: Vec<Method>,
 }
@@ -195,6 +198,9 @@ impl Draft {
         classes: &[candidates::Candidate],
         definitions: &[DexClass],
         launch: &recursive::Launch,
+        helper: &DexClass,
+        layout: &fields::Layout,
+        locate: &impl Fn(&str) -> Option<usize>,
     ) -> Result<Self> {
         if classes.len() != definitions.len() || !(1..=16).contains(&classes.len()) {
             return Err(Bad);
@@ -227,7 +233,20 @@ impl Draft {
             .map(|(owner, binding)| bridge(symbols.d, owner, binding.create))
             .collect::<Result<Vec<_>>>()
             .ok();
+        let mut eager = Vec::new();
+        if let Some(bridges) = &bridges {
+            for (index, (owner, (_, target))) in definitions.iter().zip(bridges).enumerate() {
+                if bindings[index].child.is_none()
+                    && let Ok(draft) = eager::Draft::capture(
+                        symbols, owner, index, target, helper, layout, launch, locate,
+                    )
+                {
+                    eager.push(draft);
+                }
+            }
+        }
         Ok(Self {
+            eager,
             bindings,
             methods,
             bridges,
@@ -259,7 +278,11 @@ impl Draft {
             }
             let (methods, targets): (Vec<_>, Vec<_>) = bridges.into_iter().unzip();
             start.methods.extend(methods.into_iter().map(Some));
+            let first = offset + targets.len();
             link.bridges = Some(targets);
+            for draft in self.eager {
+                draft.finish(link, trace, start, first + link.eager.len() * 2, &lookup);
+            }
         }
     }
 }

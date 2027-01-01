@@ -201,7 +201,18 @@ impl Event<'_> {
             {
                 return Err(Bad);
             }
-            r.waiting = Some(bridge.target);
+            if let Some(next) = init.eager.iter().find(|b| b.index == current) {
+                let object = receiver.object();
+                r.probe.eager.start(current, object)?;
+                self.provider_frame(
+                    state,
+                    start,
+                    link.slot + next.slot,
+                    &[object, Value::Application],
+                )?;
+            } else {
+                r.waiting = Some(bridge.target);
+            }
             return Ok(true);
         }
         match (slot.checked_sub(12 + current * 2), op) {
@@ -421,7 +432,12 @@ impl Runtime {
             list.selected(token(child)?)?;
             Ok(bundle.sites.target)
         } else if let Some(bridges) = &init.bridges {
-            Ok(bridges.get(current).ok_or(Bad)?.target)
+            if let Some(next) = init.eager.iter().find(|b| b.index == current) {
+                self.probe.eager.ready(current)?;
+                Ok(next.dispatch)
+            } else {
+                Ok(bridges.get(current).ok_or(Bad)?.target)
+            }
         } else {
             Ok(binding.create)
         }
@@ -484,7 +500,10 @@ impl Runtime {
                     link.file,class.ty,class.name.escape_default(),link.file,bundle.sites.target,bundle.sites.name.escape_default()).map_err(|_|Bad)?;
             } else if let Some(targets) = &init.bridges {
                 if depth != self.probe.parents.len()
-                    || self.calls[bridges..]
+                    || self
+                        .calls
+                        .get(bridges..bridges + targets.len())
+                        .ok_or(Bad)?
                         .iter()
                         .enumerate()
                         .any(|(n, &count)| count != usize::from(n == current))
@@ -493,8 +512,32 @@ impl Runtime {
                 }
                 let target = targets.get(current).ok_or(Bad)?;
                 let slot = bridges + current;
-                writeln!(out,"APK prologue provider interface={} bridge={}/{} calls={} steps={} waiting={}/{} (Landroid/content/Context;){}",
+                let eager = init.eager.iter().find(|b| b.index == current);
+                let action = if eager.is_some() {
+                    "invoking"
+                } else {
+                    "waiting"
+                };
+                writeln!(out,"APK prologue provider interface={} bridge={}/{} calls={} steps={} {action}={}/{} (Landroid/content/Context;){}",
                     init.launch.create,link.file,binding.create,self.calls[slot],self.steps[slot],link.file,target.target,target.result.escape_default()).map_err(|_|Bad)?;
+                if let Some(next) = eager {
+                    self.probe.eager.ready(current)?;
+                    let slot = next.slot;
+                    if self.calls.get(slot..slot + 2).ok_or(Bad)?.contains(&0) {
+                        return Err(Bad);
+                    }
+                    writeln!(out,"APK prologue provider typed={} calls={} steps={} reused={} getClass={} membership={} calls={} steps={} discovered=true",
+                        target.target,self.calls[slot],self.steps[slot],next.factory,next.class_of,next.check,self.calls[slot+1],self.steps[slot+1]).map_err(|_|Bad)?;
+                    writeln!(
+                        out,
+                        "APK prologue provider waiting={}/{} {}->{}(Landroid/content/Context;)V",
+                        link.file,
+                        next.dispatch,
+                        next.owner.escape_default(),
+                        next.name.escape_default()
+                    )
+                    .map_err(|_| Bad)?;
+                }
             } else {
                 writeln!(out,"APK prologue provider interface={} waiting={}/{} (Landroid/content/Context;)Ljava/lang/Object;",
                     init.launch.create,link.file,self.pending_method(link)?).map_err(|_|Bad)?;

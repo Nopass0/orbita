@@ -74,7 +74,7 @@ impl Event<'_> {
             .len()
             .checked_sub(link.slot)
             .ok_or(Bad)?;
-        if !(5..=60).contains(&count) {
+        if !(5..=92).contains(&count) {
             return Err(Error::Limit);
         }
         runtime.calls = vec![0; count.max(12)];
@@ -211,7 +211,7 @@ impl Event<'_> {
                 r.waiting = Some(link.start);
                 return Ok(true);
             }
-            (9..=59, _) => return self.initialize_service(state, start, slot, op, frame),
+            (9..=91, _) => return self.initialize_service(state, start, slot, op, frame),
             (8, _) => return self.bundle_service(state, start, op, frame),
             (5..=7, _) => return self.lookup_service(state, start, slot, op, frame),
             (2..=4, _) => return self.helper_service(state, start, slot, op, frame),

@@ -1,5 +1,22 @@
 # Этап I — экосистема пакетов
 
+### 2027-01-01 · Проверка ранней инициализации класса 🔄
+
+Подписанный `ProcessLifecycleInitializer.create(Context)` вызывает
+тот же `getInstance` и получает ранее созданный объект. Затем
+[собственный метод](../../crates/orbita-apk/src/dex/read/api/provider_start/discovery_eager.rs)
+запрашивает фактический класс экземпляра. Его наличие проверяется
+[в исходном множестве](../../crates/orbita-apk/src/activity/prologue/provider_discovery_eager.rs).
+Отрицательный результат останавливает вызов служб. В Telegram FOSS
+следующий вызов — `LifecycleDispatcher.init(Context)`. Четвёртый
+провайдер и `Application.onCreate` остаются незавершёнными.
+
+Прошли 812 тестов библиотеки, включая 93 профильных, и пять тестов
+[сценария](../../scripts/test_qemu_apk_contract.py). Обе архитектуры
+проверены на подлинном Telegram FOSS без входа в код приложения
+на хосте. Собраны 44 метода провайдеров. Общий размер кода составил
+21 146 байт на x86-64 и 28 824 на ARM64. Уровень SDK не менялся.
+
 ### 2027-01-01 · Зависимость ProcessLifecycleInitializer 🔄
 
 [Рекурсивный вызов](../../crates/orbita-apk/src/activity/prologue/provider_discovery_initialize.rs)
