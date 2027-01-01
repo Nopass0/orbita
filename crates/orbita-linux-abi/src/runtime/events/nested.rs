@@ -122,8 +122,7 @@ pub(super) struct Scan {
 impl Scan {
     pub(super) fn sample(&mut self, sources: &BTreeMap<i32, Source>, source: &Source) -> Snapshot {
         let Source::Queue(node) = source else {
-            let generation = source.generation();
-            return (source.ready(), generation);
+            return source.readiness();
         };
         let id = Rc::as_ptr(node);
         if let Some(snapshot) = self.checked.get(&id) {

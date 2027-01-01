@@ -64,10 +64,12 @@ impl Timer {
     }
 
     pub(super) fn ready(&self) -> u32 {
-        match (self.next, self.now()) {
-            (Some(due), Ok(now)) if due <= now => IN,
-            (Some(_), Err(_)) => ERR,
-            _ => 0,
+        let Some(due) = self.next else {
+            return 0;
+        };
+        match self.now() {
+            Ok(now) => u32::from(due <= now) * IN,
+            Err(_) => ERR,
         }
     }
 

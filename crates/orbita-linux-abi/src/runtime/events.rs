@@ -257,62 +257,59 @@ fn poll_class(observed: &mut Interests, source: Option<&Source>, interest: u32) 
 }
 
 impl Source {
-    // EPOLLET observes wakeups. Event loops such as mio can write again
-    // without first draining an eventfd. Keep generations on the shared
-    // description so dup, fork and SCM_RIGHTS all notify the same watches.
-    fn generation(&self) -> (u64, u64) {
-        if let Self::Timer(timer) = self {
-            (timer.borrow().epoch, 0)
-        } else if let Self::Changes(q) = self {
-            (q.borrow().epoch, 0)
-        } else if let Self::Counter { count, .. } = self {
-            let count = count.borrow();
-            (count.writes, count.reads)
-        } else if let Self::Pipe { buf, .. } = self {
-            buf.borrow().generation()
-        } else if let Self::Socket(s) = self {
-            let socket = s.borrow();
-            socket.pair().map_or(socket.stalled, |pair| pair.poll_generation())
-        } else {
-            (0, 0)
-        }
+    fn ready(&self) -> u32 {
+        self.readiness().0
     }
 
-    fn ready(&self) -> u32 {
+    // Read the mask and EPOLLET generation from one borrow of the shared
+    // open description. No result survives a poll or an epoll traversal.
+    #[inline]
+    fn readiness(&self) -> (u32, (u64, u64)) {
         match self {
             Self::Counter { count, .. } => {
                 let count = count.borrow();
-                u32::from(count.value > 0) * IN | u32::from(count.value < u64::MAX - 1) * OUT
+                let mask = u32::from(count.value > 0) * IN
+                    | u32::from(count.value < u64::MAX - 1) * OUT;
+                (mask, (count.writes, count.reads))
             }
             Self::Pipe {
                 buf, output, peer, ..
             } => {
                 let gone = peer.strong_count() == 0;
                 let pipe = buf.borrow();
-                if *output {
+                let mask = if *output {
                     u32::from(pipe.writable()) * (OUT | WRNORM) | u32::from(gone) * ERR
                 } else {
                     u32::from(pipe.readable()) * (IN | RDNORM) | u32::from(gone) * HUP
-                }
+                };
+                (mask, pipe.generation())
             }
-            // A poll table asks its own Events for queue readiness. Do not
-            // recurse through queue graphs or inspect another process's fds.
-            Self::Queue(_) => 0,
-            Self::Timer(timer) => timer.borrow().ready(),
-            Self::Changes(q) => q.borrow().ready(),
-            Self::Process(handle, _) => handle.ready(),
+            // The owning Events handles epoll graphs and aliasing.
+            Self::Queue(_) => (0, (0, 0)),
+            Self::Timer(timer) => {
+                let timer = timer.borrow();
+                (timer.ready(), (timer.epoch, 0))
+            }
+            Self::Changes(q) => {
+                let q = q.borrow();
+                (q.ready(), (q.epoch, 0))
+            }
+            Self::Process(handle, _) => (handle.ready(), (0, 0)),
             Self::Socket(s) => {
                 let mut socket = s.borrow_mut();
-                let mut mask = socket.ready();
-                if socket.pair().is_some() {
-                    if mask & IN != 0 {
-                        mask |= RDNORM;
-                    }
-                    if mask & OUT != 0 {
-                        mask |= WRNORM;
-                    }
+                let Some(pair) = socket.pair() else {
+                    // Preserve the generation preceding a transport probe.
+                    let generation = socket.stalled;
+                    return (socket.ready(), generation);
+                };
+                let (mut mask, generation) = pair.readiness();
+                if mask & IN != 0 {
+                    mask |= RDNORM;
                 }
-                mask
+                if mask & OUT != 0 {
+                    mask |= WRNORM;
+                }
+                (mask, generation)
             }
         }
     }
@@ -537,7 +534,7 @@ impl Events {
             },
         );
         #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(feature = "tools")))]
-        if let Some(Source::Socket(socket)) = self.0.get(&fd)
+        if let Source::Socket(socket) = source
             && let Some(pair) = socket.borrow().pair()
         {
             pair.note_registration();

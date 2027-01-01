@@ -253,3 +253,35 @@ fn eventfd_combined_interest_keeps_write_ready_on_a_read_edge() {
     assert_eq!(m.vm.word(p + 32).unwrap() as u32, OUT);
     assert_eq!(m.event_syscall(232, wait), Ok(0));
 }
+
+#[test]
+fn masks_and_wakeup_counters_follow_both_ends_of_one_stream() {
+    let mut store = Store::new();
+    let mut m = Machine::new(&mut store, false);
+    let p = m.vm.allocate(4096, 4096, 3).unwrap();
+    let (r, alias, writer) = pair(&mut m, p, 1);
+    let reader = r as i32;
+    let read = IN | RDNORM;
+    let write = OUT | WRNORM;
+    let sample = |m: &Machine<'_>, fd| {
+        let source = m.events.0.get(&fd).unwrap();
+        let snapshot = source.readiness();
+        assert_eq!(source.ready(), snapshot.0);
+        snapshot
+    };
+    assert_eq!(sample(&m, reader), (write, (0, 0)));
+    assert_eq!(m.events.write(writer, b"ab", 1), Ok(2));
+    assert_eq!(sample(&m, reader), (read | write, (1, 0)));
+    assert_eq!(sample(&m, alias as i32), sample(&m, reader));
+    assert_eq!(m.events.write(reader, b"x", 1), Ok(1));
+    assert_eq!(m.files(0, [alias, p, 1, 0, 0, 0]), Ok(1));
+    assert_eq!(sample(&m, writer), (read | write, (1, 0)));
+    assert_eq!(m.files(0, [alias, p, 1, 0, 0, 0]), Ok(1));
+    assert_eq!(sample(&m, writer), (read | write, (1, 1)));
+    assert_eq!(sample(&m, reader), (write, (1, 0)));
+    assert_eq!(m.network(48, [alias, 1, 0, 0, 0, 0]), Ok(0));
+    assert_eq!(sample(&m, writer), (read | write | 0x2000, (2, 1)));
+    assert_eq!(m.files(3, [alias, 0, 0, 0, 0, 0]), Ok(0));
+    assert_eq!(m.files(3, [r, 0, 0, 0, 0, 0]), Ok(0));
+    assert_eq!(sample(&m, writer), (read | write | 0x2000 | HUP, (2, 0)));
+}

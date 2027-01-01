@@ -148,10 +148,9 @@ impl Local {
         }
     }
 
-    pub(super) fn poll_generation(&self) -> (u64, u64) {
-        let arrivals = self.inbox.borrow().arrivals;
-        let releases = self.remote.upgrade().map_or(0, |peer| peer.borrow().releases);
-        (arrivals, releases)
+    #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(feature = "tools")))]
+    pub(super) fn poll_arrivals(&self) -> u64 {
+        self.inbox.borrow().arrivals
     }
 
     #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(feature = "tools")))]
@@ -165,13 +164,22 @@ impl Local {
     }
 
     pub(super) fn ready(&self) -> u32 {
+        self.readiness().0
+    }
+
+    // One upgrade observes both capacity and released packets. The peer
+    // remains alive only for this check, even for an edge-triggered wait.
+    #[inline]
+    pub(super) fn readiness(&self) -> (u32, (u64, u64)) {
         let q = self.inbox.borrow();
+        let mut releases = 0;
         let mut mask = if q.packets.is_empty() { 0 } else { IN };
         if q.writer_closed || q.read_closed {
             mask |= IN | 0x2000;
         }
         if let Some(peer) = self.remote.upgrade() {
             let p = peer.borrow();
+            releases = p.releases;
             let shut = self.write_closed || p.read_closed;
             if shut {
                 // AF_UNIX stream writes now complete immediately with EPIPE.
@@ -189,7 +197,7 @@ impl Local {
                 mask |= OUT;
             }
         }
-        mask
+        (mask, (q.arrivals, releases))
     }
 
     pub(super) fn shutdown(&mut self, how: u64) -> Result<u64> {

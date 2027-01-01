@@ -26,7 +26,7 @@ impl Events {
                         state.armed = true;
                         state.latched |= watch.mask & EDGE != 0
                             && watch.last & (IN | RDNORM) != 0
-                            && watch.generation.0 == client.poll_generation().0;
+                            && watch.generation.0 == client.poll_arrivals();
                     }
                 }
             }
