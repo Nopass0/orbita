@@ -1,0 +1,124 @@
+//! Native command parameters, both with and without string imports.
+use super::*;
+use crate::native::STACK_SIZE;
+
+fn wide(s: &str) -> Vec<u8> {
+    s.encode_utf16()
+        .chain([0])
+        .flat_map(u16::to_le_bytes)
+        .collect()
+}
+
+#[test]
+fn file_only_launch_keeps_the_frame_constant_and_checks_every_reviewed_word() {
+    let imports = [
+        WinCall::Read,
+        WinCall::OpenA,
+        WinCall::Module,
+        WinCall::Exit,
+    ];
+    let task = Task::new(
+        "проба.exe",
+        include_bytes!("../../../../tests/examples/reader.exe").to_vec(),
+        &["поле 1", "", "кавычка\"", ""].map(String::from),
+    )
+    .unwrap();
+    let args = "/pkg/проба.exe\0поле 1\0\0кавычка\"\0\0";
+    let stack = Stack::windows(args.as_bytes(), &imports).unwrap();
+    assert_eq!(stack.data(), &[0; 40]);
+    assert_eq!(stack.pointer() % 16, 8);
+    let mut services = Services::windows(&stack, Some(&task), &imports, None).unwrap();
+    let mut host = User::new();
+    let path = wide("C:\\проба.exe");
+    assert_eq!(
+        services.call(&mut host, WinCall::Module, [0, LOW, 64, 0], 0),
+        Action::Resume(path.len() as u64 / 2 - 1)
+    );
+    assert_eq!(host.read(LOW, path.len()).unwrap(), path);
+    assert_eq!(host.allocations, 0);
+    for different in [
+        "путь.exe\0поле 1\0\0кавычка\"\0\0",
+        "проба.exe\0поле 1\0кавычка\"\0\0",
+        "проба.exe\0поле 1\0\0кавычка\"\0",
+    ] {
+        let changed = Stack::windows(different.as_bytes(), &imports).unwrap();
+        assert!(matches!(
+            Services::windows(&changed, Some(&task), &imports, None),
+            Err(Error::Changed)
+        ));
+    }
+    for api in [WinCall::CommandA, WinCall::CommandW, WinCall::Argv] {
+        assert!(matches!(
+            Services::windows(&stack, None, &[api], None),
+            Err(Error::Arguments)
+        ));
+    }
+}
+
+#[test]
+fn long_literals_validate_limits_without_emitting_unused_strings() {
+    let imports = [WinCall::OpenA];
+    let mut args = b"/pkg/tool.exe\0".to_vec();
+    for _ in 0..1024 {
+        args.extend_from_slice("параметр с \"\0".as_bytes());
+    }
+    let stack = Stack::windows(&args, &imports).unwrap();
+    assert_eq!(stack.data(), &[0; 40]);
+    let mut words = stack.1.as_ref().unwrap().arguments();
+    assert_eq!(words.next(), Some("tool.exe"));
+    assert_eq!(words.filter(|s| *s == "параметр с \"").count(), 1024);
+    args.push(0);
+    assert!(matches!(
+        Stack::windows(&args, &imports),
+        Err(Error::Arguments)
+    ));
+    for bad in [b"\xff\0".as_slice(), b"/pkg/\0", b"x", &[0; 32769]] {
+        assert!(matches!(
+            Stack::windows(bad, &imports),
+            Err(Error::Arguments)
+        ));
+    }
+}
+
+#[test]
+fn command_line_is_not_rebuilt_and_user_edits_still_fail_the_argv_check() {
+    let imports = [WinCall::CommandA, WinCall::CommandW, WinCall::Argv];
+    let args = "/bin/тест.exe\0🚀\0две части\0\0строка\"\\\0";
+    let stack = Stack::windows(args.as_bytes(), &imports)
+        .unwrap()
+        .at(LOW + 3 * PAGE - STACK_SIZE);
+    let mut engine = Services::windows(&stack, None, &imports, None).unwrap();
+    let mut host = User::new();
+    assert!(host.write(stack.pointer(), stack.data()));
+    let Action::Resume(a) = engine.call(&mut host, WinCall::CommandA, [0; 4], 0) else {
+        panic!()
+    };
+    let Action::Resume(w) = engine.call(&mut host, WinCall::CommandW, [0; 4], 0) else {
+        panic!()
+    };
+    let expected = ["тест.exe", "🚀", "две части", "", "строка\"\\"].map(String::from);
+    let line = crate::memory::windows_line(&expected);
+    assert_eq!(host.read(a, line.len()).unwrap(), line.as_bytes());
+    let wide_line = wide(&line);
+    assert_eq!(host.read(w, wide_line.len()).unwrap(), wide_line);
+    let dest = LOW + PAGE;
+    assert_eq!(
+        engine.call(&mut host, WinCall::Argv, [w, dest, 0, 0], 0),
+        Action::Resume(LOW)
+    );
+    let mem = Memory::stopped(&mut host);
+    assert_eq!(mem.number(dest, 4), Ok(expected.len() as u64));
+    for (index, value) in expected.iter().enumerate() {
+        let ptr = mem.number(LOW + index as u64 * 8, 8).unwrap();
+        let text = wide(value);
+        assert_eq!(mem.read(ptr, text.len()).unwrap(), text);
+    }
+    assert_eq!(mem.number(LOW + expected.len() as u64 * 8, 8), Ok(0));
+    assert!(host.write(w + wide_line.len() as u64 - 2, &[1, 0]));
+    assert_eq!(
+        engine.call(&mut host, WinCall::Argv, [w, dest, 0, 0], 0),
+        Action::Exit(126)
+    );
+    assert_eq!(engine.error, Some(Error::Service));
+    assert_eq!(host.allocations, 1);
+}

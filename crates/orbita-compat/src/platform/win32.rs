@@ -1,8 +1,11 @@
 //! A projection of the Win32 process parameters for this one program.
 //! The path is a fixed synthetic root with no files or backing device.
 use super::{Console, Error, INPUT_HANDLE, Memory, Reply, Result};
+#[cfg(not(any(target_os = "uefi", target_os = "none")))]
 use crate::memory::windows_line;
-use alloc::{string::String, vec::Vec};
+#[cfg(not(any(target_os = "uefi", target_os = "none")))]
+use alloc::string::String;
+use alloc::{boxed::Box, vec::Vec};
 
 fn utf16(value: &str) -> Vec<u8> {
     value
@@ -14,8 +17,9 @@ fn utf16(value: &str) -> Vec<u8> {
 
 #[derive(Default)]
 pub(super) struct Arguments {
-    line: Vec<u8>,
-    args: Vec<Vec<u8>>,
+    line: Box<[u8]>,
+    starts: Box<[usize]>,
+    words: Box<[u8]>,
 }
 
 impl Console {
@@ -55,15 +59,38 @@ impl Console {
         Ok(Reply::Value((count - 1) as u64))
     }
 
+    #[cfg(not(any(target_os = "uefi", target_os = "none")))]
     pub fn prepare_argv(&mut self, argv: &[String]) {
-        self.arguments.line = utf16(&windows_line(argv));
-        self.arguments.args = argv.iter().map(|s| utf16(s)).collect();
+        self.prepare_argv_with_line(argv.iter().map(String::as_str), utf16(&windows_line(argv)));
+    }
+
+    /// Retain the original command for the immutable CommandLineToArgvW check.
+    pub(crate) fn prepare_argv_with_line<'a>(
+        &mut self,
+        words: impl Iterator<Item = &'a str> + Clone,
+        line: Vec<u8>,
+    ) {
+        // The quoted line contains at least one separator or terminator
+        // per argument. Its size bounds all unquoted, terminated words.
+        let mut starts = Vec::with_capacity(words.clone().count());
+        let mut bytes = Vec::with_capacity(line.len());
+        for word in words {
+            starts.push(bytes.len());
+            for unit in word.encode_utf16().chain([0]) {
+                bytes.extend_from_slice(&unit.to_le_bytes());
+            }
+        }
+        self.arguments = Arguments {
+            line: line.into_boxed_slice(),
+            starts: starts.into_boxed_slice(),
+            words: bytes.into_boxed_slice(),
+        };
     }
 
     // Only GetCommandLineW's unmodified command is supported. Preserve
     // literal arguments, including embedded quotes and empty words.
     pub(super) fn argv(&mut self, mem: &mut Memory, source: u64, count: u64) -> Result<Reply> {
-        let line = &self.arguments.line;
+        let line = self.arguments.line.as_ref();
         if source != self.unicode
             || source == 0
             || count == 0
@@ -72,20 +99,19 @@ impl Console {
         {
             return Err(Error::Service);
         }
-        let args = &self.arguments.args;
-        let header = mem.word * (args.len() + 1);
-        let size = header + args.iter().map(Vec::len).sum::<usize>();
+        let starts = &self.arguments.starts;
+        let header = mem.word * (starts.len() + 1);
+        let size = header + self.arguments.words.len();
         let base = match mem.allocate(size as u64) {
             Err(Error::Limit) => return self.failure(8), // ERROR_NOT_ENOUGH_MEMORY
             result => result?,
         };
-        let mut cursor = base + header as u64;
-        for (i, arg) in args.iter().enumerate() {
-            mem.store(base + (mem.word * i) as u64, mem.word, cursor)?;
-            mem.write(cursor, arg)?;
-            cursor += arg.len() as u64;
+        let data = base + header as u64;
+        mem.write(data, &self.arguments.words)?;
+        for (i, &offset) in starts.iter().enumerate() {
+            mem.store(base + (mem.word * i) as u64, mem.word, data + offset as u64)?;
         }
-        mem.store(count, 4, args.len() as u64)?;
+        mem.store(count, 4, starts.len() as u64)?;
         Ok(Reply::Value(base))
     }
 
@@ -216,6 +242,40 @@ mod tests {
             assert_eq!(c.last_error, 6);
         }
         assert_eq!(mem.read(p, 5).unwrap(), b"first");
+    }
+
+    #[test]
+    fn packed_argument_strings_cross_pages_with_native_pointer_width() {
+        for source in [
+            include_bytes!("../../tests/examples/hello.exe").as_slice(),
+            include_bytes!("../../tests/examples/hello32.exe").as_slice(),
+        ] {
+            let mut mem = Memory::new(&Plan::read(source).unwrap()).unwrap();
+            let args = [
+                "probe.exe".into(),
+                "🪐".repeat(1024),
+                "".into(),
+                "\"тест\"".into(),
+            ];
+            let mut c = Console::default();
+            c.prepare_argv(&args);
+            let (_, _, ptr) = mem.windows(&args).unwrap();
+            c.unicode = ptr;
+            let count = mem.stack_base();
+            let Reply::Value(table) = c.argv(&mut mem, ptr, count).unwrap() else {
+                panic!()
+            };
+            assert_eq!(mem.number(count, 4), Ok(4));
+            let word = mem.word as u64;
+            let mut cursor = table + 5 * word;
+            for (i, arg) in args.iter().enumerate() {
+                let data = utf16(arg);
+                assert_eq!(mem.number(table + i as u64 * word, mem.word), Ok(cursor));
+                assert_eq!(mem.read(cursor, data.len()).unwrap(), data);
+                cursor += data.len() as u64;
+            }
+            assert_eq!(mem.number(table + 4 * word, mem.word), Ok(0));
+        }
     }
 
     #[test]

@@ -87,17 +87,32 @@ impl Services {
             console.stdin = input;
         }
         if let Some(params) = &stack.1 {
-            if task.is_some_and(|t| t.arguments() != params.argv) {
+            if task.is_some_and(|t| {
+                t.arguments()
+                    .iter()
+                    .map(String::as_str)
+                    .ne(params.arguments())
+            }) {
                 return Err(Error::Changed);
             }
-            console.narrow = stack.pointer() + 40;
-            console.unicode = stack.pointer() + params.wide_offset;
-            console.prepare_argv(&params.argv);
-            if imports.iter().any(|call| matches!(call.api(), platform::Api::Runtime(_))) {
-                services.runtime = Some(params.argv.clone());
+            if let Some(wide) = &params.wide {
+                console.narrow = stack.pointer() + 40;
+                console.unicode = stack.pointer() + wide.start as u64;
+                if imports.contains(&WinCall::Argv) {
+                    let line = stack.data().get(wide.clone()).ok_or(Error::Arguments)?;
+                    console.prepare_argv_with_line(params.arguments(), line.to_vec());
+                }
+            } else if super::win64::Parameters::needs_line(imports) {
+                return Err(Error::Arguments);
+            }
+            if imports
+                .iter()
+                .any(|call| matches!(call.api(), platform::Api::Runtime(_)))
+            {
+                services.runtime = Some(params.arguments().map(String::from).collect());
             }
             if imports.contains(&WinCall::Module) {
-                console.prepare_module(&params.argv[0])?;
+                console.prepare_module(params.arguments().next().ok_or(Error::Arguments)?)?;
             }
         } else if imports.iter().any(|call| call.extended()) {
             return Err(Error::Arguments);

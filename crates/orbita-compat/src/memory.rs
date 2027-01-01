@@ -449,10 +449,16 @@ impl Memory<'_> {
     }
 }
 
+#[cfg(not(any(target_os = "uefi", target_os = "none")))]
 pub(super) fn windows_line(argv: &[String]) -> String {
     // An unquoted command needs exactly its arguments and spaces.
     // Quoting and escaping below may still require more space.
     let len = argv.iter().map(String::len).sum::<usize>() + argv.len().saturating_sub(1);
+    windows_words(argv.iter().map(String::as_str), len)
+}
+
+/// Quote borrowed literal words without allocating an owned string per word.
+pub(super) fn windows_words<'a>(argv: impl Iterator<Item = &'a str>, len: usize) -> String {
     let mut out = String::with_capacity(len);
     for s in argv {
         if !out.is_empty() {

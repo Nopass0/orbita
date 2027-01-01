@@ -95,7 +95,10 @@ fn win64_zero_padding_accounts_for_surrogate_pairs_and_final_quotes() {
     let mut bytes = vec![0; 40];
     bytes.extend_from_slice(narrow.as_bytes());
     bytes.resize(bytes.len().next_multiple_of(2), 0);
-    assert_eq!(s.1.as_ref().unwrap().wide_offset, bytes.len() as u64);
+    assert_eq!(
+        s.1.as_ref().unwrap().wide.as_ref().unwrap().start,
+        bytes.len()
+    );
     bytes.extend(narrow.encode_utf16().flat_map(u16::to_le_bytes));
     bytes.resize(40 + (bytes.len() - 40).next_multiple_of(16), 0);
     assert_eq!(s.data(), bytes);

@@ -5,7 +5,7 @@ use super::Stack;
 use super::{Error, Result};
 use crate::wizard::Call as Dialog;
 use crate::{
-    memory::windows_line,
+    memory::windows_words,
     platform::{Api, ClockCall, ProcessCall, RuntimeCall},
 };
 use alloc::{string::String, vec::Vec};
@@ -155,17 +155,28 @@ impl WinCall {
 }
 
 pub(super) struct Parameters {
-    pub(super) argv: Vec<String>,
-    pub(super) wide_offset: u64,
+    // Basename plus literal words, separated by NUL. No final terminator:
+    // a final separator therefore stands for an explicit empty argument.
+    words: String,
+    // The exact terminated UTF-16 line in the kernel-owned stack suffix.
+    // Keep padding out of the comparison made by CommandLineToArgvW.
+    pub(super) wide: Option<core::ops::Range<usize>>,
 }
 
 impl Parameters {
+    pub(super) fn arguments(&self) -> impl Iterator<Item = &str> + Clone {
+        self.words.split('\0')
+    }
+
+    pub(super) fn needs_line(imports: &[WinCall]) -> bool {
+        imports
+            .iter()
+            .any(|call| matches!(call, WinCall::CommandA | WinCall::CommandW | WinCall::Argv))
+    }
+
     // Function entry after a call. The zero return address and 32 bytes
     // of home space precede any strings, with the same alignment as CALL.
-    pub(super) fn encode(
-        arguments: &[u8],
-        imports: &[WinCall],
-    ) -> Result<(Vec<u8>, Option<Self>)> {
+    pub(super) fn encode(arguments: &[u8], imports: &[WinCall]) -> Result<(Vec<u8>, Option<Self>)> {
         const START: usize = 8 + 32;
         if !imports.iter().any(|call| call.extended()) {
             return Ok((alloc::vec![0; START], None));
@@ -176,20 +187,25 @@ impl Parameters {
         let text = core::str::from_utf8(&arguments[..arguments.len() - 1])
             .map_err(|_| Error::Arguments)?;
         let mut words = text.split('\0');
-        let name = words
-            .next()
-            .unwrap_or_default()
-            .rsplit('/')
-            .next()
-            .unwrap_or_default();
-        let count = words.clone().count();
+        let first = words.next().unwrap_or_default();
+        let name = first.rsplit('/').next().unwrap_or_default();
+        let count = words.count();
         if name.is_empty() || name.len() > 255 || count > 1024 {
             return Err(Error::Arguments);
         }
-        let mut argv = Vec::new();
-        argv.try_reserve_exact(count + 1).map_err(|_| Error::Limit)?;
-        argv.extend(core::iter::once(name).chain(words).map(String::from));
-        let line = windows_line(&argv);
+        // The arguments and separators follow the basename contiguously.
+        // Keep just that suffix for review, module and runtime consumers.
+        let literal = &text[first.len() - name.len()..];
+        let mut words = String::new();
+        words
+            .try_reserve_exact(literal.len())
+            .map_err(|_| Error::Limit)?;
+        words.push_str(literal);
+        let mut params = Self { words, wide: None };
+        if !Self::needs_line(imports) {
+            return Ok((alloc::vec![0; START], Some(params)));
+        }
+        let line = windows_words(params.arguments(), literal.len());
         // Include both terminators and preserve the original 16-byte
         // alignment even when UTF-8 and UTF-16 have different lengths.
         let wide = (START + line.len() + 1).next_multiple_of(2);
@@ -204,7 +220,8 @@ impl Parameters {
             bytes.extend_from_slice(&unit.to_le_bytes());
         }
         bytes.resize(len, 0);
-        Ok((bytes, Some(Self { argv, wide_offset: wide as u64 })))
+        params.wide = Some(wide..wide + units * 2);
+        Ok((bytes, Some(params)))
     }
 }
 
@@ -238,14 +255,17 @@ mod tests {
         let imports = [WinCall::CommandW, WinCall::Argv];
         let stack = Stack::windows("/pkg/tool.exe\0a b\0\0тест\0".as_bytes(), &imports).unwrap();
         let p = stack.1.as_ref().unwrap();
-        assert_eq!(p.argv, ["tool.exe", "a b", "", "тест"]);
+        assert_eq!(
+            p.arguments().collect::<Vec<_>>(),
+            ["tool.exe", "a b", "", "тест"]
+        );
         let command = "tool.exe \"a b\" \"\" тест\0";
         let bytes = stack.data();
         assert_eq!(stack.pointer() % 16, 8);
         assert_eq!(&bytes[..40], &[0; 40]);
         assert_eq!(&bytes[40..40 + command.len()], command.as_bytes());
         let wide: Vec<_> = command.encode_utf16().flat_map(u16::to_le_bytes).collect();
-        let start = p.wide_offset as usize;
+        let start = p.wide.as_ref().unwrap().start;
         assert_eq!(start % 2, 0);
         assert_eq!(&bytes[start..start + wide.len()], wide);
         for bad in [b"".as_slice(), b"\0", b"bad", b"bad\xff\0", b"/path/\0"] {
