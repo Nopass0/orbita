@@ -176,14 +176,36 @@ impl super::Events {
         let Source::Queue(map) = self.0.get(&ep)? else {
             return None;
         };
+        self.queue_deadline(map, now, &mut super::BTreeMap::new())
+    }
+
+    fn queue_deadline(
+        &self,
+        map: &super::EpollSet,
+        now: Instant,
+        seen: &mut super::BTreeMap<super::nested::Id, Option<Instant>>,
+    ) -> Option<Instant> {
         map.borrow()
             .watches
             .iter()
-            .filter(|(_, watch)| watch.mask & IN != 0)
+            .filter(|(_, watch)| watch.mask & (IN | super::RDNORM) != 0)
             .filter_map(|(&fd, watch)| {
-                let Source::Timer(timer) = self.0.get(&fd)? else {
+                let source = self.0.get(&fd)?;
+                if let Source::Queue(child) = source {
+                    let id = Rc::as_ptr(child);
+                    if let Some(due) = seen.get(&id) {
+                        return *due;
+                    }
+                    let due = self.queue_deadline(child, now, seen);
+                    seen.insert(id, due);
+                    return due;
+                }
+                let Source::Timer(timer) = source else {
                     return None;
                 };
+                if watch.mask & IN == 0 {
+                    return None;
+                }
                 let timer = timer.borrow();
                 // poll(epoll) only observes the queue. A previously delivered
                 // edge can still be latched after rearming through a duplicate.

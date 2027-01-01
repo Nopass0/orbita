@@ -1,7 +1,7 @@
 //! Bounded epoll delivery. A short result buffer must not let a permanently
 //! readable level-triggered prefix starve the rest of the ready set.
 use super::{BTreeMap, EDGE, Memory, ONESHOT, Result, Source, Waiting, Watch};
-use alloc::vec::Vec;
+use alloc::{boxed::Box, vec::Vec};
 use core::ops::Bound::{Excluded, Included, Unbounded};
 
 #[derive(Clone, Default)]
@@ -10,6 +10,7 @@ pub(super) struct Queue {
     // A position between keys survives deletion of the last delivered key.
     // The queue and this position are shared by all duplicates of its fd.
     after: Option<i32>,
+    pub(super) signals: Option<Box<super::nested::Signals>>,
 }
 
 impl Queue {
@@ -23,6 +24,7 @@ impl Queue {
         let wrap = self.after.map(|fd| (Unbounded, Included(fd)));
         // Keep an isolated wakeup on the stack. Larger batches only need
         // space for actual deliveries, never for the caller's maxevents.
+        let mut nested = super::nested::Scan::default();
         let mut first = None;
         let mut extra = Vec::new();
         'batch: for bounds in core::iter::once((start, Unbounded)).chain(wrap) {
@@ -33,7 +35,7 @@ impl Queue {
                 let Some(source) = sources.get(&fd) else {
                     continue;
                 };
-                let (current, mask, generation) = watch.probe(source);
+                let (current, mask, generation) = watch.probe(source, sources, &mut nested);
                 // A duplicate or a peer can drain the endpoint without
                 // going through this descriptor's reset_edge.
                 watch.last &= current;

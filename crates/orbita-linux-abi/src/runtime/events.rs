@@ -8,6 +8,9 @@ use alloc::rc::{Rc, Weak};
 use crate::time::Duration;
 
 mod delivery;
+mod nested;
+#[cfg(test)]
+mod nested_tests;
 pub(super) mod inotify;
 mod pipe;
 mod timer;
@@ -39,11 +42,15 @@ impl Watch {
     // Peek at exactly what epoll_wait could return, including a fresh
     // generation on an edge-triggered descriptor. Only delivery may
     // latch an edge or disarm a one-shot watch.
-    fn probe(&self, source: &Source) -> (u32, u32, (u64, u64)) {
-        let generation = source.generation();
+    fn probe(
+        &self,
+        source: &Source,
+        sources: &BTreeMap<i32, Source>,
+        nested: &mut nested::Scan,
+    ) -> (u32, u32, (u64, u64)) {
+        let (current, generation) = nested.sample(sources, source);
         let fresh = u32::from(generation.0 != self.generation.0) * (IN | RDNORM)
             | u32::from(generation.1 != self.generation.1) * (OUT | WRNORM);
-        let current = source.ready();
         // The edge selects a watch. epoll_wait then reports its entire
         // current readiness mask, including a still-writable socket on
         // a read edge. An unrequested edge must not select the watch.
@@ -82,6 +89,7 @@ type EpollSet = Rc<RefCell<delivery::Queue>>;
 #[derive(Default)]
 struct QueueScan<'a> {
     last: Option<(&'a EpollSet, u32)>,
+    nested: nested::Scan,
     #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(feature = "tools")))]
     counts: [u64; 2],
 }
@@ -98,7 +106,7 @@ impl<'a> QueueScan<'a> {
         // A readable epoll descriptor exposes neither the flags nor the
         // user data of the inner descriptor. Only epoll_wait delivers it.
         let pending = queue.borrow().watches.iter().any(|(fd, watch)| {
-            watch.mask != 0 && sources.get(fd).is_some_and(|s| watch.probe(s).1 != 0)
+            watch.mask != 0 && sources.get(fd).is_some_and(|s| watch.probe(s, sources, &mut self.nested).1 != 0)
         });
         let ready = if pending { IN | RDNORM } else { 0 };
         self.last = Some((queue, ready));
@@ -324,7 +332,7 @@ impl Events {
         self.0.remove(&n);
         for fd in self.0.values_mut() {
             if let Source::Queue(map) = fd {
-                map.borrow_mut().watches.remove(&n);
+                map.borrow_mut().remove(n);
             }
         }
     }
@@ -465,28 +473,34 @@ impl Events {
         let Source::Queue(watches) = self.0.get(&ep).ok_or(9)? else {
             return Err(22);
         };
-        if matches!(self.0.get(&fd), Some(Source::Queue(other)) if Rc::ptr_eq(other, watches)) {
-            return Err(22);
+        if let Some(Source::Queue(other)) = self.0.get(&fd) {
+            if Rc::ptr_eq(other, watches) {
+                return Err(22);
+            }
+            if op == 1 && !watches.borrow().watches.contains_key(&fd) {
+                nested::admit(&self.0, watches, other)?;
+            }
         }
-        let watches = &mut watches.borrow_mut().watches;
+        let mut queue = watches.borrow_mut();
         if op == 2 {
-            watches.remove(&fd).ok_or(2)?;
+            queue.remove(fd).ok_or(2)?;
             return Ok(0);
         }
         if op != 1 && op != 3 {
             return Err(22);
         }
-        if op == 1 && watches.contains_key(&fd) {
+        if op == 1 && queue.watches.contains_key(&fd) {
             return Err(17);
         }
-        if op == 3 && !watches.contains_key(&fd) {
+        if op == 3 && !queue.watches.contains_key(&fd) {
             return Err(2);
         }
         let mut data = [0; 12];
         vm.copy_out(p, &mut data)?;
         let mask = u32::from_le_bytes(data[..4].try_into().unwrap()) | HUP | ERR;
         let data = u64::from_le_bytes(data[4..].try_into().unwrap());
-        watches.insert(
+        queue.forget(fd);
+        queue.watches.insert(
             fd,
             Watch {
                 data,
