@@ -75,7 +75,8 @@ impl Event<'_> {
         let link = start.discovery.as_ref().ok_or(Bad)?;
         let trace = link.trace.as_ref().ok_or(Bad)?;
         let bundle = trace.bundle.as_ref().ok_or(Bad)?;
-        let sites = &bundle.initialize.as_ref().ok_or(Bad)?.launch;
+        let init = bundle.initialize.as_ref().ok_or(Bad)?;
+        let sites = &init.launch;
         let runtime = state.discovery.as_mut().ok_or(Bad)?;
         let current = runtime.bundle.selected.ok_or(Bad)?;
         let token = token(current)?;
@@ -148,6 +149,23 @@ impl Event<'_> {
                     }
                     2 if id == sites.invoke && visiting.contains(&current) => {
                         let target = launch.invoke(current, receiver, frame.get(args[1])?)?;
+                        if let Some(bindings) = &init.delegates {
+                            if Some(target) != candidate.constructor
+                                || bindings.get(current).is_none()
+                            {
+                                return Err(Bad);
+                            }
+                            let object = runtime.probe.receiver.allocate(current)?;
+                            self.provider_frame(
+                                state,
+                                start,
+                                link.slot + 12 + current * 2,
+                                &[object],
+                            )?;
+                            let runtime = state.discovery.as_ref().ok_or(Bad)?;
+                            frame.result = Some(runtime.probe.receiver.published(current)?);
+                            return Ok(false);
+                        }
                         runtime.waiting = Some(target);
                         return Ok(true);
                     }
@@ -175,7 +193,12 @@ impl Runtime {
             || probe.tag.is_none()
             || probe.returns.is_some()
             || probe.tag != probe.reflected.long
-            || probe.launch.pending != self.waiting
+            || probe.launch.pending
+                != bundle
+                    .classes
+                    .get(self.bundle.selected.ok_or(Bad)?)
+                    .ok_or(Bad)?
+                    .constructor
             || probe.launch.pending.is_none()
         {
             return Err(Bad);
@@ -196,6 +219,9 @@ impl Runtime {
             .map_err(|_| Bad)?;
         } else if enabled {
             return Err(Bad);
+        }
+        if init.delegates.is_some() {
+            return self.report_delegates(link, out);
         }
         writeln!(out,"APK prologue provider getDeclaredConstructor={} newInstance={} visiting={} waiting={}/{} <init>()V",
             init.launch.constructor,init.launch.invoke,self.bundle.visiting.as_ref().ok_or(Bad)?.len(),link.file,probe.launch.pending.ok_or(Bad)?).map_err(|_|Bad)?;

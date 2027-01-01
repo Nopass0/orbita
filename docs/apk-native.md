@@ -2388,8 +2388,20 @@ FOSS все четыре ссылки пусты. При нулевом резу
 
 [Поиск конструктора](../crates/orbita-apk/src/activity/prologue/provider_discovery_launch.rs)
 связан с выбранным классом и двумя разными пустыми массивами.
-При обращении через `newInstance` ещё ожидается выполнение тела
-конструктора этого класса. Объект не опубликован.
+При обращении через `newInstance` [объект](../crates/orbita-apk/src/activity/prologue/provider_discovery_delegates.rs)
+доступен вызывающему коду только после возврата из собственного
+конструктора и его базового `Object.<init>`. После проверки приведения
+к интерфейсу `invoke-interface` вызывает реализацию `dependencies()`
+по имени и полной сигнатуре из подписанного DEX.
+
+[Обе формы списка](../crates/orbita-apk/src/dex/read/api/provider_start/discovery_delegates.rs)
+возвращают неизменяемый объект. У `emptyList()` нет элементов.
+У `singletonList` ключ класса должен совпадать со ссылкой,
+прочитанной инструкцией `const-class`. В Telegram FOSS при разборе
+зависимостей `EmojiCompatInitializer` код получает
+`ProcessLifecycleInitializer` через итератор и проверяет карту
+уже обработанных классов. Рекурсивный вызов для найденного класса
+ещё ожидает исполнения.
 Четвёртый `onCreate` ещё не вернул результат. До его завершения
 `Application.onCreate` и Activity не вызываются.
 

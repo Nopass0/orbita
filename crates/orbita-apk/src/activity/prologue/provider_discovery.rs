@@ -29,8 +29,8 @@ pub(super) struct Runtime {
     trace: trace::Lookup,
     bundle: bundle::Walk,
     probe: initialize::Probe,
-    calls: [usize; 12],
-    steps: [usize; 12],
+    calls: Vec<usize>,
+    steps: Vec<usize>,
 }
 
 impl Runtime {
@@ -68,6 +68,16 @@ impl Event<'_> {
         }
         let receiver = plain::Instance::receiver(link.index.checked_sub(2).ok_or(Bad)?)?;
         let mut runtime = alloc::boxed::Box::<Runtime>::default();
+        let count = start
+            .process_methods()
+            .len()
+            .checked_sub(link.slot)
+            .ok_or(Bad)?;
+        if !(5..=44).contains(&count) {
+            return Err(Error::Limit);
+        }
+        runtime.calls = vec![0; count.max(12)];
+        runtime.steps = vec![0; count.max(12)];
         runtime.receiver = Some(receiver);
         state.discovery = Some(runtime);
         self.provider_frame(state, start, link.slot, &[receiver])?;
@@ -100,14 +110,13 @@ impl Event<'_> {
     ) -> Result<bool> {
         if frame.result.is_some()
             != (matches!(op, Op::Result(_)) || slot == 11 && matches!(op, Op::WideResult(_)))
-            || slot >= 12
         {
             return Err(Bad);
         }
         let link = start.discovery.as_ref().ok_or(Bad)?;
         let uid = self.checked_context()?.source.uid;
         let r = state.discovery.as_mut().ok_or(Bad)?;
-        if r.waiting.is_some() {
+        if r.waiting.is_some() || slot >= r.calls.len() || slot >= r.steps.len() {
             return Err(Bad);
         }
         r.calls[slot] += 1;
@@ -201,7 +210,7 @@ impl Event<'_> {
                 r.waiting = Some(link.start);
                 return Ok(true);
             }
-            (9..=11, _) => return self.initialize_service(state, start, slot, op, frame),
+            (9..=43, _) => return self.initialize_service(state, start, slot, op, frame),
             (8, _) => return self.bundle_service(state, start, op, frame),
             (5..=7, _) => return self.lookup_service(state, start, slot, op, frame),
             (2..=4, _) => return self.helper_service(state, start, slot, op, frame),
@@ -222,22 +231,7 @@ impl State {
             .private_authority(self.attachment.as_ref().ok_or(Bad)?.uid)?;
         if !r.looked_up
             || self.completed() != link.index
-            || r.waiting
-                != Some(link.trace.as_ref().map_or(link.start, |t| {
-                    t.bundle.as_ref().map_or(t.lookup.target, |b| {
-                        b.initialize.as_ref().map_or(b.sites.target, |i| {
-                            if i.reflect.is_some() {
-                                r.bundle
-                                    .selected
-                                    .and_then(|n| b.classes.get(n))
-                                    .and_then(|c| c.constructor)
-                                    .unwrap_or(i.wrapper.fallback)
-                            } else {
-                                i.wrapper.fallback
-                            }
-                        })
-                    })
-                }))
+            || r.waiting != Some(r.pending_method(link)?)
             || r.calls[..5].contains(&0)
             || !r.helper.connected(link)?
         {

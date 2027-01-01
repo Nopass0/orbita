@@ -189,7 +189,7 @@ pub(super) fn read(
     interface: &DexClass,
     locate: &impl Fn(&str) -> Option<usize>,
     owners: &mut Owners,
-) -> Result<Candidate> {
+) -> Result<(Candidate, DexClass)> {
     if !inheritance::app_namespace(name, '.') || !name.split('.').all(valid_identifier) {
         return Err(Bad);
     }
@@ -225,14 +225,17 @@ pub(super) fn read(
         .method("<init>", "()V")
         .filter(|m| m.access == 0x10001 && m.direct && m.code_offset.is_some() && m.code_units > 0)
         .map(|m| m.id);
-    Ok(Candidate {
-        constructor,
-        name: name.into(),
-        descriptor,
-        ty: d.word(def)?,
-        implements,
-        fields: constants(symbols, def, &class)?,
-    })
+    Ok((
+        Candidate {
+            constructor,
+            name: name.into(),
+            descriptor,
+            ty: d.word(def)?,
+            implements,
+            fields: constants(symbols, def, &class)?,
+        },
+        class,
+    ))
 }
 
 #[cfg(test)]

@@ -1,0 +1,512 @@
+//! Construct the exact class selected by the signed bytecode. Publication
+//! requires both Object.<init> and the return of the real constructor.
+//! Dispatch through the declared interface only after a checked cast.
+use super::*;
+use bundle::{VISITING, token};
+
+#[derive(Default, PartialEq, Eq, Clone, Copy)]
+enum Phase {
+    #[default]
+    Vacant,
+    Allocated,
+    Base,
+    Published,
+    Cast,
+    Invoked,
+    Returned,
+}
+
+#[derive(Default)]
+pub(super) struct Receiver {
+    owner: usize,
+    phase: Phase,
+    list: Option<Dependencies>,
+}
+
+// The only constructors of these immutable lists are emptyList() and
+// singletonList(). Keep iterator identity and progress local to each call.
+struct Dependencies {
+    list: Value,
+    iterator: Value,
+    child: Option<usize>,
+    open: bool,
+    read: bool,
+    checked: bool,
+}
+impl Dependencies {
+    fn new(owner: usize, child: Option<usize>, argument: Option<Value>) -> Result<Self> {
+        if owner >= 16 || child.map(token).transpose()? != argument {
+            return Err(Bad);
+        }
+        Ok(Self {
+            list: Value::Object(usize::MAX - 112 - owner),
+            iterator: Value::Object(usize::MAX - 128 - owner),
+            child,
+            open: false,
+            read: false,
+            checked: false,
+        })
+    }
+    fn is_empty(&self, object: Value) -> Result<bool> {
+        (self.list == object)
+            .then_some(self.child.is_none())
+            .ok_or(Bad)
+    }
+    fn iterator(&mut self, object: Value) -> Result<Value> {
+        if self.list != object || self.open {
+            return Err(Bad);
+        }
+        self.open = true;
+        Ok(self.iterator)
+    }
+    fn has_next(&self, object: Value) -> Result<bool> {
+        if self.iterator != object || !self.open {
+            return Err(Bad);
+        }
+        Ok(!self.read && self.child.is_some())
+    }
+    fn next(&mut self, object: Value) -> Result<Value> {
+        if !self.has_next(object)? {
+            return Err(Bad);
+        }
+        self.read = true;
+        token(self.child.ok_or(Bad)?)
+    }
+    fn cast(&mut self, class: Value) -> Result<()> {
+        if !self.read || self.checked || token(self.child.ok_or(Bad)?)? != class {
+            return Err(Bad);
+        }
+        self.checked = true;
+        Ok(())
+    }
+    fn selected(&self, class: Value) -> Result<usize> {
+        let child = self.child.ok_or(Bad)?;
+        if !self.checked || token(child)? != class {
+            return Err(Bad);
+        }
+        Ok(child)
+    }
+}
+
+impl Receiver {
+    pub(super) fn started(&self) -> bool {
+        self.phase != Phase::Vacant
+    }
+    pub(super) fn allocate(&mut self, owner: usize) -> Result<Value> {
+        if self.started() || owner >= 16 {
+            return Err(Bad);
+        }
+        self.owner = owner;
+        self.phase = Phase::Allocated;
+        Ok(self.object())
+    }
+    fn object(&self) -> Value {
+        Value::Object(usize::MAX - 96 - self.owner)
+    }
+    fn check(&self, owner: usize, phase: Phase) -> Result<()> {
+        if self.owner != owner || self.phase != phase {
+            return Err(Bad);
+        }
+        Ok(())
+    }
+    fn advance(&mut self, owner: usize, value: Value, from: Phase, to: Phase) -> Result<()> {
+        self.check(owner, from)?;
+        if value != self.object() {
+            return Err(Bad);
+        }
+        self.phase = to;
+        Ok(())
+    }
+    pub(super) fn published(&self, owner: usize) -> Result<Value> {
+        self.check(owner, Phase::Published)?;
+        Ok(self.object())
+    }
+    fn collection(
+        &mut self,
+        owner: usize,
+        child: Option<usize>,
+        parameter: Option<Value>,
+    ) -> Result<Value> {
+        self.check(owner, Phase::Invoked)?;
+        if self.list.is_some() {
+            return Err(Bad);
+        }
+        let list = Dependencies::new(owner, child, parameter)?;
+        let id = list.list;
+        self.list = Some(list);
+        Ok(id)
+    }
+    fn finish(&mut self, owner: usize, value: Value) -> Result<()> {
+        self.check(owner, Phase::Invoked)?;
+        if self.list.as_ref().ok_or(Bad)?.list != value {
+            return Err(Bad);
+        }
+        self.phase = Phase::Returned;
+        Ok(())
+    }
+    fn returned(&mut self, owner: usize) -> Result<&mut Dependencies> {
+        self.check(owner, Phase::Returned)?;
+        self.list.as_mut().ok_or(Bad)
+    }
+}
+
+impl Event<'_> {
+    pub(super) fn delegate_body(
+        &mut self,
+        state: &mut State,
+        start: &ProviderStart,
+        slot: usize,
+        op: Op,
+        frame: &mut Frame,
+    ) -> Result<bool> {
+        let link = start.discovery.as_ref().ok_or(Bad)?;
+        let bundle = link
+            .trace
+            .as_ref()
+            .and_then(|t| t.bundle.as_ref())
+            .ok_or(Bad)?;
+        let init = bundle.initialize.as_ref().ok_or(Bad)?;
+        let r = state.discovery.as_mut().ok_or(Bad)?;
+        let current = r.bundle.selected.ok_or(Bad)?;
+        let binding = init
+            .delegates
+            .as_ref()
+            .and_then(|b| b.get(current))
+            .ok_or(Bad)?;
+        if !r.bundle.visiting.as_ref().ok_or(Bad)?.contains(&current) {
+            return Err(Bad);
+        }
+        let receiver = &mut r.probe.receiver;
+        match (slot.checked_sub(12 + current * 2), op) {
+            (
+                Some(0),
+                Op::Invoke {
+                    target: Call::Local(id),
+                    argc: 1,
+                    args,
+                },
+            ) if id == usize::from(binding.base) && binding.base == link.object_init => {
+                receiver.advance(current, frame.get(args[0])?, Phase::Allocated, Phase::Base)?;
+            }
+            (Some(0), Op::Return(None)) => {
+                receiver.advance(current, frame.get(0)?, Phase::Base, Phase::Published)?;
+                return Ok(true);
+            }
+            (Some(1), Op::Class(dst, class)) => {
+                receiver.check(current, Phase::Invoked)?;
+                let index = binding.child.ok_or(Bad)?;
+                let expected = token(index)?;
+                if expected != Value::Class(class)
+                    || !bundle.classes.get(index).is_some_and(|c| c.implements)
+                {
+                    return Err(Bad);
+                }
+                frame.put(dst, expected);
+            }
+            (
+                Some(1),
+                Op::Invoke {
+                    target: Call::Local(id),
+                    argc,
+                    args,
+                },
+            ) if id == usize::from(binding.collection) => {
+                let parameter = match argc {
+                    0 => None,
+                    1 => Some(frame.get(args[0])?),
+                    _ => return Err(Bad),
+                };
+                frame.result = Some(receiver.collection(current, binding.child, parameter)?);
+            }
+            (Some(1), Op::Result(dst)) => {
+                let value = frame.result.take().ok_or(Bad)?;
+                frame.put(dst, value);
+            }
+            (Some(1), Op::Return(Some(src))) => {
+                receiver.finish(current, frame.get(src)?)?;
+                return Ok(true);
+            }
+            _ => return Err(Error::Framework),
+        }
+        Ok(false)
+    }
+
+    pub(super) fn delegate_call(
+        &mut self,
+        state: &mut State,
+        start: &ProviderStart,
+        op: Op,
+        frame: &mut Frame,
+    ) -> Result<bool> {
+        let link = start.discovery.as_ref().ok_or(Bad)?;
+        let bundle = link
+            .trace
+            .as_ref()
+            .and_then(|t| t.bundle.as_ref())
+            .ok_or(Bad)?;
+        let init = bundle.initialize.as_ref().ok_or(Bad)?;
+        let sites = &init.launch;
+        let r = state.discovery.as_mut().ok_or(Bad)?;
+        let current = r.bundle.selected.ok_or(Bad)?;
+        let binding = init
+            .delegates
+            .as_ref()
+            .and_then(|b| b.get(current))
+            .ok_or(Bad)?;
+        let receiver = &mut r.probe.receiver;
+        if !r.bundle.visiting.as_ref().ok_or(Bad)?.contains(&current) {
+            return Err(Bad);
+        }
+        match op {
+            Op::Startup(StartupOp::Cast { object, interface })
+                if interface == bundle.sites.literal
+                    && bundle.classes.get(current).is_some_and(|c| c.implements) =>
+            {
+                receiver.advance(current, frame.get(object)?, Phase::Published, Phase::Cast)?;
+            }
+            Op::Startup(StartupOp::Cast { object, interface })
+                if interface == bundle.sites.cast_class =>
+            {
+                receiver.returned(current)?.cast(frame.get(object)?)?;
+            }
+            Op::Startup(StartupOp::ReadMember {
+                dst,
+                receiver: owner,
+                field,
+            }) if [link.context_field, link.collections[1].2].contains(&field)
+                && frame.get(owner)? == HELPER =>
+            {
+                frame.put(dst, r.helper.read(field)?);
+            }
+            Op::Invoke {
+                target: Call::Local(id),
+                argc,
+                args,
+            } => {
+                let id = u16::try_from(id).map_err(|_| Bad)?;
+                let object = frame.get(args[0])?;
+                if id == sites.dependencies && argc == 1 {
+                    receiver.advance(current, object, Phase::Cast, Phase::Invoked)?;
+                    self.provider_frame(state, start, link.slot + 13 + 2 * current, &[object])?;
+                    let r = state.discovery.as_mut().ok_or(Bad)?;
+                    frame.result = Some(r.probe.receiver.returned(current)?.list);
+                    return Ok(false);
+                }
+                let instance = receiver.object();
+                let list = receiver.returned(current)?;
+                let value = match argc {
+                    1 if id == sites.empty => Value::Int(i32::from(list.is_empty(object)?)),
+                    1 if id == sites.iterator => list.iterator(object)?,
+                    1 if id == bundle.sites.has_next => {
+                        Value::Int(i32::from(list.has_next(object)?))
+                    }
+                    1 if id == bundle.sites.next => list.next(object)?,
+                    2 if id == sites.has && object == MAP => {
+                        let child = list.selected(frame.get(args[1])?)?;
+                        Value::Int(i32::from(
+                            r.helper.resolved.as_ref().ok_or(Bad)?.contains_key(&child),
+                        ))
+                    }
+                    3 if id == bundle.sites.target
+                        && object == HELPER
+                        && frame.get(args[2])? == VISITING =>
+                    {
+                        let child = list.selected(frame.get(args[1])?)?;
+                        if !bundle.classes.get(child).is_some_and(|c| c.implements)
+                            || r.helper.resolved.as_ref().ok_or(Bad)?.contains_key(&child)
+                        {
+                            return Err(Bad);
+                        }
+                        r.waiting = Some(id);
+                        return Ok(true);
+                    }
+                    2 if id == sites.create
+                        && object == instance
+                        && frame.get(args[1])? == Value::Application
+                        && list.child.is_none() =>
+                    {
+                        r.waiting = Some(binding.create);
+                        return Ok(true);
+                    }
+                    _ => return Err(Error::Framework),
+                };
+                frame.result = Some(value);
+            }
+            _ => return Err(Error::Framework),
+        }
+        Ok(false)
+    }
+}
+impl Runtime {
+    pub(in super::super) fn pending_method(&self, link: &Discovery) -> Result<u16> {
+        let Some(trace) = link.trace.as_ref() else {
+            return Ok(link.start);
+        };
+        let Some(bundle) = trace.bundle.as_ref() else {
+            return Ok(trace.lookup.target);
+        };
+        let Some(init) = bundle.initialize.as_ref() else {
+            return Ok(bundle.sites.target);
+        };
+        if init.reflect.is_none() {
+            return Ok(init.wrapper.fallback);
+        }
+        let current = self.bundle.selected.ok_or(Bad)?;
+        let Some(bindings) = &init.delegates else {
+            return bundle
+                .classes
+                .get(current)
+                .and_then(|c| c.constructor)
+                .ok_or(Bad);
+        };
+        let binding = bindings.get(current).ok_or(Bad)?;
+        let receiver = &self.probe.receiver;
+        receiver.check(current, Phase::Returned)?;
+        let list = receiver.list.as_ref().ok_or(Bad)?;
+        if list.child != binding.child {
+            return Err(Bad);
+        }
+        if let Some(child) = list.child {
+            list.selected(token(child)?)?;
+            Ok(bundle.sites.target)
+        } else {
+            Ok(binding.create)
+        }
+    }
+
+    pub(super) fn report_delegates(&self, link: &Discovery, out: &mut String) -> Result<()> {
+        let bundle = link
+            .trace
+            .as_ref()
+            .and_then(|t| t.bundle.as_ref())
+            .ok_or(Bad)?;
+        let init = bundle.initialize.as_ref().ok_or(Bad)?;
+        let current = self.bundle.selected.ok_or(Bad)?;
+        let binding = init
+            .delegates
+            .as_ref()
+            .and_then(|v| v.get(current))
+            .ok_or(Bad)?;
+        let constructor = bundle
+            .classes
+            .get(current)
+            .and_then(|c| c.constructor)
+            .ok_or(Bad)?;
+        let offset = 12 + 2 * current;
+        if self.calls.get(offset..offset + 2).ok_or(Bad)?.contains(&0)
+            || self.calls[12..]
+                .iter()
+                .enumerate()
+                .any(|(n, &count)| n / 2 != current && count != 0)
+        {
+            return Err(Bad);
+        }
+        writeln!(out,"APK prologue provider getDeclaredConstructor={} newInstance={} visiting={} constructor={}/{} calls={} steps={} base={} published=true",
+            init.launch.constructor,init.launch.invoke,self.bundle.visiting.as_ref().ok_or(Bad)?.len(),link.file,constructor,self.calls[offset],self.steps[offset],binding.base).map_err(|_|Bad)?;
+        writeln!(out,"APK prologue provider interface={} dependencies={}/{} calls={} steps={} collection={} size={}",
+            init.launch.dependencies,link.file,binding.dependencies,self.calls[offset+1],self.steps[offset+1],binding.collection,usize::from(binding.child.is_some())).map_err(|_|Bad)?;
+        if let Some(index) = binding.child {
+            let class = bundle.classes.get(index).ok_or(Bad)?;
+            writeln!(out,"APK prologue provider dependency={}/{} {} waiting={}/{} {}(Ljava/lang/Class;Ljava/util/Set;)Ljava/lang/Object;",
+                link.file,class.ty,class.name.escape_default(),link.file,self.pending_method(link)?,bundle.sites.name.escape_default()).map_err(|_|Bad)?;
+        } else {
+            writeln!(out,"APK prologue provider interface={} waiting={}/{} (Landroid/content/Context;)Ljava/lang/Object;",
+                init.launch.create,link.file,self.pending_method(link)?).map_err(|_|Bad)?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn provider_initialization_publishes_after_the_selected_constructor_returns() {
+        let mut receiver = Receiver::default();
+        assert!(receiver.allocate(16).is_err());
+        let object = receiver.allocate(1).unwrap();
+        assert!(receiver.allocate(1).is_err());
+        assert!(receiver.published(1).is_err());
+        assert!(
+            receiver
+                .advance(0, object, Phase::Allocated, Phase::Base)
+                .is_err()
+        );
+        assert!(
+            receiver
+                .advance(1, HELPER, Phase::Allocated, Phase::Base)
+                .is_err()
+        );
+        assert!(
+            receiver
+                .advance(1, object, Phase::Base, Phase::Published)
+                .is_err()
+        );
+        receiver
+            .advance(1, object, Phase::Allocated, Phase::Base)
+            .unwrap();
+        assert!(receiver.published(1).is_err());
+        receiver
+            .advance(1, object, Phase::Base, Phase::Published)
+            .unwrap();
+        assert_eq!(receiver.published(1), Ok(object));
+        assert!(receiver.published(2).is_err());
+        assert!(
+            receiver
+                .advance(1, object, Phase::Cast, Phase::Invoked)
+                .is_err()
+        );
+        receiver
+            .advance(1, object, Phase::Published, Phase::Cast)
+            .unwrap();
+        receiver
+            .advance(1, object, Phase::Cast, Phase::Invoked)
+            .unwrap();
+        assert!(receiver.collection(1, Some(2), Some(object)).is_err());
+        let list = receiver
+            .collection(1, Some(2), Some(token(2).unwrap()))
+            .unwrap();
+        assert!(
+            receiver
+                .collection(1, Some(2), Some(token(2).unwrap()))
+                .is_err()
+        );
+        assert!(receiver.returned(1).is_err());
+        assert!(receiver.finish(1, object).is_err());
+        receiver.finish(1, list).unwrap();
+        assert_eq!(receiver.returned(1).unwrap().list, list);
+        assert!(receiver.returned(0).is_err());
+        assert!(Receiver::default().published(1).is_err());
+    }
+    #[test]
+    fn provider_initialization_dependency_iterator_checks_class_and_exhaustion() {
+        let child = token(0).unwrap();
+        let mut list = Dependencies::new(1, Some(0), Some(child)).unwrap();
+        assert!(list.next(list.iterator).is_err());
+        assert!(list.cast(child).is_err());
+        assert_eq!(list.is_empty(list.list), Ok(false));
+        let iter = list.iterator(list.list).unwrap();
+        assert!(list.iterator(list.list).is_err());
+        assert!(list.has_next(list.list).is_err());
+        assert_eq!(list.has_next(iter), Ok(true));
+        assert_eq!(list.next(iter), Ok(child));
+        assert_eq!(list.has_next(iter), Ok(false));
+        assert!(list.next(iter).is_err());
+        assert!(list.selected(child).is_err());
+        assert!(list.cast(token(1).unwrap()).is_err());
+        list.cast(child).unwrap();
+        assert_eq!(list.selected(child), Ok(0));
+        assert!(list.selected(token(1).unwrap()).is_err());
+    }
+    #[test]
+    fn provider_initialization_empty_list_has_no_injected_dependency() {
+        assert!(Dependencies::new(2, None, Some(token(1).unwrap())).is_err());
+        assert!(Dependencies::new(2, Some(1), None).is_err());
+        let mut list = Dependencies::new(0, None, None).unwrap();
+        assert_eq!(list.is_empty(list.list), Ok(true));
+        let iter = list.iterator(list.list).unwrap();
+        assert_eq!(list.has_next(iter), Ok(false));
+        assert!(list.next(iter).is_err());
+        assert!(list.selected(token(0).unwrap()).is_err());
+    }
+}

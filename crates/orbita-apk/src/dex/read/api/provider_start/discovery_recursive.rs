@@ -11,6 +11,10 @@ pub(crate) struct Launch {
     pub has: u16,
     pub constructor: u16,
     pub invoke: u16,
+    pub dependencies: u16,
+    pub empty: u16,
+    pub iterator: u16,
+    pub create: u16,
 }
 
 impl Cursor<'_> {
@@ -105,7 +109,12 @@ impl Cursor<'_> {
         ]);
         Ok((instance, constructor, invoke))
     }
-    fn abstract_call(&mut self, interface: &DexClass, args: &[u8], descriptor: &str) -> Result<()> {
+    fn abstract_call(
+        &mut self,
+        interface: &DexClass,
+        args: &[u8],
+        descriptor: &str,
+    ) -> Result<u16> {
         let id = self.invoke(0x72, args)?;
         if !interface
             .methods
@@ -114,7 +123,7 @@ impl Cursor<'_> {
         {
             return Err(Error::Framework);
         }
-        Ok(())
+        Ok(id)
     }
     fn dependencies(
         &mut self,
@@ -123,11 +132,12 @@ impl Cursor<'_> {
         interface: &DexClass,
         map: u16,
         sites: &iteration::Sites,
-    ) -> Result<()> {
-        self.abstract_call(interface, &[init], "()Ljava/util/List;")?;
+        has: u16,
+    ) -> Result<(u16, u16, u16)> {
+        let dependencies = self.abstract_call(interface, &[init], "()Ljava/util/List;")?;
         let list = self.result()?;
         spare(list, &[init])?;
-        self.public_call(symbols, 0x72, &[list], LIST, "isEmpty", "()Z")?;
+        let is_empty = self.public_call(symbols, 0x72, &[list], LIST, "isEmpty", "()Z")?;
         let result = self.int_result()?;
         spare(result, &[init, list])?;
         let empty = self.branch(0x39, result)?;
@@ -140,14 +150,9 @@ impl Cursor<'_> {
         }
         let live = [init, children.register, children.item];
         let table = self.member_at(map, &live)?;
-        self.public_call(
-            symbols,
-            0x72,
-            &[table, children.item],
-            TABLE,
-            "containsKey",
-            HAS,
-        )?;
+        if self.invoke(0x72, &[table, children.item])? != has {
+            return Err(Bad);
+        }
         let present = self.int_result()?;
         spare(present, &live)?;
         let known = self.branch(0x39, present)?;
@@ -157,7 +162,8 @@ impl Cursor<'_> {
         self.target(known)?;
         self.back(children.start)?;
         self.target(empty)?;
-        self.target(children.end)
+        self.target(children.end)?;
+        Ok((dependencies, is_empty, children.iterator))
     }
 
     fn reject_cycle(&mut self, symbols: &mut Symbols<'_, '_>, class: u8, zero: u8) -> Result<()> {
@@ -278,9 +284,10 @@ pub(super) fn read(
     let second = c.pc;
     let (instance, constructor, invoke) =
         c.initialize_object(symbols, class, zero, sites.literal)?;
-    c.dependencies(symbols, instance, interface, layout.map, sites)?;
+    let (dependencies, empty, iterator) =
+        c.dependencies(symbols, instance, interface, layout.map, sites, has)?;
     let context = c.member_at(layout.context, &[instance])?;
-    c.abstract_call(
+    let create = c.abstract_call(
         interface,
         &[instance, context],
         "(Landroid/content/Context;)Ljava/lang/Object;",
@@ -374,6 +381,10 @@ pub(super) fn read(
             has,
             constructor,
             invoke,
+            dependencies,
+            empty,
+            iterator,
+            create,
         },
     ))
 }

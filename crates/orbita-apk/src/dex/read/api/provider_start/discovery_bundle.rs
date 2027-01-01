@@ -49,12 +49,24 @@ impl Draft {
         let (key, resource) =
             candidates::resource(symbols, file, sites.marker, locate, &mut owners)?;
         let interface = candidates::interface(symbols, file, sites.literal, locate, &mut owners)?;
-        let classes = names
+        let (classes, definitions): (Vec<_>, Vec<_>) = names
             .iter()
             .map(|name| candidates::read(symbols, file, name, &interface, locate, &mut owners))
-            .collect::<Result<Vec<_>>>()?;
+            .collect::<Result<Vec<_>>>()?
+            .into_iter()
+            .unzip();
         let initialize = initialize::Draft::capture(
-            symbols, file, helper, layout, error, &interface, &sites, lookup, locate,
+            symbols,
+            file,
+            helper,
+            layout,
+            error,
+            &interface,
+            &classes,
+            &definitions,
+            &sites,
+            lookup,
+            locate,
         )
         .ok();
         Ok(Self {

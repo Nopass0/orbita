@@ -2,6 +2,8 @@
 //! separate original methods. The platform class exists on API 19/20,
 //! while its zero-argument isEnabled overload does not.
 use super::*;
+#[path = "discovery_delegates.rs"]
+mod delegates;
 #[path = "discovery_enabled.rs"]
 mod enabled;
 #[path = "discovery_recursive.rs"]
@@ -21,11 +23,13 @@ pub(crate) struct Initialize {
     pub enabled: u16,
     pub launch: recursive::Launch,
     pub reflect: Option<reflection::Binding>,
+    pub delegates: Option<Vec<delegates::Binding>>,
     pub wrapper: enabled::Guard,
 }
 pub(super) struct Draft {
     link: Initialize,
     reflect: Option<reflection::Draft>,
+    delegates: Option<delegates::Draft>,
     body: Method,
     probe: Method,
     handlers: [[usize; 2]; 2],
@@ -39,6 +43,8 @@ impl Draft {
         layout: &fields::Layout,
         error: &DexClass,
         interface: &DexClass,
+        classes: &[candidates::Candidate],
+        definitions: &[DexClass],
         sites: &iteration::Sites,
         trace: &lookup::Sites,
         locate: &impl Fn(&str) -> Option<usize>,
@@ -50,12 +56,15 @@ impl Draft {
         let (def, class) = local(symbols, symbols.d, file, &trace.trace, OBJECT, locate)?;
         let (probe, wrapper, guards) = enabled::read(symbols, &class, def, enabled)?;
         Ok(Self {
+            delegates: delegates::Draft::capture(symbols, interface, classes, definitions, &launch)
+                .ok(),
             reflect: reflection::Draft::capture(symbols, &class, def, &wrapper).ok(),
             link: Initialize {
                 enabled,
                 wrapper,
                 launch,
                 reflect: None,
+                delegates: None,
             },
             body,
             probe,
@@ -89,7 +98,12 @@ impl Draft {
                 .iter()
                 .all(|c| !c.implements || (c.constructor.is_some() && !c.name.contains('$')))
         {
-            draft.finish(&mut self.link, trace, start, lookup);
+            draft.finish(&mut self.link, trace, start, &lookup);
+            if self.link.reflect.is_some()
+                && let Some(implementations) = self.delegates
+            {
+                implementations.finish(&mut self.link, trace, start, lookup);
+            }
         }
         bundle.initialize = Some(self.link);
     }

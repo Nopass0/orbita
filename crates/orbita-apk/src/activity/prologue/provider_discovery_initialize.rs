@@ -1,6 +1,8 @@
 //! Linkage errors are dispatched to the exact typed handler declared by the
 //! signed method. The synchronous call cannot return without a real result.
 use super::*;
+#[path = "provider_discovery_delegates.rs"]
+mod delegates;
 #[path = "provider_discovery_launch.rs"]
 mod launch;
 #[path = "provider_discovery_reflection.rs"]
@@ -20,6 +22,7 @@ pub(super) struct Probe {
     returns: Option<Value>,
     reflected: reflection::Reflection,
     launch: launch::Launch,
+    receiver: delegates::Receiver,
     raised: Option<Fault>,
     caught: Option<Fault>,
 }
@@ -178,6 +181,12 @@ impl Event<'_> {
             (10 | 11, Op::Return(Some(src))) if init.reflect.is_some() => {
                 r.probe.return_boolean(frame.get(src)?)?;
                 return Ok(true);
+            }
+            (12..=43, _) if init.delegates.is_some() => {
+                return self.delegate_body(state, start, slot, op, frame);
+            }
+            (9, _) if init.delegates.is_some() && r.probe.receiver.started() => {
+                return self.delegate_call(state, start, op, frame);
             }
             (9, _) if init.reflect.is_some() => {
                 return self.launch_service(state, start, op, frame);
