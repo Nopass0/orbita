@@ -68,6 +68,7 @@ pub(super) enum Api {
     WriteFile,
     ReadFile,
     ArgvW,
+    DirectoryA,
     DirectoryW,
     ConsoleMode,
     SetConsoleMode,
@@ -116,6 +117,7 @@ impl Api {
             | Self::CreateDirectoryW
             | Self::GetFileInformationByHandle
             | Self::ArgvW
+            | Self::DirectoryA
             | Self::DirectoryW
             | Self::ConsoleMode
             | Self::SetConsoleMode => 2,
@@ -160,10 +162,10 @@ impl Api {
             },
             Self::Process(p) => match p {
                 P::Version => 0,
-                P::SetCurrent | P::ConsoleTitle => 1,
+                P::SetCurrent | P::SetCurrentA | P::ConsoleTitle => 1,
                 P::SetVariable | P::WindowsDir | P::ExitCode | P::Wait => 2,
                 P::Expand | P::Release => 3,
-                P::FullPath => 4,
+                P::FullPath | P::FullPathA => 4,
                 P::Create => 10,
             },
         };
@@ -278,6 +280,7 @@ impl Api {
             b"GetStdHandle" => Self::GetStdHandle,
             b"WriteFile" => Self::WriteFile,
             b"ReadFile" => Self::ReadFile,
+            b"GetCurrentDirectoryA" => Self::DirectoryA,
             b"GetCurrentDirectoryW" => Self::DirectoryW,
             b"GetConsoleMode" => Self::ConsoleMode,
             b"SetConsoleMode" => Self::SetConsoleMode,
@@ -339,6 +342,7 @@ impl Api {
             Self::WriteFile => "WriteFile",
             Self::ReadFile => "ReadFile",
             Self::ArgvW => "CommandLineToArgvW",
+            Self::DirectoryA => "GetCurrentDirectoryA",
             Self::DirectoryW => "GetCurrentDirectoryW",
             Self::ConsoleMode => "GetConsoleMode",
             Self::SetConsoleMode => "SetConsoleMode",
@@ -514,7 +518,9 @@ impl Console {
             Api::GetCommandLineA => Ok(Reply::Value(self.narrow)),
             Api::GetCommandLineW => Ok(Reply::Value(self.unicode)),
             Api::ArgvW => self.argv(mem, a, b),
-            Api::DirectoryW => Self::current_dir(mem, a, b),
+            Api::DirectoryA | Api::DirectoryW => {
+                Self::current_dir(mem, a, b, api == Api::DirectoryW)
+            }
             Api::ConsoleMode => {
                 let result = Self::mode(a)?;
                 self.last_error = 6; // ERROR_INVALID_HANDLE, the streams are pipes.
@@ -717,6 +723,9 @@ mod tests {
             b"GetFileType",
             b"GetConsoleMode",
             b"SetConsoleMode",
+            b"GetCurrentDirectoryA",
+            b"GetFullPathNameA",
+            b"SetCurrentDirectoryA",
             b"GetLastError",
             b"SetLastError",
             b"MultiByteToWideChar",

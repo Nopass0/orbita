@@ -489,6 +489,13 @@ mod tests {
         check_windows_import("SetFilePointer", WinCall::SetFilePointer, 99, 16);
     }
 
+    #[test]
+    fn narrow_process_paths_append_ids_and_match_wide_argument_counts() {
+        check_windows_import("GetCurrentDirectoryA", WinCall::DirectoryA, 100, 8);
+        check_windows_import("GetFullPathNameA", WinCall::FullPathA, 101, 16);
+        check_windows_import("SetCurrentDirectoryA", WinCall::SetCurrentA, 102, 4);
+    }
+
     fn check_windows_import(symbol: &str, call: WinCall, id: u8, cleanup: u16) {
         let win32 = include_bytes!("../../tests/examples/hello32.exe").as_slice();
         for (source, lookup, iat) in [(win32, 0x5c, 0x6c), (WIN64, 0x60, 0x80)] {

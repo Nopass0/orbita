@@ -3,6 +3,7 @@ use super::*;
 use crate::native::{Stack, gate_return};
 use orbita_fs::{BlockSize, DesktopFiles, FsCapabilities, MemoryVolume, VolumeId};
 
+mod directories;
 mod information;
 mod moves;
 mod names;
@@ -56,6 +57,9 @@ fn parameters() -> (Console, Stack) {
         WinCall::DeleteFileW,
         WinCall::GetFileSize,
         WinCall::SetFilePointer,
+        WinCall::DirectoryA,
+        WinCall::FullPathA,
+        WinCall::SetCurrentA,
     ];
     let stack = Stack::windows(b"hello.exe\0", &c.imports).unwrap();
     (c, stack)

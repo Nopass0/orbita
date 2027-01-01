@@ -13,7 +13,9 @@ pub(crate) enum Call {
     SetVariable,
     Expand,
     FullPath,
+    FullPathA,
     SetCurrent,
+    SetCurrentA,
     WindowsDir,
     Version,
     ConsoleTitle,
@@ -29,7 +31,9 @@ impl Call {
             b"SetEnvironmentVariableW" => Self::SetVariable,
             b"ExpandEnvironmentStringsW" => Self::Expand,
             b"GetFullPathNameW" => Self::FullPath,
+            b"GetFullPathNameA" => Self::FullPathA,
             b"SetCurrentDirectoryW" => Self::SetCurrent,
+            b"SetCurrentDirectoryA" => Self::SetCurrentA,
             b"GetWindowsDirectoryW" => Self::WindowsDir,
             b"GetVersion" => Self::Version,
             b"SetConsoleTitleW" => Self::ConsoleTitle,
@@ -46,7 +50,9 @@ impl Call {
             Self::SetVariable => "SetEnvironmentVariableW",
             Self::Expand => "ExpandEnvironmentStringsW",
             Self::FullPath => "GetFullPathNameW",
+            Self::FullPathA => "GetFullPathNameA",
             Self::SetCurrent => "SetCurrentDirectoryW",
+            Self::SetCurrentA => "SetCurrentDirectoryA",
             Self::WindowsDir => "GetWindowsDirectoryW",
             Self::Version => "GetVersion",
             Self::ConsoleTitle => "SetConsoleTitleW",
@@ -86,6 +92,23 @@ impl Environment {
             }
             units.try_reserve(1).map_err(|_| Error::Limit)?;
             units.push(unit);
+        }
+        Err(Error::Limit)
+    }
+
+    // The selected-file profile has its own text budget. Charge the
+    // terminator and every input byte, including failed size probes.
+    fn narrow_path(&mut self, mem: &Memory, at: u64) -> Result<String> {
+        let mut bytes = Vec::new();
+        for i in 0..=MAX_TEXT {
+            self.spend(1)?;
+            let address = at.checked_add(i as u64).ok_or(Error::Address)?;
+            let b = mem.number(address, 1)? as u8;
+            if b == 0 {
+                return String::from_utf8(bytes).map_err(|_| Error::Arguments);
+            }
+            bytes.try_reserve(1).map_err(|_| Error::Limit)?;
+            bytes.push(b);
         }
         Err(Error::Limit)
     }
@@ -264,27 +287,55 @@ impl Console {
                 let value = self.environment.expand(&input)?;
                 self.environment.put(mem, &value, b, c as u32, true)
             }
-            Call::FullPath | Call::SetCurrent => {
-                let input = self.environment.read(mem, a, MAX_TEXT)?;
-                let Some(path) = full_path(&input) else {
+            Call::FullPath | Call::FullPathA | Call::SetCurrent | Call::SetCurrentA => {
+                let wide = matches!(call, Call::FullPath | Call::SetCurrent);
+                let input = if wide {
+                    self.environment.read(mem, a, MAX_TEXT)?
+                } else {
+                    match self.environment.narrow_path(mem, a) {
+                        Err(Error::Arguments) => return self.failure(1113),
+                        text => text?,
+                    }
+                };
+                let Some(mut path) = full_path(&input) else {
                     return self.failure(123);
                 };
-                if call == Call::SetCurrent {
+                if matches!(call, Call::SetCurrent | Call::SetCurrentA) {
                     return if path == "C:\\" {
                         Ok(Reply::Value(1))
                     } else {
                         self.failure(3)
                     };
                 }
-                let len = path.encode_utf16().count();
-                let reply = self.environment.put(mem, &path, c, b as u32, false)?;
+                let len = if wide {
+                    path.encode_utf16().count()
+                } else {
+                    path.len()
+                };
+                let reply = if wide {
+                    self.environment.put(mem, &path, c, b as u32, false)?
+                } else {
+                    self.environment.spend(len + 1)?;
+                    if len >= b as u32 as usize {
+                        return Ok(Reply::Value(len as u64 + 1));
+                    }
+                    path.try_reserve(1).map_err(|_| Error::Limit)?;
+                    path.push('\0');
+                    mem.write(c, path.as_bytes())?;
+                    path.pop();
+                    Reply::Value(len as u64)
+                };
                 if d != 0 && len < b as u32 as usize {
                     let offset = path.rfind('\\').ok_or(Error::Arguments)? + 1;
                     let last = if offset == path.len() {
                         0
                     } else {
-                        c.checked_add(path[..offset].encode_utf16().count() as u64 * 2)
-                            .ok_or(Error::Address)?
+                        let bytes = if wide {
+                            path[..offset].encode_utf16().count() * 2
+                        } else {
+                            offset
+                        };
+                        c.checked_add(bytes as u64).ok_or(Error::Address)?
                     };
                     mem.store(d, mem.word, last)?;
                 }
@@ -383,6 +434,84 @@ mod tests {
             Ok(Reply::Value(0))
         );
         assert_eq!(owner.last_error, 203);
+    }
+
+    #[test]
+    fn narrow_directory_size_and_file_part_follow_the_process_word_width() {
+        use super::super::Api;
+        for binary in [
+            include_bytes!("../../tests/examples/hello32.exe").as_slice(),
+            include_bytes!("../../tests/examples/hello.exe").as_slice(),
+        ] {
+            let mut mem = Memory::new(&Plan::read(binary).unwrap()).unwrap();
+            let width = mem.word;
+            let mut c = Console::default();
+            let input = mem.stack_base();
+            let out = input + 512;
+            let last = input + 1024;
+            let path = "C:\\тест\\док\0";
+            let n = path.len() as u64;
+            mem.write(input, "тест/./док\0".as_bytes()).unwrap();
+            mem.write(last, &[0x1b; 12]).unwrap();
+            mem.write(out, &[0x1b; 64]).unwrap();
+            let api = Api::Process(Call::FullPathA);
+            assert_eq!(
+                c.windows(&mut mem, api, [input, n - 1, out, last], input),
+                Ok(Reply::Value(n))
+            );
+            assert_eq!(mem.read(last, 12).unwrap(), &[0x1b; 12]);
+            assert_eq!(mem.read(out, 64).unwrap(), &[0x1b; 64]);
+            assert_eq!(
+                c.windows(&mut mem, api, [input, n, out, last], input),
+                Ok(Reply::Value(n - 1))
+            );
+            assert_eq!(mem.read(out, path.len()).unwrap(), path.as_bytes());
+            let leaf = mem.number(last, width).unwrap();
+            assert_eq!(leaf, out + "C:\\тест\\".len() as u64);
+            assert_eq!(mem.number(last + width as u64, 4), Ok(0x1b1b1b1b));
+            assert_eq!(
+                c.windows(&mut mem, Api::DirectoryA, [0, 0, 0, 0], input),
+                Ok(Reply::Value(4))
+            );
+            assert_eq!(
+                c.windows(&mut mem, Api::DirectoryA, [4, out, 0, 0], input),
+                Ok(Reply::Value(3))
+            );
+            assert_eq!(mem.read(out, 4).unwrap(), b"C:\\\0");
+            assert_eq!(
+                c.process(&mut mem, Call::SetCurrentA, [input, 0, 0, 0]),
+                Ok(Reply::Value(0))
+            );
+            assert_eq!(c.last_error, 3);
+            assert_eq!(
+                c.process(&mut mem, Call::SetCurrentA, [out, 0, 0, 0]),
+                Ok(Reply::Value(1))
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_utf8_and_repeated_narrow_size_queries_keep_the_text_budget() {
+        let mut mem = memory();
+        let mut c = Console::default();
+        let at = STACK_BASE;
+        mem.write(at, b"\xff\0").unwrap();
+        let args = [at, 0, 0, 0];
+        assert_eq!(
+            c.process(&mut mem, Call::FullPathA, args),
+            Ok(Reply::Value(0))
+        );
+        assert_eq!(c.last_error, 1113);
+        mem.write(at, b"file\0").unwrap();
+        c.environment.work = MAX_WORK - 13;
+        assert_eq!(
+            c.process(&mut mem, Call::FullPathA, args),
+            Ok(Reply::Value(8))
+        );
+        assert_eq!(
+            c.process(&mut mem, Call::FullPathA, args),
+            Err(Error::Limit)
+        );
     }
 
     #[test]

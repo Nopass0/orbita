@@ -89,14 +89,18 @@ impl Console {
         Ok(Reply::Value(base))
     }
 
-    pub(super) fn current_dir(mem: &mut Memory, capacity: u64, dest: u64) -> Result<Reply> {
-        const ROOT: &[u8] = b"C\0:\0\\\0\0\0";
-        let required = ROOT.len() as u64 / 2;
-        if u64::from(capacity as u32) < required {
-            return Ok(Reply::Value(required));
+    pub(super) fn current_dir(
+        mem: &mut Memory,
+        capacity: u64,
+        dest: u64,
+        wide: bool,
+    ) -> Result<Reply> {
+        // Both encodings need four units, including the terminator.
+        if (capacity as u32) < 4 {
+            return Ok(Reply::Value(4));
         }
-        mem.write(dest, ROOT)?;
-        Ok(Reply::Value(required - 1))
+        mem.write(dest, if wide { b"C\0:\0\\\0\0\0" } else { b"C:\\\0" })?;
+        Ok(Reply::Value(3))
     }
 
     pub(super) fn mode(handle: u64) -> Result<Reply> {
@@ -253,8 +257,14 @@ mod tests {
                 .unwrap();
         let mut console = Console::default();
         let p = STACK_BASE;
-        assert_eq!(Console::current_dir(&mut mem, 0, 0), Ok(Reply::Value(4)));
-        assert_eq!(Console::current_dir(&mut mem, 4, p), Ok(Reply::Value(3)));
+        assert_eq!(
+            Console::current_dir(&mut mem, 0, 0, true),
+            Ok(Reply::Value(4))
+        );
+        assert_eq!(
+            Console::current_dir(&mut mem, 4, p, true),
+            Ok(Reply::Value(3))
+        );
         assert_eq!(mem.read(p, 8).unwrap(), utf16("C:\\"));
         assert_eq!(Console::mode(INPUT_HANDLE), Ok(Reply::Value(0)));
         assert!(Console::mode(0x1234).is_err());

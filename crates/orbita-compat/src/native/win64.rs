@@ -134,6 +134,9 @@ table! {
     DeleteFileW => DeleteFileW,
     GetFileSize => GetFileSize,
     SetFilePointer => SetFilePointer,
+    DirectoryA => DirectoryA,
+    FullPathA => Process(ProcessCall::FullPathA),
+    SetCurrentA => Process(ProcessCall::SetCurrentA),
 }
 
 impl WinCall {

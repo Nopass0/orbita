@@ -819,21 +819,21 @@ Windows GUI. Импорт функций возможен только по им
 
 | Интерфейс | Доступные операции |
 |---|---|
-| `KERNEL32.dll` | `GetStdHandle`, `ReadFile` только из виртуального stdin или явно выбранной копии, `WriteFile` только синхронно в стандартные потоки, `WriteConsoleA/W`, `GetCommandLineA/W`, `ExitProcess`, `VirtualAlloc` для приватной памяти данных, `GetCurrentDirectoryW`, `GetConsoleMode`, `SetConsoleMode` и `GetFileType` |
+| `KERNEL32.dll` | `GetStdHandle`, `ReadFile` только из виртуального stdin или явно выбранной копии, `WriteFile` только синхронно в стандартные потоки, `WriteConsoleA/W`, `GetCommandLineA/W`, `ExitProcess`, `VirtualAlloc` для приватной памяти данных, `GetCurrentDirectoryA/W`, `GetConsoleMode`, `SetConsoleMode` и `GetFileType` |
 | `KERNEL32.dll`, состояние задачи | `GetModuleFileNameW`, `CloseHandle`, `GetEnvironmentVariableW` для локального окружения |
 | `KERNEL32.dll`, выбранный снимок | `FindFirstFileW`, `FindFirstFileExW`, `FindNextFileW`, `FindClose`, `GetFileAttributesA/W` и `GetFileAttributesExA/W` |
 | `KERNEL32.dll`, кодировки | `MultiByteToWideChar` и `WideCharToMultiByte` для UTF-8 и UTF-16LE |
 | `KERNEL32.dll`, файлы | `CreateFileA/W` только для чтения выбранной копии, `GetFileSize`, `GetFileSizeEx`, `SetFilePointer`, `SetFilePointerEx`, `GetFileInformationByHandle` и `GetFinalPathNameByHandleA/W` для её открытого дескриптора |
 | `KERNEL32.dll`, [время](#время-в-программах-windows) | `QueryPerformanceCounter`, `QueryPerformanceFrequency`, `GetTickCount`, `GetTickCount64`, `GetSystemTimeAsFileTime` |
 | `KERNEL32.dll`, ошибки | `GetLastError` и `SetLastError` на одну задачу |
-| `KERNEL32.dll`, параметры | `SetEnvironmentVariableW`, `ExpandEnvironmentStringsW`, `GetFullPathNameW`, `SetCurrentDirectoryW`, `GetWindowsDirectoryW`, `GetVersion`, `VirtualFree` |
+| `KERNEL32.dll`, параметры | `SetEnvironmentVariableW`, `ExpandEnvironmentStringsW`, `GetFullPathNameA/W`, `SetCurrentDirectoryA/W`, `GetWindowsDirectoryW`, `GetVersion`, `VirtualFree` |
 | `KERNEL32.dll`, явный отказ | `CreateProcessW`, `GetExitCodeProcess`, `WaitForSingleObject`, `SetConsoleTitleW` |
 | `USER32.dll` | `MessageBoxW` для файлов GUI и CUI после подтверждения в карточке |
 | `USER32.dll`, `GDI32.dll`, `COMCTL32.dll`, `KERNEL32.dll` | [Профиль `DialogBoxParamW` с дочерним шаблоном](#диалог-windows-из-ресурса-программы) для GUI |
 | `SHELL32.dll` | `CommandLineToArgvW` только для неизменённой командной строки, возвращённой `GetCommandLineW` |
 | `MSVCRT.dll` | `__getmainargs` без масок путей, `__iob_func`, `exit`, `fclose`, `fflush`, `ferror`, `fputs`, `fputc`, `putchar`, `strlen`, `strcmp`, `strncmp`, ограниченные `fprintf`, `vfprintf`, `perror` |
 
-`GetCurrentDirectoryW` сообщает виртуальный корень `C:\`. Диск
+В профиле выбранного документа `GetCurrentDirectoryA/W` сообщает виртуальный корень `C:\`. Диск
 Windows к нему не подключается. `GetConsoleMode` и `SetConsoleMode` для виртуальных каналов
 возвращают 0 и устанавливают `ERROR_INVALID_HANDLE` (6). `VirtualAlloc` принимает только нулевой базовый адрес,
 `MEM_COMMIT | MEM_RESERVE` и `PAGE_READWRITE`. В эталонном
@@ -853,8 +853,15 @@ Windows к нему не подключается. `GetConsoleMode` и `SetConso
 до 65 536 единиц суммарного чтения и формирования ответов за запуск.
 Подстановка `%NAME%` однократная. Неизвестные имена остаются в строке.
 
-`GetFullPathNameW` преобразует текст внутри одной виртуальной буквы
-диска. Смена рабочего каталога разрешена только на корень `C:\`.
+`GetFullPathNameA/W` преобразует текст в пределах одного диска.
+В профиле выбранного документа `SetCurrentDirectoryA/W` позволяет
+перейти только в корень `C:\`. Для варианта A размеры буферов и строк
+считаются в байтах UTF-8, для W в кодовых единицах UTF-16.
+Смещение последней части пути учитывает кодировку буфера. Размер
+самого указателя составляет 4 байта в PE32 и 8 байт в PE32+.
+Для команд Win64 с доступом к [домашнему каталогу OrbitaFS](desktop-files.md#рабочий-каталог-win64)
+эти вызовы работают с текущей папкой приложения.
+
 `GetWindowsDirectoryW` выдаёт условное имя `C:\Windows`. Это строка
 без доступа к файлам. `GetVersion` сообщает версию интерфейса 6.2.
 `CreateProcessW` возвращает `ERROR_ACCESS_DENIED` до обращения к

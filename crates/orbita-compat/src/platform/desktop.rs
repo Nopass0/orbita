@@ -127,29 +127,43 @@ fn display(
     wide: bool,
     final_name: bool,
 ) -> Result<u64> {
-    let mut name = String::from(if final_name { r"\\?\C:\" } else { r"C:\" });
-    name.push_str(
-        &path
-            .strip_prefix(ROOT)
-            .ok_or(DENIED)?
-            .trim_start_matches('/')
-            .replace('/', "\\"),
-    );
-    let bytes: Vec<u8> = if wide {
-        name.encode_utf16()
-            .chain([0])
-            .flat_map(u16::to_le_bytes)
-            .collect()
+    let prefix = if final_name { r"\\?\C:\" } else { r"C:\" };
+    let tail = if path == ROOT {
+        ""
     } else {
-        name.push('\0');
-        name.into_bytes()
+        path.strip_prefix("/home/user/").ok_or(DENIED)?
     };
-    let count = bytes.len() as u64 / if wide { 2 } else { 1 };
-    if u64::from(capacity as u32) < count {
-        return Ok(count);
+    // A size query needs no staging buffer. Otherwise encode directly
+    // into one checked copy, in UTF-8 bytes or UTF-16 code units.
+    let units = if wide {
+        tail.encode_utf16().count()
+    } else {
+        tail.len()
+    };
+    let count = prefix.len() + units + 1;
+    if (capacity as u32 as usize) < count {
+        return Ok(count as u64);
+    }
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(count * if wide { 2 } else { 1 })
+        .map_err(|_| 8u32)?;
+    if wide {
+        for unit in prefix.encode_utf16().chain(tail.encode_utf16()).chain([0]) {
+            let ch = if unit == u16::from(b'/') {
+                u16::from(b'\\')
+            } else {
+                unit
+            };
+            bytes.extend_from_slice(&ch.to_le_bytes());
+        }
+    } else {
+        bytes.extend_from_slice(prefix.as_bytes());
+        bytes.extend(tail.bytes().map(|b| if b == b'/' { b'\\' } else { b }));
+        bytes.push(0);
     }
     store(mem, at, &bytes)?;
-    Ok(count - 1)
+    Ok(count as u64 - 1)
 }
 
 fn attributes(meta: &InodeMetadata) -> u32 {
@@ -211,8 +225,14 @@ impl Files {
             | Api::RemoveDirectoryW
             | Api::DeleteFileA
             | Api::DeleteFileW
+            | Api::DirectoryA
             | Api::DirectoryW
-            | Api::Process(ProcessCall::FullPath | ProcessCall::SetCurrent)
+            | Api::Process(
+                ProcessCall::FullPath
+                | ProcessCall::FullPathA
+                | ProcessCall::SetCurrent
+                | ProcessCall::SetCurrentA,
+            )
             | Api::GetFileAttributesA
             | Api::GetFileAttributesW
             | Api::GetFileAttributesExA
@@ -450,11 +470,12 @@ impl Files {
                 let search = self.searches.iter_mut().find(|s| s.token == a).ok_or(BAD_HANDLE)?;
                 return search.next(mem, home, b).map(|()| 1);
             }
-            Api::DirectoryW => {
-                return display(mem, b, a, self.cwd.as_deref().ok_or(DENIED)?, true, false);
+            Api::DirectoryA | Api::DirectoryW => {
+                let cwd = self.cwd.as_deref().ok_or(DENIED)?;
+                return display(mem, b, a, cwd, api == Api::DirectoryW, false);
             }
-            Api::Process(ProcessCall::SetCurrent) => {
-                let path = self.path(home, text(mem, a, true)?)?;
+            Api::Process(call @ (ProcessCall::SetCurrent | ProcessCall::SetCurrentA)) => {
+                let path = self.path(home, text(mem, a, call == ProcessCall::SetCurrent)?)?;
                 if !home
                     .lookup(&path, AccessRequest::EXECUTE)
                     .map_err(winerror)?
@@ -465,18 +486,29 @@ impl Files {
                 self.cwd = Some(path);
                 return Ok(1);
             }
-            Api::Process(ProcessCall::FullPath) => {
-                let path = self.path(home, text(mem, a, true)?)?;
-                let length = display(mem, c, b, &path, true, false)?;
+            Api::Process(call @ (ProcessCall::FullPath | ProcessCall::FullPathA)) => {
+                let wide = call == ProcessCall::FullPath;
+                let raw = text(mem, a, wide)?;
+                let trailing = raw.ends_with(['/', '\\']);
+                let mut path = self.path(home, raw)?;
+                if trailing && path != ROOT {
+                    path.try_reserve(1).map_err(|_| 8u32)?;
+                    path.push('/');
+                }
+                let length = display(mem, c, b, &path, wide, false)?;
                 if d != 0 && length < u64::from(b as u32) {
-                    let part = if path == ROOT {
+                    let part = if path == ROOT || trailing {
                         0
                     } else {
                         let name = path.rsplit('/').next().ok_or(INVALID)?;
-                        let units = length
-                            .checked_sub(name.encode_utf16().count() as u64)
-                            .ok_or(ADDRESS)?;
-                        c.checked_add(2 * units).ok_or(ADDRESS)?
+                        let units = if wide {
+                            name.encode_utf16().count()
+                        } else {
+                            name.len()
+                        };
+                        let offset = length.checked_sub(units as u64).ok_or(ADDRESS)?;
+                        c.checked_add(if wide { 2 * offset } else { offset })
+                            .ok_or(ADDRESS)?
                     };
                     store(mem, d, &part.to_le_bytes())?;
                 }
