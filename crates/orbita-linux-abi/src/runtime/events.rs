@@ -441,12 +441,12 @@ impl Events {
         }
     }
     pub(super) fn read(&mut self, vm: &mut Memory, fd: i32, p: u64, n: usize) -> Result<u64> {
-        if let Some(s) = self.socket(fd) {
-            let result = s.borrow_mut().read(vm, p, n, false, None);
-            self.reset_edge(fd);
-            return result;
-        }
         let size = match self.0.get_mut(&fd).ok_or(9)? {
+            Source::Socket(s) => {
+                let result = s.borrow_mut().read(vm, p, n, false, None);
+                self.reset_edge(fd);
+                return result;
+            }
             Source::Changes(q) => q.borrow_mut().read(vm, p, n)?,
             Source::Timer(timer) => timer.borrow_mut().read(vm, p, n)?,
             Source::Counter { count, semaphore } => {
@@ -461,7 +461,10 @@ impl Events {
                 vm.put(p, v)?;
                 count.value -= v;
                 count.reads = count.reads.wrapping_add(1);
-                8
+                // A consumed counter can only become readable again on a
+                // write. Its shared generation re-arms every alias and
+                // nested watch without scanning all epoll queues here.
+                return Ok(8);
             }
             Source::Pipe {
                 buf,
@@ -481,12 +484,12 @@ impl Events {
         Ok(size as u64)
     }
     pub(super) fn write(&mut self, fd: i32, bytes: &[u8], pid: impl Into<Actor>) -> Result<u64> {
-        if let Some(s) = self.socket(fd) {
-            let result = s.borrow_mut().write(bytes, None, pid);
-            self.reset_edge(fd);
-            return result;
-        }
         let n = match self.0.get_mut(&fd).ok_or(9)? {
+            Source::Socket(s) => {
+                let result = s.borrow_mut().write(bytes, None, pid);
+                self.reset_edge(fd);
+                return result;
+            }
             Source::Timer(_) => return Err(22),
             Source::Counter { count, .. } => {
                 let mut count = count.borrow_mut();
@@ -500,7 +503,9 @@ impl Events {
                     .filter(|&v| v != u64::MAX)
                     .ok_or(11)?;
                 count.writes = count.writes.wrapping_add(1);
-                8
+                // Likewise only a read can restore space after saturation.
+                // Poll still samples the current value for both directions.
+                return Ok(8);
             }
             Source::Pipe {
                 buf,

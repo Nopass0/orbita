@@ -21,6 +21,62 @@ fn wait(m: &mut Machine<'_>, p: u64, ep: u64) -> Option<(u32, u64)> {
 }
 
 #[test]
+fn shared_counter_rearms_both_edges_without_visiting_any_epoll_queue_during_io() {
+    // The same sequence on Linux uses two nested EPOLLET queues.
+    for semaphore in [false, true] {
+        let mut fs = Store::new();
+        let mut m = Machine::new(&mut fs, false);
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        let flags = 0x800 | u64::from(semaphore);
+        let fd = m.event_syscall(290, [0, flags, 0, 0, 0, 0]).unwrap();
+        let alias = m.files(32, [fd, 0, 0, 0, 0, 0]).unwrap();
+        let inner = m.event_syscall(291, [0; 6]).unwrap();
+        let outer = m.event_syscall(291, [0; 6]).unwrap();
+        watch(&mut m, p, inner, fd, IN | OUT | EDGE, 11).unwrap();
+        watch(&mut m, p, outer, inner, IN | EDGE, 22).unwrap();
+        let receive = |m: &mut Machine<'_>, mask| {
+            assert_eq!(wait(m, p, outer), Some((IN, 22)));
+            assert_eq!(wait(m, p, outer), None);
+            assert_eq!(wait(m, p, inner), Some((mask, 11)));
+            assert_eq!(wait(m, p, inner), None);
+            assert_eq!(wait(m, p, outer), None);
+        };
+        let Some(Source::Queue(queue)) = m.events.0.get(&(inner as i32)).cloned() else {
+            panic!("missing inner queue");
+        };
+        receive(&mut m, OUT);
+        for (writer, reader) in [(fd, alias), (alias, fd)] {
+            let n = if semaphore { 2 } else { u64::MAX - 1 };
+            {
+                // An eager reset would try to borrow the queue mutably.
+                let _held = queue.borrow();
+                assert_eq!(m.events.write(writer as i32, &n.to_le_bytes(), 1), Ok(8));
+            }
+            receive(&mut m, if semaphore { IN | OUT } else { IN });
+            assert_eq!(
+                m.events
+                    .write(writer as i32, &(u64::MAX - 1).to_le_bytes(), 1),
+                Err(11)
+            );
+            assert_eq!(wait(&mut m, p, outer), None);
+            assert_eq!(wait(&mut m, p, inner), None);
+            let read = [reader, p + 64, 8, 0, 0, 0];
+            if semaphore {
+                assert_eq!(m.files(0, read), Ok(8));
+                assert_eq!(m.vm.word(p + 64), Ok(1));
+                receive(&mut m, IN | OUT);
+            }
+            {
+                let _held = queue.borrow();
+                assert_eq!(m.files(0, read), Ok(8));
+            }
+            assert_eq!(m.vm.word(p + 64), Ok(if semaphore { 1 } else { n }));
+            receive(&mut m, OUT);
+        }
+    }
+}
+
+#[test]
 fn outer_wait_and_poll_never_consume_or_disclose_the_inner_edge() {
     let mut fs = Store::new();
     let mut m = Machine::new(&mut fs, false);
