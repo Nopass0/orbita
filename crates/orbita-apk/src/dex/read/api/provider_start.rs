@@ -10,7 +10,8 @@ mod attach;
 mod lower;
 #[cfg(any(test, feature = "startup-probe"))]
 pub(crate) use attach::{
-    Cache, FollowDraft, FollowKind, Following, Override, Parser, Plain, PlainDraft, XmlApi,
+    Cache, Discovery, DiscoveryDraft, FollowDraft, FollowKind, Following, Override, Parser, Plain,
+    PlainDraft, XmlApi,
 };
 #[cfg(test)]
 #[path = "provider_start/tests.rs"]
@@ -245,6 +246,8 @@ pub(crate) struct ProviderStart {
     #[cfg(any(test, feature = "startup-probe"))]
     pub(crate) plain: Vec<Plain>,
     #[cfg(any(test, feature = "startup-probe"))]
+    pub(crate) discovery: Option<Discovery>,
+    #[cfg(any(test, feature = "startup-probe"))]
     pub(crate) binding: Option<Override>,
     #[cfg(any(test, feature = "startup-probe"))]
     pub(crate) cache: Option<Cache>,
@@ -385,6 +388,8 @@ impl ProviderStart {
             following: None,
             #[cfg(any(test, feature = "startup-probe"))]
             plain: Vec::new(),
+            #[cfg(any(test, feature = "startup-probe"))]
+            discovery: None,
             #[cfg(any(test, feature = "startup-probe"))]
             binding,
             #[cfg(any(test, feature = "startup-probe"))]
@@ -534,6 +539,20 @@ impl Bootstrap {
                 return Err(Error::Changed);
             }
             plain.check_class(loader.lookup(name)?.ok_or(Bad)?)?;
+        }
+        if let Some(link) = &start.discovery {
+            let (name, _, _) = catalog.discovery_details(link.index).ok_or(Bad)?;
+            if link.index != 2 + start.plain.len()
+                || attach
+                    .lifecycle
+                    .as_ref()
+                    .and_then(|l| l.providers.get(link.index))
+                    .map(String::as_str)
+                    != Some(name)
+            {
+                return Err(Error::Changed);
+            }
+            link.check_class(loader.lookup(name)?.ok_or(Bad)?)?;
         }
         Ok(start)
     }

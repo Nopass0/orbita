@@ -16,6 +16,8 @@ struct Application {
     following: Option<bootstrap::FollowDraft>,
     #[cfg(all(feature = "stream-launch", any(test, feature = "startup-probe")))]
     plain: Vec<bootstrap::PlainDraft>,
+    #[cfg(all(feature = "stream-launch", any(test, feature = "startup-probe")))]
+    discovery: Option<bootstrap::DiscoveryDraft>,
 }
 
 impl ModuleReview for Application {
@@ -48,6 +50,8 @@ impl ModuleReview for Application {
             following: None,
             #[cfg(all(feature = "stream-launch", any(test, feature = "startup-probe")))]
             plain: Vec::new(),
+            #[cfg(all(feature = "stream-launch", any(test, feature = "startup-probe")))]
+            discovery: None,
         })
     }
 
@@ -123,6 +127,21 @@ impl ModuleReview for Application {
                     self.plain.push(draft);
                 }
                 index += 1;
+            }
+            if self.discovery.is_none()
+                && let Some((name, _, _)) = catalog.discovery_details(index)
+            {
+                let owner = alloc::format!("L{};", name.replace('.', "/"));
+                let locate = |name: &str| {
+                    self.directory.rows[first..]
+                        .iter()
+                        .position(|r| r.owner.get(&self.directory.text) == name)
+                };
+                if let Some(row) = locate(&owner) {
+                    self.discovery =
+                        bootstrap::DiscoveryDraft::capture(bytes, file, row, &owner, index, locate)
+                            .ok();
+                }
             }
         }
         #[cfg(feature = "stream-launch")]
@@ -229,6 +248,9 @@ impl SignedClassPath {
                 let lookup = |name: &str| app.directory.get(name).map(|c| (c.file, c.ty, c.flags));
                 draft.finish(start, &primary, lookup);
                 start.finish_plain(app.plain, lookup);
+                if let Some(draft) = app.discovery {
+                    draft.finish(start, lookup);
+                }
             }
             catalog
         };

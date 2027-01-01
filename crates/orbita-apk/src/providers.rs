@@ -114,6 +114,24 @@ impl Catalog {
         Some((&row.name, &row.authority, row.exported, row.grants))
     }
 
+    // A private declaration with string metadata can follow the simple
+    // run. Do not use a later row when this one cannot be linked.
+    #[cfg(any(test, feature = "startup-probe"))]
+    pub(crate) fn discovery_details(&self, index: usize) -> Option<(&str, &str, usize)> {
+        self.next_details()?;
+        let row = self.rows.get(index)?;
+        if index < 2
+            || index > 2 && self.plain_details(index - 1).is_none()
+            || row.exported
+            || row.grants
+            || row.paths.is_some()
+            || row.metadata.is_empty()
+        {
+            return None;
+        }
+        Some((&row.name, &row.authority, row.metadata.len()))
+    }
+
     // GET_META_DATA on the calling package's own active paths provider.
     // No resolver for foreign authorities or published grants is implied.
     #[cfg(any(test, feature = "startup-probe"))]

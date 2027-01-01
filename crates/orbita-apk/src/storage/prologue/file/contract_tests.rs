@@ -164,7 +164,7 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         let original=ordinary.native_image()?;
         let full=plan.native_image()?;
         assert!(full.code().starts_with(original.code()));
-        assert_eq!(initial.process_methods().len(),24);
+        assert_eq!(initial.process_methods().len(),29);
         let next=initial.following.as_ref().expect("private provider using inherited attachInfo");
         assert_eq!((next.file,next.ty,next.init,next.create),(4,5487,29653,29661));
         assert_eq!((next.reference,next.target),(0x7a63,12747));
@@ -217,6 +217,20 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert_eq!(catalog.plain_details(2),Some(("org.telegram.messenger.voip.CallNotificationSoundProvider",
             "org.telegram.messenger.beta.call_sound_provider",true,false)));
         for other in [0,1,3,4,usize::MAX]{assert!(catalog.plain_details(other).is_none());}
+        let discovery=initial.discovery.as_ref().expect("fourth provider resolves a synchronized initializer");
+        assert_eq!(catalog.discovery_details(3),Some(("androidx.startup.InitializationProvider",
+            "org.telegram.messenger.beta.androidx-startup",2)));
+        for other in [0,1,2,4,usize::MAX]{assert!(catalog.discovery_details(other).is_none());}
+        assert_eq!((discovery.file,discovery.ty,discovery.index,discovery.slot),(3,3384,3,24));
+        assert_eq!((discovery.init,discovery.create,discovery.context,discovery.application),(24721,24726,0x6093,0x24e));
+        assert_eq!((discovery.helper,discovery.clinit,discovery.factory,discovery.constructor,discovery.start),(3383,24711,24717,24712,24713));
+        assert_eq!(discovery.target,"Landroidx/startup/AppInitializer;");
+        assert_eq!(discovery.name,"discoverAndInitialize");
+        assert_eq!(discovery.section,(12871,String::from("Startup")));
+        assert_eq!((discovery.lock,discovery.instance,discovery.context_field),(12876,12875,12872));
+        assert_eq!(discovery.collections,[(0x2244,0xfbc7,12873),(0x2243,0xfbb6,12874)]);
+        assert!(discovery.allows(27,1,14,2,0));
+        assert!(!discovery.allows(27,1,14,1,0));
         let parser=initial.parser.as_ref().expect("signed strategy parser");
         assert_eq!(parser.ty,1720);
         assert_eq!(parser.init,12738);
@@ -271,7 +285,7 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert_eq!(binding.strategy,12751);
         assert_eq!(binding.strategy_name,"getPathStrategy");
         assert_eq!(initial.create_id(),12757);
-        assert_eq!(full.code().len()-original.code().len(),8347);
+        assert_eq!(full.code().len()-original.code().len(),9422);
         assert_eq!(full.starts.load(Ordering::Relaxed),0);
         let (ids, pending)=initial.ids();
         assert_eq!(ids,[12742,12743]);
@@ -287,7 +301,7 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert!(plan.checked_attach_contract(19).is_err());
         assert!(ordinary.provider_target()?.is_none());
         assert_eq!(original.starts.load(Ordering::Relaxed),0);
-        std::println!("provider process has {} native bytes, twenty-four complete methods appended, no host entry",full.code().len());
+        std::println!("provider process has {} native bytes, twenty-nine complete methods appended, no host entry",full.code().len());
         Ok((0,String::new()))
     }).unwrap();
     assert!(constructed);

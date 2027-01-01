@@ -9,6 +9,8 @@ use alloc::collections::BTreeMap;
 mod attach;
 #[path = "provider_builder.rs"]
 mod builder;
+#[path = "provider_discovery.rs"]
+mod discovery;
 #[path = "provider_events.rs"]
 mod events;
 #[path = "provider_metadata.rs"]
@@ -59,6 +61,7 @@ pub(super) struct State {
     steps: [usize; 22],
     following: Option<next::Instance>,
     plain: Vec<plain::Instance>,
+    discovery: Option<alloc::boxed::Box<discovery::Runtime>>,
     canonical: Option<Value>,
     inserted: usize,
     built: Option<Value>,
@@ -70,6 +73,10 @@ impl State {
     pub(super) fn calls(&self) -> usize {
         self.calls.iter().sum::<usize>()
             + self.plain.iter().map(plain::Instance::calls).sum::<usize>()
+            + self
+                .discovery
+                .as_deref()
+                .map_or(0, discovery::Runtime::calls)
     }
 
     fn allocate(&mut self, object: Object) -> Result<Value> {
@@ -275,6 +282,9 @@ impl Event<'_> {
             self.following_provider(&mut state, start)?;
             if state.completed() == 2 {
                 self.plain_providers(&mut state, start)?;
+                if start.discovery.is_some() {
+                    self.discovery_provider(&mut state, start)?;
+                }
             }
         }
         self.provider = Some(state);
@@ -324,7 +334,13 @@ impl Event<'_> {
             self.checked_context()?;
             let cost = budget - self.fuel;
             let changed = changed_registers(&prior, &frame.regs[..n]);
-            if matches!(index, 12..=18 | 20 | 21) {
+            if let Some(link) = &start.discovery
+                && index >= link.slot
+            {
+                if !link.allows(index, from, frame.ip, cost, changed) {
+                    return Err(Bad);
+                }
+            } else if matches!(index, 12..=18 | 20 | 21) {
                 let counter = start
                     .following
                     .as_ref()
@@ -400,6 +416,14 @@ impl Event<'_> {
             }
             let op = *body.ops.get(frame.ip).ok_or(Bad)?;
             frame.ip += 1;
+            if let Some(link) = &start.discovery
+                && index >= link.slot
+            {
+                if self.discovery_service(state, start, index - link.slot, op, &mut frame, cost)? {
+                    return Ok(());
+                }
+                continue;
+            }
             if index >= state.calls.len() {
                 if state.plain_service(start, index, op, &frame, cost)? {
                     return (frame.ip == body.ops.len()).then_some(()).ok_or(Bad);

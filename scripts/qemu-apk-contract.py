@@ -52,7 +52,7 @@ def counts(arm, providers=False):
     image = base["totals"](arm, True)[0]
     calls, steps = sum(m[3] for m in ROUTE), sum(m[4] for m in ROUTE)
     if providers:
-        return image + (11240 if arm else 8347), calls + 551, steps + 816
+        return image + (12736 if arm else 9422), calls + 585, steps + 855
     return image, calls, steps
 
 
@@ -122,6 +122,13 @@ def expected(arm, level, providers=False):
             "checked=4 active=0 onCreate=29661 returned=true",
             f"provider inherited=4/6279 init=33787 calls=2 steps=2 uid=1000 authority={PACKAGE}.call_sound_provider "
             "exported=true grantUriPermissions=false onCreate=33791 calls=1 steps=2 returned=true",
+            f"provider metadata_owner=3/3384 init=24721 calls=2 steps=2 uid=1000 authority={PACKAGE}.androidx-startup "
+            "metadata=2 inherited_attach=true",
+            "provider onCreate=24726 calls=7 steps=9 getContext=24723 getApplicationContext=590 invoking=3/24717",
+            "provider class=3/3383 clinit=24711 calls=4 steps=4 lock=12876 factory=24717 calls=10 steps=13 "
+            "instance=12875 monitor_held=false",
+            "provider constructor=24712 calls=11 steps=11 context=12872 set=12873 map=12874 waiting=3/24713 "
+            "Landroidx/startup/AppInitializer;->discoverAndInitialize()V",
             ATTACHED,
         ]
     return rows + [
@@ -166,13 +173,13 @@ def validate(text, arm, level, providers=False):
     return {"architecture": "aarch64" if arm else "x86_64", "file_sha256": APK[2],
             "certificate_sha256": CERT, "ordinary_sdk": 0, "ordinary_exception": stream.CAUSE,
             "diagnostic_attach_api": level, "code_bytes": event[0], "calls": event[1], "steps": event[2],
-            "completed_methods": len(ROUTE) + (24 if providers else 0),
+            "completed_methods": len(ROUTE) + (28 if providers else 0),
             "pending_providers": len(PROVIDERS) - (3 if providers else 0),
             "provider_xml": "res/xml/provider_paths.xml", "declared_roots": 4,
-            "provider_methods_compiled": 24 if providers else 3,
-            "provider_code_bytes": (11240 if arm else 8347) if providers else (568 if arm else 400),
+            "provider_methods_compiled": 29 if providers else 3,
+            "provider_code_bytes": (12736 if arm else 9422) if providers else (568 if arm else 400),
             "provider_invoked": providers, "provider_attached": providers, "provider_published": False, "provider_on_create": providers,
-            "provider_super_bound": providers, "pending_provider_method": None,
+            "provider_super_bound": providers, "pending_provider_method": 24726 if providers else None,
             "next_provider_constructed": providers,
             "next_provider_static_target": [1, 12747] if providers else None,
             "initialized_arrays": [[1, 2449, 4], [4, 7258, 4]] if providers else [],
@@ -183,6 +190,9 @@ def validate(text, arm, level, providers=False):
             "next_provider_on_create": True if providers else None,
             "simple_provider_methods": [[4, 33787, 33791]] if providers else [],
             "simple_provider_results": [True] if providers else [],
+            "initializer_context_bound": providers,
+            "initializer_factory": [3, 24717] if providers else None,
+            "pending_initializer_method": [3, 24713] if providers else None,
             "pending_static_target": None,
             "provider_path_built": providers,
             "provider_xml_returned": providers, "provider_xml_events": 12 if providers else 0,

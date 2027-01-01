@@ -22,7 +22,7 @@ pub(super) struct Instance {
 }
 
 impl Instance {
-    fn receiver(index: usize) -> Result<Value> {
+    pub(super) fn receiver(index: usize) -> Result<Value> {
         // Handles for this bounded suffix occupy the opposite end of the
         // namespace from the parser, private arrays and account objects.
         (index < 14)
@@ -35,21 +35,27 @@ impl Instance {
     pub(super) fn calls(&self) -> usize {
         self.calls.iter().sum()
     }
-    fn base(&mut self, receiver: Value, expected: Value) -> Result<()> {
+    pub(super) fn base(&mut self, receiver: Value, expected: Value) -> Result<()> {
         if receiver != expected || self.detached || self.constructed || self.context.is_some() {
             return Err(Bad);
         }
         self.detached = true;
         Ok(())
     }
-    fn finish(&mut self) -> Result<()> {
+    pub(super) fn finish(&mut self) -> Result<()> {
         if !self.detached || self.constructed || self.context.is_some() {
             return Err(Bad);
         }
         self.constructed = true;
         Ok(())
     }
-    fn bind(&mut self, uid: u32, authority: &str, exported: bool, grants: bool) -> Result<()> {
+    pub(super) fn bind(
+        &mut self,
+        uid: u32,
+        authority: &str,
+        exported: bool,
+        grants: bool,
+    ) -> Result<()> {
         if !self.detached || !self.constructed || self.context.is_some() || authority.is_empty() {
             return Err(Bad);
         }
@@ -61,6 +67,18 @@ impl Instance {
         });
         self.detached = false;
         Ok(())
+    }
+    pub(super) fn private_authority(&self, uid: u32) -> Result<&str> {
+        let context = self.context.as_ref().ok_or(Bad)?;
+        if !self.constructed
+            || self.detached
+            || context.uid != uid
+            || context.exported
+            || context.grants
+        {
+            return Err(Bad);
+        }
+        Ok(&context.authority)
     }
     fn created(&mut self, value: Value) -> Result<()> {
         if !self.constructed || self.detached || self.context.is_none() || self.result.is_some() {
@@ -175,7 +193,7 @@ impl State {
                 link.file,link.ty,link.init,row.calls[0],row.steps[0],context.uid,context.authority.escape_default(),context.exported,context.grants,
                 link.create,row.calls[1],row.steps[1],result).map_err(|_|Bad)?;
         }
-        Ok(())
+        self.report_discovery(start, out)
     }
 }
 
