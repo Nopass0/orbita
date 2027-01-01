@@ -4,6 +4,8 @@
 use super::*;
 #[path = "discovery_hooks.rs"]
 mod hooks;
+#[path = "discovery_objects.rs"]
+mod objects;
 
 pub(crate) struct Binding {
     pub index: usize,
@@ -13,6 +15,7 @@ pub(crate) struct Binding {
     pub check: u16,
     pub dispatch: u16,
     pub hooks: Option<hooks::Binding>,
+    pub objects: Option<objects::Binding>,
     pub owner: String,
     pub name: String,
     pub error: u16,
@@ -23,6 +26,7 @@ pub(crate) struct Binding {
 pub(super) struct Draft {
     link: Binding,
     hooks: Option<hooks::Draft>,
+    objects: Option<objects::Draft>,
     methods: [Method; 2],
     classes: [Local; 2],
 }
@@ -237,10 +241,15 @@ impl Draft {
         }
         let hooks =
             hooks::Draft::capture(symbols, def, &dispatcher, run, then, &second.owner, locate).ok();
+        let objects = hooks
+            .as_ref()
+            .and_then(|_| objects::Draft::capture(symbols, &second, locate).ok());
         Ok(Self {
+            objects,
             hooks,
             link: Binding {
                 hooks: None,
+                objects: None,
                 index,
                 slot: 0,
                 factory,
@@ -284,6 +293,11 @@ impl Draft {
         start.methods.extend(self.methods.into_iter().map(Some));
         if let Some(hooks) = self.hooks {
             self.link.hooks = hooks.finish(trace, start, slot + 2, lookup);
+        }
+        if self.link.hooks.is_some()
+            && let Some(objects) = self.objects
+        {
+            self.link.objects = objects.finish(trace, start, slot + 6, lookup);
         }
         link.eager.push(self.link);
     }

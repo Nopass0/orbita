@@ -237,7 +237,14 @@ impl Event<'_> {
                 r.probe
                     .hooks
                     .completed(r.uid, hooks.callback, hooks.events)?;
-                r.waiting = Some(hooks.next);
+                if let Some(objects) = binding.objects.as_ref() {
+                    let id = *objects.ids.first().ok_or(Bad)?;
+                    r.probe.heap.begin(id, &objects.constants)?;
+                    self.provider_frame(state, start, link.slot + objects.slot, &[])?;
+                    let heap = &state.discovery.as_ref().ok_or(Bad)?.probe.heap;
+                    heap.verify(id, objects.owner, objects.singleton, &objects.labels)?;
+                }
+                state.discovery.as_mut().ok_or(Bad)?.waiting = Some(hooks.next);
                 return Ok(true);
             }
             (0, Op::Startup(StartupOp::Allocate { dst, kind }))

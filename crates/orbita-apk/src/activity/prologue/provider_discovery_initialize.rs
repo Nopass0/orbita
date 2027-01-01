@@ -5,10 +5,14 @@ use super::*;
 mod delegates;
 #[path = "provider_discovery_eager.rs"]
 mod eager;
+#[path = "provider_discovery_heap.rs"]
+mod heap;
 #[path = "provider_discovery_hooks.rs"]
 mod hooks;
 #[path = "provider_discovery_launch.rs"]
 mod launch;
+#[path = "provider_discovery_objects.rs"]
+mod objects;
 #[path = "provider_discovery_reflection.rs"]
 mod reflection;
 
@@ -36,6 +40,7 @@ pub(super) struct Probe {
     receiver: delegates::Receiver,
     eager: eager::Eager,
     hooks: hooks::Hooks,
+    heap: heap::Heap,
     raised: Option<Fault>,
     caught: Option<Fault>,
 }
@@ -271,6 +276,16 @@ impl Event<'_> {
                 }) =>
             {
                 return self.hook_service(state, start, slot, op, frame);
+            }
+            (12..=91, _)
+                if init.eager.iter().any(|b| {
+                    b.index == current
+                        && b.objects
+                            .as_ref()
+                            .is_some_and(|o| (o.slot..o.slot + o.ids.len()).contains(&slot))
+                }) =>
+            {
+                return self.object_service(state, start, slot, op, frame);
             }
             (12..=59, _) if init.delegates.is_some() => {
                 return self.delegate_body(state, start, slot, op, frame);

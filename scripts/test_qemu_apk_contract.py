@@ -31,7 +31,7 @@ def lines(arm, level, providers=False):
         event(arm, 7, (8932 if arm else 6561, 88, 113)),
         "APK stream Open elapsed_ms=Some(3) result=Ok(Some(Providers { count: 4 }))",
         "APK prologue refused File unavailable in this home",
-        event(arm, 8, (29464 if arm else 21609, 914, 1267) if providers else (8932 if arm else 6561, 88, 113)),
+        event(arm, 8, (32292 if arm else 23616, 1012, 1376) if providers else (8932 if arm else 6561, 88, 113)),
     ]
     return records + ["APK prologue " + line for line in probe["expected"](arm, level, providers)]
 
@@ -94,17 +94,17 @@ class Contract(unittest.TestCase):
                 text = "\n".join(lines(arm, level, True))
                 with redirect_stdout(StringIO()):
                     result = probe["validate"](text, arm, level, True)
-                self.assertEqual(result["completed_methods"], 54)
-                self.assertEqual(result["calls"], 914)
-                self.assertEqual(result["steps"], 1267)
-                self.assertEqual(result["provider_code_bytes"], 20532 if arm else 15048)
+                self.assertEqual(result["completed_methods"], 65)
+                self.assertEqual(result["calls"], 1012)
+                self.assertEqual(result["steps"], 1376)
+                self.assertEqual(result["provider_code_bytes"], 23360 if arm else 17055)
                 self.assertTrue(result["provider_invoked"])
                 self.assertTrue(result["provider_attached"])
                 self.assertFalse(result["provider_published"])
                 self.assertEqual(result["pending_providers"], 1)
                 self.assertTrue(result["provider_on_create"])
                 self.assertTrue(result["provider_super_bound"])
-                self.assertEqual(result["provider_methods_compiled"], 48)
+                self.assertEqual(result["provider_methods_compiled"], 59)
                 self.assertEqual(result["pending_provider_method"], 24726)
                 self.assertTrue(result["next_provider_constructed"])
                 self.assertEqual(result["next_provider_static_target"], [1, 12747])
@@ -139,6 +139,10 @@ class Contract(unittest.TestCase):
                 self.assertEqual(result["lifecycle_listener"], [3, 2972])
                 self.assertEqual(result["lifecycle_callbacks"], 7)
                 self.assertEqual(result["lifecycle_events_delivered"], 0)
+                self.assertEqual(result["lifecycle_owner_clinit"], [3, 21526])
+                self.assertEqual(result["lifecycle_owner_static"], [3, 11035])
+                self.assertEqual(result["lifecycle_owner_object_count"], 15)
+                self.assertEqual(result["lifecycle_enum_size"], 5)
                 self.assertEqual(result["pending_initializer_method"], [3, 21537])
                 self.assertEqual(result["provider_metadata_entries"], 2)
                 self.assertEqual(result["pending_trace_section"], "Startup")
@@ -153,7 +157,7 @@ class Contract(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     probe["validate"](text, arm, level)
                 for a, b in [
-                    ("calls=914", "calls=673"), ("steps=1267", "steps=968"),
+                    ("calls=1012", "calls=673"), ("steps=1376", "steps=968"),
                     ("next=4/5487", "next=4/6279"), ("fields=3 uid=1000", "fields=2 uid=1000"),
                     ("inherited_attach=true", "inherited_attach=false"), ("init=29653", "init=29661"),
                     ("onCreate=29661", "onCreate=12757"), ("invoking=4/31331", "invoking=1/31331"),
@@ -229,6 +233,10 @@ class Contract(unittest.TestCase):
                     ("listener=3/2972", "listener=3/2957"), ("constructor=21407", "constructor=21359"),
                     ("parent=21359", "parent=21407"), ("register=180", "register=181"),
                     ("callbacks=7", "callbacks=6"), ("delivered=0", "delivered=1"),
+                    ("singleton=3/2999", "singleton=1/2999"), ("clinit=21526", "clinit=21527"),
+                    ("methods=11 calls=98 steps=109", "methods=11 calls=98 steps=108"),
+                    ("objects=15 fields=21", "objects=14 fields=21"),
+                    ("defaults=1 enum=5", "defaults=0 enum=4"), ("field=11035", "field=11026"),
                     ("waiting=3/21537", "returned=3/21537"),
                     ("LifecycleOwner;", "Boolean;"),
                     ("discoverAndInitialize()V", "onCreate()Z"),

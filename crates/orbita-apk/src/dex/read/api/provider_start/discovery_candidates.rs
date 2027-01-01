@@ -118,7 +118,7 @@ pub(super) fn interface(
     Ok(class)
 }
 
-fn signed_long(d: &File<'_>, at: &mut usize) -> Result<i64> {
+pub(super) fn signed_long(d: &File<'_>, at: &mut usize) -> Result<i64> {
     let h = d.at(*at, 1)?[0];
     let bytes = usize::from(h >> 5) + 1;
     if h & 31 != 6 {

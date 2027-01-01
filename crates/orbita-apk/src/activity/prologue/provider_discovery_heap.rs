@@ -1,0 +1,325 @@
+//! An event owns every allocation. Field values and weak references are
+//! non-owning handles. Dropping the event also releases cyclic object graphs.
+use super::*;
+use core::sync::atomic::{AtomicUsize, Ordering};
+const FIRST: usize = usize::MAX - 256;
+
+#[derive(Default)]
+enum Body {
+    #[default]
+    Fresh,
+    Instance,
+    Constant {
+        label: u16,
+        ordinal: usize,
+    },
+    Reference(AtomicUsize),
+    Weak(Value),
+    List(Vec<Value>),
+    Map(Vec<(Value, Value)>),
+    WeakMap(Vec<(Value, Value)>),
+    Array {
+        length: usize,
+        items: Vec<Value>,
+    },
+}
+
+struct Object {
+    ty: u16,
+    body: Body,
+    fields: Vec<(u16, Value)>,
+}
+
+#[derive(Default)]
+pub(super) struct Heap {
+    items: Vec<Object>,
+    statics: Vec<(u16, u16, Value)>,
+    active: Vec<(u16, Option<Value>)>,
+    initialized: Vec<u16>,
+}
+
+impl Heap {
+    fn index(value: Value) -> Result<usize> {
+        let Value::Object(id) = value else {
+            return Err(Bad);
+        };
+        FIRST.checked_sub(id).ok_or(Bad)
+    }
+
+    fn get(&self, value: Value) -> Result<&Object> {
+        self.items.get(Self::index(value)?).ok_or(Bad)
+    }
+
+    fn get_mut(&mut self, value: Value) -> Result<&mut Object> {
+        self.items.get_mut(Self::index(value)?).ok_or(Bad)
+    }
+
+    pub(super) fn begin(&mut self, id: u16, constants: &[(u16, i64)]) -> Result<()> {
+        if !self.active.is_empty() || !self.initialized.is_empty() || !self.statics.is_empty() {
+            return Err(Bad);
+        }
+        self.statics
+            .extend(constants.iter().map(|&(f, n)| (id, f, Value::Long(n))));
+        self.enter(id, None)
+    }
+
+    pub(super) fn enter(&mut self, id: u16, receiver: Option<Value>) -> Result<()> {
+        if self.active.len() >= 10
+            || self.active.iter().any(|(m, _)| *m == id)
+            || self.initialized.contains(&id)
+        {
+            return Err(Bad);
+        }
+        if let Some(object) = receiver
+            && !matches!(self.get(object)?.body, Body::Fresh)
+        {
+            return Err(Bad);
+        }
+        self.active.push((id, receiver));
+        Ok(())
+    }
+
+    pub(super) fn current(&self, id: u16) -> Result<Option<Value>> {
+        self.active
+            .last()
+            .filter(|(m, _)| *m == id)
+            .map(|(_, v)| *v)
+            .ok_or(Bad)
+    }
+
+    pub(super) fn ready(&self, id: u16) -> bool {
+        self.initialized.contains(&id)
+    }
+
+    pub(super) fn finish(&mut self, id: u16) -> Result<()> {
+        if let Some(object) = self.current(id)? {
+            if !matches!(
+                self.get(object)?.body,
+                Body::Instance | Body::Constant { .. }
+            ) {
+                return Err(Bad);
+            }
+        } else {
+            self.initialized.push(id);
+        }
+        self.active.pop();
+        Ok(())
+    }
+
+    pub(super) fn allocate(&mut self, ty: u16) -> Result<Value> {
+        if self.items.len() >= 64 {
+            return Err(Error::Limit);
+        }
+        let handle = Value::Object(FIRST - self.items.len());
+        self.items.push(Object {
+            ty,
+            body: Body::Fresh,
+            fields: Vec::new(),
+        });
+        Ok(handle)
+    }
+
+    pub(super) fn platform(&mut self, ty: u16, name: &str, args: &[Value]) -> Result<()> {
+        let (&object, params) = args.split_first().ok_or(Bad)?;
+        let own = self.active.last().is_some_and(|(_, v)| *v == Some(object));
+        let item = self.get(object)?;
+        if !matches!(item.body, Body::Fresh) || !own && item.ty != ty {
+            return Err(Bad);
+        }
+        let body = match (name, own, params) {
+            ("Ljava/lang/Object;", true, []) => Body::Instance,
+            ("Ljava/lang/Enum;", true, [Value::String(label), Value::Int(n)]) => Body::Constant {
+                label: *label,
+                ordinal: usize::try_from(*n).map_err(|_| Bad)?,
+            },
+            ("Ljava/util/concurrent/atomic/AtomicReference;", false, []) => {
+                Body::Reference(AtomicUsize::new(0))
+            }
+            ("Ljava/lang/ref/WeakReference;", false, [target]) => {
+                if matches!(self.get(*target)?.body, Body::Fresh) {
+                    return Err(Bad);
+                }
+                Body::Weak(*target)
+            }
+            ("Ljava/util/HashMap;", false, []) => Body::Map(Vec::new()),
+            ("Ljava/util/WeakHashMap;", false, []) => Body::WeakMap(Vec::new()),
+            ("Ljava/util/ArrayList;", false, []) => Body::List(Vec::new()),
+            _ => return Err(Error::Framework),
+        };
+        self.get_mut(object)?.body = body;
+        Ok(())
+    }
+
+    pub(super) fn put(&mut self, object: Value, field: u16, value: Value) -> Result<()> {
+        if self.active.last().and_then(|(_, v)| *v) != Some(object) {
+            return Err(Bad);
+        }
+        match value {
+            Value::Int(_) => {}
+            Value::Object(_) if !matches!(self.get(value)?.body, Body::Fresh) => {}
+            _ => return Err(Bad),
+        }
+        let fields = &mut self.get_mut(object)?.fields;
+        if fields.iter().any(|(f, _)| *f == field) {
+            return Err(Bad);
+        }
+        fields.push((field, value));
+        Ok(())
+    }
+
+    pub(super) fn array(&mut self, length: Value) -> Result<Value> {
+        let Value::Int(n @ 1..=7) = length else {
+            return Err(Bad);
+        };
+        let object = self.allocate(0)?;
+        self.get_mut(object)?.body = Body::Array {
+            length: n as usize,
+            items: Vec::with_capacity(n as usize),
+        };
+        Ok(object)
+    }
+
+    pub(super) fn append(&mut self, array: Value, index: Value, value: Value) -> Result<()> {
+        let Body::Constant { ordinal, .. } = self.get(value)?.body else {
+            return Err(Bad);
+        };
+        let Body::Array { length, items } = &mut self.get_mut(array)?.body else {
+            return Err(Bad);
+        };
+        if ordinal != items.len() || index != Value::Int(ordinal as i32) || items.len() >= *length {
+            return Err(Bad);
+        }
+        items.push(value);
+        Ok(())
+    }
+
+    pub(super) fn publish(&mut self, field: u16, object: Value) -> Result<()> {
+        let Some(&(id, None)) = self.active.last() else {
+            return Err(Bad);
+        };
+        if self.statics.iter().any(|(_, f, _)| *f == field) {
+            return Err(Bad);
+        }
+        match &self.get(object)?.body {
+            Body::Instance | Body::Constant { .. } => {}
+            Body::Array { length, items } if items.len() == *length => {}
+            _ => return Err(Bad),
+        }
+        self.statics.push((id, field, object));
+        Ok(())
+    }
+
+    pub(super) fn read(&self, id: u16, field: u16) -> Result<Value> {
+        if !self.ready(id) {
+            return Err(Bad);
+        }
+        self.statics
+            .iter()
+            .find(|(m, f, _)| *m == id && *f == field)
+            .map(|(_, _, v)| *v)
+            .ok_or(Bad)
+    }
+
+    pub(super) fn verify(
+        &self,
+        id: u16,
+        ty: u16,
+        field: u16,
+        labels: &[(u16, String)],
+    ) -> Result<(usize, usize, usize)> {
+        let singleton = self.get(self.read(id, field)?)?;
+        if !self.active.is_empty()
+            || singleton.ty != ty
+            || !matches!(singleton.body, Body::Instance)
+        {
+            return Err(Bad);
+        }
+        let mut fields = 0;
+        let mut constants = 0;
+        let mut arrays = 0;
+        for obj in &self.items {
+            fields += obj.fields.len();
+            match &obj.body {
+                Body::Instance => {}
+                Body::Constant { label, .. } if labels.iter().any(|(v, _)| v == label) => {
+                    constants += 1
+                }
+                Body::Reference(v) if v.load(Ordering::Acquire) == 0 => {}
+                Body::Weak(target) if !matches!(self.get(*target)?.body, Body::Fresh) => {}
+                Body::List(items) if items.is_empty() => {}
+                Body::Map(pairs) | Body::WeakMap(pairs) if pairs.is_empty() => {}
+                Body::Array { length, items } if items.len() == *length => arrays += 1,
+                _ => return Err(Bad),
+            }
+        }
+        if constants != labels.len() {
+            return Err(Bad);
+        }
+        Ok((self.items.len() - arrays, fields, constants))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn provider_initialization_no_premature_singleton_or_cross_receiver_stores() {
+        let mut h = Heap::default();
+        h.begin(2, &[(3, 700)]).unwrap();
+        let object = h.allocate(9).unwrap();
+        assert!(h.publish(4, object).is_err());
+        h.enter(8, Some(object)).unwrap();
+        assert!(h.enter(8, Some(object)).is_err());
+        assert!(h.finish(8).is_err());
+        h.platform(1, "Ljava/lang/Object;", &[object]).unwrap();
+        assert!(h.publish(4, object).is_err());
+        assert!(h.platform(1, "Ljava/lang/Object;", &[object]).is_err());
+        let other = h.allocate(6).unwrap();
+        assert!(h.put(other, 5, object).is_err());
+        assert!(h.put(object, 5, other).is_err());
+        h.platform(6, "Ljava/lang/ref/WeakReference;", &[other, object])
+            .unwrap();
+        h.put(object, 5, other).unwrap();
+        assert!(h.put(object, 5, other).is_err());
+        h.finish(8).unwrap();
+        h.publish(4, object).unwrap();
+        assert!(h.publish(4, object).is_err());
+        assert!(h.read(2, 4).is_err());
+        h.finish(2).unwrap();
+        h.enter(9, None).unwrap();
+        h.finish(9).unwrap();
+        assert!(h.read(9, 4).is_err());
+        assert_eq!(h.read(2, 3), Ok(Value::Long(700)));
+        assert_eq!(h.read(2, 4), Ok(object));
+        assert_eq!(h.verify(2, 9, 4, &[]), Ok((2, 1, 0)));
+        assert!(h.enter(2, None).is_err());
+        assert!(Heap::default().read(2, 4).is_err());
+    }
+    #[test]
+    fn provider_initialization_enum_array_requires_complete_ordinal_order() {
+        let mut h = Heap::default();
+        h.begin(1, &[]).unwrap();
+        let mut values = Vec::new();
+        for index in 0..2 {
+            let value = h.allocate(2).unwrap();
+            h.enter(3, Some(value)).unwrap();
+            h.platform(
+                4,
+                "Ljava/lang/Enum;",
+                &[value, Value::String(index), Value::Int(index as i32)],
+            )
+            .unwrap();
+            h.finish(3).unwrap();
+            values.push(value);
+        }
+        let a = h.array(Value::Int(2)).unwrap();
+        assert!(h.append(a, Value::Int(0), values[1]).is_err());
+        h.append(a, Value::Int(0), values[0]).unwrap();
+        assert!(h.publish(4, a).is_err());
+        assert!(h.append(a, Value::Int(0), values[0]).is_err());
+        h.append(a, Value::Int(1), values[1]).unwrap();
+        h.publish(4, a).unwrap();
+        h.finish(1).unwrap();
+        assert_eq!(h.read(1, 4), Ok(a));
+    }
+}
