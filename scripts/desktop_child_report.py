@@ -26,7 +26,7 @@ START_FIELDS = ("pid", "turns", "calls", "timers", "unsupported", "children",
 DETAIL_FIELDS = START_FIELDS + ("phase", "free_bytes", "free_blocks", "used_frames")
 TURN_COUNTS = (0, *(1 << i for i in range(13)))
 DETAIL_TURNS = tuple(sorted((*TURN_COUNTS, *range(288, 512, 32))))
-ORIGIN_TURNS = (*DETAIL_TURNS, 8192, 16384)
+ORIGIN_TURNS = (*DETAIL_TURNS, 8192, 16384, 32768)
 
 
 def _loading(fields):

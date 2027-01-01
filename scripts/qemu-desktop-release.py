@@ -136,9 +136,9 @@ def keyboard_ready(before, serial, owner, wanted, *, fast=False):
     return False
 
 
-def timeline(frames, *, navigation=False):
+def timeline(frames, *, navigation=False, origin_watch=False):
     """Use actual monotonic capture offsets. The selected file is the initial frame."""
-    if (not 1 <= len(frames) <= (96 if navigation else 60) or any(type(t) is not int for t in frames)
+    if (not 1 <= len(frames) <= (96 if navigation or origin_watch else 60) or any(type(t) is not int for t in frames)
             or any(b <= a for a, b in zip([0, *frames[:-1]], frames))):
         raise ValueError("non-monotonic captures")
     rows = ["ffconcat version 1.0", "file release-selected.ppm"]
@@ -165,6 +165,34 @@ def startup_observed(marks, job, frames, capture_start):
                           lower_ns=lower, upper_ns=capture_start))
 
 
+LAUNCH_NS = 45_000_000_000
+WATCH_NS = 90_000_000_000
+
+
+def watch_summary(job, result, marks, continued, saw_window):
+    """Correlate completed host reads with guest time, without assuming a common clock."""
+    before = next((s for s in reversed(marks) if s["upper_ns"] <= LAUNCH_NS), None)
+    after = next((s for s in marks if s["lower_ns"] >= LAUNCH_NS), None)
+    summary = dict(launch_limit_ns=LAUNCH_NS, watch_limit_ns=WATCH_NS, continued=continued,
+                   launch_result="no_window" if continued else result, observed_result=result,
+                   late_window_observed=saw_window is not None and saw_window > LAUNCH_NS,
+                   last_before_turn=before["turns"] if before else None,
+                   first_after_turn=after["turns"] if after else None)
+    if not before or not after:
+        return summary
+    rows = {s["turns"]: s["activity"] for s in job["startup"]}
+    prior, later = rows[before["turns"]], rows[after["turns"]]
+    if "clock" in prior and "clock" in later:
+        elapsed = later["clock"]["elapsed_ms"] - prior["clock"]["elapsed_ms"]
+        wait = prior["clock"]["main_ms"]
+        summary["guest_elapsed_ms"] = elapsed
+        if wait is not None:
+            # The old poll might have been interrupted or replaced.
+            # Passing its target is not proof that the timeout woke it.
+            summary["previous_main_deadline_reached"] = elapsed >= wait
+    return summary
+
+
 def status(job, samples):
     if "failure" in job and "exit" not in job:
         return "failed_before_window"
@@ -181,7 +209,10 @@ def status(job, samples):
 
 def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=None, offline_page=False,
           resource_pair=False, jitless=False, retain_resources=False, widget_file=False, widget_map=False,
-          tool_trace=None, interactive_page=False, fast_typing=False):
+          tool_trace=None, interactive_page=False, fast_typing=False, origin_watch=False):
+    if origin_watch and (app != release.bundle.PROFILE or release.bundle.LIBRARY_PATH not in pins
+                         or first_run or arm or offline_page or tool_trace):
+        raise ValueError("extended observation requires an offline pinned origin")
     serial = root / "serial.log"
     key, _, capture, _ = actions(qmp, out, root, verifier, "release")
     initial = {}
@@ -206,8 +237,9 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
     start, released = USB["press_run"](qmp, target, serial, before, sectors=sectors)
     dialog = reuse.Dialog(arm, start, released) if arm else None
     frames, samples, startup_marks = [], [], []
-    deadline = start + (65 if offline_page else 45) * 1_000_000_000
-    limit = 96 if offline_page else 60
+    deadline = start + (65_000_000_000 if offline_page else LAUNCH_NS)
+    limit = 96 if offline_page or origin_watch else 60
+    continued = False
     probe = desktop_browser_button.ButtonPage if interactive_page else desktop_browser_page.Page
     page = probe(
         start, fast_typing=fast_typing,
@@ -237,6 +269,11 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
         job = observe(before, running)
         if "mount_ms" in job and saw_window is None:
             saw_window = time.monotonic_ns() - start
+            if origin_watch and saw_window > LAUNCH_NS:
+                # The marker can arrive during the sleep that crosses the
+                # cutoff. It is already late even on the first such read.
+                continued = True
+                deadline = start + WATCH_NS
             if trace is not None:
                 trace.first_window()
             if setup is None and browser is None:
@@ -248,8 +285,13 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
             break
         if saw_window is not None and dialog is None:
             samples.append(round(changed(initial["selected"], frame, (435, 205, 1485, 895)), 5))
-        if time.monotonic_ns() >= deadline:
-            break
+        now = time.monotonic_ns()
+        if now >= deadline:
+            if (not origin_watch or continued or saw_window is not None
+                    or now >= start + WATCH_NS or status(job, samples) != "no_window"):
+                break
+            continued = True
+            deadline = start + WATCH_NS
         if dialog is not None:
             if dialog.observe(job, frame, sample):
                 break
@@ -310,10 +352,16 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
         if page and "release_ns" in page.report and frames[-1] - page.report["release_ns"] < 150_000_000:
             time.sleep(.02)
         else:
-            time.sleep(.25 if i < 16 or active else 1)
+            pause = .25 if i < 16 or active else 1
+            if continued:
+                # Reserve captures for a late pair without changing the
+                # frequency or budget of the original 45-second probe.
+                pause = .25 if saw_window is not None else 1.5
+                pause = min(pause, max(0, deadline - time.monotonic_ns()) / 1e9)
+            time.sleep(pause)
     (out / "release-last.ppm").hardlink_to(out / f"release-{len(frames)-1:02}.ppm")
     # The public recording remains useful even if a later receipt is rejected.
-    (out / "capture.ffconcat").write_text(timeline(frames, navigation=offline_page), encoding="ascii")
+    (out / "capture.ffconcat").write_text(timeline(frames, navigation=offline_page, origin_watch=origin_watch), encoding="ascii")
     after, halt = desktop_failure.kernel_stop(serial.read_text(errors="replace"))
     desktop_usb.require_protected(after, sectors=sectors)
     job = observe(before, after, final=True)
@@ -346,6 +394,12 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
                   entry_only=not any(".files/" in key or ".tools/" in key for key in pins))
 
     if origin:
+        if origin_watch:
+            report["origin_watch"] = watch_summary(job, result, startup_marks, continued, saw_window)
+            if continued and result in ("window_candidate", "unconfirmed_frame"):
+                # Keep terminal failures and exits distinct. A late frame
+                # pair is evidence only and must never validate the launch.
+                result = report["result"] = "no_window"
         if startup_marks:
             prefix = job.get("startup", ())[:len(startup_marks)]
             if [s["turns"] for s in prefix] != [s["turns"] for s in startup_marks]:
@@ -427,7 +481,8 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
     try:
         # Sample the failed single-CPU trial only after the timed recording
         # and disk counters are final. Activity cannot validate a launch.
-        if (page is not None or origin) and result == "no_window" and job.get("startup"):
+        if ((page is not None or origin) and result == "no_window" and job.get("startup")
+                and "mount_ms" not in job):
             report["timeout_cpu"] = desktop_vcpu.sample(qmp)
     finally:
         save()
@@ -524,12 +579,16 @@ def boot(args, program, *, arm=None):
                                arm=arm, offline_page=args.offline_page, resource_pair=args.resource_pair,
                                interactive_page=args.interactive_page, fast_typing=args.fast_typing,
                                jitless=args.jitless, retain_resources=args.retain_resources,
-                               widget_file=args.widget_file, widget_map=args.widget_map),
+                               widget_file=args.widget_file, widget_map=args.widget_map,
+                               origin_watch=getattr(args, "origin_watch", False)),
         network=False, cpus=1, memory_mib=3072, usb_boot=True, usb_read_proof=args.offline_page)
 
 
 def page_requirements(args):
     """Keep the same pinned widget and offline checks with default V8 arguments."""
+    if getattr(args, "origin_watch", False) and not (
+            getattr(args, "origin_root", None) and args.app == release.bundle.PROFILE and args.resources):
+        return "--origin-watch requires discord-client with --origin-root and --resources"
     if getattr(args, "fast_typing", False) and not getattr(args, "interactive_page", False):
         return "--fast-typing requires --interactive-page"
     if getattr(args, "interactive_page", False) and not (
@@ -587,6 +646,8 @@ if __name__ == "__main__":
     roots.add_argument("--crashpad-root", type=Path, help="folder created by desktop_release.py --with-crashpad")
     roots.add_argument("--updater-root", type=Path, help="folder created by desktop_release.py --with-updater")
     roots.add_argument("--origin-root", type=Path, help="folder created by desktop_release.py --with-origin")
+    parser.add_argument("--origin-watch", action="store_true",
+                        help="observe a timed-out pinned client up to 90s without accepting a late window")
     parser.add_argument("--origin-addon", action="store_true",
                         help="mount the pinned updater.node from --with-origin-addon for offline use")
     args = parser.parse_args()

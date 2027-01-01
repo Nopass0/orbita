@@ -110,17 +110,17 @@ class ChildReport(unittest.TestCase):
                 " recent=2/202/0/1,1/232/0/1 errors=1/257/2/2 files=1/3/7")
         job = dict(pid=2, mapping_ms=0)
         for turn in report.ORIGIN_TURNS:
-            elapsed = 2 * turn
+            elapsed = turn
             row = f" clock={elapsed}/{60000-elapsed}/{60000-elapsed}/0/1/2"
             report.startup(base.format(turn) + row + " epolls=3/1 assets=1/1/128/0/0", job)
-        self.assertEqual(job["startup"][-1]["turns"], 16384)
+        self.assertEqual(job["startup"][-1]["turns"], 32768)
         activity = job["startup"][-1]["activity"]
         self.assertEqual(activity["clock"], dict(elapsed_ms=32768, main_ms=27232,
                          primary_ms=27232, nearest_ms=0, due=1, timed=2))
         self.assertEqual(activity["primary"]["poll_epoll"], dict(checks=3, ready=1))
         self.assertEqual(activity["primary"]["origin_assets"]["missing"], ["updater_addon"])
         with self.assertRaises(ValueError):
-            report.startup(base.format(32768) + row, job)
+            report.startup(base.format(65536) + row, job)
         for bad in ("0/2/3/1/0/2", "0/5/4/4/0/2", "0/5/5/4/0/1", "0/5/5/4/1/2",
                     "0/5/5/0/0/2", "0/5/5/0/3/2", "0/5/5/5/0/4", "0/0/0/0/0/0",
                     "0/0/0/0/0", "0/-1/0/0/1/1", "0/0/0/0/1/01", "0/0/0/0/1/1/1"):

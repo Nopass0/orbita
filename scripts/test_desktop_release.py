@@ -29,6 +29,106 @@ class VendorProgram(unittest.TestCase):
             with self.subTest(option=key):
                 self.assertIsNotNone(validate(SimpleNamespace(**{**flags, key: value})))
 
+    def test_origin_watch_requires_private_media_and_never_accepts_a_late_window(self):
+        validate = TRIAL["page_requirements"]
+        flags = dict(widget=False, widget_file=False, widget_map=False, first_run=False,
+                     offline_page=False, jitless=False, origin_root=Path("pinned"),
+                     app=release.bundle.PROFILE, resources=True, origin_watch=True)
+        self.assertIsNone(validate(SimpleNamespace(**flags)))
+        for key, value in (("app", "yandex"), ("origin_root", None), ("resources", False)):
+            with self.subTest(option=key):
+                self.assertIn("--origin-watch", validate(SimpleNamespace(**{**flags, key: value})))
+        trial = TRIAL["trial"]
+        with self.assertRaisesRegex(ValueError, "offline pinned origin"):
+            trial(None, None, None, None, app=release.bundle.PROFILE, program=None, pins={}, origin_watch=True)
+        ns = trial.__globals__
+        pin = (1, "a"*64)
+        for watch, target, result, final in (
+                (False, 62, "no_window", None),
+                (True, None, "no_window", "no_window"),
+                (True, 62, "no_window", "window_candidate"),
+                (True, 45, "no_window", "window_candidate"),
+                (True, 5, "window_candidate", "window_candidate")):
+            with self.subTest(watch=watch, target=target), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                serial = root / "serial.log"
+                serial.write_text("boot\n"+LOAD)
+                now = 0
+
+                def sleep(seconds):
+                    nonlocal now
+                    now += round(seconds * 1e9)
+                    if target is not None and now >= target * 1e9:
+                        serial.write_text("boot\n"+LOAD+WINDOW)
+
+                def capture(name, **kwargs):
+                    nonlocal now
+                    if name == "selected":
+                        return object()
+                    start = now
+                    (root / f"release-{name}.ppm").touch()
+                    now += 10_000_000
+                    return object(), SimpleNamespace(start=start, finish=now)
+
+                def select(qmp, log, key, remember, **kwargs):
+                    remember("selected")
+                    return "boot\n", (1, 1)
+
+                with (patch.dict(ns, actions=Mock(return_value=(None, None, capture, None)),
+                                 time=SimpleNamespace(monotonic_ns=lambda: now, sleep=sleep),
+                                 changed=Mock(return_value=.1)),
+                      patch.dict(ns["USB"], select=select, press_run=Mock(return_value=(0, 1))),
+                      patch.dict(ns["DISK"], media_stats=Mock(side_effect=[(0, 0), (512, 1)])),
+                      patch.dict(ns["BUILD"], readback=Mock(return_value=pin)),
+                      patch.object(ns["desktop_usb"], "require_protected"),
+                      patch.object(ns["discord_client"], "linkage", return_value={}),
+                      patch("builtins.print")):
+                    def probe():
+                        trial(Mock(), root, root, None, app=release.bundle.PROFILE, program=Path(release.bundle.NAME),
+                              pins={release.bundle.LIBRARY_PATH: pin}, origin_watch=watch)
+                    if result == "no_window":
+                        with self.assertRaisesRegex(ValueError, "interaction not confirmed"):
+                            probe()
+                    else:
+                        probe()
+                data = json.loads((root / "results.json").read_text())
+                self.assertEqual(data["result"], result)
+                self.assertEqual(len(data["screenshots_ns"]), len(list(root.glob("release-??.ppm"))))
+                self.assertLessEqual(len(data["screenshots_ns"]), 96 if watch else 60)
+                if not watch:
+                    self.assertNotIn("origin_watch", data)
+                    self.assertTrue(45e9 <= now < 47e9)
+                    continue
+                observation = data["origin_watch"]
+                self.assertEqual(observation["launch_result"], result)
+                self.assertEqual(observation["observed_result"], final)
+                self.assertEqual(observation["continued"], result == "no_window")
+                self.assertEqual(observation["late_window_observed"], target in (45, 62))
+                if target is None:
+                    self.assertTrue(90e9 <= now < 90.1e9)
+                elif target in (45, 62):
+                    self.assertGreater(data["window_log_ns"], 45e9)
+                    self.assertLess(now, 70e9)
+                else:
+                    self.assertLess(now, 11e9)
+
+    def test_origin_watch_correlates_only_unambiguous_observations(self):
+        summary = TRIAL["watch_summary"]
+        rows = [dict(turns=n, activity=dict(primary={}, clock=dict(elapsed_ms=t, main_ms=25600)))
+                for n, t in [(8192, 20200), (16384, 36800), (32768, 69800)]]
+        marks = [dict(turns=n, lower_ns=a*10**9, upper_ns=b*10**9)
+                 for n, a, b in [(8192, 18, 21), (16384, 35, 37), (32768, 67, 70)]]
+        job = dict(startup=rows)
+        result = summary(job, "no_window", marks, True, None)
+        self.assertEqual(result["last_before_turn"], 16384)
+        self.assertEqual(result["first_after_turn"], 32768)
+        self.assertEqual(result["guest_elapsed_ms"], 33000)
+        self.assertTrue(result["previous_main_deadline_reached"])
+        marks[2]["lower_ns"] = 44_000_000_000
+        overlap = summary(job, "no_window", marks, True, None)
+        self.assertIsNone(overlap["first_after_turn"])
+        self.assertNotIn("previous_main_deadline_reached", overlap)
+
     def test_client_mode_receipt_matches_only_the_queued_process_even_before_a_window(self):
         trial = TRIAL["trial"]
         ns = trial.__globals__

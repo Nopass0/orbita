@@ -365,6 +365,22 @@ class ClientDelivery(unittest.TestCase):
 class AddonWorkflow(unittest.TestCase):
     """The optional module must be selected together for extraction, EFI and FAT."""
 
+    def test_longer_observation_only_follows_offline_client_with_retained_files(self):
+        workflow = Path(__file__).resolve().parents[1] / ".github/workflows/desktop-release.yml"
+        source = workflow.read_text()
+        block = source.split("      origin_watch:\n", 1)[1].split("      origin_addon:", 1)[0]
+        self.assertIn("type: boolean", block)
+        self.assertIn("default: false", block)
+        check = 'if [[ "${{ inputs.origin_watch }}" == true ]]; then'
+        self.assertEqual(source.count(check), 2)
+        gate, mount = [part.split(" fi", 1)[0] for part in source.split(check)[1:]]
+        for key, expect in (("app", "discord-client"), ("resources", "true"), ("reexec", "true"),
+                            ("tool_network", "false"), ("tools", "false")):
+            self.assertIn('"${{ inputs.' + key + ' }}" == ' + expect, gate)
+        self.assertIn('"$RETAIN_RESOURCES" == true', gate)
+        self.assertIn("options+=(--origin-watch)", mount)
+        self.assertEqual(source.count("--origin-watch"), 1)
+
     def test_offline_module_has_one_switch_and_requires_its_original_owner(self):
         workflow = Path(__file__).resolve().parents[1] / ".github/workflows/desktop-release.yml"
         source = workflow.read_text()

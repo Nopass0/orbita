@@ -56,6 +56,10 @@ on:
         type: boolean
         description: Allow the active process to exec the exact selected USB file again
         default: false
+      origin_watch:
+        type: boolean
+        description: Observe the same offline Discord process for another 45 seconds after a missed launch
+        default: false
       origin_addon:
         type: boolean
         description: Include the pinned Discord updater module from this same offline release
@@ -114,6 +118,11 @@ jobs:
           fi
           if [[ "${{ inputs.tool_reads }}" == true ]]; then
             [[ "${{ inputs.tools }}" == true && "$RETAIN_RESOURCES" == true && "${{ inputs.tool_network }}" == false ]]
+          fi
+          if [[ "${{ inputs.origin_watch }}" == true ]]; then
+            [[ "${{ inputs.app }}" == discord-client && "${{ inputs.resources }}" == true ]]
+            [[ "${{ inputs.reexec }}" == true && "$RETAIN_RESOURCES" == true ]]
+            [[ "${{ inputs.tool_network }}" == false && "${{ inputs.tools }}" == false ]]
           fi
           if [[ "${{ inputs.origin_addon }}" == true ]]; then
             [[ "${{ inputs.app }}" == discord-client && "${{ inputs.resources }}" == true ]]
@@ -341,6 +350,7 @@ jobs:
             if [[ "$APP" == discord-client ]]; then
               options+=(--origin-root "$RUNNER_TEMP/discord-client-release")
               if [[ "${{ inputs.origin_addon }}" == true ]]; then options+=(--origin-addon); fi
+              if [[ "${{ inputs.origin_watch }}" == true ]]; then options+=(--origin-watch); fi
             fi
           fi
           if [[ "$RETAIN_RESOURCES" == true ]]; then options+=(--retain-resources); fi

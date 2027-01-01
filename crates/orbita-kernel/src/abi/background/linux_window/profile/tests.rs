@@ -14,7 +14,7 @@ fn admitted() -> Timing {
 fn pre_window_samples_are_bounded_and_tied_to_the_mapped_owner() {
     let mut t = admitted();
     let mut samples = Vec::new();
-    for turn in 0..=32768 {
+    for turn in 0..=65536 {
         assert_eq!(t.startup_sample(3), None);
         if let Some(n) = t.startup_sample(2) {
             assert_eq!(turn, n);
@@ -26,7 +26,7 @@ fn pre_window_samples_are_bounded_and_tied_to_the_mapped_owner() {
         0, 1, 2, 4, 8, 16, 32, 64, 128, 256, 288, 320, 352, 384, 416, 448, 480, 512, 1024, 2048, 4096,
     ];
     if cfg!(feature = "desktop-usb-origin") {
-        expected.extend([8192, 16384]);
+        expected.extend([8192, 16384, 32768]);
     }
     assert_eq!(samples, expected);
 }
