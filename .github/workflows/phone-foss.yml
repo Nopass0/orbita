@@ -1,0 +1,64 @@
+name: Signed Telegram FOSS on Orbita Phone
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: nightly-2026-12-03
+          components: rust-src, llvm-tools-preview
+      - name: Install KVM and offline disk tools
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends \
+            qemu-system-x86 ovmf acl dosfstools mtools python3-pil python3-yaml
+          bash scripts/qemu-ci-cpu.sh kvm
+      - name: Test the measurements and build the OrbitaFS verifier
+        run: |
+          PYTHONPATH=scripts /usr/bin/python3 -B -m unittest test_phone_foss_ci \
+            test_qemu_apk_prologue test_qemu_apk_contract
+          cargo build --release --locked -p orbita-build --example gui_workflow_disk
+      - name: Build one Phone kernel and an empty package volume for both CPU counts
+        env:
+          RUSTFLAGS: -D warnings
+          ORBITA_V8_CC: x86_64-linux-gnu-gcc-14
+        run: |
+          cargo kernel --locked --no-default-features --features v8-browser,v8-inline-url,phone,test-android-bootstrap
+          python3 -B scripts/check_v8_native.py target/x86_64-orbita-uefi/release/orbita-kernel.efi
+          mkfs.fat -C -F 16 -s 2 --invariant target/phone-pkg.img 16384
+          mmd -i target/phone-pkg.img ::/pkg
+          fsck.fat -n target/phone-pkg.img
+      - name: Verify the upstream signature and run fresh guests without a NIC
+        id: guests
+        run: |
+          QEMU_BIN=$(mktemp "$RUNNER_TEMP/orbita-kvm.XXXXXXXX")
+          export QEMU_BIN
+          cat > "$QEMU_BIN" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          bash "$GITHUB_WORKSPACE/scripts/qemu-ci-cpu.sh" kvm >/dev/null
+          exec /usr/bin/qemu-system-x86_64 "$@"
+          SH
+          chmod 700 "$QEMU_BIN"
+          /usr/bin/python3 -B scripts/phone_foss_ci.py --download
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: ${{ !cancelled() && (steps.guests.outcome == 'success' || steps.guests.outcome == 'failure') }}
+        with:
+          name: telegram-foss-x64
+          path: |
+            target/phone-foss/*/report.json
+            target/phone-foss/*/*.png
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: warn
