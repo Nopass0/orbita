@@ -92,9 +92,12 @@ impl<'a> File<'a> {
         Ok(p)
     }
     fn string(&self, offset: usize) -> Result<String> {
+        self.bounded_string(offset, 1024)
+    }
+    fn bounded_string(&self, offset: usize, limit: usize) -> Result<String> {
         let mut p = self.data(offset, 1)?;
         let units = self.leb(&mut p)?;
-        if units > 1024 {
+        if units > limit {
             return Err(Error::Limit);
         }
         // Every modified UTF-8 code unit consumes at least one byte. If

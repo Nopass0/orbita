@@ -3,6 +3,8 @@
 use super::*;
 #[path = "discovery_glyph.rs"]
 mod glyph;
+#[path = "discovery_singleton.rs"]
+mod singleton;
 
 const BOXED: &str = "Ljava/lang/Boolean;";
 const APP_CONTEXT: &str = "Landroid/content/Context;";
@@ -25,6 +27,7 @@ pub(crate) struct Binding {
     pub parent_type: String,
     pub signature: String,
     pub setup: Option<glyph::Setup>,
+    pub factory: Option<singleton::Factory>,
 }
 
 fn allocation(c: &mut Cursor<'_>) -> Result<(u8, u16)> {
@@ -150,7 +153,7 @@ impl Binding {
             return Err(Bad);
         }
         let start = c.invoke(0x71, &[dst])?;
-        let (_, local, service) = open(s, caller, start, true, locate)?;
+        let (def, local, service) = open(s, caller, start, true, locate)?;
         let initialize = accessible(
             &service,
             caller,
@@ -217,6 +220,9 @@ impl Binding {
             locate,
         )
         .ok();
+        let factory = setup.as_ref().and_then(|_| {
+            singleton::Factory::capture(s, &service, def, initialize, object_init, &base).ok()
+        });
         let bodies = [body, c.finish(2)?, loader_body];
         let mut classes = vec![local];
         for item in graph.draft.classes {
@@ -244,6 +250,7 @@ impl Binding {
             parent_type,
             signature,
             setup,
+            factory,
         })
     }
 
@@ -279,6 +286,12 @@ impl Binding {
         {
             self.allowance += extra;
             self.setup = Some(setup);
+        }
+        if let Some(mut factory) = self.factory.take()
+            && let Some(setup) = self.setup.as_ref()
+            && factory.install(start, setup.slot + 5, &mut edges).is_some()
+        {
+            self.factory = Some(factory);
         }
         Some(edges)
     }

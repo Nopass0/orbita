@@ -3,6 +3,8 @@
 use super::*;
 #[path = "provider_discovery_glyph.rs"]
 mod glyph;
+#[path = "provider_discovery_singleton.rs"]
+mod singleton;
 
 #[derive(Default)]
 pub(super) struct Deferred {
@@ -14,6 +16,7 @@ pub(super) struct Deferred {
     returned: Option<Value>,
     super_call: Option<u16>,
     glyph: glyph::Outcome,
+    gate: singleton::Gate,
 }
 
 impl Deferred {
@@ -318,7 +321,26 @@ impl Event<'_> {
             {
                 let g = b.setup.as_ref().ok_or(Bad)?;
                 d.glyph.requested = Some(g.initialize);
-                r.waiting = Some(d.configured(current, g.initialize, b.context)?);
+                let initialize = d.configured(current, g.initialize, b.context)?;
+                if let Some(f) = &b.factory {
+                    let actor = d.config.ok_or(Bad)?;
+                    let thread = self.executor.thread_id().ok_or(Error::Framework)?;
+                    d.gate
+                        .begin(f.allowance, &mut self.capacity, &mut self.fuel)?;
+                    d.heap.enter(f.clinit, None)?;
+                    self.provider_frame(state, start, link.slot + f.slot, &[])?;
+                    let outcome =
+                        self.provider_frame(state, start, link.slot + f.slot + 1, &[actor]);
+                    let r = state.discovery.as_mut().ok_or(Bad)?;
+                    let released = r.probe.deferred.gate.leave_pending(thread);
+                    outcome?;
+                    released?;
+                    if r.waiting != Some(f.constructor) {
+                        return Err(Bad);
+                    }
+                } else {
+                    r.waiting = Some(initialize);
+                }
                 return Ok(true);
             }
             _ => return Err(Error::Framework),

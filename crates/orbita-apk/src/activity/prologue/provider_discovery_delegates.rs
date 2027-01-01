@@ -602,6 +602,14 @@ impl Runtime {
                 let bridge = bridges.get(current).ok_or(Bad)?;
                 if let Some(b) = &bridge.deferred {
                     if let Some(g) = b.setup.as_ref() {
+                        if let Some(f) = b.factory.as_ref() {
+                            return self.probe.deferred.pending_factory(
+                                current,
+                                g.initialize,
+                                b.context,
+                                f.constructor,
+                            );
+                        }
                         return self
                             .probe
                             .deferred

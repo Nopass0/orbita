@@ -328,6 +328,9 @@ impl Runtime {
             link.file,g.clinit,calls[1],steps[1],g.local_field,g.check_init,calls[2],steps[2],g.paint_field,bits).map_err(|_|Bad)?;
         writeln!(out,"APK prologue provider require={}/{} calls={} steps={} reference={} setter={} calls={} steps={} strategy={} value={}",
             link.file,g.guard,calls[3],steps[3],g.setter_ref,g.setter,calls[4],steps[4],g.strategy,mode).map_err(|_|Bad)?;
+        if b.factory.is_some() {
+            return self.report_factory(link, current, out);
+        }
         writeln!(
             out,
             "APK prologue provider waiting={}/{} {}->{}{}",

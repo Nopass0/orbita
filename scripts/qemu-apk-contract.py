@@ -52,7 +52,7 @@ def counts(arm, providers=False):
     image = base["totals"](arm, True)[0]
     calls, steps = sum(m[3] for m in ROUTE), sum(m[4] for m in ROUTE)
     if providers:
-        return image + (37200 if arm else 27060), calls + 1238, steps + 1642
+        return image + (37908 if arm else 27590), calls + 1251, steps + 1658
     return image, calls, steps
 
 
@@ -193,8 +193,10 @@ def expected(arm, level, providers=False):
             "provider glyph_clinit=3/18780 calls=4 steps=4 thread_local=9188 constructor=18781 calls=6 steps=7 "
             "paint=9187 size_bits=0x41200000",
             "provider require=3/15374 calls=1 steps=2 reference=18869 setter=18810 calls=2 steps=2 strategy=9199 value=1",
-            "provider waiting=3/18843 Landroidx/emoji2/text/EmojiCompat;->"
-            "init(Landroidx/emoji2/text/EmojiCompat$Config;)Landroidx/emoji2/text/EmojiCompat;",
+            "provider static_factory=3/2655 clinit=18829 calls=7 steps=7 locks=9213,9206 invoke=18843 "
+            "calls=6 steps=9 volatile=9238 monitor_released=true published=false",
+            "provider waiting=3/18830 Landroidx/emoji2/text/EmojiCompat;->"
+            "<init>(Landroidx/emoji2/text/EmojiCompat$Config;)V",
             ATTACHED,
         ]
     return rows + [
@@ -241,11 +243,11 @@ def validate(text, arm, level, providers=False):
             "ordinary_initialized_providers": 3, "ordinary_pending_providers": len(PROVIDERS) - 3,
             "ordinary_guest_open_ms": timings[1],
             "diagnostic_attach_api": level, "code_bytes": event[0], "calls": event[1], "steps": event[2],
-            "completed_methods": len(ROUTE) + (90 if providers else 0),
+            "completed_methods": len(ROUTE) + (91 if providers else 0),
             "pending_providers": len(PROVIDERS) - (3 if providers else 0),
             "provider_xml": "res/xml/provider_paths.xml", "declared_roots": 4,
-            "provider_methods_compiled": 95 if providers else 3,
-            "provider_code_bytes": (37200 if arm else 27060) if providers else (568 if arm else 400),
+            "provider_methods_compiled": 97 if providers else 3,
+            "provider_code_bytes": (37908 if arm else 27590) if providers else (568 if arm else 400),
             "provider_invoked": providers, "provider_attached": providers, "provider_published": False, "provider_on_create": providers,
             "provider_super_bound": providers, "pending_provider_method": 24726 if providers else None,
             "next_provider_constructed": providers,
@@ -317,7 +319,12 @@ def validate(text, arm, level, providers=False):
             "glyph_checker": [3, 18781] if providers else None,
             "glyph_size_bits": 0x41200000 if providers else None,
             "configuration_strategy": 1 if providers else None,
-            "pending_initializer_method": [3, 18843] if providers else None,
+            "emoji_factory": [3, 18843] if providers else None,
+            "emoji_instance_lock": 9213 if providers else None,
+            "emoji_configuration_lock": 9206 if providers else None,
+            "emoji_instance_field": 9238 if providers else None,
+            "emoji_published": False if providers else None,
+            "pending_initializer_method": [3, 18830] if providers else None,
             "provider_metadata_entries": 2 if providers else None,
             "pending_trace_section": "Startup" if providers else None,
             "pending_static_target": None,

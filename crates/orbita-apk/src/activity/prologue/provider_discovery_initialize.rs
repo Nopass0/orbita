@@ -362,6 +362,16 @@ impl Event<'_> {
                     .as_ref()
                     .and_then(|v| v.get(current))
                     .and_then(|b| b.deferred.as_ref())
+                    .and_then(|b| b.factory.as_ref())
+                    .is_some_and(|f| inside(f.slot, 2))
+                {
+                    return self.singleton_service(state, start, slot, op, frame);
+                }
+                if init
+                    .bridges
+                    .as_ref()
+                    .and_then(|v| v.get(current))
+                    .and_then(|b| b.deferred.as_ref())
                     .and_then(|b| b.setup.as_ref())
                     .is_some_and(|g| inside(g.slot, 5))
                 {
