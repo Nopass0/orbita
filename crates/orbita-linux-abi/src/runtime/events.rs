@@ -7,6 +7,7 @@ use alloc::collections::BTreeMap;
 use alloc::rc::{Rc, Weak};
 use crate::time::Duration;
 
+mod delivery;
 pub(super) mod inotify;
 mod pipe;
 mod timer;
@@ -76,7 +77,7 @@ enum Source {
     Queue(EpollSet),
 }
 
-type EpollSet = Rc<RefCell<BTreeMap<i32, Watch>>>;
+type EpollSet = Rc<RefCell<delivery::Queue>>;
 
 #[derive(Default)]
 struct QueueScan<'a> {
@@ -96,7 +97,7 @@ impl<'a> QueueScan<'a> {
         }
         // A readable epoll descriptor exposes neither the flags nor the
         // user data of the inner descriptor. Only epoll_wait delivers it.
-        let pending = queue.borrow().iter().any(|(fd, watch)| {
+        let pending = queue.borrow().watches.iter().any(|(fd, watch)| {
             watch.mask != 0 && sources.get(fd).is_some_and(|s| watch.probe(s).1 != 0)
         });
         let ready = if pending { IN | RDNORM } else { 0 };
@@ -323,7 +324,7 @@ impl Events {
         self.0.remove(&n);
         for fd in self.0.values_mut() {
             if let Source::Queue(map) = fd {
-                map.borrow_mut().remove(&n);
+                map.borrow_mut().watches.remove(&n);
             }
         }
     }
@@ -369,7 +370,7 @@ impl Events {
         let mut ready = None;
         for obj in self.0.values() {
             if let Source::Queue(map) = obj
-                && let Some(w) = map.borrow_mut().get_mut(&fd)
+                && let Some(w) = map.borrow_mut().watches.get_mut(&fd)
                 && w.last != 0
             {
                 w.last &= *ready.get_or_insert_with(|| self.0.get(&fd).map_or(0, Source::ready));
@@ -467,7 +468,7 @@ impl Events {
         if matches!(self.0.get(&fd), Some(Source::Queue(other)) if Rc::ptr_eq(other, watches)) {
             return Err(22);
         }
-        let mut watches = watches.borrow_mut();
+        let watches = &mut watches.borrow_mut().watches;
         if op == 2 {
             watches.remove(&fd).ok_or(2)?;
             return Ok(0);
@@ -577,42 +578,7 @@ impl Events {
         let Source::Queue(watches) = self.0.get(&wait.ep).ok_or(9)? else {
             return Err(22);
         };
-        let mut ready = Vec::new();
-        for (&n, w) in watches.borrow_mut().iter_mut() {
-            let Some(source) = self.0.get(&n) else {
-                continue;
-            };
-            let (current, mask, generation) = w.probe(source);
-            // The peer or a duplicate descriptor can drain the endpoint
-            // without passing through this descriptor's reset_edge.
-            w.last &= current;
-            if mask == 0 {
-                continue;
-            }
-            ready.push((n, mask, w.data, generation));
-            if ready.len() == wait.count {
-                break;
-            }
-        }
-        if !ready.is_empty() {
-            let size = ready.len() * 12;
-            vm.writable(wait.address, size)?;
-            let mut watches = watches.borrow_mut();
-            for (i, (fd, mask, data, generation)) in ready.iter().enumerate() {
-                let at = wait.address + 12 * i as u64;
-                vm.write(at, &mask.to_le_bytes())?;
-                vm.put(at + 4, *data)?;
-                let w = watches.get_mut(fd).unwrap();
-                if w.mask & EDGE != 0 {
-                    w.last |= mask;
-                    w.generation = *generation;
-                }
-                if w.mask & ONESHOT != 0 {
-                    w.mask = 0
-                }
-            }
-        }
-        Ok(ready.len() as u64)
+        watches.borrow_mut().deliver(&self.0, vm, wait)
     }
 }
 impl Machine<'_> {

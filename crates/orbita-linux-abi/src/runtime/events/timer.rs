@@ -177,6 +177,7 @@ impl super::Events {
             return None;
         };
         map.borrow()
+            .watches
             .iter()
             .filter(|(_, watch)| watch.mask & IN != 0)
             .filter_map(|(&fd, watch)| {

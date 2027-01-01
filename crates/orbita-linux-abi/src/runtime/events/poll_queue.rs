@@ -240,3 +240,66 @@ fn pipe_reader_and_writer_observe_normal_data_bits_and_new_space_after_a_full_bu
     assert_eq!(m.events.read(&mut m.vm, r, p + 4096, 4095), Ok(4095));
     deliver(&mut m, p, out, OUT | WRNORM);
 }
+
+fn register_counter(m: &mut Machine<'_>, p: u64, ep: u64, cookie: u64, mode: u32) -> u64 {
+    let fd = m.event_syscall(290, [1, 0, 0, 0, 0, 0]).unwrap();
+    m.vm.put(p, u64::from(IN | mode)).unwrap();
+    m.vm.put(p + 4, cookie).unwrap();
+    assert_eq!(m.event_syscall(233, [ep, 1, fd, p, 0, 0]), Ok(0));
+    fd
+}
+
+#[test]
+fn busy_level_watches_rotate_when_delivery_is_short_even_across_aliases_and_poll() {
+    // Linux epoll_wait rotates the ready set when maxevents is smaller.
+    // No descriptor is drained here. A fixed prefix would starve the rest.
+    for (count, limit) in [(3, 1), (3, 2), (5, 3), (7, 4), (3, 5)] {
+        let mut store = Store::new();
+        let mut m = Machine::new(&mut store, false);
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        let ep = m.event_syscall(291, [0; 6]).unwrap();
+        let alias = m.files(32, [ep, 0, 0, 0, 0, 0]).unwrap();
+        for cookie in 1..=count {
+            register_counter(&mut m, p, ep, cookie, 0);
+        }
+        for turn in 0..2 * count {
+            probe(&mut m, p, ep, READ, READ);
+            let handle = if turn % 2 == 0 { ep } else { alias };
+            let nr = [232, 281, 441][turn as usize % 3];
+            let timeout = if nr == 441 { p + 64 } else { 0 };
+            let actual = count.min(limit);
+            assert_eq!(
+                m.event_syscall(nr, [handle, p + 128, limit, timeout, 0, 0]),
+                Ok(actual)
+            );
+            for slot in 0..actual {
+                let cookie = (turn * actual + slot) % count + 1;
+                let row = p + 128 + slot * 12;
+                assert_eq!(m.vm.word(row).unwrap() as u32, IN);
+                assert_eq!(m.vm.word(row + 4), Ok(cookie), "turn {turn}, slot {slot}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_fault_does_not_skip_a_waiting_edge_and_closing_the_last_delivered_fd_keeps_the_turn() {
+    let mut store = Store::new();
+    let mut m = Machine::new(&mut store, false);
+    let p = m.vm.allocate(4096, 4096, 3).unwrap();
+    let ep = m.event_syscall(291, [0; 6]).unwrap();
+    register_counter(&mut m, p, ep, 1, 0);
+    let second = register_counter(&mut m, p, ep, 2, EDGE | ONESHOT);
+    register_counter(&mut m, p, ep, 3, EDGE);
+    let wait = [ep, p + 128, 1, 0, 0, 0];
+    assert_eq!(m.event_syscall(232, wait), Ok(1));
+    assert_eq!(m.vm.word(p + 132), Ok(1));
+    assert_eq!(m.event_syscall(232, [ep, 0, 1, 0, 0, 0]), Err(14));
+    assert_eq!(m.event_syscall(232, wait), Ok(1));
+    assert_eq!(m.vm.word(p + 132), Ok(2));
+    assert!(m.close_fd(second as i32));
+    for cookie in [3, 1, 1] {
+        assert_eq!(m.event_syscall(232, wait), Ok(1));
+        assert_eq!(m.vm.word(p + 132), Ok(cookie));
+    }
+}
