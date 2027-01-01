@@ -87,6 +87,7 @@ fn is_literal(c: &Cursor<'_>) -> bool {
 struct Plan {
     regions: Vec<(usize, usize, usize)>,
     constants: [u8; 16],
+    keys: [u8; 7],
 }
 
 impl Plan {
@@ -194,6 +195,7 @@ impl Plan {
                 return Err(Bad);
             }
             used |= 1 << key;
+            *self.keys.get_mut(i).ok_or(Bad)? = key;
             c.ops.push(Op::PutArrayInt(src, map, index));
             let end = c.pc;
             let done = c.short_jump()?;
@@ -279,4 +281,113 @@ pub(super) fn compile(
     }
     isolated(&map.class, m, plan.handlers(s, end.next_multiple_of(4))?)?;
     Ok((c.finish(0)?, [first, second]))
+}
+
+// A listener adapter uses a different synthetic class and a single
+// Event table. Retain its exact field IDs, key assignments and handlers.
+pub(in crate::dex::read::api::directory::bootstrap) fn listener_table(
+    s: &mut Symbols<'_, '_>,
+    caller: &DexClass,
+    selector: u16,
+    event: &str,
+    locate: &impl Fn(&str) -> Option<usize>,
+) -> Result<(Method, ListenerTable)> {
+    let d = s.d;
+    let field = Table::read(d, 80, 8)?.at(usize::from(selector))?;
+    let ty = d.u16(field)? as u16;
+    let name = s.ty(usize::from(ty))?;
+    if !same_package(&name, &caller.descriptor) || s.ty(d.u16(field + 2)?)? != "[I" {
+        return Err(Bad);
+    }
+    let index = locate(&name).ok_or(Bad)?;
+    if index >= d.word(96)? {
+        return Err(Bad);
+    }
+    let def = d.word(100)? + 32 * index;
+    if d.word(def)? != usize::from(ty)
+        || d.word(def + 4)? != 0x1000
+        || d.word(def + 12)? != 0
+        || d.word(def + 28)? != 0
+    {
+        return Err(Bad);
+    }
+    let mut class = DexClass {
+        file: caller.file,
+        descriptor: name.clone(),
+        parent: s.parent(def, &name)?,
+        access: 0x1000,
+        interfaces: Vec::new(),
+        static_fields: 0,
+        instance_fields: 0,
+        methods: Vec::new(),
+    };
+    if class.parent.as_deref() != Some(OBJECT) {
+        return Err(Bad);
+    }
+    s.members(def, &mut class)?;
+    if class.static_fields != 1 || class.instance_fields != 0 || class.methods.len() != 1 {
+        return Err(Bad);
+    }
+    let mut map = Class {
+        class,
+        ty,
+        fields: Vec::new(),
+        constants: Vec::new(),
+        text: None,
+    };
+    map.fields(s, def)?;
+    if map.field(selector)?.access != 0x1018 {
+        return Err(Bad);
+    }
+    let m = map.initializer()?;
+    let at = m.code_offset.ok_or(Bad)?;
+    let n = m.code_units;
+    let registers = d.u16(at)?;
+    if d.u16(at + 6)? != 7
+        || !(3..=16).contains(&registers)
+        || d.u16(at + 2)? != 0
+        || d.u16(at + 4)? != 1
+        || d.word(at + 12)? != n
+        || !(20..=160).contains(&n)
+    {
+        return Err(Bad);
+    }
+    let mut c = Cursor {
+        words: d.at(at + 16, n * 2)?.as_chunks::<2>().0,
+        pc: 0,
+        ops: Vec::new(),
+        registers,
+        outs: 1,
+        this: registers as u8,
+    };
+    let mut plan = Plan::default();
+    let table = plan.table(s, &mut c, &map, event, 7)?;
+    if table.field != selector || c.next()? != 0xe {
+        return Err(Bad);
+    }
+    c.ops.push(Op::Return(None));
+    let end = at + 16 + n * 2;
+    if n % 2 == 1 && d.u16(end)? != 0 {
+        return Err(Bad);
+    }
+    isolated(&map.class, m, plan.handlers(s, end.next_multiple_of(4))?)?;
+    let reads = table
+        .reads
+        .into_iter()
+        .zip(plan.keys)
+        .map(|(r, key)| (r.reference, key, r.name))
+        .collect();
+    Ok((
+        c.finish(0)?,
+        ListenerTable {
+            owner: name,
+            file: caller.file,
+            ty,
+            init: m.id,
+            field: selector,
+            call: table.call,
+            ordinal: table.ordinal,
+            reads,
+        },
+    ))
 }

@@ -6,6 +6,20 @@ use super::*;
 mod registration;
 #[path = "discovery_thread.rs"]
 mod thread;
+pub(in crate::dex::read::api::directory::bootstrap) use thread::target::{
+    TableLink as EventLinks, listener_table, packed_keys, packed_targets,
+};
+pub(crate) struct ListenerTable {
+    pub owner: String,
+    pub file: usize,
+    pub ty: u16,
+    pub init: u16,
+    pub field: u16,
+    pub call: u16,
+    pub ordinal: u16,
+    pub reads: Vec<(u16, u8, String)>,
+}
+
 const HANDLER: &str = "Landroid/os/Handler;";
 const APPLICATION: &str = "Landroid/app/Application;";
 const CONTEXT_VOID: &str = "(Landroid/content/Context;)V";
@@ -435,6 +449,10 @@ impl Discovery {
                         && let Some(mut edges) =
                             config.install(start, slot, trace.begin.sdk, lookup)
                     {
+                        // As with the eager initializer, isolate this optional
+                        // extension's control-flow proofs. Keep the same limits
+                        // and publish no partial paths on failed validation.
+                        let mut listener_edges = None;
                         if let Some(resume) = config.resume.as_mut()
                             && let Some(registration) = resume
                                 .observer
@@ -470,10 +488,28 @@ impl Discovery {
                                     )
                                     .is_some()
                             {
+                                let mut proofs = early::Edges::default();
+                                if let Some(mut callback) = dispatch.callback.take()
+                                    && callback
+                                        .install(
+                                            start,
+                                            dispatch.slot + 1,
+                                            &mut proofs,
+                                            &selection.tables[0],
+                                            action.event_field,
+                                            selection.slot + 2,
+                                            lookup,
+                                        )
+                                        .is_some()
+                                {
+                                    listener_edges = Some((callback.slot, proofs));
+                                    dispatch.callback = Some(callback);
+                                }
                                 registration.dispatch = Some(dispatch);
                             }
                         }
                         self.extensions.push((slot, edges));
+                        self.extensions.extend(listener_edges);
                         result.deferred = Some(config);
                     }
                 }

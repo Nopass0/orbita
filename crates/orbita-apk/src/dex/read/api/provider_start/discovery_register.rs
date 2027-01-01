@@ -182,7 +182,9 @@ impl Registration {
             self.append.as_ref().map_or(w.put, |a| {
                 self.target.as_ref().map_or(a.calculate, |t| {
                     self.push.as_ref().map_or(t.push, |p| {
-                        self.dispatch.as_ref().map_or(p.dispatch, |d| d.target)
+                        self.dispatch.as_ref().map_or(p.dispatch, |d| {
+                            d.callback.as_ref().map_or(d.target, |c| c.target)
+                        })
                     })
                 })
             })
@@ -190,7 +192,13 @@ impl Registration {
     }
     pub(crate) fn owns(&self, slot: usize) -> bool {
         self.slot == slot
-            || (self.push.is_some() && self.dispatch.as_ref().is_some_and(|d| d.slot == slot))
+            || (self.push.is_some()
+                && self.dispatch.as_ref().is_some_and(|d| {
+                    d.slot == slot
+                        || d.callback
+                            .as_ref()
+                            .is_some_and(|c| (c.slot..c.slot + 2).contains(&slot))
+                }))
             || self
                 .push
                 .as_ref()
@@ -214,6 +222,7 @@ impl Registration {
         m: &DexMethod,
         action: &activation::Binding,
         listener: &str,
+        source: &DexClass,
         types: &[Local],
         identity: bool,
         locate: &impl Fn(&str) -> Option<usize>,
@@ -404,7 +413,18 @@ impl Registration {
             push::Draft::capture(s, owner, t, up, name, signature.descriptor, callback).ok()
         });
         let dispatch = wrap.as_ref().zip(target.as_ref()).and_then(|(w, t)| {
-            dispatch::Dispatch::capture(s, &class, callback, guard.getter, w, t.lower, locate).ok()
+            dispatch::Dispatch::capture(
+                s,
+                &class,
+                callback,
+                guard.getter,
+                w,
+                t.lower,
+                source,
+                &action.event_class,
+                locate,
+            )
+            .ok()
         });
         Ok(Self {
             wrap,

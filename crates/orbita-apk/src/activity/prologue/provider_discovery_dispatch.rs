@@ -1,6 +1,8 @@
 //! The wrapper invokes the event's original state selector and registry
 //! minimum again, then resolves its observer through the stored adapter.
 use super::*;
+#[path = "provider_discovery_callback.rs"]
+mod callback;
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 enum Step {
@@ -25,6 +27,7 @@ pub(super) struct Dispatch {
     difference: Option<i32>,
     result: Option<Value>,
     callback: Option<Value>,
+    listener: callback::Listener,
 }
 impl Dispatch {
     fn advance(&mut self, from: Step, to: Step) -> Result<()> {
@@ -81,6 +84,12 @@ impl Event<'_> {
         let w = site.wrap.as_ref().ok_or(Bad)?;
         let b = site.target.as_ref().ok_or(Bad)?;
         let x = site.dispatch.as_ref().ok_or(Bad)?;
+        if x.callback
+            .as_ref()
+            .is_some_and(|c| (c.slot..c.slot + 2).contains(&slot))
+        {
+            return self.resume_callback_service(state, start, slot, op, frame);
+        }
         let guard = init
             .eager
             .iter()
@@ -238,8 +247,26 @@ impl Event<'_> {
                 && frame.get(args[2])? == event =>
             {
                 p.advance(Step::Callback, Step::Pending)?;
-                d.phase = Phase::Waiting;
-                r.waiting = Some(x.target);
+                if let Some(c) = x.callback.as_ref() {
+                    p.listener
+                        .start(c.allowance, &mut self.capacity, &mut self.fuel)?;
+                    self.provider_frame(
+                        state,
+                        start,
+                        link.slot + c.slot,
+                        &[
+                            frame.get(args[0])?,
+                            frame.get(args[1])?,
+                            frame.get(args[2])?,
+                        ],
+                    )?;
+                    if state.discovery.as_ref().ok_or(Bad)?.waiting != Some(site.pending()) {
+                        return Err(Bad);
+                    }
+                } else {
+                    d.phase = Phase::Waiting;
+                    r.waiting = Some(x.target);
+                }
                 return Ok(true);
             }
             _ => return Err(Error::Framework),
@@ -291,7 +318,7 @@ impl Runtime {
         let selector = guard.selection.as_ref().ok_or(Bad)?;
         let calls = *self.calls.get(x.slot).ok_or(Bad)?;
         let steps = *self.steps.get(x.slot).ok_or(Bad)?;
-        if self.waiting != Some(x.target)
+        if self.waiting != Some(site.pending())
             || calls == 0
             || steps == 0
             || p.step != Step::Pending
@@ -305,6 +332,9 @@ impl Runtime {
         }
         writeln!(out,"APK prologue provider observer_dispatch={}/{} calls={} steps={} target_ref={}/{} selector=1/{} difference={} interface={}",
             link.file,site.push.as_ref().ok_or(Bad)?.dispatch,calls,steps,link.file,guard.getter,selector.getter,difference,x.notify).map_err(|_|Bad)?;
+        if x.callback.is_some() {
+            return self.report_observer_callback(link, current, out);
+        }
         writeln!(
             out,
             "APK prologue provider waiting={}/{} {}->{}{}",

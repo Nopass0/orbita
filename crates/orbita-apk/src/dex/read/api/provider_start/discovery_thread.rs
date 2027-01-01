@@ -6,7 +6,7 @@ mod executor;
 #[path = "discovery_pool.rs"]
 mod pool;
 #[path = "discovery_target.rs"]
-mod target;
+pub(super) mod target;
 #[path = "discovery_transition.rs"]
 mod transition;
 const BUILDER: &str = "Ljava/lang/StringBuilder;";

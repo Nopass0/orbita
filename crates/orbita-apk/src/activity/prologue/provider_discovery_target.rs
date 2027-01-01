@@ -7,6 +7,7 @@ pub(super) const MAPS: [Value; 2] = [
     Value::Object(usize::MAX - 710),
     Value::Object(usize::MAX - 711),
 ];
+pub(super) const LISTENER_CLONE: Value = Value::Object(usize::MAX - 714);
 const CLONES: [Value; 2] = [
     Value::Object(usize::MAX - 712),
     Value::Object(usize::MAX - 713),
@@ -21,6 +22,7 @@ pub(super) struct Selection {
     selected: Option<(u16, Value)>,
     returned: Option<Value>,
     suspended: Option<(Value, i32, (u16, Value))>,
+    listener_values: Option<Vec<Value>>,
 }
 
 impl Selection {
@@ -96,6 +98,28 @@ impl Selection {
         self.selected = Some(selected);
         Ok(returned)
     }
+    // The adapter's own switch initializer calls the signed values()
+    // again. Its array must have a new identity and the same constants.
+    pub(super) fn begin_listener_values(&mut self) -> Result<()> {
+        if !self.ready
+            || self.suspended.is_some()
+            || self.returned.is_some()
+            || self.listener_values.is_some()
+            || !self.arrays[0].complete()
+        {
+            return Err(Bad);
+        }
+        self.listener_values = Some(Vec::new());
+        Ok(())
+    }
+    pub(super) fn finish_listener_values(&mut self) -> Result<Vec<Value>> {
+        self.take(LISTENER_CLONE)?;
+        let values = self.listener_values.take().ok_or(Bad)?;
+        if values.is_empty() || values != self.arrays[0].values {
+            return Err(Bad);
+        }
+        Ok(values)
+    }
     pub(super) fn result(&mut self) -> Result<Value> {
         self.take(self.selected()?)
     }
@@ -132,7 +156,11 @@ impl Event<'_> {
             .ok_or(Bad)?;
         let step = slot.checked_sub(b.slot).ok_or(Bad)?;
         let target = &mut r.probe.selection;
-        if !matches!(step, 0) && target.ready {
+        let repeated = step == 2
+            && target.ready
+            && target.listener_values.is_some()
+            && r.probe.guard_owner.is_some();
+        if !matches!(step, 0) && target.ready && !repeated {
             return Err(Bad);
         }
         match (step, op) {
@@ -309,6 +337,12 @@ impl Event<'_> {
             (1, _) => return r.probe.switch_op(op, frame),
             (2 | 3, _) => {
                 let i = step - 2;
+                let clone_id = if repeated { LISTENER_CLONE } else { CLONES[i] };
+                let destination = if repeated {
+                    target.listener_values.as_mut().ok_or(Bad)?
+                } else {
+                    &mut target.arrays[i].values
+                };
                 let info = b.values.get(i).ok_or(Bad)?;
                 let heap = if i == 0 {
                     &r.probe.primary
@@ -329,17 +363,19 @@ impl Event<'_> {
                         args,
                     } if id == info.clone as usize
                         && frame.get(args[0])? == heap.read(info.init, info.field)?
-                        && target.arrays[i].values.is_empty() =>
+                        && destination.is_empty() =>
                     {
-                        target.arrays[i].values =
-                            heap.clone_constants(frame.get(args[0])?, info.ty)?;
-                        frame.result = Some(CLONES[i]);
+                        *destination = heap.clone_constants(frame.get(args[0])?, info.ty)?;
+                        frame.result = Some(clone_id);
                     }
                     Op::Startup(StartupOp::Cast { object, interface })
-                        if interface == info.array && target.clone_id(frame.get(object)?)? == i => {
-                    }
+                        if interface == info.array
+                            && !destination.is_empty()
+                            && frame.get(object)? == clone_id => {}
                     Op::Return(Some(src))
-                        if frame.get(src)? == CLONES[i] && target.returned.is_none() =>
+                        if frame.get(src)? == clone_id
+                            && !destination.is_empty()
+                            && target.returned.is_none() =>
                     {
                         target.returned = Some(frame.get(src)?);
                         return Ok(true);

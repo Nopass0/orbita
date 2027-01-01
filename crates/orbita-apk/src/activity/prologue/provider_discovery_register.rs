@@ -139,6 +139,9 @@ impl Event<'_> {
         if site.push.is_some()
             && site.dispatch.as_ref().is_some_and(|x| {
                 slot == x.slot
+                    || x.callback
+                        .as_ref()
+                        .is_some_and(|c| (c.slot..c.slot + 2).contains(&slot))
                     || (r.probe.deferred.delay.observer.registration.stage == Stage::Dispatching
                         && site.target.as_ref().is_some_and(|b| slot == b.slot + 3))
             })

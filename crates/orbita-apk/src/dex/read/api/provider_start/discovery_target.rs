@@ -7,6 +7,10 @@ mod cases;
 mod rise;
 #[path = "discovery_switch.rs"]
 mod switch;
+pub(in crate::dex::read::api::directory::bootstrap) use cases::{
+    begin as packed_keys, payload as packed_targets,
+};
+pub(in crate::dex::read::api::directory::bootstrap) use switch::listener_table;
 
 const MISSING: &str = "Ljava/lang/NoSuchFieldError;";
 const BAD_ARGUMENT: &str = "Ljava/lang/IllegalArgumentException;";

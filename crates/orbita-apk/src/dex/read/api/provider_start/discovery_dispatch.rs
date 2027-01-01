@@ -1,6 +1,8 @@
 //! Link the wrapper dispatch against its original getter, shared minimum
 //! and the one concrete implementation of the callback interface.
 use super::*;
+#[path = "discovery_callback.rs"]
+mod callback;
 
 pub(crate) struct Dispatch {
     body: Option<Method>,
@@ -8,6 +10,7 @@ pub(crate) struct Dispatch {
     pub allowance: usize,
     pub notify: u16,
     pub target: u16,
+    pub callback: Option<callback::Callback>,
     pub owner: String,
     pub name: String,
     pub signature: String,
@@ -34,6 +37,8 @@ impl Dispatch {
         getter: u16,
         w: &wrap::Wrap,
         minimum: u16,
+        source: &DexClass,
+        event: &str,
         locate: &impl Fn(&str) -> Option<usize>,
     ) -> Result<Self> {
         let mut c = Cursor::straight(s.d, class, callback, 3, 3, 20)?;
@@ -81,6 +86,10 @@ impl Dispatch {
             allowance: 0,
             notify,
             target: target.id,
+            callback: callback::Callback::capture(
+                s, &adapter, target, source, w, event, notify, locate,
+            )
+            .ok(),
             owner: adapter.descriptor.clone(),
             name: target.name.clone(),
             signature: target.signature.clone(),

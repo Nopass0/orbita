@@ -242,6 +242,7 @@ impl Observer {
             implementation,
             action,
             parameter,
+            listener,
             &classes,
             identity,
             locate,

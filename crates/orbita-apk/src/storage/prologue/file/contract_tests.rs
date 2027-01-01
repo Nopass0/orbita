@@ -177,7 +177,7 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         let original=ordinary.native_image()?;
         let full=plan.native_image()?;
         assert_eq!(full.code(), original.code());
-        assert_eq!(initial.process_methods().len(),126);
+        assert_eq!(initial.process_methods().len(),128);
         let predicate=&initial.process_methods()[21].as_ref().unwrap().ops;
         let end=predicate.len()-3;
         assert!(crate::dex::bootstrap::ProviderStart::valid_return(21,predicate,end));
@@ -474,7 +474,7 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         let observer=resume.observer.as_ref().expect("signed lifecycle getter and observer constructor");
         assert_eq!((observer.slot,observer.owner,observer.getter,observer.registry,observer.field),(84,2999,21536,2978,11031));
         assert_eq!((observer.listener,observer.constructor,observer.fields,observer.object_init),(2656,18861,[9239,9240],63621));
-        assert_eq!((observer.add,observer.implementation,resume.pending()),(21404,21420,21375));
+        assert_eq!((observer.add,observer.implementation,resume.pending()),(21404,21420,18862));
         assert!(discovery.allows(105,10,10,1,0));
         assert!(discovery.allows(108,0,0,1,0));
         assert!(discovery.allows(108,1,1,1,0));
@@ -571,6 +571,20 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert!(discovery.allows(125,9,9,1,0));
         assert!(discovery.allows(122,0,1,2,0));
         assert!(!discovery.allows(122,0,1,1,0));
+        let callback=dispatch.callback.as_ref().expect("listener switch and lifecycle interface");
+        assert_eq!((callback.slot,callback.table.ty,callback.table.field,callback.table.init),(102,2959,10958,21373));
+        assert_eq!((callback.table.call,callback.table.ordinal,callback.table.reads.len()),(21395,21392,7));
+        assert_eq!((callback.expected,callback.target,callback.branches.len()),(0,18862,7));
+        assert!(callback.branches[6].is_none());
+        let first=callback.branches[0].as_ref().unwrap();
+        assert_eq!((first.interface,first.target,first.name.as_str()),(21367,18862,"onCreate"));
+        assert!(discovery.allows(126,4,31,2,0));
+        assert!(discovery.allows(126,4,28,3,0));
+        assert!(discovery.allows(126,4,12,8,0));
+        assert!(!discovery.allows(126,4,31,3,0));
+        assert!(discovery.allows(127,8,9,2,4));
+        assert!(discovery.allows(127,10,12,2,0));
+        assert!(!discovery.allows(127,10,11,2,0));
         let gate=deferred.factory.as_ref().expect("signed synchronized factory");
         assert_eq!((gate.slot,gate.allowance,gate.clinit,gate.owner),(71,139,18829,2655));
         assert_eq!((gate.locks,gate.instance,gate.constructor),([9213,9206],9238,18830));
@@ -713,7 +727,7 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert_eq!(binding.strategy,12751);
         assert_eq!(binding.strategy_name,"getPathStrategy");
         assert_eq!(initial.create_id(),12757);
-        assert_eq!(full.code().len()-6561,36788);
+        assert_eq!(full.code().len()-6561,38784);
         assert_eq!(full.starts.load(Ordering::Relaxed),0);
         let (ids, pending)=initial.ids();
         assert_eq!(ids,[12742,12743]);
@@ -729,7 +743,7 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert!(plan.checked_attach_contract(19).is_err());
         assert!(ordinary.provider_target()?.is_some());
         assert_eq!(original.starts.load(Ordering::Relaxed),0);
-        std::println!("provider process has {} native bytes, one hundred and twenty-six complete methods appended, no host entry",full.code().len());
+        std::println!("provider process has {} native bytes, one hundred and twenty-eight complete methods appended, no host entry",full.code().len());
         Ok((0,String::new()))
     }).unwrap();
     assert!(constructed);

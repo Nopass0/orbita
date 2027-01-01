@@ -47,7 +47,7 @@ fn offset(c: &mut Cursor<'_>, pc: usize) -> Result<usize> {
     pc.checked_add(low).ok_or(Bad)
 }
 
-pub(super) fn payload(
+pub(in crate::dex::read::api::directory::bootstrap) fn payload(
     c: &mut Cursor<'_>,
     pc: usize,
     first: usize,
@@ -81,7 +81,10 @@ pub(super) fn payload(
     Ok(())
 }
 
-pub(super) fn begin(c: &mut Cursor<'_>, key: u8) -> Result<(usize, usize, usize, usize)> {
+pub(in crate::dex::read::api::directory::bootstrap) fn begin(
+    c: &mut Cursor<'_>,
+    key: u8,
+) -> Result<(usize, usize, usize, usize)> {
     let switch = c.pc;
     if c.take(0x2b)? != key {
         return Err(Bad);

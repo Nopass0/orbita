@@ -11,7 +11,7 @@ pub(super) struct Array {
 }
 
 impl Array {
-    fn allocate(&mut self, length: Value) -> Result<()> {
+    pub(super) fn allocate(&mut self, length: Value) -> Result<()> {
         if !self.entries.is_empty()
             || self.values.is_empty()
             || self.values.len() > 7
@@ -23,7 +23,7 @@ impl Array {
         Ok(())
     }
 
-    fn put(&mut self, index: Value, key: Value) -> Result<()> {
+    pub(super) fn put(&mut self, index: Value, key: Value) -> Result<()> {
         let (Value::Int(i), Value::Int(value)) = (index, key) else {
             return Err(Bad);
         };
@@ -45,6 +45,16 @@ impl Array {
         Ok(())
     }
 
+    pub(super) fn publish(&mut self) -> Result<()> {
+        if self.entries.is_empty() || self.published {
+            return Err(Bad);
+        }
+        self.published = true;
+        Ok(())
+    }
+    pub(super) fn published(&self) -> bool {
+        self.published
+    }
     pub(super) fn complete(&self) -> bool {
         self.published
             && !self.values.is_empty()
@@ -85,11 +95,10 @@ impl Probe {
 
     pub(super) fn publish_map(&mut self, index: usize, object: Value) -> Result<()> {
         let table = self.selection.arrays.get_mut(index).ok_or(Bad)?;
-        if table.entries.is_empty() || table.published || target::MAPS[index] != object {
+        if target::MAPS[index] != object {
             return Err(Bad);
         }
-        table.published = true;
-        Ok(())
+        table.publish()
     }
 
     pub(super) fn read_map(&self, index: usize) -> Result<Value> {
