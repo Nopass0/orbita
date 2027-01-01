@@ -117,8 +117,8 @@ mod tests {
         let poll = events::Waiting { ep: -1, address: u64::MAX, count: 77, deadline: None };
         for (wait, state) in [
             (Block::Events(poll), "Poll"),
-            (Block::LocalIo { fd: 4321, endpoint: 8765, mask: events::IN }, "Read"),
-            (Block::LocalIo { fd: 6543, endpoint: 6789, mask: events::OUT }, "Write"),
+            (Block::LocalIo { fd: 4321, endpoint: events::Endpoint::Shared(8765), mask: events::IN }, "Read"),
+            (Block::LocalIo { fd: 6543, endpoint: events::Endpoint::Shared(6789), mask: events::OUT }, "Write"),
         ] {
             tasks.wait = Some(wait);
             let mut text = String::new();

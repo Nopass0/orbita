@@ -72,6 +72,8 @@ mod pi;
 mod robust;
 mod rseq;
 #[cfg(test)]
+mod eventfd;
+#[cfg(test)]
 mod timer;
 pub(super) use rseq::Registration;
 
@@ -96,7 +98,7 @@ enum Block {
     },
     LocalIo {
         fd: i32,
-        endpoint: usize,
+        endpoint: super::events::Endpoint,
         mask: u32,
     },
     Sleep(Instant),
@@ -153,7 +155,8 @@ impl Paused {
                 timeout.is_none_or(|deadline| deadline > now)
             }
             Some(Block::LocalIo { fd, endpoint, mask }) => {
-                let local = events.is_pipe(fd)
+                let local = matches!(endpoint, super::events::Endpoint::Counter { .. })
+                    || events.is_pipe(fd)
                     || events
                         .socket(fd)
                         .is_some_and(|s| s.borrow().pair().is_some());
@@ -274,8 +277,8 @@ impl Tasks {
 
     // A parked process can be ruled out only when poll() would leave
     // every wait untouched. Wakeups and interrupting signals clear wait
-    // synchronously. Only pipes and connected AF_UNIX pairs can be checked
-    // here. Other sockets may service I/O, and a pollfd table belongs to
+    // synchronously. Only eventfds, pipes and connected AF_UNIX pairs can
+    // be checked here. Other sockets may service I/O, and a pollfd table belongs to
     // the inactive user root.
     pub(super) fn blocked_at_tick(&self, now: Instant, events: &super::events::Events) -> bool {
         !self.pending.is_empty()

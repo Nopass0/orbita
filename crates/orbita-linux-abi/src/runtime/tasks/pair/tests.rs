@@ -131,7 +131,7 @@ fn the_next_normal_frame_cannot_bypass_a_wake_signal_or_uncertain_wait() {
         Block::Sleep(Instant::now()),
         Block::LocalIo {
             fd: -1,
-            endpoint: 0,
+            endpoint: crate::runtime::events::Endpoint::Shared(0),
             mask: 0,
         },
         Block::Audio {

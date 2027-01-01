@@ -86,7 +86,7 @@ fn classify_last_recorded_wait_without_polling_or_reordering() {
         (
             Block::LocalIo {
                 fd: -1,
-                endpoint: 0,
+                endpoint: crate::runtime::events::Endpoint::Shared(0),
                 mask: 1,
             },
             MainWait::Io,

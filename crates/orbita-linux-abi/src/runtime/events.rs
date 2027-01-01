@@ -3,6 +3,7 @@
 use crate::prelude::*;
 use super::{Instant, Machine, Memory, Result, files::Descriptor, process::pids::Actor};
 use core::cell::RefCell;
+use core::sync::atomic::{AtomicUsize, Ordering};
 use alloc::collections::BTreeMap;
 use alloc::rc::{Rc, Weak};
 use crate::time::Duration;
@@ -67,8 +68,18 @@ impl Watch {
         (current, ready, generation)
     }
 }
+// A saved wait must never follow a recycled descriptor or allocation.
+static NEXT_COUNTER: AtomicUsize = AtomicUsize::new(1);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Endpoint {
+    Shared(usize),
+    Counter { id: usize, value: u64 },
+}
+
 #[derive(Default)]
 struct Counter {
+    id: usize,
     value: u64,
     writes: u64,
     reads: u64,
@@ -263,6 +274,23 @@ fn poll_class(observed: &mut Interests, source: Option<&Source>, interest: u32) 
 }
 
 impl Source {
+    fn endpoint(&self) -> Option<Endpoint> {
+        let id = match self {
+            Self::Counter { count, .. } => {
+                let c = count.borrow();
+                return Some(Endpoint::Counter { id: c.id, value: c.value });
+            }
+            Self::Pipe { _end, .. } => Rc::as_ptr(_end) as usize,
+            Self::Changes(q) => Rc::as_ptr(q) as usize,
+            Self::Timer(timer) => Rc::as_ptr(timer) as usize,
+            Self::Socket(s) if s.borrow().pair().is_some() || s.borrow().is_private_stream() => {
+                Rc::as_ptr(s) as usize
+            }
+            _ => return None,
+        };
+        Some(Endpoint::Shared(id))
+    }
+
     fn ready(&self) -> u32 {
         self.readiness().0
     }
@@ -376,24 +404,24 @@ impl Events {
             None
         }
     }
-    // Local endpoints can be polled without a blocking host call. Keep
-    // their identity separate from descriptor numbers shared by dup/fork.
-    pub(super) fn local_endpoint(&self, fd: i32) -> Option<usize> {
-        match self.0.get(&fd)? {
-            Source::Pipe { _end, .. } => Some(Rc::as_ptr(_end) as usize),
-            Source::Changes(q) => Some(Rc::as_ptr(q) as usize),
-            Source::Timer(timer) => Some(Rc::as_ptr(timer) as usize),
-            Source::Socket(s) if s.borrow().pair().is_some() || s.borrow().is_private_stream() => {
-                Some(Rc::as_ptr(s) as usize)
+    // Snapshot the shared endpoint, never the descriptor number alone.
+    pub(super) fn local_endpoint(&self, fd: i32) -> Option<Endpoint> {
+        self.0.get(&fd)?.endpoint()
+    }
+    pub(super) fn local_ready(&self, fd: i32, endpoint: Endpoint) -> Option<u32> {
+        let source = self.0.get(&fd)?;
+        match (endpoint, source.endpoint()?) {
+            (Endpoint::Counter { id, value }, Endpoint::Counter { id: live, value: now })
+                if id == live =>
+            {
+                // POLLOUT promises room for one, not necessarily the entire
+                // increment. After overflow retry only on a decrease. A
+                // partial semaphore read can leave the writer parked again.
+                Some(u32::from(now > 0) * IN | u32::from(now < value) * OUT)
             }
+            (Endpoint::Shared(a), Endpoint::Shared(b)) if a == b => Some(source.ready()),
             _ => None,
         }
-    }
-    pub(super) fn local_ready(&self, fd: i32, endpoint: usize) -> Option<u32> {
-        if self.local_endpoint(fd)? != endpoint {
-            return None;
-        }
-        Some(self.0.get(&fd)?.ready())
     }
     pub(super) fn has_socket(&self) -> bool {
         self.0.values().any(|s| matches!(s, Source::Socket(_)))
@@ -809,6 +837,7 @@ impl Machine<'_> {
                 self.event(
                     Source::Counter {
                         count: Rc::new(RefCell::new(Counter {
+                            id: NEXT_COUNTER.fetch_add(1, Ordering::Relaxed),
                             value: a & 0xffff_ffff,
                             ..Counter::default()
                         })),
