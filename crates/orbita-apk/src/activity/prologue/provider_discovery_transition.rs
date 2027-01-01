@@ -9,6 +9,7 @@ pub(super) struct Update {
     pub assigned: Option<Value>,
     pub busy: bool,
     pub waiting: Option<u16>,
+    pub done: bool,
 }
 
 impl Update {
@@ -22,7 +23,7 @@ impl Update {
         if self.registry.is_some()
             || *capacity > STEPS
             || *fuel > *capacity
-            || !(1..=64).contains(&allowance)
+            || !(1..=128).contains(&allowance)
         {
             return Err(Error::Budget);
         }
@@ -80,6 +81,10 @@ impl Event<'_> {
                         return Err(Error::Framework);
                     }
                     update.prior = Some(value);
+                } else if field == t.state && r.probe.sync.finished && !update.busy {
+                    if update.assigned != Some(value) {
+                        return Err(Bad);
+                    }
                 } else if !(field == t.handling || field == t.counter)
                     || update.assigned.is_none()
                     || !matches!(value, Value::Int(_))
@@ -125,6 +130,13 @@ impl Event<'_> {
                     }
                     heap.replace(registry, field, Value::Int(0), value)?;
                     update.busy = true;
+                } else if field == t.handling
+                    && update.busy
+                    && r.probe.sync.finished
+                    && value == Value::Int(0)
+                {
+                    heap.replace(registry, field, Value::Int(1), value)?;
+                    update.busy = false;
                 } else {
                     return Err(Error::Framework);
                 }
@@ -139,8 +151,26 @@ impl Event<'_> {
                 && update.waiting.is_none() =>
             {
                 heap.member(registry, t.observer_map, t.map)?;
+                if let Some(site) = t.observers.as_ref() {
+                    self.provider_frame(state, start, link.slot + site.slot, &[registry])?;
+                    if !state.discovery.as_ref().ok_or(Bad)?.probe.sync.finished {
+                        return Err(Bad);
+                    }
+                    return Ok(false);
+                }
                 update.waiting = Some(t.sync);
                 r.waiting = Some(t.sync);
+                return Ok(true);
+            }
+            Op::Return(None)
+                if r.probe.sync.finished && !update.busy && !update.done && frame.ip == 37 =>
+            {
+                if heap.value(registry, t.state)? != r.probe.selection.selected()?
+                    || heap.boolean(registry, t.handling)?
+                {
+                    return Err(Bad);
+                }
+                update.done = true;
                 return Ok(true);
             }
             _ => return Err(Error::Framework),
@@ -166,6 +196,9 @@ impl Runtime {
             .ok_or(Bad)?;
         let guard = action.guard.as_ref().ok_or(Bad)?;
         let t = guard.transition.as_ref().ok_or(Bad)?;
+        if t.observers.is_some() {
+            return self.report_sync(link, current, out);
+        }
         let update = &self.probe.update;
         let registry = update.registry.ok_or(Bad)?;
         let heap = &self.probe.heap;

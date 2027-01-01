@@ -4,6 +4,14 @@
 use super::*;
 use crate::activity::looper::Queue;
 
+const CHILD_LISTENER: Value = Value::Object(usize::MAX - 720);
+
+struct Listener {
+    ty: u16,
+    owner: Value,
+    constructor: Option<u16>,
+}
+
 #[derive(Default)]
 pub(super) struct Active {
     owner: Option<Value>,
@@ -14,9 +22,15 @@ pub(super) struct Active {
     registry: Option<Value>,
     event: Option<Value>,
     dispatched: Option<u16>,
+    context: Option<Value>,
+    listener: Option<Listener>,
 }
 
 impl Active {
+    pub(super) fn listener_waiting(&self) -> Option<u16> {
+        self.listener.as_ref()?.constructor
+    }
+
     fn allocate(&mut self) -> Result<Value> {
         if !self.attaching || self.handler.is_some() || self.stored {
             return Err(Bad);
@@ -210,9 +224,64 @@ impl Event<'_> {
                         guard.allowance,
                     )?;
                     self.provider_frame(state, start, link.slot + guard.slot, &[registry, event])?;
-                    return Ok(true);
+                    return Ok(state.discovery.as_ref().ok_or(Bad)?.waiting.is_some());
                 }
                 r.waiting = Some(active.pending(action.dispatch)?);
+                return Ok(true);
+            }
+            (
+                1,
+                Op::Invoke {
+                    target: Call::Local(id),
+                    argc: 1,
+                    args,
+                },
+            ) if id == action.context as usize
+                && r.probe.update.done
+                && frame.get(args[0])? == Value::Application =>
+            {
+                frame.result = Some(frame.get(args[0])?);
+            }
+            (1, Op::Result(dst)) if r.probe.update.done && active.context.is_none() => {
+                let value = frame.result.take().ok_or(Bad)?;
+                frame.put(dst, value);
+            }
+            (1, Op::Startup(StartupOp::Cast { object, interface }))
+                if interface == action.application
+                    && frame.get(object)? == Value::Application
+                    && active.context.is_none() =>
+            {
+                active.context = Some(frame.get(object)?);
+            }
+            (1, Op::Startup(StartupOp::Allocate { dst, kind }))
+                if kind == action.listener_type
+                    && active.context == Some(Value::Application)
+                    && active.listener.is_none() =>
+            {
+                active.listener = Some(Listener {
+                    ty: kind,
+                    owner: active.owner.ok_or(Bad)?,
+                    constructor: None,
+                });
+                frame.put(dst, CHILD_LISTENER);
+            }
+            (
+                1,
+                Op::Invoke {
+                    target: Call::Local(id),
+                    argc: 2,
+                    args,
+                },
+            ) if id == action.listener as usize && frame.get(args[0])? == CHILD_LISTENER => {
+                let listener = active.listener.as_mut().ok_or(Bad)?;
+                if listener.ty != action.listener_type
+                    || frame.get(args[1])? != listener.owner
+                    || listener.constructor.is_some()
+                {
+                    return Err(Bad);
+                }
+                listener.constructor = Some(action.listener);
+                r.waiting = listener.constructor;
                 return Ok(true);
             }
             _ => return Err(Error::Framework),

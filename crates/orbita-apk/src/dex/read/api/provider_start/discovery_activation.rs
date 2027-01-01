@@ -25,6 +25,12 @@ pub(crate) struct Binding {
     pub event_field: u16,
     pub event: Option<super::Binding>,
     pub dispatch: u16,
+    pub context: u16,
+    pub application: u16,
+    pub listener_type: u16,
+    pub listener: u16,
+    pub listener_name: String,
+    pub listener_signature: String,
     pub guard: Option<thread::Binding>,
     pub target: String,
     pub name: String,
@@ -123,7 +129,7 @@ impl Draft {
         }
         // Check all instructions following dispatch as well. The listener
         // cannot be created until the dispatch method itself returns.
-        c.public_call(
+        let context = c.public_call(
             s,
             0x6e,
             &[c.this + 1],
@@ -176,7 +182,16 @@ impl Draft {
             return Err(Bad);
         }
         c.ops.push(Op::Return(None));
-        let guard = thread::capture(s, &self.classes, target, call, &event_class, locate).ok();
+        let guard = thread::capture(
+            s,
+            &self.classes,
+            target,
+            call,
+            &event_class,
+            self.link.owner,
+            locate,
+        )
+        .ok();
         Ok(Binding {
             guard,
             methods: vec![start, c.finish(2)?],
@@ -195,6 +210,12 @@ impl Draft {
             event_field: 0,
             event: None,
             dispatch,
+            context,
+            application: interface,
+            listener_type: kind,
+            listener: ctor,
+            listener_name: child.descriptor.clone(),
+            listener_signature: init.signature.clone(),
             target: target.class.descriptor.clone(),
             name: call.name.clone(),
         })

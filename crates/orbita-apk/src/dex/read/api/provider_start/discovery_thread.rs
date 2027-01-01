@@ -119,6 +119,7 @@ pub(super) fn capture(
     owner: &Class,
     method: &DexMethod,
     event: &str,
+    application: u16,
     locate: &impl Fn(&str) -> Option<usize>,
 ) -> Result<Binding> {
     let mut c = Cursor::straight(s.d, &owner.class, method, 2, 2, 16)?;
@@ -168,7 +169,9 @@ pub(super) fn capture(
     let movement = classes
         .iter()
         .find(|k| k.class.descriptor == state)
-        .and_then(|state| transition::capture(s, classes, owner, state, transition).ok());
+        .and_then(|state| {
+            transition::capture(s, classes, owner, state, transition, application, locate).ok()
+        });
     let mut methods = vec![dispatch, guard];
     methods.extend(draft.methods);
     Ok(Binding {
@@ -257,7 +260,9 @@ impl Binding {
         }
         if let Some(mut movement) = self.transition.take()
             && let Some(site) = self.selection.as_ref()
-            && movement.finish(start, site.slot + 4, edges).is_some()
+            && movement
+                .finish(start, site.slot + 4, edges, lookup)
+                .is_some()
         {
             self.transition = Some(movement);
         }

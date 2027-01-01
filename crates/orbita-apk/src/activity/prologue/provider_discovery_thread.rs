@@ -24,6 +24,7 @@ enum Phase {
     TargetLoaded,
     AwaitingTransition,
     Synchronizing,
+    Dispatched,
 }
 
 #[derive(Default)]
@@ -66,6 +67,7 @@ impl Check {
         predicate: u16,
         transition: u16,
         sync: Option<u16>,
+        listener: Option<u16>,
     ) -> Result<u16> {
         match self.phase {
             Phase::AwaitingFactory => Ok(factory),
@@ -73,6 +75,7 @@ impl Check {
             Phase::AwaitingTarget => Ok(getter),
             Phase::AwaitingTransition => Ok(transition),
             Phase::Synchronizing => sync.ok_or(Bad),
+            Phase::Dispatched => listener.ok_or(Bad),
             _ => Err(Bad),
         }
     }
@@ -287,6 +290,12 @@ impl Event<'_> {
                 r.waiting = Some(guard.update);
                 return Ok(true);
             }
+            (0, Phase::Synchronizing, Op::Return(None))
+                if r.probe.update.done && r.probe.sync.finished =>
+            {
+                check.phase = Phase::Dispatched;
+                return Ok(true);
+            }
             _ => return Err(Error::Framework),
         }
         Ok(false)
@@ -320,6 +329,7 @@ impl Runtime {
             g.predicate,
             g.update,
             self.probe.update.waiting,
+            self.probe.activation.listener_waiting(),
         )?;
         let calls = self.calls.get(g.slot..g.slot + 2).ok_or(Bad)?;
         let steps = self.steps.get(g.slot..g.slot + 2).ok_or(Bad)?;
@@ -385,6 +395,6 @@ mod tests {
         c.start(owner, event, &mut capacity, &mut fuel, 20).unwrap();
         assert_eq!((capacity, fuel), (STEPS, 15));
         assert!(c.start(owner, event, &mut capacity, &mut fuel, 20).is_err());
-        assert!(c.pending(10, 11, 12, 13, None).is_err());
+        assert!(c.pending(10, 11, 12, 13, None, None).is_err());
     }
 }

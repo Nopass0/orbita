@@ -61,6 +61,16 @@ impl Heap {
         self.items.get_mut(index).ok_or(Bad)
     }
 
+    pub(super) fn weak(&self, object: Value) -> Result<Value> {
+        let Body::Weak(value) = self.get(object)?.body else {
+            return Err(Bad);
+        };
+        if !matches!(self.get(value)?.body, Body::Instance) {
+            return Err(Bad);
+        }
+        Ok(value)
+    }
+
     pub(super) fn value(&self, receiver: Value, field: u16) -> Result<Value> {
         let object = self.get(receiver)?;
         if !matches!(object.body, Body::Instance) {

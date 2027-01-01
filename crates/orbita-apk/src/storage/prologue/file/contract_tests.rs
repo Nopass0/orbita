@@ -177,7 +177,7 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         let original=ordinary.native_image()?;
         let full=plan.native_image()?;
         assert_eq!(full.code(), original.code());
-        assert_eq!(initial.process_methods().len(),80);
+        assert_eq!(initial.process_methods().len(),83);
         let predicate=&initial.process_methods()[21].as_ref().unwrap().ops;
         let end=predicate.len()-3;
         assert!(crate::dex::bootstrap::ProviderStart::valid_return(21,predicate,end));
@@ -399,7 +399,7 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert!(!discovery.allows(75,4,26,4,0));
         assert!(!discovery.allows(75,4,26,2,1));
         let movement=guard.transition.as_ref().expect("signed registry transition");
-        assert_eq!((movement.slot,movement.allowance,movement.sync),(55,39,21437));
+        assert_eq!((movement.slot,movement.allowance,movement.sync),(55,113,21437));
         assert_eq!((movement.state,movement.initial,movement.destroyed),(10990,10976,10975));
         assert_eq!((movement.handling,movement.counter,movement.pending),(10985,10983,10987));
         assert_eq!((movement.observer_map,movement.map),(10988,1321));
@@ -411,6 +411,17 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert!(discovery.allows(79,21,23,3,2));
         assert!(discovery.allows(79,21,37,3,2));
         assert!(!discovery.allows(79,21,23,3,1));
+        let sync=movement.observers.as_ref().expect("signed observer synchronization and inherited size");
+        assert_eq!((sync.slot,sync.weak,sync.get,sync.interface),(56,10986,0xf942,2976));
+        assert_eq!((sync.check,sync.size,sync.declaration,sync.field),(21429,10299,10339,3857));
+        assert_eq!((action.listener,action.listener_type,action.context),(21521,2998,590));
+        assert!(discovery.allows(80,7,38,3,4));
+        assert!(discovery.allows(80,7,9,3,4));
+        assert!(!discovery.allows(80,7,38,3,2));
+        assert!(discovery.allows(81,3,5,3,2));
+        assert!(discovery.allows(81,3,6,3,2));
+        assert!(!discovery.allows(81,3,6,2,2));
+        assert!(discovery.allows(82,0,0,1,0));
         assert_eq!(bundle.classes.len(),2);
         assert_eq!((bundle.classes[0].constructor,bundle.classes[1].constructor),(Some(18881),Some(21508)));
         for (index,(ty,name,fields)) in [(2662,"androidx.emoji2.text.EmojiCompatInitializer",2),(2994,"androidx.lifecycle.ProcessLifecycleInitializer",0)].iter().enumerate(){
@@ -490,7 +501,7 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert_eq!(binding.strategy,12751);
         assert_eq!(binding.strategy_name,"getPathStrategy");
         assert_eq!(initial.create_id(),12757);
-        assert_eq!(full.code().len()-6561,23954);
+        assert_eq!(full.code().len()-6561,25565);
         assert_eq!(full.starts.load(Ordering::Relaxed),0);
         let (ids, pending)=initial.ids();
         assert_eq!(ids,[12742,12743]);
@@ -506,7 +517,7 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert!(plan.checked_attach_contract(19).is_err());
         assert!(ordinary.provider_target()?.is_some());
         assert_eq!(original.starts.load(Ordering::Relaxed),0);
-        std::println!("provider process has {} native bytes, eighty complete methods appended, no host entry",full.code().len());
+        std::println!("provider process has {} native bytes, eighty-three complete methods appended, no host entry",full.code().len());
         Ok((0,String::new()))
     }).unwrap();
     assert!(constructed);

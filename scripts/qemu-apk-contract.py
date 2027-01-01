@@ -52,7 +52,7 @@ def counts(arm, providers=False):
     image = base["totals"](arm, True)[0]
     calls, steps = sum(m[3] for m in ROUTE), sum(m[4] for m in ROUTE)
     if providers:
-        return image + (32960 if arm else 23954), calls + 1146, steps + 1530
+        return image + (35152 if arm else 25565), calls + 1170, steps + 1561
     return image, calls, steps
 
 
@@ -162,11 +162,11 @@ def expected(arm, level, providers=False):
             "calls=2 steps=2 register=180 callbacks=7 delivered=0",
             "provider singleton=3/2999 clinit=21526 methods=11 calls=98 steps=109 "
             "objects=15 fields=22 defaults=1 enum=5 field=11035",
-            "provider owner_init=3/21537 calls=2 steps=2 attach=21532 calls=6 steps=6 handler=11028 registry=11031",
+            "provider owner_init=3/21537 calls=2 steps=2 attach=21532 calls=11 steps=11 handler=11028 registry=11031",
             "provider enum_ref=3/10967 class=1/417 field=116 clinit=737 calls=38 steps=46 "
             "constructor=738 calls=14 steps=14 count=7 name=ON_CREATE ordinal=0",
             "provider event=3/21428 Landroidx/lifecycle/LifecycleRegistry;->handleLifecycleEvent "
-            "calls=5 steps=5 guard=21424 calls=6 steps=9 field=10984 enabled=true",
+            "calls=6 steps=6 guard=21424 calls=6 steps=9 field=10984 enabled=true",
             "provider executors=3/1317 clinit=10266 calls=11 steps=11 fields=3838,3836 predicate=10273",
             "provider task_factory=3/10271 calls=10 steps=12 volatile=3837 released=true "
             "constructors=4 calls=26 steps=28",
@@ -176,8 +176,10 @@ def expected(arm, level, providers=False):
             "provider switch=3/21388 calls=69 steps=88 events=7 values=1/746 calls=5 steps=5 "
             "states=5 values=3/21402 calls=5 steps=5",
             "provider target_ref=3/21391 method=1/741 calls=6 steps=7 key=1 field=10974 state=CREATED",
-            "provider move=3/21432 calls=8 steps=15 state_field=10990 handling=10985 counter=10983 sync_pending=21437",
-            "provider waiting=3/21437 Landroidx/lifecycle/LifecycleRegistry;->sync()V",
+            "provider move=3/21432 calls=12 steps=21 state_field=10990 handling=10985 counter=10983 returned=true",
+            "provider sync=3/21437 calls=8 steps=11 weak=10986 check=21429 calls=4 steps=6 size=10299 "
+            "inherited=10339 calls=2 steps=2 observers=0",
+            "provider waiting=3/21521 Landroidx/lifecycle/ProcessLifecycleOwner$3;-><init>(Landroidx/lifecycle/ProcessLifecycleOwner;)V",
             ATTACHED,
         ]
     return rows + [
@@ -224,11 +226,11 @@ def validate(text, arm, level, providers=False):
             "ordinary_initialized_providers": 3, "ordinary_pending_providers": len(PROVIDERS) - 3,
             "ordinary_guest_open_ms": timings[1],
             "diagnostic_attach_api": level, "code_bytes": event[0], "calls": event[1], "steps": event[2],
-            "completed_methods": len(ROUTE) + (69 if providers else 0),
+            "completed_methods": len(ROUTE) + (74 if providers else 0),
             "pending_providers": len(PROVIDERS) - (3 if providers else 0),
             "provider_xml": "res/xml/provider_paths.xml", "declared_roots": 4,
-            "provider_methods_compiled": 80 if providers else 3,
-            "provider_code_bytes": (32960 if arm else 23954) if providers else (568 if arm else 400),
+            "provider_methods_compiled": 83 if providers else 3,
+            "provider_code_bytes": (35152 if arm else 25565) if providers else (568 if arm else 400),
             "provider_invoked": providers, "provider_attached": providers, "provider_published": False, "provider_on_create": providers,
             "provider_super_bound": providers, "pending_provider_method": 24726 if providers else None,
             "next_provider_constructed": providers,
@@ -282,7 +284,10 @@ def validate(text, arm, level, providers=False):
             "lifecycle_target_state": "CREATED" if providers else None,
             "lifecycle_move": [3, 21432] if providers else None,
             "lifecycle_state_field": 10990 if providers else None,
-            "pending_initializer_method": [3, 21437] if providers else None,
+            "lifecycle_sync": [3, 21437] if providers else None,
+            "lifecycle_observer_size": [3, 10339] if providers else None,
+            "lifecycle_observers": 0 if providers else None,
+            "pending_initializer_method": [3, 21521] if providers else None,
             "provider_metadata_entries": 2 if providers else None,
             "pending_trace_section": "Startup" if providers else None,
             "pending_static_target": None,

@@ -447,6 +447,7 @@ impl Runtime {
                                 g.predicate,
                                 g.update,
                                 self.probe.update.waiting,
+                                self.probe.activation.listener_waiting(),
                             );
                         }
                         return Ok(target);

@@ -2,6 +2,8 @@
 //! early returns, destruction, reentrancy and the invalid downward path are
 //! signed branches. The observer synchronizer has its own private method.
 use super::*;
+#[path = "discovery_sync.rs"]
+mod sync;
 
 pub(crate) struct Binding {
     method: Option<Method>,
@@ -17,6 +19,7 @@ pub(crate) struct Binding {
     pub map: u16,
     pub sync: u16,
     pub sync_name: String,
+    pub observers: Option<sync::Sync>,
 }
 
 fn branch(c: &mut Cursor<'_>, opcode: u8, left: u8, right: u8) -> Result<(usize, usize)> {
@@ -132,6 +135,8 @@ pub(super) fn capture(
     owner: &Class,
     state: &Class,
     method: &DexMethod,
+    application: u16,
+    locate: &impl Fn(&str) -> Option<usize>,
 ) -> Result<Binding> {
     let mut c = Cursor::straight(s.d, &owner.class, method, 2, 2, 80)?;
     let this = c.this;
@@ -216,7 +221,7 @@ pub(super) fn capture(
         }
     }
     empty(&mut c)?;
-    Ok(Binding {
+    let mut binding = Binding {
         allowance: c.ops.len(),
         method: Some(c.finish(2)?),
         slot: 0,
@@ -230,7 +235,10 @@ pub(super) fn capture(
         map,
         sync,
         sync_name: callee.name.clone(),
-    })
+        observers: None,
+    };
+    binding.observers = sync::capture(s, classes, owner, state, &binding, application, locate).ok();
+    Ok(binding)
 }
 
 impl Binding {
@@ -239,6 +247,7 @@ impl Binding {
         start: &mut ProviderStart,
         slot: usize,
         edges: &mut early::Edges,
+        lookup: &impl Fn(&str) -> Option<(u16, u16, u32)>,
     ) -> Option<()> {
         if slot >= 92 {
             return None;
@@ -247,6 +256,12 @@ impl Binding {
         edges.trace(slot, &method.ops, None).ok()?;
         self.slot = slot;
         start.methods.push(Some(method));
+        if let Some(mut sync) = self.observers.take()
+            && let Some(extra) = sync.finish(start, slot + 1, edges, lookup)
+        {
+            self.allowance += extra;
+            self.observers = Some(sync);
+        }
         Some(())
     }
 }

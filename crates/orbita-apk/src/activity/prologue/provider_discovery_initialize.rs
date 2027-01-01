@@ -23,6 +23,8 @@ mod pool;
 mod reflection;
 #[path = "provider_discovery_switch.rs"]
 mod switch;
+#[path = "provider_discovery_sync.rs"]
+mod sync;
 #[path = "provider_discovery_target.rs"]
 mod target;
 #[path = "provider_discovery_thread.rs"]
@@ -63,6 +65,7 @@ pub(super) struct Probe {
     affinity: affinity::Affinity,
     selection: target::Selection,
     update: transition::Update,
+    sync: sync::Synchronization,
     raised: Option<Fault>,
     caught: Option<Fault>,
 }
@@ -282,144 +285,67 @@ impl Event<'_> {
                 r.probe.return_boolean(frame.get(src)?)?;
                 return Ok(true);
             }
-            (12..=91, _)
-                if init
-                    .eager
-                    .iter()
-                    .any(|b| b.index == current && (b.slot..b.slot + 2).contains(&slot)) =>
-            {
-                return self.eager_service(state, start, slot, op, frame);
-            }
-            (12..=91, _)
-                if init.eager.iter().any(|b| {
-                    b.index == current
-                        && b.hooks.is_some()
-                        && (b.slot + 2..b.slot + 6).contains(&slot)
-                }) =>
-            {
-                return self.hook_service(state, start, slot, op, frame);
-            }
-            (12..=91, _)
-                if init.eager.iter().any(|b| {
-                    b.index == current
-                        && b.objects
-                            .as_ref()
-                            .is_some_and(|o| (o.slot..o.slot + o.ids.len()).contains(&slot))
-                }) =>
-            {
-                return self.object_service(state, start, slot, op, frame);
-            }
-            (12..=91, _)
-                if init.eager.iter().any(|b| {
-                    b.index == current
-                        && b.activation
-                            .as_ref()
-                            .and_then(|a| a.event.as_ref())
-                            .is_some_and(|o| (o.slot..o.slot + o.ids.len()).contains(&slot))
-                }) =>
-            {
-                return self.object_service(state, start, slot, op, frame);
-            }
-            (12..=91, _)
-                if init.eager.iter().any(|b| {
-                    b.index == current
-                        && b.activation
-                            .as_ref()
-                            .is_some_and(|o| (o.slot..o.slot + 2).contains(&slot))
-                }) =>
-            {
-                return self.activation_service(state, start, slot, op, frame);
-            }
-            (12..=91, _)
-                if init.eager.iter().any(|b| {
-                    b.index == current
-                        && b.activation
-                            .as_ref()
-                            .and_then(|a| a.guard.as_ref())
-                            .is_some_and(|g| {
-                                (g.executor.slot..g.executor.slot + g.executor.ids.len())
-                                    .contains(&slot)
-                            })
-                }) =>
-            {
-                return self.object_service(state, start, slot, op, frame);
-            }
-            (12..=91, _)
-                if init.eager.iter().any(|b| {
-                    b.index == current
-                        && b.activation
-                            .as_ref()
-                            .and_then(|a| a.guard.as_ref())
-                            .is_some_and(|g| (g.slot..g.slot + 2).contains(&slot))
-                }) =>
-            {
-                return self.thread_service(state, start, slot, op, frame);
-            }
-            (12..=91, _)
-                if init.eager.iter().any(|b| {
-                    b.index == current
-                        && b.activation
-                            .as_ref()
-                            .and_then(|a| a.guard.as_ref())
-                            .and_then(|g| g.pool.as_ref())
-                            .is_some_and(|p| p.slot == slot)
-                }) =>
-            {
-                return self.pool_service(state, start, op, frame);
-            }
-            (12..=91, _)
-                if init.eager.iter().any(|b| {
-                    b.index == current
-                        && b.activation
-                            .as_ref()
-                            .and_then(|a| a.guard.as_ref())
-                            .and_then(|g| g.pool.as_ref())
-                            .is_some_and(|p| {
-                                (p.graph.slot..p.graph.slot + p.graph.ids.len()).contains(&slot)
-                            })
-                }) =>
-            {
-                return self.object_service(state, start, slot, op, frame);
-            }
-            (12..=91, _)
-                if init.eager.iter().any(|b| {
-                    b.index == current
-                        && b.activation
-                            .as_ref()
-                            .and_then(|a| a.guard.as_ref())
-                            .and_then(|g| g.pool.as_ref())
-                            .and_then(|p| p.affinity.as_ref())
-                            .is_some_and(|a| (a.slot..a.slot + 2).contains(&slot))
-                }) =>
-            {
-                return self.affinity_service(state, start, slot, op, frame);
-            }
-            (12..=91, _)
-                if init.eager.iter().any(|b| {
-                    b.index == current
-                        && b.activation
-                            .as_ref()
-                            .and_then(|a| a.guard.as_ref())
-                            .and_then(|g| g.selection.as_ref())
-                            .is_some_and(|s| (s.slot..s.slot + 4).contains(&slot))
-                }) =>
-            {
-                return self.target_service(state, start, slot, op, frame);
-            }
-            (12..=91, _)
-                if init.eager.iter().any(|b| {
-                    b.index == current
-                        && b.activation
-                            .as_ref()
-                            .and_then(|a| a.guard.as_ref())
-                            .and_then(|g| g.transition.as_ref())
-                            .is_some_and(|t| t.slot == slot)
-                }) =>
-            {
-                return self.transition_service(state, start, op, frame);
-            }
-            (12..=59, _) if init.delegates.is_some() => {
-                return self.delegate_body(state, start, slot, op, frame);
+            (12..=91, _) => {
+                // Resolve the active initializer once per trap. All nested
+                // method ranges are assigned by the linker in this event.
+                let entry = init.eager.iter().find(|b| b.index == current);
+                let action = entry.and_then(|b| b.activation.as_ref());
+                let guard = action.and_then(|a| a.guard.as_ref());
+                let pool = guard.and_then(|g| g.pool.as_ref());
+                let movement = guard.and_then(|g| g.transition.as_ref());
+                let inside = |base: usize, count: usize| (base..base + count).contains(&slot);
+                if entry.is_some_and(|e| inside(e.slot, 2)) {
+                    return self.eager_service(state, start, slot, op, frame);
+                }
+                if entry.is_some_and(|e| e.hooks.is_some() && inside(e.slot + 2, 4)) {
+                    return self.hook_service(state, start, slot, op, frame);
+                }
+                if [
+                    entry.and_then(|b| b.objects.as_ref()),
+                    action.and_then(|a| a.event.as_ref()),
+                    guard.map(|g| &g.executor),
+                    pool.map(|p| &p.graph),
+                ]
+                .into_iter()
+                .flatten()
+                .any(|graph| inside(graph.slot, graph.ids.len()))
+                {
+                    return self.object_service(state, start, slot, op, frame);
+                }
+                if action.is_some_and(|a| inside(a.slot, 2)) {
+                    return self.activation_service(state, start, slot, op, frame);
+                }
+                if guard.is_some_and(|g| inside(g.slot, 2)) {
+                    return self.thread_service(state, start, slot, op, frame);
+                }
+                if pool.is_some_and(|p| p.slot == slot) {
+                    return self.pool_service(state, start, op, frame);
+                }
+                if pool
+                    .and_then(|p| p.affinity.as_ref())
+                    .is_some_and(|a| inside(a.slot, 2))
+                {
+                    return self.affinity_service(state, start, slot, op, frame);
+                }
+                if guard
+                    .and_then(|g| g.selection.as_ref())
+                    .is_some_and(|s| inside(s.slot, 4))
+                {
+                    return self.target_service(state, start, slot, op, frame);
+                }
+                if movement.is_some_and(|t| t.slot == slot) {
+                    return self.transition_service(state, start, op, frame);
+                }
+                if movement
+                    .and_then(|t| t.observers.as_ref())
+                    .is_some_and(|s| inside(s.slot, 3))
+                {
+                    return self.sync_service(state, start, slot, op, frame);
+                }
+                if slot <= 59 && init.delegates.is_some() {
+                    return self.delegate_body(state, start, slot, op, frame);
+                }
+                return Err(Error::Framework);
             }
             (9, _) if init.delegates.is_some() && r.probe.receiver.started() => {
                 return self.delegate_call(state, start, op, frame);
