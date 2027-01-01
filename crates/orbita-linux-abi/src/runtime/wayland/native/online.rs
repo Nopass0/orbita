@@ -248,6 +248,18 @@ impl SourceTcp {
     /// Read at most one bounded turn. Return to the scheduler between turns
     /// to check cancellation and login changes. A failed read is terminal.
     pub fn advance(&mut self, now_us: impl Fn() -> u64) -> Result<bool, &'static str> {
+        self.advance_bounded(MAX_BYTES, now_us)
+    }
+
+    /// Process up to four MiB while still stopping at the same four-ms
+    /// deadline after each command. A stalled clock cannot remove the bound.
+    /// Only used by the paired USB trial after explicit online admission.
+    #[cfg(feature = "source-tcp-cache")]
+    pub fn advance_burst(&mut self, now_us: impl Fn() -> u64) -> Result<bool, &'static str> {
+        self.advance_bounded(4 * MAX_BYTES, now_us)
+    }
+
+    fn advance_bounded(&mut self, limit: usize, now_us: impl Fn() -> u64) -> Result<bool, &'static str> {
         if !self.live() {
             self.failed = true;
             return Err(DENIED);
@@ -260,7 +272,7 @@ impl SourceTcp {
             self.reserve_buffer()?;
         }
         let start = now_us();
-        let end = self.profile.len.min(self.read + MAX_BYTES);
+        let end = self.profile.len.min(self.read.saturating_add(limit));
         while self.read < end {
             let len = self.transfer(end - self.read)?;
             if !self.source_live() {

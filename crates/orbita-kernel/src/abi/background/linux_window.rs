@@ -362,6 +362,8 @@ pub(super) struct Session {
     pub(super) reading: orbita_ui::apps::native::ReadingProgress,
     seconds: u64,
     started: u64,
+    #[cfg(feature = "desktop-usb-profile")]
+    scan_started: Option<u64>,
     frames: u64,
     #[cfg(feature = "desktop-usb-outcome")]
     presented_owner: Option<u32>,
@@ -419,6 +421,8 @@ impl Session {
             reading: Default::default(),
             seconds: 0,
             started: monotonic_ms(),
+            #[cfg(feature = "desktop-usb-profile")]
+            scan_started: None,
             frames: 0,
             #[cfg(feature = "desktop-usb-outcome")]
             presented_owner: None,
@@ -903,6 +907,11 @@ impl Session {
                     if let Admission::Tcp(check) = admission {
                         #[cfg(feature = "desktop-tcp-cache")]
                         check.release_under_pressure(crate::ALLOCATOR.stats().free_bytes);
+                        #[cfg(feature = "desktop-usb-profile")]
+                        self.scan_started.get_or_insert_with(crate::abi::foreign::source::micros);
+                        #[cfg(feature = "desktop-tcp-burst")]
+                        let done = check.advance_burst(crate::abi::foreign::source::micros)?;
+                        #[cfg(not(feature = "desktop-tcp-burst"))]
                         let done = check.advance(crate::abi::foreign::source::micros)?;
                         let percent = check.percent();
                         let elapsed = monotonic_ms().saturating_sub(self.started);
@@ -943,7 +952,15 @@ impl Session {
                                 return Err("network launch requires an original file".into());
                             };
                             let launch = pending.take().ok_or("source window already started")?;
-                            let app = launch.open_tcp(volume, *check)?;
+                            let app = launch.open_tcp(
+                                volume, *check,
+                                #[cfg(feature = "desktop-usb-profile")]
+                                || {
+                                    if let Some(start) = self.scan_started.take() {
+                                        window.profile_checked(start);
+                                    }
+                                },
+                            )?;
                             // No connection is possible before the digest, final catalog
                             // and login checks, and successful private root construction.
                             port(|b| b.telegram_tcp = Some(network::Grant::default()))

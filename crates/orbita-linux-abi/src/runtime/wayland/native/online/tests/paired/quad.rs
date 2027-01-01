@@ -1,6 +1,43 @@
 //! Check ordering, fallback and revocation at every command width.
 use super::*;
 
+#[cfg(feature = "source-tcp-cache")]
+#[test]
+fn faster_media_can_finish_the_tail_but_must_yield_at_the_first_deadline() {
+    let _guard = SUCCESS.lock();
+    let wide = Wide::new(Pair::Complete);
+    let file: Arc<dyn FileSource> = wide.clone();
+    let mut check = SourceTcp::new(&LOCAL, file.clone()).unwrap();
+    assert!(LOCAL.len > MAX_BYTES && LOCAL.len <= 4 * MAX_BYTES);
+    assert!(check.advance_burst(|| 0).unwrap());
+    assert_eq!(wide.disk.bytes.load(SeqCst), LOCAL.len);
+    assert!(check.ready());
+
+    let slow = Wide::new(Pair::Complete);
+    let mut check = SourceTcp::new(&LOCAL, slow.clone()).unwrap();
+    let clock = core::cell::Cell::new(100_u64);
+    assert!(!check.advance_burst(|| clock.replace(100 + MAX_US)).unwrap());
+    assert_eq!(slow.disk.bytes.load(SeqCst), QUAD);
+    slow.disk.retired.store(true, SeqCst);
+    assert!(check.advance_burst(|| 0).is_err());
+    assert_eq!(slow.disk.bytes.load(SeqCst), QUAD);
+}
+
+#[cfg(feature = "source-tcp-cache")]
+#[test]
+fn burst_rejects_a_bad_digest_or_an_interrupted_transfer_without_replay() {
+    let _guard = SUCCESS.lock();
+    for policy in [Pair::WrongSecondHalf, Pair::Short, Pair::Removed, Pair::Changed] {
+        let wide = Wide::new(policy);
+        let mut check = SourceTcp::new(&LOCAL, wide.clone()).unwrap();
+        assert!(check.advance_burst(|| 0).is_err());
+        let done = wide.disk.bytes.load(SeqCst);
+        assert_eq!(done, if matches!(policy, Pair::WrongSecondHalf) { LOCAL.len } else { QUAD });
+        assert!(check.advance_burst(|| 0).is_err());
+        assert_eq!(wide.disk.bytes.load(SeqCst), done);
+    }
+}
+
 struct Wide {
     disk: Arc<Program>,
     policy: Pair,

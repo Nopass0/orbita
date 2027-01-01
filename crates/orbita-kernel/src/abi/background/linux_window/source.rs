@@ -25,12 +25,15 @@ impl Pending {
     #[cfg(feature = "desktop-usb-files")]
     pub(super) fn open_tcp(
         self: Box<Self>, fs: &mut MemoryVolume, check: super::SourceTcp,
+        #[cfg(feature = "desktop-usb-profile")] checked: impl FnOnce(),
     ) -> Result<super::Desktop<'static>, String> {
         // This path cannot bind a home, optional USB data or helpers.
         let system = self.program.application_system().ok_or("missing application system")?;
         crate::abi::foreign::source::desktop::recheck(
             fs, self.uid, &self.path, &self.program, system,
         )?;
+        #[cfg(feature = "desktop-usb-profile")]
+        checked();
         let dial = orbita_linux_abi::kernel::tcp::stack::connect::<super::network::Network>;
         super::Desktop::open_source_with_tcp(self.program, check, dial)
     }
@@ -85,6 +88,8 @@ impl Pending {
 pub(crate) fn start_mounted_tcp(
     path: &str, source: Arc<dyn orbita_fs::FileSource>, uid: u32, fs: &mut MemoryVolume,
 ) -> Result<u32, String> {
+    #[cfg(feature = "desktop-usb-profile")]
+    let began = micros();
     #[cfg(feature = "desktop-tcp-meter")]
     crate::boot::packages::desktop::PAGE_METER.drain();
     let boot = crate::boot::packages::desktop::disk_source(fs, path)
@@ -113,13 +118,21 @@ pub(crate) fn start_mounted_tcp(
     };
     #[cfg(not(feature = "desktop-tcp-pages"))]
     let check = super::SourceTcp::begin(path, source.clone())?;
+    #[cfg(feature = "desktop-usb-profile")]
+    let mut boundaries = [0; 2];
+    #[cfg(all(feature = "desktop-source-reader-root", feature = "desktop-usb-profile"))]
+    let mut completed = None;
     let program = crate::abi::foreign::source::desktop::open_file(
         fs, uid, path, source,
         #[cfg(feature = "desktop-usb-profile")]
-        &mut [0; 2],
+        &mut boundaries,
         #[cfg(all(feature = "desktop-source-reader-root", feature = "desktop-usb-profile"))]
-        &mut None,
+        &mut completed,
     )?;
+    #[cfg(feature = "desktop-usb-profile")]
+    let profile = Timing::disk(began, boundaries, micros(), program.system_bytes());
+    #[cfg(all(feature = "desktop-source-reader-root", feature = "desktop-usb-profile"))]
+    let profile = profile.with_private_reader(completed);
     #[cfg(feature = "desktop-tcp-reuse")]
     let check = {
         let mut check = check;
@@ -128,7 +141,7 @@ pub(crate) fn start_mounted_tcp(
     };
     let window = Window::Source {
         #[cfg(feature = "desktop-usb-profile")]
-        profile: None,
+        profile: Some(Box::new(profile)),
         name: program.name().into(),
         pending: Some(Box::new(Pending { uid, path: path.into(), program, authority: None })),
     };

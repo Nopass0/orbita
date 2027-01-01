@@ -16,6 +16,7 @@ import time
 import desktop_tcp_reads
 import desktop_usb
 import desktop_usb_reads
+import desktop_usb_profile as profile
 import desktop_usb_index as layout
 import desktop_usb_pairs as cases
 import elf_telegram as tg
@@ -220,7 +221,10 @@ def launch(qmp, serial, out, key, capture, target, counters, *, online, previous
                read_bytes=reads, read_operations=operations,
                action="allow_once" if online else "double_click",
                host_observed_ns={key: event["upper_ns"] for key, event in events.items()})
-    cache = reopen_row(finished[len(before):], pid, online)
+    session = finished[len(before):]
+    if profile.TAG in session:
+        row["guest_start"] = profile.read("", session, pid, 1, CLIENT["SYSTEM"][0], expected=True)
+    cache = reopen_row(session, pid, online)
     if cache is not None:
         row["program_cache"] = cache
     meter = page_row(finished[len(before):], pid)

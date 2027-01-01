@@ -256,6 +256,28 @@ class Pairs(unittest.TestCase):
     def test_wide_keeps_the_same_devices_and_the_full_file_check(self):
         self.check_full_smp(series.WIDE)
 
+    def test_burst_requires_each_profile_including_declined_and_reopened_processes(self):
+        self.check_cache_control(series.BURST)
+        result = series.summary(self.root, self.hashes, series.BURST, scsi=True)
+        self.assertEqual(result["paired_median"]["client_recheck_us"], 0)
+        self.assertEqual(result["policy_median"]["burst"]["reopen_client_submitted_us"], 11)
+        for name, index in (("cancel-cache", 0), ("first-burst", 0), ("second-cache", 1)):
+            path = self.root / name / "results.json"
+            saved = path.read_text()
+            report = json.loads(saved)
+            start = report["runs"][index]["guest_start"]
+            for key in ("pid", "accepted_us", "system_bytes", "kind"):
+                start[key] += 1
+                path.write_text(json.dumps(report))
+                with self.assertRaises(ValueError):
+                    series.summary(self.root, self.hashes, series.BURST, scsi=True)
+                start[key] -= 1
+            del report["runs"][index]["guest_start"]
+            path.write_text(json.dumps(report))
+            with self.assertRaises(ValueError):
+                series.summary(self.root, self.hashes, series.BURST, scsi=True)
+            path.write_text(saved)
+
     def test_memory_only_widening_keeps_the_full_256k_program_scan_in_both_images(self):
         self.check_cache_control(series.MEMORY)
 
@@ -339,6 +361,12 @@ class Pairs(unittest.TestCase):
         for sample, policy, online in series.schedule(policies):
             report = self.record(sample, policy, online)
             report["topology"] = cases.topology(2)
+            if policies == series.BURST:
+                for row in report["runs"]:
+                    start = dict.fromkeys(series.tcp.profile.FIELDS, 1)
+                    start.update(pid=row["pid"], system_bytes=CLIENT["SYSTEM"][0], transfer_us=0,
+                                 accepted_us=10, submitted_us=11)
+                    row["guest_start"] = start
             folder = self.root / sample
             folder.mkdir()
             (folder / "results.json").write_text(json.dumps(report))
@@ -565,7 +593,7 @@ class Pairs(unittest.TestCase):
         self.assertEqual(modes, {"files-tcp-" + m for m in (
             "pair", "work", "hold", "reuse", "pages", "retain", "dispatch", "verified",
             "cpu-smp", "quad-smp", "quad-cpu", "cache", "512k", "balance", "progress",
-            "archive", "memory", "reopen",
+            "archive", "burst", "memory", "reopen",
         )})
         for mode in sorted(modes):
             self.assertIn("== " + mode + " ", build)

@@ -32,8 +32,9 @@ BALANCE = ("cache", "balance")
 ARCHIVE = ("cache", "archive")
 REOPEN = ("cache", "reopen")
 MEMORY = ("cache", "memory")
+BURST = ("cache", "burst")
 PROGRESS = ("cache", "progress")
-SCSI = (QUAD_SMP, QUAD_CPU, CACHE, WIDE, BALANCE, PROGRESS, REOPEN, ARCHIVE, MEMORY)
+SCSI = (QUAD_SMP, QUAD_CPU, CACHE, WIDE, BALANCE, PROGRESS, REOPEN, ARCHIVE, MEMORY, BURST)
 SMP = (CPU_SMP, *SCSI)
 RETAIN = ("pages", "retain")
 DISPATCH = ("pages", "dispatch")
@@ -209,20 +210,26 @@ def summary(root, hashes, policies=POLICIES, *, scsi=False):
             if online:
                 values.update(times[0])
                 values.update({"reopen_" + k: v for k, v in times[1].items()})
+        if policies == BURST:
+            for index, row in enumerate(report["runs"]):
+                start = tcp.profile.check(row.get("guest_start"), row["pid"], 1, CLIENT["SYSTEM"][0])
+                if online:
+                    prefix = "reopen_client_" if index else "client_"
+                    values.update({prefix + k: start[k] for k in (*tcp.profile.DURATIONS, "turns")})
         if ("scsi" in first) != (scsi and online) or any("scsi" in row for row in report["runs"][1:]):
             raise ValueError("unexpected or missing cold command profile")
         if scsi and online:
             values.update(reads.checked(first["scsi"], first["read_bytes"],
                                         allow_quad=policy != "pair", allow_wide=policy == "wide",
                                         archive=archive_plan(policies, policy)))
-            if policies in (QUAD_CPU, CACHE, BALANCE, PROGRESS, REOPEN, ARCHIVE, MEMORY) and not values["scsi_program_256k"]:
+            if policies in (QUAD_CPU, CACHE, BALANCE, PROGRESS, REOPEN, ARCHIVE, MEMORY, BURST) and not values["scsi_program_256k"]:
                 raise ValueError("missing 256 KiB control or candidate reads")
             if policies == WIDE:
                 if policy == "cache" and not values["scsi_program_256k"]:
                     raise ValueError("missing 256 KiB control reads")
                 if policy == "wide" and not values["scsi_program_512k"]:
                     raise ValueError("missing 512 KiB candidate reads")
-            if policies in (CACHE, WIDE, BALANCE, PROGRESS, REOPEN, ARCHIVE, MEMORY):
+            if policies in (CACHE, WIDE, BALANCE, PROGRESS, REOPEN, ARCHIVE, MEMORY, BURST):
                 # A reduction in device bytes is meaningful only after a
                 # complete check of the file, on the same physical extent.
                 extra = values["scsi_program_bytes"] - CLIENT["PROGRAM"][0]
@@ -273,6 +280,8 @@ def summary(root, hashes, policies=POLICIES, *, scsi=False):
 def main():
     parser = tcp.arguments(__doc__)
     variant = parser.add_mutually_exclusive_group(required=True)
+    variant.add_argument("--burst-efi", type=Path,
+                         help="compare 1 and 4 MiB admission turns at the same time limit")
     variant.add_argument("--memory-efi", type=Path,
                          help="map sequential 256 KiB from verified memory in the candidate")
     variant.add_argument("--archive-efi", type=Path,
@@ -304,7 +313,9 @@ def main():
     args = parser.parse_args()
     if args.cpu_accelerator != "kvm" or args.program.name != "Telegram":
         parser.error("requires KVM and the original Telegram")
-    if args.memory_efi is not None:
+    if args.burst_efi is not None:
+        policies, paths = BURST, dict(cache=args.efi, burst=args.burst_efi)
+    elif args.memory_efi is not None:
         policies, paths = MEMORY, dict(cache=args.efi, memory=args.memory_efi)
     elif args.archive_efi is not None:
         policies, paths = ARCHIVE, dict(cache=args.efi, archive=args.archive_efi)
