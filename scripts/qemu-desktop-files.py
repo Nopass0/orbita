@@ -169,6 +169,7 @@ def timestamp_results(results, allocate):
 OFFSET_REPORT = b" offsets 4294967297"
 PATH_REPORT = b" UTF-8 cwd"
 MODULE_REPORT = b" module A W"
+FIND_REPORT = b" find A 2"
 PATH_FILE = "тест/файл.txt"
 ARGUMENTS = {
     "files": (b"", []),
@@ -184,9 +185,10 @@ def argument_command(program, seed):
     return f'{program} {seed} "two words" ""'
 
 
-def path_marker(route, module):
+def path_marker(route, module, find):
     arguments = ARGUMENTS[route][0] if route else b""
-    return PATH_REPORT + arguments + (MODULE_REPORT if module else b"")
+    marker = PATH_REPORT + arguments + (MODULE_REPORT if module else b"")
+    return marker + (FIND_REPORT if find else b"")
 
 
 def file_call_minimum(timestamps, resize, info, tree):
@@ -194,7 +196,8 @@ def file_call_minimum(timestamps, resize, info, tree):
     return baseline + (9 if resize else 0)
 
 
-def path_results(results, seed, saved, report, *, timestamps, resize, tree, offsets, args=None, module=False):
+def path_results(results, seed, saved, report, *, timestamps, resize, tree, offsets,
+                 args=None, module=False, find=False):
     # Count both current-directory encodings, two pointer checks, a failed
     # change, an absolute write, a relative read and the return to C:\.
     win = results["Windows"]
@@ -206,8 +209,13 @@ def path_results(results, seed, saved, report, *, timestamps, resize, tree, offs
     # two short buffers and their separate GetLastError checks.
     if module:
         minimum += 8
+    # Create, write, close and remove a second file. Five calls for the
+    # two-name search, four for the filtered search and three for ReadFile.
+    if find:
+        minimum += 16
     if (not win.get("direct") or win["calls"] < minimum or report.count(PATH_REPORT) != 1
-            or path_marker(args, module) not in report
+            or path_marker(args, module, find) not in report
+            or report.count(FIND_REPORT) != int(find)
             or report.count(MODULE_REPORT) != int(module)
             or any(report.count(mark) != int(mode == args)
                    for mode, (mark, _) in ARGUMENTS.items() if mark)
@@ -216,6 +224,8 @@ def path_results(results, seed, saved, report, *, timestamps, resize, tree, offs
         raise AssertionError("missing UTF-8 path operations or incorrect relative read")
     if module:
         win.update(module_file=r"C:\winhome.exe", module_imports=["GetModuleFileNameA", "GetModuleFileNameW"])
+    if find:
+        win.update(utf8_search_names=["файл.txt", "файл2.txt"], find_record_bytes=320)
     if args:
         win.update(argument_imports=imports, sent_arguments=[seed.decode("ascii"), "two words", ""],
                    checked_arguments=bool(imports))
@@ -290,10 +300,10 @@ def tree_results(results, seed, cache, receipt, listing, resize, allocate):
 
 
 def info_results(results, win_report, linux_report, resize, tree=False, offsets=False,
-                 paths=False, args=None, module=False):
+                 paths=False, args=None, module=False, find=False):
     # The two applications independently encode the allocated byte count
     # and metadata change time. Compare all bits, including after a reboot.
-    suffix = path_marker(args, module) if paths else b""
+    suffix = path_marker(args, module, find) if paths else b""
     suffix += OFFSET_REPORT if offsets else b""
     suffix += b" resized 8193 and restored" if resize else b""
     win_tree = rb"windows verified tree cleanup\r\n" if tree else b""
@@ -317,7 +327,7 @@ def info_results(results, win_report, linux_report, resize, tree=False, offsets=
 def exercise(qmp, out, root, verifier, *, windows, pe_bytes, search=False, stack_profile=None,
              allocate=False, timestamps=False, win_resize=False, win_tree=False,
              phase=None, reader_bytes=None, win_offsets=False, win_paths=False, win_args=None,
-             win_module=False):
+             win_module=False, win_find=False):
     serial = root / "serial.log"
     reading = phase == "read"
     win_info = reader_bytes is not None
@@ -373,7 +383,7 @@ def exercise(qmp, out, root, verifier, *, windows, pe_bytes, search=False, stack
                         else b"linux verified timestamps\n")
         windows_report = b"windows verified FILETIME\r\n"
     if win_paths:
-        windows_report = windows_report.removesuffix(b"\r\n") + path_marker(win_args, win_module) + b"\r\n"
+        windows_report = windows_report.removesuffix(b"\r\n") + path_marker(win_args, win_module, win_find) + b"\r\n"
     if win_offsets:
         windows_report = windows_report.removesuffix(b"\r\n") + OFFSET_REPORT + b"\r\n"
     if win_resize:
@@ -443,12 +453,12 @@ def exercise(qmp, out, root, verifier, *, windows, pe_bytes, search=False, stack
     if win_info:
         info_results(results, (out / "winreport.txt").read_bytes(),
                      (out / "checkreport.txt").read_bytes(), win_resize, win_tree, win_offsets,
-                     win_paths, win_args, win_module)
+                     win_paths, win_args, win_module, win_find)
     if win_paths:
         path_results(results, seed.encode("ascii"), (out / "path-proof.txt").read_bytes(),
                      (out / "winreport.txt").read_bytes(), timestamps=timestamps,
                      resize=win_resize, tree=win_tree, offsets=win_offsets, args=win_args,
-                     module=win_module)
+                     module=win_module, find=win_find)
     if win_tree:
         listing = synced_tree(verifier, root / "disk.img")
         tree_results(results, seed.encode("ascii"), (out / "prior-cache.txt").read_bytes(),
@@ -480,6 +490,8 @@ if __name__ == "__main__":
                         help="verify Win64 directory creation and cleanup from Linux, requires --win-info")
     parser.add_argument("--win-args", choices=tuple(ARGUMENTS),
                         help="pass fresh, quoted and empty arguments on a matching --win-paths disk")
+    parser.add_argument("--win-find", action="store_true",
+                        help="verify two UTF-8 file names in the --win-paths directory")
     parser.add_argument("--win-module", action="store_true",
                         help="check both module name imports with --win-paths")
     parser.add_argument("--win-paths", action="store_true",
@@ -495,6 +507,8 @@ if __name__ == "__main__":
         parser.error("--timestamps and --search need different Win64 readers")
     if options.search and not options.raw_pe:
         parser.error("--search requires --raw-pe")
+    if options.win_find and not options.win_paths:
+        parser.error("--win-find requires --win-paths")
     if options.win_module and not options.win_paths:
         parser.error("--win-module requires --win-paths")
     if options.win_args and not options.win_paths:
@@ -518,7 +532,7 @@ if __name__ == "__main__":
                                      win_resize=options.win_resize, win_tree=options.win_tree,
                                      reader_bytes=reader_bytes, win_offsets=options.win_offsets,
                                      win_paths=options.win_paths, win_args=options.win_args,
-                                     win_module=options.win_module)
+                                     win_module=options.win_module, win_find=options.win_find)
 
     run(options, scenario("write" if options.reboot else None),
         reboot=scenario("read") if options.reboot else None,

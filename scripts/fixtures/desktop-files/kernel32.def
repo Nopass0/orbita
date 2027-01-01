@@ -41,3 +41,6 @@ GetCommandLineA
 GetCommandLineW
 GetModuleFileNameA
 GetModuleFileNameW
+FindFirstFileA
+FindFirstFileExA
+FindNextFileA

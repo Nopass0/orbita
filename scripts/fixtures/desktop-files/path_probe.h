@@ -41,6 +41,10 @@ static DWORD check_module(int changed) {
 }
 #endif
 
+#ifdef WIN_FIND_PROBE
+#include "find_probe.h"
+#endif
+
 static DWORD check_paths(const char *input, DWORD length) {
     static const char cwd[] = "C:\\тест";
     static const char path[] = "C:\\тест\\файл.txt";
@@ -86,6 +90,10 @@ static DWORD check_paths(const char *input, DWORD length) {
     DWORD n;
     if (file == (HANDLE)-1 || !ReadFile(file, saved, sizeof(saved), &n, 0) ||
         n != 16 || !equal_bytes(input+6, saved, 16) || !CloseHandle(file)) return 150;
+#ifdef WIN_FIND_PROBE
+    DWORD found = check_utf8_search(input+6);
+    if (found) return found;
+#endif
     if (!SetCurrentDirectoryW(L"..") || GetCurrentDirectoryA(sizeof(a), a) != 3 ||
         !equal_bytes(a, "C:\\", 4)) return 151;
     return 0;

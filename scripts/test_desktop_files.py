@@ -122,6 +122,11 @@ class DesktopFilesTest(unittest.TestCase):
         marked = win.replace(b" argv 4", b" argv 4 module A W")
         rows["Windows"]["calls"] += 8
         check(rows, marked, linux, args="argv", module=True, **flags)
+        found = marked.replace(b" module A W", b" module A W find A 2")
+        rows["Windows"]["calls"] += 16
+        check(rows, found, linux, args="argv", module=True, find=True, **flags)
+        with self.assertRaises(AssertionError):
+            check(rows, marked, linux, args="argv", module=True, find=True, **flags)
         with self.assertRaises(AssertionError):
             check(rows, marked, linux, args="argv", **flags)
         with self.assertRaises(AssertionError):
@@ -146,6 +151,25 @@ class DesktopFilesTest(unittest.TestCase):
                 with self.assertRaises(AssertionError):
                     check(candidate, seed, seed, data, args=mode, module=enabled, **flags)
                 self.assertNotIn("module_file", candidate["Windows"])
+
+    def test_utf8_directory_search_requires_the_two_name_record_and_read(self):
+        check = probe["path_results"]
+        seed = b"0123456789abcdef"
+        flags = dict(timestamps=False, resize=False, tree=False, offsets=False)
+        marker = b" find A 2"
+        for module, calls in [(False, 46), (True, 54)]:
+            line = b"windows saved UTF-8 cwd" + (b" module A W" if module else b"") + marker
+            rows = dict(Windows=dict(direct=True, calls=calls))
+            check(rows, seed, seed, line, module=module, find=True, **flags)
+            self.assertEqual(rows["Windows"]["utf8_search_names"], ["файл.txt", "файл2.txt"])
+            self.assertEqual(rows["Windows"]["find_record_bytes"], 320)
+            for enabled, count, data in [(False, calls, line), (True, calls-1, line),
+                                         (True, calls, line.replace(marker, b"")),
+                                         (True, calls, line + marker)]:
+                candidate = dict(Windows=dict(direct=True, calls=count))
+                with self.assertRaises(AssertionError):
+                    check(candidate, seed, seed, data, module=module, find=enabled, **flags)
+                self.assertNotIn("utf8_search_names", candidate["Windows"])
 
     def test_shared_path_needs_both_encodings_the_live_seed_and_the_full_calls(self):
         check = probe["path_results"]
