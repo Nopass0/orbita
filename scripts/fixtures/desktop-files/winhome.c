@@ -38,10 +38,13 @@ typedef struct {
 _Static_assert(sizeof(BasicInfo) == 40 && sizeof(StandardInfo) == 24, "Win64 ABI");
 #endif
 
+#if defined(WIN_TIME_PROBE) || defined(WIN_OFFSET_PROBE)
+API DWORD GetLastError(void);
+#endif
+
 #ifdef WIN_TIME_PROBE
 API int GetFileTime(HANDLE, U64 *, U64 *, U64 *);
 API int SetFileTime(HANDLE, const U64 *, const U64 *, const U64 *);
-API DWORD GetLastError(void);
 
 static DWORD check_saved_times(const char *bytes, DWORD n, char *report) {
     (void)report;
@@ -82,8 +85,35 @@ static DWORD check_saved_times(const char *bytes, DWORD n, char *report) {
 }
 #endif
 
-#ifdef WIN_RESIZE_PROBE
+#if defined(WIN_RESIZE_PROBE) || defined(WIN_OFFSET_PROBE)
 API int SetFilePointerEx(HANDLE, long long, U64 *, DWORD);
+#endif
+
+#ifdef WIN_OFFSET_PROBE
+API DWORD GetFileSize(HANDLE, DWORD *);
+API DWORD SetFilePointer(HANDLE, long, long *, DWORD);
+
+static DWORD check_offsets(HANDLE file, DWORD original, char expected) {
+    DWORD high_size = 7, n;
+    long high = 0;
+    U64 position;
+    char tail = 0;
+    if (GetFileSize(file, &high_size) != original || high_size) return 131;
+    /* The same DWORD indicates an error and then a successful 4 GiB - 1. */
+    if (SetFilePointer(file, -1, 0, 0) != 0xffffffffUL || GetLastError() != 131) return 132;
+    if (SetFilePointer(file, -1, &high, 0) != 0xffffffffUL || high || GetLastError()) return 133;
+    if (SetFilePointer(file, 1, 0, 1) != 0xffffffffUL || GetLastError() != 87) return 134;
+    if (SetFilePointer(file, 2, &high, 1) != 1 || high != 1) return 135;
+    if (!SetFilePointerEx(file, 0, &position, 1) || position != 4294967297ULL) return 136;
+    if (GetFileSize(file, 0) != original) return 137;
+    if (SetFilePointer(file, -1, 0, 2) != original - 1) return 138;
+    if (!ReadFile(file, &tail, 1, &n, 0) || n != 1 || tail != expected) return 139;
+    if (SetFilePointer(file, 0, 0, 1) != original) return 140;
+    return 0;
+}
+#endif
+
+#ifdef WIN_RESIZE_PROBE
 API int SetEndOfFile(HANDLE);
 
 static DWORD check_resize(HANDLE file, U64 original) {
@@ -126,6 +156,9 @@ static DWORD save(void) {
         "windows saved"
 #endif
 #endif
+#ifdef WIN_OFFSET_PROBE
+        " offsets 4294967297"
+#endif
 #ifdef WIN_RESIZE_PROBE
         " resized 8193 and restored"
 #endif
@@ -162,7 +195,7 @@ static DWORD save(void) {
     if (!ReadFile(file, bytes, capacity, &n, 0) || n == 0 || n == capacity) return 22;
     if (!CloseHandle(file)) return 23;
     DWORD desired = 0x40000000;
-#ifdef WIN_RESIZE_PROBE
+#if defined(WIN_RESIZE_PROBE) || defined(WIN_OFFSET_PROBE)
     desired |= 0x80000000;
 #endif
     file = CreateFileW(L"winresult", desired, 1, 0, 1, 0x80, 0);
@@ -170,6 +203,10 @@ static DWORD save(void) {
     if (!write_bytes(file, prefix, sizeof(prefix)-1)) return 25;
     if (!write_bytes(file, bytes, n)) return 26;
     if (!GetFileSizeEx(file, size) || *size != n + sizeof(prefix)-1) return 27;
+#ifdef WIN_OFFSET_PROBE
+    DWORD checked = check_offsets(file, (DWORD)*size, bytes[n-1]);
+    if (checked) return checked;
+#endif
 #ifdef WIN_RESIZE_PROBE
     DWORD resized = check_resize(file, *size);
     if (resized) return resized;

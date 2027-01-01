@@ -29,3 +29,5 @@ RemoveDirectoryA
 RemoveDirectoryW
 DeleteFileA
 DeleteFileW
+GetFileSize
+SetFilePointer

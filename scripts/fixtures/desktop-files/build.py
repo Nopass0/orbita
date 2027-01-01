@@ -29,6 +29,8 @@ def main():
                         help="compare Win64 handle information with Linux fstat, requires --win-times")
     parser.add_argument("--win-tree", action="store_true",
                         help="create and remove entries shared with both Linux commands, requires --win-info")
+    parser.add_argument("--win-offsets", action="store_true",
+                        help="check split seek and size results across 4 GiB on the original PE")
     parser.add_argument("--win-resize", action="store_true",
                         help="extend, inspect and truncate the Win64 output, requires --raw-pe")
     parser.add_argument("--allocate", action="store_true",
@@ -49,6 +51,8 @@ def main():
         parser.error("--win-info requires --win-times")
     if args.win_times and not (args.timestamps and args.raw_pe):
         parser.error("--win-times requires --timestamps and --raw-pe")
+    if args.win_offsets and (not args.raw_pe or args.search):
+        parser.error("--win-offsets requires --raw-pe without --search")
     if args.win_resize and (not args.raw_pe or args.search):
         parser.error("--win-resize requires --raw-pe without --search")
     if args.search and args.timestamps:
@@ -85,6 +89,8 @@ def main():
                 f"{program}.o", "-o", program)
         if args.win_info:
             flags.append("-DWIN_INFO_PROBE")
+        if args.win_offsets:
+            flags.append("-DWIN_OFFSET_PROBE")
         if args.win_resize:
             flags.append("-DWIN_RESIZE_PROBE")
         if args.win_times:

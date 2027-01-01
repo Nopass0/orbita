@@ -299,6 +299,36 @@ flowchart TD
 Эти же биты могут быть корректным результатом. В этом случае
 `GetLastError` возвращает ноль.
 
+#### Проверка старших битов на общем томе
+
+Соберите ядро с `test-kit`. Диск для этой проверки содержит исходный
+`winhome.exe` и команду `linhome.orbimg`. Для сборки и запуска передайте
+один и тот же параметр `--win-offsets`.
+
+~~~sh
+python3 scripts/fixtures/desktop-files/build.py \
+  --builder target/release/orbita-build --out target/win-offsets \
+  --raw-pe --win-offsets
+python3 scripts/qemu-desktop-files.py \
+  --pkg target/win-offsets/desktop-pe.img --out target/win-offsets-log \
+  --raw-pe --win-offsets
+~~~
+
+В [исходном PE32+](../scripts/fixtures/desktop-files/winhome.c)
+два вызова подряд возвращают `0xffffffff`. Сначала проверяется отказ
+при попытке перейти до начала файла, затем успешная установка позиции
+4 ГиБ минус один байт. Попытка увеличить позицию на один без указателя
+на старшее слово оставляет её на месте. Прибавление двух байт с этим
+указателем даёт 4 294 967 297. Программа сверяет результат через
+`SetFilePointerEx`, повторно проверяет длину и читает последний байт
+строки, созданной после загрузки. Файл сохраняет длину 30 байт.
+
+В отчёте `desktop-files.json` проверяйте значения `Windows.split_position`,
+`Windows.unchanged_length` и `Windows.checked_last_byte`. Строка
+`offsets 4294967297` и тринадцать дополнительных вызовов обязательны.
+Образ с `--search` содержит другую программу. Сочетание `--win-offsets`
+с поиском отклоняется до запуска стенда.
+
 ### Резервирование пространства и общее содержимое
 
 Win64 меняет длину открытого файла вызовом `SetEndOfFile` в текущей

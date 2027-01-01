@@ -68,6 +68,43 @@ class DesktopFilesTest(unittest.TestCase):
             self.assertEqual(result["Windows"]["checked_filetime"],
                              [116444735999999999, 133644748341234567])
 
+    def test_split_offsets_require_the_original_pe_a_fresh_tail_and_full_call_count(self):
+        check = probe["offset_results"]
+        mark = b" offsets 4294967297"
+        for dates, resize, info, tree, count in [
+            (False, False, False, False, 24), (True, False, False, False, 25),
+            (True, True, True, False, 49), (True, True, True, True, 77),
+        ]:
+            kwargs = dict(timestamps=dates, resize=resize, info=info, tree=tree)
+            report = b"windows saved" + mark + (b" resized 8193 and restored" if resize else b"") + b"\r\n"
+            windows = dict(direct=True, calls=count)
+            check(windows, report, 30, **kwargs)
+            self.assertEqual(windows["split_position"], 4294967297)
+            self.assertEqual(windows["unchanged_length"], 30)
+            self.assertTrue(windows["checked_last_byte"])
+            for direct, n, line, size in [
+                (False, count, report, 30), (True, count - 1, report, 30),
+                (True, count, report.replace(mark, b""), 30),
+                (True, count, report.replace(mark, mark * 2), 30),
+                (True, count, report.replace(b"4294967297", b"1"), 30),
+                (True, count, report, 31),
+            ]:
+                candidate = dict(direct=direct, calls=n)
+                with self.assertRaises(AssertionError):
+                    check(candidate, line, size, **kwargs)
+                self.assertEqual(candidate, dict(direct=direct, calls=n))
+
+    def test_split_offsets_survive_the_two_program_information_comparison(self):
+        check = probe["info_results"]
+        fields = b"0000000000001000 01daccd901234567\n"
+        win = fields + b"windows verified FILETIME basic and standard offsets 4294967297\r\n"
+        linux = fields + b"linux verified Win64 dates and size\n"
+        results = dict(Windows=dict(calls=40), LinuxReader=dict(calls=9))
+        with self.assertRaises(AssertionError):
+            check(results, win, linux, False)
+        check(results, win, linux, False, offsets=True)
+        self.assertEqual(results["Windows"]["allocation_bytes"], 4096)
+
     def test_resize_requires_distinct_report_call_budget_and_shorter_final_file(self):
         check = probe["resize_results"]
         report = b"windows verified FILETIME resized 8193 and restored\r\n"

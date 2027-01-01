@@ -162,6 +162,23 @@ def timestamp_results(results, allocate):
     ]
 
 
+OFFSET_REPORT = b" offsets 4294967297"
+
+
+def offset_results(windows, report, length, *, timestamps, resize, info, tree):
+    # The PE checks the ambiguous sentinel, the high-word carry, its Ex
+    # cursor and a byte from the fresh challenge. These are 13 extra calls.
+    baseline = 55 if tree else 27 if info else 12 if timestamps else 11
+    minimum = baseline + (9 if resize else 0) + 13
+    suffix = OFFSET_REPORT + (b" resized 8193 and restored" if resize else b"") + b"\r\n"
+    if (not windows.get("direct") or windows["calls"] < minimum
+            or not report.endswith(suffix) or report.count(OFFSET_REPORT) != 1
+            or length != len(b"windows:linux:") + 16):
+        raise AssertionError("missing split Win64 seeks or changed file length")
+    windows.update(split_position=(1 << 32) + 1, unchanged_length=length,
+                   checked_last_byte=True)
+
+
 def resize_results(windows, report, length, timestamps):
     # Both a dedicated success line on the guest disk and nine more
     # kernel calls are required. A date-only run also makes extra calls.
@@ -213,10 +230,11 @@ def tree_results(results, seed, cache, receipt, listing, resize, allocate):
                              removed_directories=["/home/user/prior", "/home/user/tree/stage"])
 
 
-def info_results(results, win_report, linux_report, resize, tree=False):
+def info_results(results, win_report, linux_report, resize, tree=False, offsets=False):
     # The two applications independently encode the allocated byte count
     # and metadata change time. Compare all bits, including after a reboot.
-    suffix = b" resized 8193 and restored" if resize else b""
+    suffix = OFFSET_REPORT if offsets else b""
+    suffix += b" resized 8193 and restored" if resize else b""
     win_tree = rb"windows verified tree cleanup\r\n" if tree else b""
     linux_tree = b"linux verified tree receipt and cleanup\n" if tree else b""
     match = re.fullmatch(rb"([0-9a-f]{16}) ([0-9a-f]{16})\n" + win_tree
@@ -235,7 +253,7 @@ def info_results(results, win_report, linux_report, resize, tree=False):
 
 def exercise(qmp, out, root, verifier, *, windows, pe_bytes, search=False, stack_profile=None,
              allocate=False, timestamps=False, win_resize=False, win_tree=False,
-             phase=None, reader_bytes=None):
+             phase=None, reader_bytes=None, win_offsets=False):
     serial = root / "serial.log"
     reading = phase == "read"
     win_info = reader_bytes is not None
@@ -286,6 +304,8 @@ def exercise(qmp, out, root, verifier, *, windows, pe_bytes, search=False, stack
         linux_report = (b"linux reserved and verified timestamps\n" if allocate
                         else b"linux verified timestamps\n")
         windows_report = b"windows verified FILETIME\r\n"
+    if win_offsets:
+        windows_report = windows_report.removesuffix(b"\r\n") + OFFSET_REPORT + b"\r\n"
     if win_resize:
         windows_report = windows_report.removesuffix(b"\r\n") + b" resized 8193 and restored\r\n"
     for program, tag, prefix, report in [
@@ -339,12 +359,16 @@ def exercise(qmp, out, root, verifier, *, windows, pe_bytes, search=False, stack
         results["Linux"]["reserved_through"] = 8193
     if timestamps:
         timestamp_results(results, allocate)
+    if win_offsets:
+        offset_results(results["Windows"], (out / "winreport.txt").read_bytes(),
+                       len((out / "winresult.txt").read_bytes()), timestamps=timestamps,
+                       resize=win_resize, info=win_info, tree=win_tree)
     if win_resize:
         resize_results(results["Windows"], (out / "winreport.txt").read_bytes(),
                        len((out / "winresult.txt").read_bytes()), timestamps)
     if win_info:
         info_results(results, (out / "winreport.txt").read_bytes(),
-                     (out / "checkreport.txt").read_bytes(), win_resize, win_tree)
+                     (out / "checkreport.txt").read_bytes(), win_resize, win_tree, win_offsets)
     if win_tree:
         listing = synced_tree(verifier, root / "disk.img")
         tree_results(results, seed.encode("ascii"), (out / "prior-cache.txt").read_bytes(),
@@ -374,6 +398,8 @@ if __name__ == "__main__":
                         help="compare Win64 file information with a final Linux fstat")
     parser.add_argument("--win-tree", action="store_true",
                         help="verify Win64 directory creation and cleanup from Linux, requires --win-info")
+    parser.add_argument("--win-offsets", action="store_true",
+                        help="require split size and seek checks on the original PE")
     parser.add_argument("--win-resize", action="store_true",
                         help="require the Win64 resize, zero-fill and truncate probe")
     parser.add_argument("--reboot", action="store_true",
@@ -383,6 +409,8 @@ if __name__ == "__main__":
         parser.error("--timestamps and --search need different Win64 readers")
     if options.search and not options.raw_pe:
         parser.error("--search requires --raw-pe")
+    if options.win_offsets and (options.search or not options.raw_pe):
+        parser.error("--win-offsets requires --raw-pe without --search")
     if options.win_resize and (options.search or not options.raw_pe):
         parser.error("--win-resize requires --raw-pe without --search")
     if options.win_tree and not options.win_info:
@@ -396,7 +424,7 @@ if __name__ == "__main__":
                                      search=options.search, stack_profile=options.stack_profile,
                                      allocate=options.allocate, timestamps=options.timestamps,
                                      win_resize=options.win_resize, win_tree=options.win_tree,
-                                     reader_bytes=reader_bytes)
+                                     reader_bytes=reader_bytes, win_offsets=options.win_offsets)
 
     run(options, scenario("write" if options.reboot else None),
         reboot=scenario("read") if options.reboot else None,
