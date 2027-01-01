@@ -320,6 +320,37 @@ class Pairs(unittest.TestCase):
     def test_offline_reopen_rechecks_both_owners_after_the_same_256k_scan(self):
         self.check_cache_control(series.REOPEN)
 
+    def test_duration_since_close_is_separate_from_the_reopen_action_on_both_sides(self):
+        self.check_cache_control(series.REOPEN)
+
+        def summary():
+            return series.summary(self.root, self.hashes, series.REOPEN, scsi=True, prompt=True)
+
+        with self.assertRaises(ValueError):
+            summary()
+        for name, policy, online in series.schedule(series.REOPEN):
+            if not online:
+                continue
+            path = self.root / name / "results.json"
+            data = json.loads(path.read_text())
+            data["runs"][1]["close_to_action_ns"] = 200 if policy == "cache" else 100
+            path.write_text(json.dumps(data))
+        stats = summary()
+        self.assertEqual(stats["paired_median"]["close_to_action_ns"], -100)
+        self.assertEqual(stats["paired_median"]["reopen_action_to_welcome"], 0)
+        path = self.root / "third-cache" / "results.json"
+        data = json.loads(path.read_text())
+        for bad in (False, -1, 0, 2**64, 1.2):
+            data["runs"][1]["close_to_action_ns"] = bad
+            path.write_text(json.dumps(data))
+            with self.assertRaises(ValueError):
+                summary()
+        data["runs"][1]["close_to_action_ns"] = 200
+        data["runs"][0]["close_to_action_ns"] = 200
+        path.write_text(json.dumps(data))
+        with self.assertRaises(ValueError):
+            summary()
+
     def test_progress_comparison_requires_cache_and_256k_in_both_images(self):
         self.check_cache_control(series.PROGRESS)
 

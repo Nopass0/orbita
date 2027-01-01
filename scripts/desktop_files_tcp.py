@@ -183,7 +183,25 @@ def stable(capture, out, name, detect, current, origin):
     raise TimeoutError("no verified Telegram " + name)
 
 
-def launch(qmp, serial, out, key, capture, target, counters, *, online, previous=None, paged=False, trace=None):
+def closed_tile(capture, target):
+    """After a verified exit, wait for Files itself, not periodic diagnostic output."""
+    limit = time.monotonic() + 30
+    previous = False
+    while time.monotonic() < limit:
+        frame = capture("closed", settle=False)
+        try:
+            matches = USB["FILES"]["selected_tile"](frame) == target
+        except ValueError:
+            matches = False
+        if previous and matches:
+            return target
+        previous = matches
+        time.sleep(.1)
+    raise TimeoutError("Files did not restore the original selection after closing Telegram")
+
+
+def launch(qmp, serial, out, key, capture, target, counters, *, online, previous=None, paged=False,
+           trace=None, close_request=None):
     baseline = counters.copy()
     if previous is None:
         quiet(counters, dict.fromkeys(TRAFFIC, 0))
@@ -248,6 +266,10 @@ def launch(qmp, serial, out, key, capture, target, counters, *, online, previous
                read_bytes=reads, read_operations=operations,
                action="allow_once" if online else "double_click",
                host_observed_ns={key: event["upper_ns"] for key, event in events.items()})
+    if close_request is not None:
+        if online or previous is None or not 0 < close_request < start:
+            raise ValueError("invalid close before offline reopen")
+        row["close_to_action_ns"] = start - close_request
     session = finished[len(before):]
     row.update(launch_counters(session, pid))
     cache = reopen_row(session, pid, online)
@@ -269,7 +291,7 @@ def launch(qmp, serial, out, key, capture, target, counters, *, online, previous
 
 
 def exercise(qmp, out, root, verifier, *, online, efi, counters, sample=None, paged=False, cpus=1,
-             scsi=False, archive=None):
+             scsi=False, archive=None, prompt=False):
     serial = root / "serial.log"
     key, _, capture, _ = actions(qmp, out, root, verifier, "desktop")
     before, target = USB["select"](qmp, serial, key, capture)
@@ -278,6 +300,7 @@ def exercise(qmp, out, root, verifier, *, online, efi, counters, sample=None, pa
                    **({"trace": trace} if trace is not None else {}))
     runs = [first]
     if online:
+        close_request = time.monotonic_ns() if prompt else None
         key("alt", "f4")
         deadline = time.monotonic() + 30
         while EXIT not in serial.read_text(errors="replace"):
@@ -285,10 +308,13 @@ def exercise(qmp, out, root, verifier, *, online, efi, counters, sample=None, pa
                 raise TimeoutError("network application remained open")
             time.sleep(.1)
         check_boot(serial.read_text(errors="replace"), first["pid"])
-        gui["wait_for_gui_cycles"](serial, 4)
-        target = USB["FILES"]["selected_tile"](capture("closed"))
+        if prompt:
+            target = closed_tile(capture, target)
+        else:
+            gui["wait_for_gui_cycles"](serial, 4)
+            target = USB["FILES"]["selected_tile"](capture("closed"))
         runs.append(launch(qmp, serial, out, key, capture, target, counters,
-                           online=False, previous=first["pid"]))
+                           online=False, previous=first["pid"], close_request=close_request))
     volume = desktop_usb.partition(root / "packages.img")
     CLIENT["check_media"](volume, indexed=False)
     BUILD["require_archive_only"](volume)

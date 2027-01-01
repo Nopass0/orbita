@@ -77,7 +77,7 @@ def archive_plan(policies, policy):
     return None
 
 
-def boot(options, efi, expected, sample, online, *, paged=False, cpus=1, scsi=False, archive=None):
+def boot(options, efi, expected, sample, online, *, paged=False, cpus=1, scsi=False, archive=None, prompt=False):
     """Bind a single verified image to one sample in a new output directory."""
     cases.topology(cpus)
     loaded = {}
@@ -97,7 +97,7 @@ def boot(options, efi, expected, sample, online, *, paged=False, cpus=1, scsi=Fa
             raise ValueError("unverified disk")
         tcp.exercise(qmp, out, root, verifier, online=online, efi=expected, counters=counters,
                      sample=sample, paged=paged, cpus=cpus, **({"scsi": True} if scsi else {}),
-                     **({"archive": archive} if archive else {}))
+                     **({"archive": archive} if archive else {}), **({"prompt": True} if prompt else {}))
 
     args = Namespace(**(vars(options) | dict(efi=efi, pkg=disk, out=options.out / sample)))
     tcp.run(args, exercise, cpus=cpus, memory_mib=3072, network=False, usb_boot=True, usb_tcp=True,
@@ -197,7 +197,9 @@ def work_counters(row, start):
     return result
 
 
-def summary(root, hashes, policies=POLICIES, *, scsi=False, activity=False):
+def summary(root, hashes, policies=POLICIES, *, scsi=False, activity=False, prompt=False):
+    if prompt and policies != REOPEN:
+        raise ValueError("prompt reopen requires matched cache and reopen kernels")
     if activity and policies != BURST:
         raise ValueError("activity requires paired burst profiles")
     if scsi and policies not in SCSI:
@@ -211,6 +213,14 @@ def summary(root, hashes, policies=POLICIES, *, scsi=False, activity=False):
         report = json.loads((root / sample / "results.json").read_text())
         actual, values = checked(report, hashes[policy], sample, online, paged=policy in PAGED, cpus=cpus)
         first = report["runs"][0]
+        if prompt:
+            if "close_to_action_ns" in first:
+                raise ValueError("close recorded before the first launch")
+            if online:
+                elapsed = report["runs"][1].get("close_to_action_ns")
+                if type(elapsed) is not int or not 0 < elapsed < 1 << 63:
+                    raise ValueError("missing or invalid interval between close and reopen")
+                values["close_to_action_ns"] = elapsed
         # Old series have only host frame bounds. Never fill gaps with zeros.
         if has_guest_times is None:
             has_guest_times = "guest_window_ms" in first
@@ -378,8 +388,9 @@ def main():
     scsi = policies in SCSI
     for sample, policy, online in schedule(policies):
         boot(args, paths[policy], digests[policy], sample, online, paged=policy in PAGED, cpus=cpus,
-             scsi=scsi and online, archive=archive_plan(policies, policy) if online else None)
-    stats = summary(args.out, digests, policies, scsi=scsi, activity=args.measure_work)
+             scsi=scsi and online, archive=archive_plan(policies, policy) if online else None,
+             prompt=online and policies == REOPEN)
+    stats = summary(args.out, digests, policies, scsi=scsi, activity=args.measure_work, prompt=policies == REOPEN)
     dest = args.out / "summary"
     dest.mkdir()
     (dest / "results.json").write_text(json.dumps(stats, indent=2) + "\n")

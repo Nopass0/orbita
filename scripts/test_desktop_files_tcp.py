@@ -110,6 +110,26 @@ class FilesNetwork(unittest.TestCase):
             self.assertEqual(edges, dict(lower_ns=5, previous_end_ns=9, accepted_start_ns=20, upper_ns=24))
             self.assertEqual((out / "desktop-welcome.ppm").read_text(), "app25")
 
+    def test_quick_reopen_requires_two_matching_physical_selections_after_close(self):
+        target = (760, 331)
+        detect = Mock(side_effect=[ValueError("still covered"), target, (889, 331),
+                                   target, ValueError("animation"), target, target])
+        capture = Mock(side_effect=range(7))
+        with patch.dict(tcp.USB["FILES"], selected_tile=detect), patch.object(tcp.time, "sleep"):
+            self.assertEqual(tcp.closed_tile(capture, target), target)
+        self.assertEqual(capture.call_count, 7)
+        for call in capture.call_args_list:
+            self.assertEqual(call.args, ("closed",))
+            self.assertEqual(call.kwargs, {"settle": False})
+        self.assertEqual([call.args[0] for call in detect.call_args_list], list(range(7)))
+
+    def test_quick_reopen_stops_if_the_original_selection_does_not_return(self):
+        for result in ((889, 331), ValueError("missing")):
+            with patch.dict(tcp.USB["FILES"], selected_tile=Mock(side_effect=[result, result])), \
+                    patch.object(tcp.time, "sleep"), patch.object(tcp.time, "monotonic", side_effect=[0, 1, 2, 300]):
+                with self.assertRaises(TimeoutError):
+                    tcp.closed_tile(Mock(), (760, 331))
+
     def test_cache_reports_are_bounded_and_belong_to_the_current_owner(self):
         row = "usb-reopen: pid=3 network=0 bytes=2097152 matched=1 bound=1 free_mib=192"
         self.assertIsNone(tcp.reopen_row("unrelated", 3, False))
