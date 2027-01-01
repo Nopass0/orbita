@@ -391,6 +391,14 @@ impl Bound {
         }
     }
 
+    // Read only the existing delivery counters. Do not open the archive,
+    // authenticate another byte or advance a user descriptor.
+    #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(feature = "tools")))]
+    pub(crate) fn archive_counts(&self) -> [u64; 3] {
+        self.readers.iter().find(|data| data.archive.is_some())
+            .map_or([0; 3], |data| data.counts.get())
+    }
+
     #[cfg(feature = "source-outcome")]
     pub(crate) fn counts(&self) -> [u64; 5] {
         let mut sum = [0u64; 5];

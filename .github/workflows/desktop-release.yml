@@ -232,7 +232,7 @@ jobs:
                 ORBITA_ORIGIN_ARCHIVE="$bin/Discord.files/client-archive" \
                 ORBITA_ORIGIN_LIBRARY="$bin/Discord.tools/libffmpeg.so" \
                   cargo test --locked --lib -p orbita-linux-abi \
-                    --features source-origin,source-reexec,source-system,source-resource-reuse \
+                    --features source-origin,source-reexec,source-system,source-resource-reuse,source-key-proof \
                     -- --include-ignored resources::origin::
                 export ORBITA_ORIGIN_OWNER_PAGES="$bin/owner.pages"
                 export ORBITA_ORIGIN_LIBRARY_PAGES="$bin/library.pages"

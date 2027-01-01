@@ -68,13 +68,17 @@ def startup(line, job):
     if marker and not detailed or prior and bool(marker) != ("activity" in prior[-1]):
         raise ValueError("mixed startup formats")
     if marker:
+        activity, observed, counters = activity.partition(" services=")
         current = fields["activity"] = desktop_origin_progress.parse(activity, fields["calls"])
-        if prior:
-            previous = prior[-1]["activity"]
-            if current["primary"] is not None and previous["primary"] is not None:
-                if (("clock" in current) != ("clock" in previous) or "clock" in current
-                        and current["clock"]["elapsed_ms"] < previous["clock"]["elapsed_ms"]):
-                    raise ValueError("inconsistent startup clock")
+        previous = prior[-1]["activity"] if prior else {}
+        if prior and bool(observed) != ("services" in previous):
+            raise ValueError("mixed startup service counters")
+        if observed:
+            current["services"] = desktop_origin_progress.services(counters, fields, previous)
+        if prior and current["primary"] is not None and previous["primary"] is not None:
+            if (("clock" in current) != ("clock" in previous) or "clock" in current
+                    and current["clock"]["elapsed_ms"] < previous["clock"]["elapsed_ms"]):
+                raise ValueError("inconsistent startup clock")
     job.setdefault("startup", []).append(fields)
 
 

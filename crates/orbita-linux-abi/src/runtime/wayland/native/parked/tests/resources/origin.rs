@@ -133,6 +133,27 @@ fn verified_origin_module_maps_without_executing_code() {
     assert_eq!(m.fs.resources.as_ref().unwrap().grant(&volume), Err(13));
 }
 
+#[cfg(feature = "source-key-proof")]
+#[test]
+fn sampled_archive_delivery_neither_opens_data_nor_authorizes_altered_bytes() {
+    let (volume, mut fs, _, asset) = installed(
+        vec![0x41; LIBRARY_BYTES],
+        Some(vec![0x42; ARCHIVE_BYTES]),
+    );
+    let asset = asset.unwrap();
+    let mut m = Machine::new(&mut fs, false);
+    m.resource_access = Some(Access::Volume(&volume));
+    let at = m.vm.allocate(4096, 4096, 3).unwrap();
+    for _ in 0..2 {
+        assert_eq!(m.fs.resources.as_ref().unwrap().archive_counts(), [0; 3]);
+    }
+    assert_eq!(asset.reads.load(Ordering::Relaxed), 0);
+    assert!(open(&mut m, at, ARCHIVE_PATH, 0).is_err());
+    assert_eq!(m.fs.resources.as_ref().unwrap().archive_counts(), [0; 3]);
+    assert_eq!(asset.reads.load(Ordering::Relaxed), ARCHIVE_BYTES);
+    assert!(m.fs.pending.failed());
+}
+
 #[test]
 #[ignore = "requires the reviewed release's original app.asar and libffmpeg.so"]
 fn exact_archive_bytes_reach_reads_and_read_only_mappings_without_running_scripts() {
@@ -154,6 +175,11 @@ fn exact_archive_bytes_reach_reads_and_read_only_mappings_without_running_script
     let tail = ARCHIVE_BYTES - page;
     let start = m.mmap([0, tail as u64, 1, 2, fd, page as u64]).unwrap();
     assert_eq!(m.vm.read(start, tail).unwrap(), &asset.bytes[page..]);
+    #[cfg(feature = "source-key-proof")]
+    assert_eq!(
+        m.fs.resources.as_ref().unwrap().archive_counts(),
+        [1, 97, tail as u64],
+    );
     assert!(m.mmap([0, 4096, 5, 2, fd, 0]).is_err());
     assert_eq!(m.fs.code_file(ARCHIVE_PATH, true).err(), Some(13));
     assert_eq!(asset.reads.load(Ordering::Relaxed), ARCHIVE_BYTES);

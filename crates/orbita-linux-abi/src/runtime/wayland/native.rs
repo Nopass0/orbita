@@ -8,6 +8,8 @@ pub use online::SourceTcp;
 #[cfg(all(feature = "source-tcp-reuse", not(any(feature = "tools", target_os = "orbita"))))]
 use crate::store::desktop::file::reuse::Startup;
 mod parked;
+#[cfg(all(feature = "source-key-proof", feature = "source-origin"))]
+mod startup;
 pub use parked::{ParkedDesktop, WindowFailure};
 
 use super::{
@@ -496,7 +498,7 @@ impl<'a> Desktop<'a> {
     /// Numeric wait classes and bounded primary dispatches between USB turns.
     #[cfg(all(feature = "source-key-proof", feature = "source-origin"))]
     pub fn startup_activity(&self) -> impl core::fmt::Display + '_ {
-        self.machine.startup_activity()
+        startup::sample(&self.machine)
     }
 
     /// Numeric categories and recent dispatches for a failed USB launch.

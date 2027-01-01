@@ -95,6 +95,44 @@ class ChildReport(unittest.TestCase):
             self.assertEqual(clock, dict(elapsed_ms=32768, main_ms=None, primary_ms=None,
                              nearest_ms=0 if timed else None, due=timed, timed=timed))
 
+    def test_startup_service_counters_refer_to_the_family_and_are_bounded(self):
+        base = ("usb-loading: pid=2 turns={} calls=30 timers=0 unsupported=4 children=0 clients=2"
+                " protocol=0 commits=0 read=97 mapped=18 phase=2 free_bytes=32 free_blocks=2 used_frames=3"
+                " origin=2/1/0 waits=2/1/0/0/1/0/0/0/0/0/0/0/1 seen=1 leader=1"
+                " recent=1/271/0/1 errors=- files=- clock=29/650/650/650/0/1"
+                " interests=3/515/515/0/0/1 assets=1/1/0/0/0")
+        values = [14, 2, 1, 0, 3, 1, 2, 97, 13, 1, 97, 18, 1, 512, 0, 0]
+
+        def row(turn, edits=()):
+            nums = values.copy()
+            if turn == 2:
+                nums[14] = 77
+            for i, value in edits:
+                nums[i] = value
+            return base.format(turn) + " services=" + "/".join(map(str, nums))
+
+        job = dict(pid=2, mapping_ms=0)
+        report.startup(row(0), job)
+        report.startup(row(1, [(1, 1), (2, 0), (3, 1), (14, 77)]), job)
+        current = job["startup"][-1]["activity"]
+        self.assertEqual(current["services"], dict(
+            wayland=dict(requests=14, live=1, partial=0, pending=1),
+            ip=dict(streams=3, datagrams=1, connects=2, open_error=97, connect_error=13),
+            archive=dict(opens=1, read=97, mapped=18), unsupported_numbers=[0, 511, 76]))
+        self.assertEqual(current["primary"]["poll_interests"]["private_services"], ["wayland"])
+        for i, value in [(0, 13), (1, 3), (2, 3), (3, 3), (4, 31), (4, 0), (5, 0), (6, 0),
+                         (7, 4096), (8, -1), (9, 0), (10, 96), (10, 98), (11, 19), (12, 513),
+                         (12, 0), (13, 1), (14, 0), (15, 1)]:
+            with self.subTest(bit=i, value=value), self.assertRaises(ValueError):
+                report.startup(row(2, [(i, value)]), job)
+        for bad in [base.format(2), row(2) + "/1", row(2) + " services=2", row(2) + "0"*280]:
+            with self.assertRaises(ValueError):
+                report.startup(bad, job)
+        legacy = dict(pid=2, mapping_ms=0)
+        report.startup(base.format(0), legacy)
+        with self.assertRaises(ValueError):
+            report.startup(row(1), legacy)
+
     def test_primary_poll_interests_omit_numbers_and_only_count_enabled_slots(self):
         base = ("usb-loading: pid=2 turns=0 calls=3 timers=0 unsupported=0 children=0 clients=0"
                 " protocol=0 commits=0 read=0 mapped=0 phase=1 free_bytes=32 free_blocks=2 used_frames=3"

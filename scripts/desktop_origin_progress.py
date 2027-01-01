@@ -49,6 +49,37 @@ def _clock(raw, primary, waiting_children):
                 due=due, timed=timed)
 
 
+def services(value, fields, prior):
+    """A read-only family snapshot. Counts can outlive the original group."""
+    if len(value) > 272:
+        raise ValueError("oversized service history")
+    (requests, live, partial, pending, streams, datagrams, connects, open_error, connect_error,
+     opens, read, mapped, a, b, c, d) = map(detail.number, value.split("/"))
+    slots = [a, b, c, d]
+    missing = [number - 1 for number in slots if number]
+    if (live > min(fields["clients"], 4) or max(partial, pending) > live
+            or requests and not fields["clients"]
+            or streams + datagrams > fields["calls"] or max(open_error, connect_error) > 4095
+            or open_error and not streams or connect_error and not connects
+            or (read or mapped) and not opens or read > fields["read"] or mapped > fields["mapped"]
+            or max(slots) > 512 or any(slots[len(missing):]) or len(set(missing)) != len(missing)
+            or len(missing) > fields["unsupported"]):
+        raise ValueError("inconsistent startup service counters")
+    result = dict(wayland=dict(requests=requests, live=live, partial=partial, pending=pending),
+                  ip=dict(streams=streams, datagrams=datagrams, connects=connects,
+                          open_error=open_error, connect_error=connect_error),
+                  archive=dict(opens=opens, read=read, mapped=mapped), unsupported_numbers=missing)
+    if "services" in prior:
+        old = prior["services"]
+        cumulative = (("wayland", ("requests",)), ("ip", ("streams", "datagrams", "connects")),
+                      ("archive", ("opens", "read", "mapped")))
+        omitted = old["unsupported_numbers"]
+        if (missing[:len(omitted)] != omitted
+                or any(result[key][name] < old[key][name] for key, names in cumulative for name in names)):
+            raise ValueError("startup service totals decreased")
+    return result
+
+
 def parse(value, calls):
     """The selected group can be a child. The histories always describe the original group."""
     if len(value) > 640:
