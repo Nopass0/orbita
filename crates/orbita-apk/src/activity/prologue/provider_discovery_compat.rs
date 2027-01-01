@@ -275,6 +275,9 @@ impl Runtime {
             d.gate.completed(f.constructor, actor)?;
             writeln!(out,"APK prologue provider metadata={}/{} calls={} steps={} strategy={} getter={} calls={} steps={} state={} released={}",
                 link.file,x.load,calls[0],steps[0],strategy,a.reader,calls[1],steps[1],state,d.heap.unlocked(s.lock.ok_or(Bad)?).is_ok()).map_err(|_|Bad)?;
+            if b.resume.is_some() {
+                return self.report_delay(link, current, out);
+            }
             writeln!(
                 out,
                 "APK prologue provider waiting={}/{} {}->{}(Landroid/content/Context;)V",

@@ -52,7 +52,7 @@ def counts(arm, providers=False):
     image = base["totals"](arm, True)[0]
     calls, steps = sum(m[3] for m in ROUTE), sum(m[4] for m in ROUTE)
     if providers:
-        return image + (41204 if arm else 29942), calls + 1332, steps + 1753
+        return image + (42104 if arm else 30580), calls + 1352, steps + 1775
     return image, calls, steps
 
 
@@ -125,7 +125,7 @@ def expected(arm, level, providers=False):
             f"provider metadata_owner=3/3384 init=24721 calls=2 steps=2 uid=1000 authority={PACKAGE}.androidx-startup "
             "metadata=2 inherited_attach=true",
             "provider onCreate=24726 calls=7 steps=9 getContext=24723 getApplicationContext=590 invoking=3/24717",
-            "provider class=3/3383 clinit=24711 calls=4 steps=4 lock=12876 factory=24717 calls=13 steps=17 "
+            "provider class=3/3383 clinit=24711 calls=4 steps=4 lock=12876 factory=24717 calls=16 steps=21 "
             "instance=12875 monitor_held=false",
             "provider constructor=24712 calls=11 steps=11 context=12872 set=12873 map=12874 invoking=3/24713 "
             "Landroidx/startup/AppInitializer;->discoverAndInitialize()V",
@@ -200,8 +200,10 @@ def expected(arm, level, providers=False):
             f"sized=10781 calls=7 steps=10 size=0 callbacks=9229 sdk={level}",
             "provider compat=3/2644 ctor=18787 calls=2 steps=2 parent=18796 calls=3 steps=3 backref=9193 helper=9228",
             "provider metadata=3/18848 calls=12 steps=15 strategy=1 getter=18836 calls=10 steps=10 state=3 released=true",
-            "provider waiting=3/18884 Landroidx/emoji2/text/EmojiCompatInitializer;->"
-            "delayUntilFirstResume(Landroid/content/Context;)V",
+            "provider defer_resume=3/18884 calls=7 steps=7 component=24718 calls=3 steps=3 "
+            "query=24715 calls=7 steps=8 map_get=64561 dependency=1 interface=2976",
+            "provider waiting=3/21415 Landroidx/lifecycle/LifecycleOwner;->"
+            "getLifecycle()Landroidx/lifecycle/Lifecycle;",
             ATTACHED,
         ]
     return rows + [
@@ -248,11 +250,11 @@ def validate(text, arm, level, providers=False):
             "ordinary_initialized_providers": 3, "ordinary_pending_providers": len(PROVIDERS) - 3,
             "ordinary_guest_open_ms": timings[1],
             "diagnostic_attach_api": level, "code_bytes": event[0], "calls": event[1], "steps": event[2],
-            "completed_methods": len(ROUTE) + (100 if providers else 0),
+            "completed_methods": len(ROUTE) + (102 if providers else 0),
             "pending_providers": len(PROVIDERS) - (3 if providers else 0),
             "provider_xml": "res/xml/provider_paths.xml", "declared_roots": 4,
-            "provider_methods_compiled": 105 if providers else 3,
-            "provider_code_bytes": (41204 if arm else 29942) if providers else (568 if arm else 400),
+            "provider_methods_compiled": 108 if providers else 3,
+            "provider_code_bytes": (42104 if arm else 30580) if providers else (568 if arm else 400),
             "provider_invoked": providers, "provider_attached": providers, "provider_published": False, "provider_on_create": providers,
             "provider_super_bound": providers, "pending_provider_method": 24726 if providers else None,
             "next_provider_constructed": providers,
@@ -341,7 +343,11 @@ def validate(text, arm, level, providers=False):
             "emoji_helper_parent": [3, 18796] if providers else None,
             "emoji_load_method": [3, 18848] if providers else None,
             "emoji_get_state": [3, 18836] if providers else None,
-            "pending_initializer_method": [3, 18884] if providers else None,
+            "emoji_delay": [3, 18884] if providers else None,
+            "cached_component": [3, 24718] if providers else None,
+            "cached_query": [3, 24715] if providers else None,
+            "lifecycle_owner_type": [3, 2976] if providers else None,
+            "pending_initializer_method": [3, 21415] if providers else None,
             "provider_metadata_entries": 2 if providers else None,
             "pending_trace_section": "Startup" if providers else None,
             "pending_static_target": None,

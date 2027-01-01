@@ -384,7 +384,7 @@ impl Runtime {
         if !self.probe.activation.queue.contains(handler)
             || *calls == 0
             || *steps == 0
-            || self.waiting != Some(i.pending())
+            || self.waiting != Some(b.resume.as_ref().map_or(i.pending(), |a| a.getter))
         {
             return Err(Bad);
         }

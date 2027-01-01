@@ -1,6 +1,8 @@
 //! A typed initializer gates its configuration on the SDK, constructs a
 //! loader from the application context and forwards it to a base class.
 use super::*;
+#[path = "discovery_delay.rs"]
+mod delay;
 #[path = "discovery_glyph.rs"]
 mod glyph;
 #[path = "discovery_instance.rs"]
@@ -31,6 +33,7 @@ pub(crate) struct Binding {
     pub setup: Option<glyph::Setup>,
     pub factory: Option<singleton::Factory>,
     pub instance: Option<instance::Instance>,
+    pub resume: Option<delay::Delay>,
     pub delay_owner: String,
     pub delay_name: String,
 }
@@ -111,6 +114,9 @@ impl Binding {
         caller: &DexClass,
         ty: usize,
         target: &Bridge,
+        dependency: (usize, usize),
+        helper: &DexClass,
+        layout: &fields::Layout,
         locate: &impl Fn(&str) -> Option<usize>,
     ) -> Result<Self> {
         let d = s.d;
@@ -243,6 +249,9 @@ impl Binding {
             )
             .ok()
         });
+        let resume = instance.as_ref().filter(|i| i.publishes()).and_then(|_| {
+            delay::Delay::capture(s, caller, delay, dependency, helper, layout, locate).ok()
+        });
         let bodies = [body, c.finish(2)?, loader_body];
         let mut classes = vec![local];
         for item in graph.draft.classes {
@@ -272,6 +281,7 @@ impl Binding {
             setup,
             factory,
             instance,
+            resume,
             delay_owner: caller.descriptor.clone(),
             delay_name: delay.name.clone(),
         })
@@ -322,6 +332,18 @@ impl Binding {
         {
             f.allowance += extra;
             self.instance = Some(instance);
+        }
+        if let Some(mut resume) = self.resume.take()
+            && let Some(a) = self
+                .instance
+                .as_ref()
+                .and_then(|i| i.internal.as_ref())
+                .and_then(|x| x.access.as_ref())
+            && resume
+                .install(start, a.slot + 2, &mut edges, lookup)
+                .is_some()
+        {
+            self.resume = Some(resume);
         }
         Some(edges)
     }

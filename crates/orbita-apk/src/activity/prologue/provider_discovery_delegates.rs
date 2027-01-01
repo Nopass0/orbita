@@ -608,7 +608,12 @@ impl Runtime {
                                 g.initialize,
                                 b.context,
                                 f.constructor,
-                                b.instance.as_ref().map(|i| i.pending()),
+                                if let Some(a) = b.resume.as_ref() {
+                                    self.probe.deferred.pending_delay()?;
+                                    Some(a.getter)
+                                } else {
+                                    b.instance.as_ref().map(|i| i.pending())
+                                },
                                 b.instance.as_ref().is_some_and(|i| i.publishes()),
                             );
                         }

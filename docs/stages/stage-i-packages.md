@@ -1,5 +1,21 @@
 # Этап I — экосистема пакетов
 
+### 2027-01-01 · Повторное обращение к AppInitializer из EmojiCompat
+
+[Код из подписанного DEX](../../crates/orbita-apk/src/dex/read/api/provider_start/discovery_delay.rs)
+вызывает `delayUntilFirstResume`, повторно получает экземпляр `AppInitializer`
+и передаёт класс зависимости в `initializeComponent`. В `doInitialize`
+[служба](../../crates/orbita-apk/src/activity/prologue/provider_discovery_delay.rs)
+проверяет захват монитора, ключ и ссылку на опубликованный результат
+предыдущей инициализации. Отсутствующий или чужой объект не принимается.
+После освобождения монитора и приведения к `LifecycleOwner` ожидается
+`getLifecycle`. Четвёртый провайдер ещё не вернул результат.
+
+В профильном наборе 136 успешных проверок и одна пропущенная.
+Отдельно проверены оригинал Telegram FOSS при API 19 и 20 и 31 сценарий
+открытия. Для 108 методов провайдеров общий код с приложением занял
+37 141 байт на x86-64 и 51 036 на ARM64.
+
 ### 2027-01-01 · Возврат EmojiCompat.init
 
 [Два конструктора](../../crates/orbita-apk/src/dex/read/api/provider_start/discovery_helper.rs)

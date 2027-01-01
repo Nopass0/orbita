@@ -2717,8 +2717,15 @@ Telegram FOSS вызывается `LifecycleDispatcher.init(Context)`.
 состояния на том же объекте, включая обработчики исключений.
 При ручной загрузке `getLoadState` возвращает 3. Конструктор завершается.
 [Фабрика](../crates/orbita-apk/src/activity/prologue/provider_discovery_singleton.rs)
-публикует именно этот экземпляр и освобождает монитор. Следующая
-операция инициализатора — `delayUntilFirstResume`.
+публикует именно этот экземпляр и освобождает монитор. Исходный
+[`delayUntilFirstResume`](../crates/orbita-apk/src/dex/read/api/provider_start/discovery_delay.rs)
+обращается к той же фабрике `AppInitializer`, передаёт класс своей зависимости
+в `initializeComponent` и под монитором читает ранее опубликованный объект
+из таблицы инициализированных компонентов.
+[Проверка результата](../crates/orbita-apk/src/activity/prologue/provider_discovery_delay.rs)
+сопоставляет ключ, тип и идентичность объекта с завершённым вызовом
+инициализатора. После освобождения монитора следующий запрос направлен
+к `LifecycleOwner.getLifecycle`.
 Загрузка шрифтов и проверка отдельных глифов здесь не запускались.
 Четвёртый `onCreate` ещё не вернул результат. До его завершения
 `Application.onCreate` и Activity не вызываются.

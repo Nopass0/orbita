@@ -43,7 +43,7 @@ impl Helper {
         *dst = value;
         Ok(())
     }
-    fn monitor(&mut self, value: Value, enter: bool) -> Result<()> {
+    pub(super) fn monitor(&mut self, value: Value, enter: bool) -> Result<()> {
         if !self.ready || value != LOCK || self.held == enter {
             return Err(Bad);
         }

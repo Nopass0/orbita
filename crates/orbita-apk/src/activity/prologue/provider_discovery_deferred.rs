@@ -1,6 +1,8 @@
 //! Configuration objects stay private while the superclass is pending.
 //! The loader constructor must store the actual event Application.
 use super::*;
+#[path = "provider_discovery_delay.rs"]
+mod delay;
 #[path = "provider_discovery_glyph.rs"]
 mod glyph;
 #[path = "provider_discovery_instance.rs"]
@@ -20,6 +22,7 @@ pub(super) struct Deferred {
     glyph: glyph::Outcome,
     gate: singleton::Gate,
     construction: instance::Construction,
+    delay: delay::Delay,
 }
 
 impl Deferred {
@@ -141,7 +144,21 @@ impl Event<'_> {
             }
             d.gate
                 .completed(f.constructor, d.construction.finished.ok_or(Bad)?)?;
-            r.waiting = Some(i.delay);
+            if let Some(a) = b.resume.as_ref() {
+                d.delay
+                    .start(a.child, a.allowance, &mut self.capacity, &mut self.fuel)?;
+                self.provider_frame(
+                    state,
+                    start,
+                    link.slot + a.slot,
+                    &[frame.get(args[0])?, frame.get(args[1])?],
+                )?;
+                if state.discovery.as_ref().ok_or(Bad)?.waiting != Some(a.getter) {
+                    return Err(Bad);
+                }
+            } else {
+                r.waiting = Some(i.delay);
+            }
             return Ok(true);
         }
         match (slot.checked_sub(b.slot).ok_or(Bad)?, op) {

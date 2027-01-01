@@ -244,10 +244,18 @@ impl Draft {
         let mut eager = Vec::new();
         if let Some(bridges) = &mut bridges {
             for (index, (owner, (_, target))) in definitions.iter().zip(bridges).enumerate() {
-                if bindings[index].child.is_some() {
-                    target.deferred =
-                        eager::Deferred::capture(symbols, owner, classes[index].ty, target, locate)
-                            .ok();
+                if let Some(child) = bindings[index].child {
+                    target.deferred = eager::Deferred::capture(
+                        symbols,
+                        owner,
+                        classes[index].ty,
+                        target,
+                        (child, classes.get(child).ok_or(Bad)?.ty),
+                        helper,
+                        layout,
+                        locate,
+                    )
+                    .ok();
                 } else if let Ok(draft) = eager::Draft::capture(
                     symbols, owner, index, target, helper, layout, launch, locate,
                 ) {

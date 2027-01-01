@@ -28,10 +28,10 @@ def lines(arm, level, providers=False):
     records = ["Orbita Phone ARM64 EL1", probe["arm_fixture"].READY] if arm else ["UEFI entry reached"]
     records += [
         "APK stream Install elapsed_ms=Some(100) result=Ok(None)",
-        event(arm, 7, (50136 if arm else 36503, 1420, 1866)),
+        event(arm, 7, (51036 if arm else 37141, 1440, 1888)),
         "APK stream Open elapsed_ms=Some(3) result=Ok(Some(Providers { count: 1 }))",
         "APK prologue refused File unavailable in this home",
-        event(arm, 8, (50136 if arm else 36503, 1420, 1866) if providers else (8932 if arm else 6561, 88, 113)),
+        event(arm, 8, (51036 if arm else 37141, 1440, 1888) if providers else (8932 if arm else 6561, 88, 113)),
     ]
     return records + ["APK prologue " + line for line in probe["expected"](arm, level, providers)]
 
@@ -95,17 +95,17 @@ class Contract(unittest.TestCase):
                 text = "\n".join(lines(arm, level, True))
                 with redirect_stdout(StringIO()):
                     result = probe["validate"](text, arm, level, True)
-                self.assertEqual(result["completed_methods"], 113)
-                self.assertEqual(result["calls"], 1420)
-                self.assertEqual(result["steps"], 1866)
-                self.assertEqual(result["provider_code_bytes"], 41204 if arm else 29942)
+                self.assertEqual(result["completed_methods"], 115)
+                self.assertEqual(result["calls"], 1440)
+                self.assertEqual(result["steps"], 1888)
+                self.assertEqual(result["provider_code_bytes"], 42104 if arm else 30580)
                 self.assertTrue(result["provider_invoked"])
                 self.assertTrue(result["provider_attached"])
                 self.assertFalse(result["provider_published"])
                 self.assertEqual(result["pending_providers"], 1)
                 self.assertTrue(result["provider_on_create"])
                 self.assertTrue(result["provider_super_bound"])
-                self.assertEqual(result["provider_methods_compiled"], 105)
+                self.assertEqual(result["provider_methods_compiled"], 108)
                 self.assertEqual(result["pending_provider_method"], 24726)
                 self.assertTrue(result["next_provider_constructed"])
                 self.assertEqual(result["next_provider_static_target"], [1, 12747])
@@ -196,7 +196,11 @@ class Contract(unittest.TestCase):
                 self.assertEqual(result["emoji_helper_parent"], [3, 18796])
                 self.assertEqual(result["emoji_load_method"], [3, 18848])
                 self.assertEqual(result["emoji_get_state"], [3, 18836])
-                self.assertEqual(result["pending_initializer_method"], [3, 18884])
+                self.assertEqual(result["emoji_delay"], [3, 18884])
+                self.assertEqual(result["cached_component"], [3, 24718])
+                self.assertEqual(result["cached_query"], [3, 24715])
+                self.assertEqual(result["lifecycle_owner_type"], [3, 2976])
+                self.assertEqual(result["pending_initializer_method"], [3, 21415])
                 self.assertEqual(result["provider_metadata_entries"], 2)
                 self.assertEqual(result["pending_trace_section"], "Startup")
                 self.assertTrue(result["provider_path_built"])
@@ -210,7 +214,7 @@ class Contract(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     probe["validate"](text, arm, level)
                 for a, b in [
-                    ("calls=1420", "calls=673"), ("steps=1866", "steps=968"),
+                    ("calls=1440", "calls=673"), ("steps=1888", "steps=968"),
                     ("next=4/5487", "next=4/6279"), ("fields=3 uid=1000", "fields=2 uid=1000"),
                     ("inherited_attach=true", "inherited_attach=false"), ("init=29653", "init=29661"),
                     ("onCreate=29661", "onCreate=12757"), ("invoking=4/31331", "invoking=1/31331"),
@@ -350,7 +354,12 @@ class Contract(unittest.TestCase):
                     ("helper=9228", "helper=9227"), ("metadata=3/18848", "metadata=3/18836"),
                     ("strategy=1 getter=18836", "strategy=0 getter=18836"),
                     ("state=3 released=true", "state=3 released=false"),
-                    ("waiting=3/18884", "returned=3/18884"), ("delayUntilFirstResume", "loadMetadata"),
+                    ("defer_resume=3/18884", "defer_resume=3/18882"),
+                    ("factory=24717 calls=16", "factory=24717 calls=13"),
+                    ("component=24718", "component=24715"), ("query=24715", "query=24718"),
+                    ("map_get=64561", "map_get=64560"), ("dependency=1 interface=2976", "dependency=0 interface=2976"),
+                    ("interface=2976", "interface=2975"), ("waiting=3/21415", "returned=3/21415"),
+                    ("getLifecycle()Landroidx/lifecycle/Lifecycle;", "getLifecycle()Ljava/lang/Object;"),
                     ("discoverAndInitialize()V", "onCreate()Z"),
                     ("inherited=4/6279", "inherited=3/6279"),
                     ("init=33787", "init=29653"), ("onCreate=33791", "onCreate=29661"),
@@ -423,7 +432,7 @@ class Contract(unittest.TestCase):
                 ("text_defaults=11", "text_defaults=10"), ("ops=19", "ops=18"),
                 ("pending attachInfo=12745", "attached"), ("no entry", "started"),
                 ("calls=88", "calls=87"), ("steps=113", "steps=112"),
-                ("calls=1420", "calls=88"), ("steps=1866", "steps=113"),
+                ("calls=1440", "calls=88"), ("steps=1888", "steps=113"),
                 ("Providers { count: 1 }", "Providers { count: 4 }"),
                 (probe["CERT"], "0"*64), (probe["APK"][2], "1"*64),
                 ("Providers { count: 1 }", "Providers { count: 3 }"),

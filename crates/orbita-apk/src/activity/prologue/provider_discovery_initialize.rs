@@ -82,7 +82,7 @@ pub(super) struct Probe {
 }
 impl Probe {
     pub(super) fn borrowing(&self) -> bool {
-        self.eager.borrowing()
+        self.eager.borrowing() || self.deferred.borrowing()
     }
     fn current(&self, root: usize) -> usize {
         self.parents.last().map_or(root, |p| p.child)
@@ -357,6 +357,16 @@ impl Event<'_> {
                 let pool = guard.and_then(|g| g.pool.as_ref());
                 let movement = guard.and_then(|g| g.transition.as_ref());
                 let inside = |base: usize, count: usize| (base..base + count).contains(&slot);
+                if init
+                    .bridges
+                    .as_ref()
+                    .and_then(|v| v.get(current))
+                    .and_then(|b| b.deferred.as_ref())
+                    .and_then(|b| b.resume.as_ref())
+                    .is_some_and(|a| inside(a.slot, 3))
+                {
+                    return self.delay_service(state, start, slot, op, frame);
+                }
                 if init
                     .bridges
                     .as_ref()
