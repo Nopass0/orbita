@@ -273,13 +273,14 @@ class Prologue(unittest.TestCase):
     def test_stream_two_distinct_processes_and_strict_stop_before_activity(self):
         stream = probe["apk_foss_stream"]
         for arm in (False, True):
-            code, calls, steps = totals = probe["totals"](arm, True)
+            code, calls, steps = totals = stream.installed_totals(arm)
+            self.assertEqual(totals, (8932 if arm else 6561, 88, 113))
             boot = trace(arm)[:1 + int(arm)]
             records = boot + ["APK stream Install elapsed_ms=Some(100) result=Ok(None)"]
             for pid in (7, 8):
                 native = (f"ARM64 APK EL0 code={code} calls={calls} steps={steps}" if arm else
                           f"native: Android ring3 pid={pid} code={code} calls={calls} steps={steps} elapsed_ms=1")
-                records.extend((native, "APK stream Open elapsed_ms=Some(3) result=" + stream.THROWN))
+                records.extend((native, "APK stream Open elapsed_ms=Some(3) result=" + stream.PENDING))
             records.append("APK stream Remove elapsed_ms=Some(0) result=Ok(None)")
             text = "\n".join(records)
             for n, end in enumerate((0, 1, 3, 5, 6)):
@@ -289,8 +290,9 @@ class Prologue(unittest.TestCase):
                 for changed in (records[:k] + records[k+1:], records[:k] + [records[k]] + records[k:]):
                     with self.assertRaises(RuntimeError):
                         stream.trace("\n".join(changed), arm, totals, 4)
-            for old, new in (("Install", "Remove"), ("Some(3)", "None"), ("779", "778"),
-                             ("139", "138"), (stream.CAUSE, "unexpected"), ("calls=", "lost=")):
+            for old, new in (("Install", "Remove"), ("Some(3)", "None"), ("count: 4", "count: 3"),
+                             ("calls=88 steps=113", "calls=68 steps=80"), ("calls=", "lost="),
+                             (stream.PENDING, 'Ok(Some(Exception { method: 779, unit: 139, message: "SDK 0" }))')):
                 with self.assertRaises(RuntimeError):
                     stream.trace(text.replace(old, new), arm, totals, 4)
             with self.assertRaises(RuntimeError):

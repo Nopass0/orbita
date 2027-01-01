@@ -83,6 +83,7 @@ fn attach_contract_rejects_malformed_arguments_registrations_and_an_incomplete_a
                 .is_err()
         );
         assert!(plan.attach.as_ref().unwrap().contract.is_none());
+        assert!(plan.installed_attach_contract().unwrap().is_none());
         assert!(session.slot.is_none());
         assert_eq!(fs.revision(), rev);
     }

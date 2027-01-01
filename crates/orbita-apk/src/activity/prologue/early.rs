@@ -11,10 +11,8 @@ use alloc::collections::BTreeSet;
 const MAX_TEXT: usize = 512;
 const MAX_OBJECTS: usize = 16;
 
-#[cfg(any(test, feature = "startup-probe"))]
 #[path = "contract.rs"]
 mod contract;
-#[cfg(any(test, feature = "startup-probe"))]
 pub(crate) use contract::Contract;
 
 // A native process has no Java VM. Only properties actually supplied by
@@ -87,7 +85,6 @@ pub(super) struct Runtime {
     properties: Vec<(String, bool)>,
     log: Vec<(char, String, String)>,
     sdk_reads: usize,
-    #[cfg(any(test, feature = "startup-probe"))]
     contract: Option<Contract>,
     thrown: Option<(u16, String)>,
 }
@@ -103,24 +100,15 @@ impl Runtime {
             properties: Vec::new(),
             log: Vec::new(),
             sdk_reads: 0,
-            #[cfg(any(test, feature = "startup-probe"))]
             contract: None,
             thrown: None,
         }
     }
 
-    pub(super) fn begin(early: &Early, plan: &Bootstrap) -> Self {
-        #[cfg(any(test, feature = "startup-probe"))]
-        {
-            let mut runtime = Self::new(early);
-            runtime.contract = plan.attach.as_ref().and_then(|a| a.contract);
-            runtime
-        }
-        #[cfg(not(any(test, feature = "startup-probe")))]
-        {
-            let _ = plan;
-            Self::new(early)
-        }
+    pub(super) fn begin(early: &Early, contract: Option<Contract>) -> Self {
+        let mut runtime = Self::new(early);
+        runtime.contract = contract;
+        runtime
     }
 
     fn allocate(&mut self, kind: ObjectKind) -> Result<Value> {
@@ -335,11 +323,10 @@ impl Runtime {
             .ok_or(Bad)
     }
     // DEX-local field numbers are checked at each call site. The actual
-    // platform value and any scoped experiment belong to this event.
+    // platform value and the checked loader API belong to this event.
     pub(super) fn sdk_level(&mut self, early: &Early) -> Result<Value> {
         let (_, n) = early.sdk.ok_or(Bad)?;
         self.sdk_reads += 1;
-        #[cfg(any(test, feature = "startup-probe"))]
         if let Some(profile) = self.contract {
             return Ok(Value::Int(profile.level()));
         }
@@ -381,7 +368,6 @@ impl Runtime {
         Ok(())
     }
     pub(super) fn report(&self, early: &Early, out: &mut String) -> Result<usize> {
-        #[cfg(any(test, feature = "startup-probe"))]
         if let Some(profile) = self.contract {
             profile.report(self, early, out)?;
         }
@@ -402,10 +388,7 @@ impl Runtime {
             )
             .map_err(|_| Bad)?;
         }
-        #[cfg(any(test, feature = "startup-probe"))]
         let ordinary = self.contract.is_none();
-        #[cfg(not(any(test, feature = "startup-probe")))]
-        let ordinary = true;
         if ordinary && self.sdk_reads != 0 {
             let (_, value) = early.sdk.ok_or(Bad)?;
             writeln!(out, "APK prologue SDK_INT={value} reads={}", self.sdk_reads)
@@ -526,7 +509,6 @@ impl Event<'_> {
             }
             Op::LoaderTest { dst, object, class } if loader => {
                 let result = java::loader_test(class, frame.get(object)?)?;
-                #[cfg(any(test, feature = "startup-probe"))]
                 if let Some(profile) = &mut runtime.contract {
                     profile.checked(class, result)?;
                 }

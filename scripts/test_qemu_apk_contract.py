@@ -28,8 +28,8 @@ def lines(arm, level, providers=False):
     records = ["Orbita Phone ARM64 EL1", probe["arm_fixture"].READY] if arm else ["UEFI entry reached"]
     records += [
         "APK stream Install elapsed_ms=Some(100) result=Ok(None)",
-        event(arm, 7, probe["base"]["totals"](arm, True)),
-        "APK stream Open elapsed_ms=Some(3) result=" + probe["stream"].THROWN,
+        event(arm, 7, (8932 if arm else 6561, 88, 113)),
+        "APK stream Open elapsed_ms=Some(3) result=Ok(Some(Providers { count: 4 }))",
         "APK prologue refused File unavailable in this home",
         event(arm, 8, (28064 if arm else 20613, 827, 1158) if providers else (8932 if arm else 6561, 88, 113)),
     ]
@@ -64,13 +64,16 @@ class Contract(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     check("verifier", "disk", installed=installed)
 
-    def test_same_image_preserves_real_exception_then_enters_all_helpers(self):
+    def test_phone_attach_returns_before_a_distinct_explicit_contract(self):
         for arm in (False, True):
             for level in (19, 20):
                 log = "\n".join(lines(arm, level))
                 with redirect_stdout(StringIO()):
                     result = probe["validate"](log, arm, level)
-                self.assertEqual(result["ordinary_sdk"], 0)
+                self.assertEqual(result["platform_sdk"], 0)
+                self.assertEqual(result["ordinary_attach_api"], 19)
+                self.assertEqual(result["ordinary_pending_providers"], 4)
+                self.assertEqual(result["ordinary_guest_open_ms"], 3)
                 self.assertEqual(result["diagnostic_attach_api"], level)
                 self.assertEqual(result["completed_methods"], 13)
                 self.assertEqual(result["calls"], 88)
@@ -278,7 +281,8 @@ class Contract(unittest.TestCase):
                 ("pending attachInfo=12745", "attached"), ("no entry", "started"),
                 ("calls=88", "calls=87"), ("steps=113", "steps=112"),
                 (probe["CERT"], "0"*64), (probe["APK"][2], "1"*64),
-                ("method: 779", "method: 778"), ("unit: 139", "unit: 140"),
+                ("Providers { count: 4 }", "Providers { count: 3 }"),
+                ("Providers { count: 4 }", 'Exception { method: 779, unit: 139, message: "SDK 0" }'),
                 ("guard=ok" if arm else "pid=8", "guard=no" if arm else "pid=7"),
             ]:
                 self.assertIn(a, text)

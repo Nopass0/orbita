@@ -9,9 +9,13 @@ import check_android_native as x86
 
 require = arm_fixture.require
 MARK = "APK stream "
-CAUSE = "MultiDex installation failed. SDK 0 is unsupported. Min SDK version is 4."
-THROWN = 'Ok(Some(Exception { method: 779, unit: 139, message: "' + CAUSE + '" }))'
+PENDING = "Ok(Some(Providers { count: 4 }))"
 ACTIONS = ("Install", "Open", "Open", "Remove")
+
+
+def installed_totals(arm):
+    """Exact signed Application return for this installed six-DEX fixture."""
+    return (8932 if arm else 6561, 88, 113)
 
 
 def receipt(apk, cert, package):
@@ -53,7 +57,7 @@ def trace(text, arm, totals, count):
             require(match and len(times) < count and match[1] == ACTIONS[len(times)],
                     "unexpected, repeated or incomplete card action")
             opening = match[1] == "Open"
-            require(pending == opening and match[3] == (THROWN if opening else "Ok(None)"),
+            require(pending == opening and match[3] == (PENDING if opening else "Ok(None)"),
                     "missing native event or unexpected stop")
             times.append(int(match[2]))
             pending = False
@@ -208,7 +212,7 @@ def exercise(phone, read, android, apk, cert, package, totals, *, arm, cpus=2, c
         time.sleep(0.7)
         phone.tap(340, 944)
         wait_action(phone, arm, totals, 2 + attempt)
-        stopped = phone.frame("exception-" + str(attempt + 1),
+        stopped = phone.frame("providers-" + str(attempt + 1),
                               lambda f: delta(installed, f, card, 35) > 0.025
                               and android["contrast"](f, (26, 265, 235, 287), 45) > 140)
         require(read(ref) == expected and read(copy) is None, "opening changed the registration")
@@ -246,4 +250,5 @@ def exercise(phone, read, android, apk, cert, package, totals, *, arm, cpus=2, c
             "guest_input": source,
             "guest_scan": scan, "guest_install_ms": times[0], "guest_open_ms": times[1:3], "guest_unlink_ms": times[3],
             "code_bytes": totals[0], "calls": totals[1], "steps": totals[2], "dex_files": 6,
-            "method": 779, "unit": 139, "exception": CAUSE, "activity": False}
+            "platform_sdk": 0, "attach_api": 19, "pending_providers": 4,
+            "application_on_create": False, "activity": False}

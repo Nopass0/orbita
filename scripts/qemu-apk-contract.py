@@ -1,8 +1,8 @@
 """Check MultiDex in one explicit installed attach experiment on both test phones.
 
-The ordinary Phone card must first reach the original SDK 0 exception.
-The subsequent diagnostic enters the same signed methods with a scoped
-attach contract. With --providers the same process must also enter the
+The ordinary Phone card must first return from attachBaseContext and
+stop before the four providers. The separate diagnostic explicitly selects
+an attach contract. With --providers that process must also enter the
 first attachInfo, return from its virtual onCreate, construct a private
 strategy, install its canonical roots and complete attachInfo.
 """
@@ -162,7 +162,7 @@ def validate(text, arm, level, providers=False):
     require(level in (19, 20), "outside this signed package's supported diagnostic range")
     prefix, separator, suffix = text.partition(MARKER)
     require(separator and suffix.splitlines()[0].rstrip() == REFUSED, "missing negative control")
-    stream.trace(prefix, arm, base["totals"](arm, True), 2)
+    timings = stream.trace(prefix, arm, stream.installed_totals(arm), 2)
     boot = "Orbita Phone ARM64 EL1" if arm else "UEFI entry reached"
     for bad in (boot, stream.MARK, "PANIC:", "Exception Type", "panicked at", "ARM64 fault",
                 "ARM64 panic", "disk error", "flushed=false", "android offloaded to AP worker"):
@@ -190,7 +190,8 @@ def validate(text, arm, level, providers=False):
     if arm:
         arm_fixture.check_native(text)
     return {"architecture": "aarch64" if arm else "x86_64", "file_sha256": APK[2],
-            "certificate_sha256": CERT, "ordinary_sdk": 0, "ordinary_exception": stream.CAUSE,
+            "certificate_sha256": CERT, "platform_sdk": 0, "ordinary_attach_api": 19,
+            "ordinary_pending_providers": len(PROVIDERS), "ordinary_guest_open_ms": timings[1],
             "diagnostic_attach_api": level, "code_bytes": event[0], "calls": event[1], "steps": event[2],
             "completed_methods": len(ROUTE) + (34 if providers else 0),
             "pending_providers": len(PROVIDERS) - (3 if providers else 0),
@@ -251,7 +252,7 @@ def _exercise(phone, command, read, arm, level, providers=False):
     name = "/home/user/Android/" + PACKAGE
     ref, copy = name + ".ref", name + ".apk"
     receipt = stream.receipt(APK, CERT, PACKAGE)
-    total = base["totals"](arm, True)
+    total = stream.installed_totals(arm)
     delta = android["fraction"]
     home, _, before = review.inspect_card(phone, android, split=True)
     require(read(ref) is None and read(copy) is None, "already installed")

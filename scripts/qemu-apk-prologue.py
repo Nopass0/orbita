@@ -349,7 +349,7 @@ def check(args, apk):
         check_disk(verifier, disk)
         if args.stream_launch:
             report = apk_foss_stream.exercise(phone, read, android, APK, CERT, PACKAGE,
-                                              totals(args.arm, True), arm=args.arm,
+                                              apk_foss_stream.installed_totals(args.arm), arm=args.arm,
                                               cpus=args.cpus or 2, check_scan=args.check_scan,
                                               check_input=args.check_input,
                                               check_parallel_hashes=args.check_parallel_hashes)

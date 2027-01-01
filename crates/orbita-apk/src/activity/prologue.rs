@@ -18,7 +18,6 @@ mod create;
 mod early;
 #[cfg(all(feature = "stream-launch", any(test, feature = "startup-probe")))]
 mod provider;
-#[cfg(any(test, feature = "startup-probe"))]
 pub(crate) use early::Contract;
 #[cfg(all(test, feature = "stream-launch"))]
 pub(crate) use early::checked_reference_paths;
@@ -153,6 +152,7 @@ struct Event<'a> {
     implements: Option<bool>,
     context: Option<Context<'a>>,
     early: Option<early::Runtime>,
+    installed_contract: Option<Contract>,
     #[cfg(all(feature = "stream-launch", any(test, feature = "startup-probe")))]
     provider: Option<provider::State>,
     #[cfg(all(feature = "stream-launch", any(test, feature = "startup-probe")))]
@@ -174,6 +174,7 @@ impl<'a> Event<'a> {
             implements: None,
             context: None,
             early: None,
+            installed_contract: None,
             #[cfg(all(feature = "stream-launch", any(test, feature = "startup-probe")))]
             provider: None,
             #[cfg(all(feature = "stream-launch", any(test, feature = "startup-probe")))]
@@ -535,7 +536,10 @@ impl<'a> Event<'a> {
                     if self.early.is_some() {
                         return Err(Bad);
                     }
-                    self.early = Some(early::Runtime::begin(early, plan));
+                    let profile = self
+                        .installed_contract
+                        .or_else(|| plan.attach.as_ref().and_then(|a| a.contract));
+                    self.early = Some(early::Runtime::begin(early, profile));
                     self.phase = Phase::Utility;
                     self.void(early.initializer, &[], depth)?;
                     if self.phase != Phase::Utility || helper != early.hook {
@@ -651,6 +655,17 @@ impl<'a> Event<'a> {
 
     fn report(self) -> Result<String> {
         let completed = self.completed()?;
+        if self.installed_contract.is_some() {
+            // The Phone consumes the verified boundary directly. It does
+            // not need the terminal transcript or a second XML inflation
+            // to describe providers which this event never entered.
+            self.checked_context()?;
+            self.plan.application_class()?;
+            if self.early.is_none() {
+                return Err(Bad);
+            }
+            return Ok(String::new());
+        }
         let mut out = String::new();
         let plan = self.plan;
         let scope = if plan.attach.is_some() {
@@ -880,16 +895,20 @@ impl<'a> Event<'a> {
     any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
 ))]
 pub(crate) fn run(plan: &Bootstrap) -> Result<(u32, String)> {
-    execute(plan).map(|(status, report, _)| (status, report))
+    execute(plan, None).map(|(status, report, _)| (status, report))
 }
 
 #[cfg(feature = "stream-launch")]
 pub(crate) fn open_source(plan: &Bootstrap) -> Result<StreamStop> {
-    execute(plan)?.2.ok_or(Bad)
+    let contract = plan.installed_attach_contract()?;
+    execute(plan, contract)?.2.ok_or(Bad)
 }
 
 #[cfg(feature = "stream-launch")]
-fn execute(plan: &Bootstrap) -> Result<(u32, String, Option<StreamStop>)> {
+fn execute(
+    plan: &Bootstrap,
+    installed_contract: Option<Contract>,
+) -> Result<(u32, String, Option<StreamStop>)> {
     #[cfg(any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64")))]
     use crate::native::begin;
     // There is no guest executor on the host. Never enter generated code.
@@ -900,7 +919,9 @@ fn execute(plan: &Bootstrap) -> Result<(u32, String, Option<StreamStop>)> {
 
     let image = plan.native_image()?;
     let mut executor = begin(image)?;
-    Event::new(plan, image, executor.as_mut()).run()
+    let mut event = Event::new(plan, image, executor.as_mut());
+    event.installed_contract = installed_contract;
+    event.run()
 }
 
 #[cfg(test)]

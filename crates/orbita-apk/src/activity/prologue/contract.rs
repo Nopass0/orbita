@@ -1,4 +1,4 @@
-//! Explicit, one-event attach compatibility experiment. Its API input
+//! The compatibility contract of one attach event. Its API level
 //! describes only the checked Context contracts. Neither the signed code
 //! nor the platform's Build values, property map or loader type change.
 use super::*;
@@ -10,7 +10,7 @@ pub(crate) struct Contract {
     minimum: u32,
     tested: u8,
     matched: u8,
-    #[cfg(feature = "stream-launch")]
+    #[cfg(all(feature = "stream-launch", any(test, feature = "startup-probe")))]
     pub(crate) construct_provider: bool,
 }
 
@@ -83,17 +83,45 @@ impl Contract {
     }
 }
 
-#[cfg(all(
-    feature = "stream-launch",
-    any(
-        test,
-        target_os = "uefi",
-        all(target_os = "none", target_arch = "aarch64")
-    )
-))]
+#[cfg(feature = "stream-launch")]
 impl Bootstrap {
-    // Called only on a freshly reauthenticated installation. Never on the
-    // plan that backs the Phone card or a source-only registration.
+    // Called only after record::current for a confirmed Open. Retain no
+    // profile on the cached plan. Both the owner and the signed source
+    // are checked anew on every open, including after an earlier failure.
+    pub(crate) fn installed_attach_contract(&self) -> Result<Option<Contract>> {
+        let Some(a) = &self.attach else {
+            return Ok(None);
+        };
+        if a.contract.is_some() {
+            return Err(Error::Framework);
+        }
+        if !a.file.as_ref().is_some_and(|file| file.installed_reference())
+            || a.pending.is_none()
+            || self.early.is_none()
+        {
+            return Ok(None);
+        }
+        // Only the verified pre-Lollipop KitKat MultiDex path has this
+        // context. Never round a manifest level or infer one from a name.
+        let Some(api @ 19..=20) = self.loader()?.min_sdk else {
+            return Ok(None);
+        };
+        match self.checked_attach_contract(api as u8) {
+            Ok(profile) => Ok(Some(profile)),
+            Err(Error::Framework) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    // Only the explicit developer command can persist a selection on its
+    // freshly authenticated, non-reusable diagnostic plan.
+    #[cfg(any(
+        test,
+        all(
+            feature = "startup-probe",
+            any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
+        )
+    ))]
     pub(crate) fn request_attach_contract(&mut self, api: u8) -> Result<()> {
         let profile = self.checked_attach_contract(api)?;
         self.attach.as_mut().ok_or(Bad)?.contract = Some(profile);
@@ -223,7 +251,7 @@ impl Bootstrap {
             minimum,
             tested: 0,
             matched: 0,
-            #[cfg(feature = "stream-launch")]
+            #[cfg(all(feature = "stream-launch", any(test, feature = "startup-probe")))]
             construct_provider: false,
         })
     }

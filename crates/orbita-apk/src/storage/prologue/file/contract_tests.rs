@@ -35,6 +35,17 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
     let version = fs.revision();
     let reads = source.calls.load(Ordering::Relaxed);
     assert_eq!(ordinary.loader().unwrap().min_sdk, Some(19));
+    let original = ordinary.native_image().unwrap();
+    for _ in 0..2 {
+        let selected = ordinary.installed_attach_contract().unwrap().unwrap();
+        assert!(!selected.construct_provider);
+        assert!(ordinary.attach.as_ref().unwrap().contract.is_none());
+        assert!(ordinary.provider_target().unwrap().is_none());
+        assert!(core::ptr::eq(ordinary.native_image().unwrap(), original));
+        assert_eq!(ordinary.early.as_ref().unwrap().sdk, Some((45, 0)));
+        assert_eq!(source.calls.load(Ordering::Relaxed), reads);
+        assert_eq!(fs.revision(), version);
+    }
     for api in [0, 3, 4, 13, 14, 18, 21, 255] {
         assert_eq!(
             ordinary.checked_attach_contract(api).err(),
@@ -63,6 +74,7 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
             assert_eq!(loader.verified, ordinary.verified);
             assert!(plan.attach.as_ref().unwrap().contract.is_some());
             assert!(plan.checked_attach_contract(20).is_err());
+            assert!(plan.installed_attach_contract().is_err());
             assert_eq!(plan.early.as_ref().unwrap().sdk, Some((45, 0)));
             assert_eq!(
                 checked_reference_paths(plan),
