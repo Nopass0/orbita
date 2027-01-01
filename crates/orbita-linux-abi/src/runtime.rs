@@ -591,6 +591,10 @@ impl<'a> Machine<'a> {
                     && let Some(data) = &file
                     && self.vm.remap_file(hint, len, prot, data, offset)?
                 {
+                    #[cfg(all(feature = "source-origin-addon", feature = "source-key-proof", not(any(feature = "tools", target_os = "orbita"))))]
+                    if prot == 5 && let Some(resources) = &self.fs.resources {
+                        resources.addon_rx(data, offset, size);
+                    }
                     return Ok(hint);
                 }
                 // A fixed mapping may replace another offset of this very
@@ -662,6 +666,10 @@ impl<'a> Machine<'a> {
         {
             self.vm.release(at, len)?;
             return Err(error);
+        }
+        #[cfg(all(feature = "source-origin-addon", feature = "source-key-proof", not(any(feature = "tools", target_os = "orbita"))))]
+        if prot == 5 && let (Some(resources), Some(data)) = (&self.fs.resources, &file) {
+            resources.addon_rx(data, offset, size);
         }
         #[cfg(not(feature = "tools"))]
         if private_file

@@ -123,6 +123,13 @@ impl Member {
         self.name == name && self.ready.get().is_none() && Rc::ptr_eq(&self.reader, reader)
     }
 
+    // Observe the actual validated allocation. Never fetch a pending input
+    // or reauthorize a descriptor from the diagnostic path.
+    #[cfg(all(feature = "source-origin-addon", feature = "source-key-proof", not(any(feature = "tools", target_os = "orbita"))))]
+    pub(crate) fn complete_image(&self) -> Option<&Bytes> {
+        self.ready.get()
+    }
+
     pub(crate) fn new(name: String, len: usize, reader: Rc<dyn Reader>) -> Self {
         Self {
             name,

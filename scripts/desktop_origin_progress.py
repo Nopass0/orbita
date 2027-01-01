@@ -207,6 +207,13 @@ def services(value, fields, prior):
                   ip=dict(streams=streams, datagrams=datagrams, connects=connects,
                           open_error=open_error, connect_error=connect_error),
                   archive=dict(opens=opens, read=read, mapped=mapped), unsupported_numbers=missing)
+    # The extra word exists only for a sealed extension. It records the
+    # authenticated allocation and an RX mapping of that exact allocation.
+    if len(messages) == 31:
+        status = messages.pop()
+        if status not in (1, 3, 7):
+            raise ValueError("invalid extension observation")
+        result["addon"] = dict(verified=bool(status & 2), rx_mapped=bool(status & 4))
     observations = details = None
     if len(messages) in (27, 30):
         observations, messages = messages[:9], messages[9:]
@@ -237,6 +244,9 @@ def services(value, fields, prior):
         _log_details(details, result, prior.get("services", {}))
     if "services" in prior:
         old = prior["services"]
+        if (("addon" in old) != ("addon" in result)
+                or any(seen and not result["addon"][key] for key, seen in old.get("addon", {}).items())):
+            raise ValueError("inconsistent extension history")
         if ("reasons" in old.get("stderr", {})) != (details is not None):
             raise ValueError("mixed startup log formats")
         if ("unread_installed" in old["wayland"]) != (observations is not None):

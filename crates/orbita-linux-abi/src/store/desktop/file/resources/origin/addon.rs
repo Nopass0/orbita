@@ -101,3 +101,54 @@ impl Reader for Extension {
         self.0.load_library(file, &PROFILE, name, range, rights)
     }
 }
+
+#[cfg(all(feature = "source-key-proof", not(feature = "tools")))]
+fn covers_code(offset: u64, size: u64) -> bool {
+    // Only initialized bytes in an RX load count, never its padding or BSS.
+    size != 0
+        && PROFILE
+            .rows
+            .iter()
+            .any(|&[kind, rights, start, _, stored, _, _]| {
+                let start = u64::from(start);
+                kind == 1
+                    && rights == 5
+                    && stored != 0
+                    && offset < start + u64::from(stored)
+                    && offset.saturating_add(size) > start
+            })
+}
+
+#[cfg(all(feature = "source-key-proof", not(feature = "tools")))]
+impl Bound {
+    pub(crate) fn addon_status(&self) -> Option<u8> {
+        let (member, mapped) = self.addon_receipt.as_ref()?;
+        // Presence, verified image and a successful RX mmap are distinct.
+        Some(1 | u8::from(member.complete_image().is_some()) << 1 | u8::from(mapped.get()) << 2)
+    }
+
+    pub(crate) fn addon_rx(&self, bytes: &crate::store::Bytes, offset: u64, size: u64) {
+        if let Some((member, mapped)) = &self.addon_receipt
+            && !mapped.get()
+            && member
+                .complete_image()
+                .is_some_and(|image| Rc::ptr_eq(image, bytes))
+            && covers_code(offset, size)
+        {
+            mapped.set(true);
+        }
+    }
+}
+
+#[cfg(all(test, feature = "source-key-proof", not(feature = "tools")))]
+#[test]
+fn rx_observation_needs_a_nonempty_intersection_with_stored_code() {
+    let start = 352_256;
+    let end = start + 3_508_561;
+    for (offset, count) in [(0, start), (start, 0), (end, 4096), (u64::MAX, 4096)] {
+        assert!(!covers_code(offset, count));
+    }
+    for (offset, count) in [(0, start + 1), (start, 1), (end - 1, 1), (start, 4096)] {
+        assert!(covers_code(offset, count));
+    }
+}

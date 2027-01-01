@@ -247,7 +247,14 @@ impl Plan {
         if let Some(authority) = &origin {
             store.pending.origin = Some(authority.clone());
         }
+        #[cfg(all(feature = "source-origin-addon", feature = "source-key-proof", not(feature = "tools")))]
+        let addon_receipt = self.addon.as_ref().map(|input| {
+            let member = store.pending.files.get(&input.guest).ok_or(BAD)?;
+            Ok::<_, &'static str>((member.clone(), Cell::new(false)))
+        }).transpose()?;
         store.resources = Some(Rc::new(Bound {
+            #[cfg(all(feature = "source-origin-addon", feature = "source-key-proof", not(feature = "tools")))]
+            addon_receipt,
             plan: self, readers,
             #[cfg(feature = "source-origin")]
             origin,
@@ -373,6 +380,10 @@ impl Reader for Data {
 }
 
 pub(crate) struct Bound {
+    // Preserve the original immutable member even after promotion. Its
+    // cached allocation identifies the mapped bytes without a name lookup.
+    #[cfg(all(feature = "source-origin-addon", feature = "source-key-proof", not(feature = "tools")))]
+    addon_receipt: Option<(Rc<Member>, Cell<bool>)>,
     plan: Plan,
     readers: Vec<Rc<Data>>,
     #[cfg(feature = "source-origin")]

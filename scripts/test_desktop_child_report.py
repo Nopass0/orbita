@@ -304,6 +304,31 @@ class ChildReport(unittest.TestCase):
                                + suffix, dict(pid=2, mapping_ms=0))
         self.assertEqual(len(job["startup"]), 3)
 
+    def test_verified_addon_bytes_and_rx_observations_are_separate_and_monotonic(self):
+        prefix = ("usb-loading: pid=2 turns={} calls=30 timers=0 unsupported=0 children=0 clients=0"
+                  " protocol=0 commits=0 read=0 mapped=0 phase=1 free_bytes=32 free_blocks=2 used_frames=3"
+                  " origin=1/0/0 waits=2/1/0/0/1/0/0/0/0/0/0/0/1 seen=11 leader=1"
+                  " recent=1/1/0/1 errors=- files=- services=0" + "/0" * 45)
+        job = dict(pid=2, mapping_ms=0)
+        for turn, state in zip(report.ORIGIN_TURNS, (1, 3, 7, 7)):
+            report.startup(prefix.format(turn) + "/" + str(state), job)
+            addon = job["startup"][-1]["activity"]["services"]["addon"]
+            self.assertEqual(addon, dict(verified=state >= 3, rx_mapped=state == 7))
+        for tail in ["", "/1", "/3"]:
+            with self.subTest(tail=tail), self.assertRaises(ValueError):
+                report.startup(prefix.format(report.ORIGIN_TURNS[4]) + tail, job)
+        self.assertEqual(len(job["startup"]), 4)
+        for tail in ["/0", "/2", "/4", "/5", "/6", "/8", "/7/1", "/text"]:
+            with self.subTest(tail=tail), self.assertRaises(ValueError):
+                report.startup(prefix.format(0) + tail, dict(pid=2, mapping_ms=0))
+        control = dict(pid=2, mapping_ms=0)
+        report.startup(prefix.format(0), control)
+        self.assertNotIn("addon", control["startup"][0]["activity"]["services"])
+        with self.assertRaises(ValueError):
+            report.startup(prefix.format(1) + "/1", control)
+        # Work may have completed before the first sampled turn.
+        report.startup(prefix.format(0) + "/7", dict(pid=2, mapping_ms=0))
+
     def test_primary_poll_interests_omit_numbers_and_only_count_enabled_slots(self):
         base = ("usb-loading: pid=2 turns=0 calls=3 timers=0 unsupported=0 children=0 clients=0"
                 " protocol=0 commits=0 read=0 mapped=0 phase=1 free_bytes=32 free_blocks=2 used_frames=3"

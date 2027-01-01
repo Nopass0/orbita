@@ -264,6 +264,8 @@ mod addon {
         assert_eq!(m.files(17, [fd, at, 8, 0, 0, 0]), Err(5));
         assert!(m.fs.pending.failed());
         assert_eq!(m.mmap([0, 4096, 5, 2, fd, CODE]), Err(5));
+        #[cfg(feature = "source-key-proof")]
+        assert_eq!(m.fs.resources.as_ref().unwrap().addon_status(), Some(1));
         assert_eq!(file.reads.load(Ordering::Relaxed), ADDON_BYTES);
         assert!(open(&mut m, at, MODULE, 0).is_err());
         assert!(open(&mut m, at, ARCHIVE_PATH, 0).is_err());
@@ -289,12 +291,23 @@ mod addon {
             assert_eq!(m.files(17, [fd, at, 8, 0, 0, 0]), Ok(8));
         }
         let fd = open(&mut m, at, FILE, 0).unwrap();
+        #[cfg(feature = "source-key-proof")]
+        assert_eq!(m.fs.resources.as_ref().unwrap().addon_status(), Some(1));
         assert_eq!(file.reads.load(Ordering::Relaxed), 0);
         assert_eq!(m.files(0, [fd, at, 12, 0, 0, 0]), Ok(12));
         assert_eq!(m.vm.read(at, 8).unwrap(), b"ORBIMG\x04\x01");
         assert_eq!(m.vm.read(at + 8, 4).unwrap(), &352_960u32.to_le_bytes());
         assert_eq!(m.mmap([0, 4096, 7, 2, fd, CODE]), Err(13));
+        #[cfg(feature = "source-key-proof")]
+        {
+            let other = open(&mut m, at, MODULE, 0).unwrap();
+            m.mmap([0, 4096, 5, 2, other, super::RX]).unwrap();
+            m.mmap([0, 4096, 1, 2, fd, CODE]).unwrap();
+            assert_eq!(m.fs.resources.as_ref().unwrap().addon_status(), Some(3));
+        }
         let rx = m.mmap([0, 4096, 5, 2, fd, CODE]).unwrap();
+        #[cfg(feature = "source-key-proof")]
+        assert_eq!(m.fs.resources.as_ref().unwrap().addon_status(), Some(7));
         assert!(m.vm.executable_at(rx));
         assert_eq!(m.vm.read(rx, 4096).unwrap(), sample);
         assert_eq!(m.fs.code_file(FILE, false).err(), Some(13));

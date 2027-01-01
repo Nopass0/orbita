@@ -8,6 +8,8 @@ struct Summary<T> {
     activity: T,
     display: [u64; 4],
     ip: [u64; 5],
+    #[cfg(all(feature = "source-origin-addon", not(target_os = "orbita")))]
+    addon: Option<u8>,
     archive: [u64; 3],
     missing: [u16; 4],
     messages: Option<([u32; 6], [u32; 6])>,
@@ -20,6 +22,8 @@ pub(super) fn sample<'a>(machine: &'a Machine<'_>) -> impl Display + 'a {
         activity: machine.startup_activity(),
         display: [0; 4],
         ip: [0; 5],
+        #[cfg(all(feature = "source-origin-addon", not(target_os = "orbita")))]
+        addon: None,
         archive: [0; 3],
         missing: [0; 4],
         messages: None,
@@ -62,6 +66,10 @@ pub(super) fn sample<'a>(machine: &'a Machine<'_>) -> impl Display + 'a {
     #[cfg(not(target_os = "orbita"))]
     if let Some(resources) = &machine.fs.resources {
         summary.archive = resources.archive_counts();
+        #[cfg(feature = "source-origin-addon")]
+        {
+            summary.addon = resources.addon_status();
+        }
     }
     #[cfg(not(any(feature = "tools", target_os = "orbita")))]
     if let Some(capture) = &machine.capture {
@@ -93,6 +101,10 @@ impl<T: Display> Display for Summary<T> {
                 "/{}/{reasons}/{categories}/{skipped}/{writes}/{complete}/{topics}/{joined}/{more}/{clipped}/{plain}/{lines}/{markers}/{}",
                 self.watchers, self.queues
             )?;
+            #[cfg(all(feature = "source-origin-addon", not(target_os = "orbita")))]
+            if let Some(status) = self.addon {
+                write!(f, "/{status}")?;
+            }
         }
         Ok(())
     }

@@ -84,8 +84,17 @@ class VendorProgram(unittest.TestCase):
         activity = (" origin=1/0/0 waits=0/0/1/0/0/0/0/0/0/0/0/0/0"
                     " seen=0 leader=0 recent=- errors=- files=-")
         pin = (1, "a"*64)
-        for app, detail, valid in ((release.bundle.PROFILE, activity, True),
-                                   (release.bundle.PROFILE, "", False), ("yandex", activity, False)):
+        addon = activity + " services=" + "0/" * 46 + "1"
+        for app, detail, present, valid in [
+            (release.bundle.PROFILE, activity, False, True),
+            (release.bundle.PROFILE, "", False, False), ("yandex", activity, False, False),
+            (release.bundle.PROFILE, addon, True, True),
+            (release.bundle.PROFILE, addon, False, False),
+            (release.bundle.PROFILE, activity, True, False),
+        ]:
+            inputs = {release.bundle.LIBRARY_PATH: pin}
+            if present:
+                inputs[release.bundle.ADDON_PATH] = pin
             with self.subTest(app=app, detail=detail), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 (root / "serial.log").write_text("boot\n" + LOAD + prefix + detail + "\ngui stats updates_per_s=2\n")
@@ -102,13 +111,18 @@ class VendorProgram(unittest.TestCase):
                       patch("builtins.print"),
                       self.assertRaisesRegex(ValueError, "interaction not confirmed" if valid else "unexpected offline")):
                     trial(Mock(), root, root, None, app=app, program=Path(release.bundle.NAME),
-                          pins={release.bundle.LIBRARY_PATH: pin})
+                          pins=inputs)
                 if valid:
                     sample.assert_called_once()
                     report = json.loads((root / "results.json").read_text())
                     self.assertEqual(report["result"], "no_window")
                     self.assertEqual(report["timeout_cpu"], {"kvm": True})
                     self.assertEqual(report["gui_reports"], 1)
+                    self.assertEqual(report.get("addon_on_medium", False), present)
+                    self.assertFalse(report["private_executable"])
+                    if present:
+                        observed = report["job"]["startup"][0]["activity"]["services"]["addon"]
+                        self.assertEqual(observed, dict(verified=False, rx_mapped=False))
                     self.assertEqual(report["startup_observed"],
                                      [dict(turns=0, frame=0, lower_ns=0, upper_ns=98)])
                     self.assertNotIn("failure", report["job"])

@@ -321,6 +321,10 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
     if "startup" in job:
         if ("activity" in job["startup"][0]) != origin or page is None and not origin:
             raise ValueError("unexpected offline startup samples")
+        if origin:
+            services = job["startup"][0]["activity"].get("services", {})
+            if ("addon" in services) != (release.bundle.ADDON_PATH in pins):
+                raise ValueError("unexpected offline extension profile")
     reads, requests = (b-a for a, b in zip(baseline, DISK["media_stats"](qmp, operations=True), strict=True))
     if trace is not None:
         trace.finish()
