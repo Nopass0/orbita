@@ -31,8 +31,9 @@ WIDE = ("cache", "wide")
 BALANCE = ("cache", "balance")
 ARCHIVE = ("cache", "archive")
 REOPEN = ("cache", "reopen")
+MEMORY = ("cache", "memory")
 PROGRESS = ("cache", "progress")
-SCSI = (QUAD_SMP, QUAD_CPU, CACHE, WIDE, BALANCE, PROGRESS, REOPEN, ARCHIVE)
+SCSI = (QUAD_SMP, QUAD_CPU, CACHE, WIDE, BALANCE, PROGRESS, REOPEN, ARCHIVE, MEMORY)
 SMP = (CPU_SMP, *SCSI)
 RETAIN = ("pages", "retain")
 DISPATCH = ("pages", "dispatch")
@@ -214,14 +215,14 @@ def summary(root, hashes, policies=POLICIES, *, scsi=False):
             values.update(reads.checked(first["scsi"], first["read_bytes"],
                                         allow_quad=policy != "pair", allow_wide=policy == "wide",
                                         archive=archive_plan(policies, policy)))
-            if policies in (QUAD_CPU, CACHE, BALANCE, PROGRESS, REOPEN, ARCHIVE) and not values["scsi_program_256k"]:
+            if policies in (QUAD_CPU, CACHE, BALANCE, PROGRESS, REOPEN, ARCHIVE, MEMORY) and not values["scsi_program_256k"]:
                 raise ValueError("missing 256 KiB control or candidate reads")
             if policies == WIDE:
                 if policy == "cache" and not values["scsi_program_256k"]:
                     raise ValueError("missing 256 KiB control reads")
                 if policy == "wide" and not values["scsi_program_512k"]:
                     raise ValueError("missing 512 KiB candidate reads")
-            if policies in (CACHE, WIDE, BALANCE, PROGRESS, REOPEN, ARCHIVE):
+            if policies in (CACHE, WIDE, BALANCE, PROGRESS, REOPEN, ARCHIVE, MEMORY):
                 # A reduction in device bytes is meaningful only after a
                 # complete check of the file, on the same physical extent.
                 extra = values["scsi_program_bytes"] - CLIENT["PROGRAM"][0]
@@ -272,6 +273,8 @@ def summary(root, hashes, policies=POLICIES, *, scsi=False):
 def main():
     parser = tcp.arguments(__doc__)
     variant = parser.add_mutually_exclusive_group(required=True)
+    variant.add_argument("--memory-efi", type=Path,
+                         help="map sequential 256 KiB from verified memory in the candidate")
     variant.add_argument("--archive-efi", type=Path,
                          help="Compare system volume reads on the same 256 KiB program profile")
     variant.add_argument("--reopen-efi", type=Path,
@@ -301,7 +304,9 @@ def main():
     args = parser.parse_args()
     if args.cpu_accelerator != "kvm" or args.program.name != "Telegram":
         parser.error("requires KVM and the original Telegram")
-    if args.archive_efi is not None:
+    if args.memory_efi is not None:
+        policies, paths = MEMORY, dict(cache=args.efi, memory=args.memory_efi)
+    elif args.archive_efi is not None:
         policies, paths = ARCHIVE, dict(cache=args.efi, archive=args.archive_efi)
     elif args.reopen_efi is not None:
         policies, paths = REOPEN, dict(cache=args.efi, reopen=args.reopen_efi)

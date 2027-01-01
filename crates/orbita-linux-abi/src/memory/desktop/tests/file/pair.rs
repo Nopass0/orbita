@@ -3,6 +3,11 @@ use super::*;
 use core::sync::atomic::AtomicUsize;
 use orbita_fs::{FileSource, FsError};
 
+#[cfg(all(
+    feature = "source-cache-r256",
+    not(any(feature = "launch-touch", feature = "launch-groups"))
+))]
+mod cached;
 mod text;
 
 #[derive(Default)]

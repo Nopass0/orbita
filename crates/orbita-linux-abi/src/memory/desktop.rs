@@ -109,7 +109,7 @@ impl Reader for Snapshot {
     }
 
     #[cfg(feature = "source-r128")]
-    fn visit_primary_pair(
+    fn visit_primary_window(
         &self, range: Range<usize>, rights: u32, install: &mut dyn FnMut(&[u8]) -> Result<u64>,
     ) -> Result<Option<u64>> {
         let Version::File(file) = &self.source else { return Ok(None) };
@@ -121,6 +121,13 @@ impl Reader for Snapshot {
             return Ok(None);
         }
         let span = self.interval(range)?;
+        #[cfg(feature = "source-cache-r256")]
+        if span.len() == 256 << 10 {
+            if rights != 1 {
+                return Ok(None);
+            }
+            return file.visit_cached_data(span, install);
+        }
         let pages = file.visit_primary_pair(span, install)?;
         #[cfg(feature = "launch-groups")]
         if let Some(count) = pages {

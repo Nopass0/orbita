@@ -130,7 +130,8 @@ class FilesNetwork(unittest.TestCase):
     def test_workflow_has_separate_release_variant_and_public_artifacts(self):
         root = Path(__file__).resolve().parents[1]
         flow = (root / ".github/workflows/source-desktop.yml").read_text().split("      - name: ")
-        private = [step for step in flow if "inputs.release_pair == 'files-tcp'" in step]
+        private = [step for step in flow if "inputs.release_pair == 'files-tcp'" in step
+                   or "if: startsWith(inputs.release_pair, 'files-tcp')" in step]
         self.assertEqual(len(private), 5)
         build, launch, convert, failed, save = private
         for step in (convert, failed):

@@ -256,6 +256,9 @@ class Pairs(unittest.TestCase):
     def test_wide_keeps_the_same_devices_and_the_full_file_check(self):
         self.check_full_smp(series.WIDE)
 
+    def test_memory_only_widening_keeps_the_full_256k_program_scan_in_both_images(self):
+        self.check_cache_control(series.MEMORY)
+
     def test_offline_reopen_rechecks_both_owners_after_the_same_256k_scan(self):
         self.check_cache_control(series.REOPEN)
 
@@ -551,15 +554,23 @@ class Pairs(unittest.TestCase):
         self.assertEqual(kernel[flag], ["desktop-r128", "orbita-linux-abi/source-tcp-pair"])
         self.assertEqual(abi["source-tcp-pair"], ["source-desktop-disk", "orbita-fs/protected-file-pair"])
         flow = (root / ".github/workflows/source-desktop.yml").read_text().split("      - name: ")
-        build, trial, convert, failed, save = [s for s in flow if "inputs.release_pair == 'files-tcp-pair'" in s]
-        self.assertEqual([s for s in flow if "inputs.release_pair == 'files-tcp-work'" in s],
-                         [build, trial, convert, failed, save])
-        self.assertEqual([s for s in flow if "inputs.release_pair == 'files-tcp-hold'" in s],
-                         [build, trial, convert, failed, save])
-        self.assertEqual([s for s in flow if "inputs.release_pair == 'files-tcp-reuse'" in s],
-                         [build, trial, convert, failed, save])
-        self.assertEqual([s for s in flow if "inputs.release_pair == 'files-tcp-pages'" in s],
-                         [build, trial, convert, failed, save])
+        shared = "if: startsWith(inputs.release_pair, 'files-tcp')"
+        paired = "startsWith(inputs.release_pair, 'files-tcp-')"
+        build, trial, convert, failed, save = [s for s in flow if shared in s or paired in s]
+        self.assertIn(shared, build)
+        self.assertIn("if: " + paired, trial)
+        self.assertTrue(all(paired in s for s in (convert, failed, save)))
+        options = flow[0].split("options: [disabled, ", 1)[1].split("]", 1)[0].split(", ")
+        modes = {m for m in options if m.startswith("files-tcp-")}
+        self.assertEqual(modes, {"files-tcp-" + m for m in (
+            "pair", "work", "hold", "reuse", "pages", "retain", "dispatch", "verified",
+            "cpu-smp", "quad-smp", "quad-cpu", "cache", "512k", "balance", "progress",
+            "archive", "memory", "reopen",
+        )})
+        for mode in sorted(modes):
+            self.assertIn("== " + mode + " ", build)
+            if mode != "files-tcp-pair":
+                self.assertIn("== " + mode + " ", trial)
         self.assertNotIn("desktop-tcp-pages", kernel["desktop-usb-release"])
         self.assertEqual(kernel["desktop-tcp-pages"], [flag, "orbita-linux-abi/source-tcp-pages"])
         self.assertIn("orbita-compat/source-verified-pair", abi["source-tcp-pages"])
@@ -592,35 +603,25 @@ class Pairs(unittest.TestCase):
         self.assertIn('cargo kernel --locked --no-default-features --features "$control"', build)
         self.assertRegex(build, r"cargo desktop-usb-tcp128\n +cp target/x86_64-orbita-uefi/release/"
                          r"orbita-kernel\.efi target/desktop-files-tcp-pair\.efi\n")
-        self.assertEqual([s for s in flow if "inputs.release_pair == 'files-tcp-retain'" in s],
-                         [build, trial, convert, failed, save])
         self.assertIn("cargo desktop-usb-tcp128 --features desktop-tcp-meter,desktop-tcp-retain", build)
         self.assertIn("cargo desktop-usb-tcp128 --features desktop-tcp-meter\n", build)
         self.assertEqual(kernel["desktop-tcp-retain"], ["desktop-tcp-pages"])
-        self.assertEqual([s for s in flow if "inputs.release_pair == 'files-tcp-dispatch'" in s],
-                         [build, trial, convert, failed, save])
         self.assertIn("cargo desktop-usb-tcp128 --features desktop-tcp-dispatch", build)
         self.assertEqual(kernel["desktop-tcp-dispatch"],
                          ["desktop-tcp-meter", "orbita-arch-x86_64/sha256-admission"])
         self.assertIn("--efi target/desktop-files-tcp-pages.efi --dispatch-efi target/desktop-files-tcp-dispatch.efi", trial)
         self.assertIn("policies=(pages dispatch)", trial)
-        self.assertEqual([s for s in flow if "inputs.release_pair == 'files-tcp-verified'" in s],
-                         [build, trial, convert, failed, save])
         self.assertEqual(kernel["desktop-tcp-verified"],
                          ["desktop-tcp-pages", "orbita-arch-x86_64/sha256-admission"])
         self.assertNotIn("desktop-tcp-verified", kernel["desktop-usb-release"])
         self.assertIn("cargo desktop-usb-tcp128 --features desktop-tcp-verified", build)
         self.assertIn("--efi target/desktop-files-tcp-pair.efi --verified-efi target/desktop-files-tcp-verified.efi", trial)
         self.assertIn("policies=(pair verified)", trial)
-        self.assertEqual([s for s in flow if "inputs.release_pair == 'files-tcp-cpu-smp'" in s],
-                         [build, trial, convert, failed, save])
         self.assertEqual(kernel["desktop-sha-admission"], ["orbita-arch-x86_64/sha256-admission"])
         self.assertNotIn("desktop-sha-admission", kernel["desktop-usb-release"])
         self.assertIn("cargo desktop-usb-tcp128 --features desktop-sha-admission", build)
         self.assertIn("--efi target/desktop-files-tcp-pair.efi --cpu-efi target/desktop-files-tcp-cpu.efi", trial)
         self.assertIn("policies=(pair cpu)", trial)
-        self.assertEqual([s for s in flow if "inputs.release_pair == 'files-tcp-quad-smp'" in s],
-                         [build, trial, convert, failed, save])
         self.assertEqual(kernel["desktop-tcp-quad"], [
             "desktop-tcp-pair", "orbita-hw/protected-read-quad", "orbita-fs/protected-file-quad",
             "orbita-linux-abi/source-tcp-quad"])
@@ -633,14 +634,10 @@ class Pairs(unittest.TestCase):
         self.assertIn("feature=quad", build)
         self.assertIn("--efi target/desktop-files-tcp-pair.efi --quad-efi target/desktop-files-tcp-quad.efi", trial)
         self.assertIn("policies=(pair quad)", trial)
-        self.assertEqual([s for s in flow if "inputs.release_pair == 'files-tcp-quad-cpu'" in s],
-                         [build, trial, convert, failed, save])
         self.assertIn("cargo desktop-usb-tcp256 --features desktop-sha-admission", build)
         self.assertIn("--efi target/desktop-files-tcp-quad.efi --quad-cpu-efi "
                       "target/desktop-files-tcp-quadcpu.efi", trial)
         self.assertIn("policies=(quad quadcpu)", trial)
-        self.assertEqual([s for s in flow if "inputs.release_pair == 'files-tcp-cache'" in s],
-                         [build, trial, convert, failed, save])
         self.assertNotIn("desktop-tcp-cache", kernel["desktop-usb-tcp256"])
         self.assertEqual(kernel["desktop-tcp-cache"], ["desktop-tcp-quad", "desktop-tcp-reuse",
                                                        "orbita-linux-abi/source-tcp-cache"])
@@ -665,20 +662,9 @@ class Pairs(unittest.TestCase):
         self.assertEqual(save.split("path: |", 1)[1].split(), [
             "target/files-tcp-pair/*/results.json", "target/files-tcp-pair/cancel-*/desktop-*.png",
             "target/files-tcp-pair/first-*/desktop-*.png"])
-        for group in flow:
-            if "inputs.release_pair != 'files-tcp'" in group:
-                self.assertIn("inputs.release_pair != 'files-tcp-pair'", group)
-                self.assertIn("inputs.release_pair != 'files-tcp-work'", group)
-                self.assertIn("inputs.release_pair != 'files-tcp-hold'", group)
-                self.assertIn("inputs.release_pair != 'files-tcp-reuse'", group)
-                self.assertIn("inputs.release_pair != 'files-tcp-pages'", group)
-                self.assertIn("inputs.release_pair != 'files-tcp-retain'", group)
-                self.assertIn("inputs.release_pair != 'files-tcp-dispatch'", group)
-                self.assertIn("inputs.release_pair != 'files-tcp-verified'", group)
-                self.assertIn("inputs.release_pair != 'files-tcp-cpu-smp'", group)
-                self.assertIn("inputs.release_pair != 'files-tcp-quad-smp'", group)
-                self.assertIn("inputs.release_pair != 'files-tcp-quad-cpu'", group)
-                self.assertIn("inputs.release_pair != 'files-tcp-cache'", group)
+        excluded = [s for s in flow if "!startsWith(inputs.release_pair, 'files-tcp')" in s]
+        self.assertEqual(len(excluded), 4)
+        self.assertTrue(all("!= 'files-public'" in s for s in excluded))
 
 
 if __name__ == "__main__":

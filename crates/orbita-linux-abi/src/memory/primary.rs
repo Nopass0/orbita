@@ -424,17 +424,26 @@ impl Memory {
         // accesses to text never qualify for a wider instruction fetch.
         #[cfg(feature = "source-r128")]
         if prot == 1 || (RX_NEAR && prot == 5 && _error == 20) {
-            const WIDE: u64 = 32 * PAGE;
-            let m = self.primary.as_ref().ok_or(EFAULT)?;
-            if let Some(group) = self.cluster_at(m, page, WIDE)
-                && group.end - group.start == WIDE
-                && group.start.is_multiple_of(WIDE)
-                && group.start / super::MAP_CHUNK == (group.end - 1) / super::MAP_CHUNK
-                && (if prot == 1 { self.follows_data(m, page, group.start) }
-                    else { self.near_text(m, &group) })
-                && let Some(done) = self.borrow_group(page, prot, group, true)?
-            {
-                return Ok(Some(done));
+            // A sequential read-only fault may use a larger private copy
+            // only out of a contiguous verified startup buffer. The wider
+            // request cannot issue I/O. Legacy probes count at most 32 pages.
+            let cached = prot == 1 && cfg!(all(
+                feature = "source-cache-r256",
+                not(any(feature = "launch-touch", feature = "launch-groups"))
+            ));
+            let widths: &[u64] = if cached { &[64 * PAGE, 32 * PAGE] } else { &[32 * PAGE] };
+            for &width in widths {
+                let m = self.primary.as_ref().ok_or(EFAULT)?;
+                if let Some(group) = self.cluster_at(m, page, width)
+                    && group.end - group.start == width
+                    && group.start.is_multiple_of(width)
+                    && group.start / super::MAP_CHUNK == (group.end - 1) / super::MAP_CHUNK
+                    && (if prot == 1 { self.follows_data(m, page, group.start) }
+                        else { self.near_text(m, &group) })
+                    && let Some(done) = self.borrow_group(page, prot, group, true)?
+                {
+                    return Ok(Some(done));
+                }
             }
         }
         let m = self.primary.as_ref().ok_or(EFAULT)?;
@@ -476,7 +485,7 @@ impl Memory {
         };
         #[cfg(feature = "source-r128")]
         let pages = if _pair {
-            file.visit_primary_pair(start..end, prot, &mut install)?
+            file.visit_primary_window(start..end, prot, &mut install)?
         } else {
             file.visit_primary(start..end, &mut install)?
         };

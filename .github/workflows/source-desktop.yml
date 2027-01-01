@@ -13,7 +13,7 @@ on:
       release_pair:
         description: Protected USB runs from Files (requires disk and usb, fast-short-video adds a separate recording)
         type: choice
-        options: [disabled, gdtr, cow, gdtr-cow, usb-pair, media-gdtr, gdtr-cow-media, compact-names, compact-profile, usb-profile, usb-work, compact-fat, compact-reader, usb-reader, usb-touch, usb-local, usb-rx32, usb-csw, base-gdtr-cow-media, base-gdtr-cow-media-smp, usb-r128, fast-index, fast-index-reads, fast-port, fast-worker, fast-worker-series, fast-archive-pair, fast-archive-quad, fast-fork-scalar, fast-archive-links, fast-r128-seq, fast-seq-worker, fast-seq-worker-smp, release-pair-port, release-pair-port-smp, release-thread-stacks, release-thread-stacks-smp, release-rx128-near, release-initial-paint, release-archive-both, release-archive-both-smp, files-tcp, files-tcp-pair, files-tcp-work, files-tcp-hold, files-tcp-reuse, files-tcp-pages, files-tcp-retain, files-tcp-dispatch, files-tcp-verified, files-tcp-cpu-smp, files-tcp-quad-smp, files-tcp-quad-cpu, files-tcp-cache, files-tcp-512k, files-tcp-balance, files-tcp-progress, files-tcp-archive, files-tcp-reopen, files-public, fast-short-combined, fast-short-frame-turn, fast-short-input-turn, fast-short-response, fast-short-work, fast-short, fast-short-video]
+        options: [disabled, gdtr, cow, gdtr-cow, usb-pair, media-gdtr, gdtr-cow-media, compact-names, compact-profile, usb-profile, usb-work, compact-fat, compact-reader, usb-reader, usb-touch, usb-local, usb-rx32, usb-csw, base-gdtr-cow-media, base-gdtr-cow-media-smp, usb-r128, fast-index, fast-index-reads, fast-port, fast-worker, fast-worker-series, fast-archive-pair, fast-archive-quad, fast-fork-scalar, fast-archive-links, fast-r128-seq, fast-seq-worker, fast-seq-worker-smp, release-pair-port, release-pair-port-smp, release-thread-stacks, release-thread-stacks-smp, release-rx128-near, release-initial-paint, release-archive-both, release-archive-both-smp, files-tcp, files-tcp-pair, files-tcp-work, files-tcp-hold, files-tcp-reuse, files-tcp-pages, files-tcp-retain, files-tcp-dispatch, files-tcp-verified, files-tcp-cpu-smp, files-tcp-quad-smp, files-tcp-quad-cpu, files-tcp-cache, files-tcp-512k, files-tcp-balance, files-tcp-progress, files-tcp-archive, files-tcp-memory, files-tcp-reopen, files-public, fast-short-combined, fast-short-frame-turn, fast-short-input-turn, fast-short-response, fast-short-work, fast-short, fast-short-video]
         default: disabled
       scheduler_pair:
         description: Compare worker handoffs on AHCI with verified transfer, compact owner and response
@@ -82,7 +82,7 @@ jobs:
             test_source_desktop_volume test_source_desktop_index test_desktop_source test_make_desktop_usb
           case "$RELEASE_PAIR" in
             disabled) ;;
-            gdtr|cow|gdtr-cow|usb-pair|media-gdtr|gdtr-cow-media|compact-names|compact-profile|usb-profile|usb-work|compact-fat|compact-reader|usb-reader|usb-touch|usb-local|usb-rx32|usb-csw|base-gdtr-cow-media|base-gdtr-cow-media-smp|usb-r128|fast-index|fast-index-reads|fast-port|fast-worker|fast-worker-series|fast-archive-pair|fast-archive-quad|fast-fork-scalar|fast-archive-links|fast-r128-seq|fast-seq-worker|fast-seq-worker-smp|release-pair-port|release-pair-port-smp|release-thread-stacks|release-thread-stacks-smp|release-rx128-near|release-initial-paint|release-archive-both|release-archive-both-smp|files-tcp|files-tcp-pair|files-tcp-work|files-tcp-hold|files-tcp-reuse|files-tcp-pages|files-tcp-retain|files-tcp-dispatch|files-tcp-verified|files-tcp-cpu-smp|files-tcp-quad-smp|files-tcp-quad-cpu|files-tcp-cache|files-tcp-512k|files-tcp-balance|files-tcp-progress|files-tcp-archive|files-tcp-reopen|files-public|fast-short-combined|fast-short-frame-turn|fast-short-input-turn|fast-short-response|fast-short-work|fast-short|fast-short-video)
+            gdtr|cow|gdtr-cow|usb-pair|media-gdtr|gdtr-cow-media|compact-names|compact-profile|usb-profile|usb-work|compact-fat|compact-reader|usb-reader|usb-touch|usb-local|usb-rx32|usb-csw|base-gdtr-cow-media|base-gdtr-cow-media-smp|usb-r128|fast-index|fast-index-reads|fast-port|fast-worker|fast-worker-series|fast-archive-pair|fast-archive-quad|fast-fork-scalar|fast-archive-links|fast-r128-seq|fast-seq-worker|fast-seq-worker-smp|release-pair-port|release-pair-port-smp|release-thread-stacks|release-thread-stacks-smp|release-rx128-near|release-initial-paint|release-archive-both|release-archive-both-smp|files-tcp|files-tcp-pair|files-tcp-work|files-tcp-hold|files-tcp-reuse|files-tcp-pages|files-tcp-retain|files-tcp-dispatch|files-tcp-verified|files-tcp-cpu-smp|files-tcp-quad-smp|files-tcp-quad-cpu|files-tcp-cache|files-tcp-512k|files-tcp-balance|files-tcp-progress|files-tcp-archive|files-tcp-memory|files-tcp-reopen|files-public|fast-short-combined|fast-short-frame-turn|fast-short-input-turn|fast-short-response|fast-short-work|fast-short|fast-short-video)
               if [[ "$DISK" != true || "$USB" != true || "$OWNER" != plain || "$VERIFIED" == true || "$RESPONSE" == true || "$SCHEDULER_PAIR" == true || "$INDEX_PAIR" == true || "$ARCHIVE_PAIR" == true || "$FORK_PAIR" == true ]]; then
                 echo "The release comparison requires protected USB, disk and no test options" >&2
                 exit 2
@@ -291,7 +291,7 @@ jobs:
             if [[ "$RELEASE_PAIR" == files-tcp-512k ]]; then
               feature=512k
               cargo test --locked -p orbita-hw --lib --features protected-read-512k -- usb_storage::
-            elif [[ "$RELEASE_PAIR" == files-tcp-quad-smp || "$RELEASE_PAIR" == files-tcp-quad-cpu || "$RELEASE_PAIR" == files-tcp-cache || "$RELEASE_PAIR" == files-tcp-balance || "$RELEASE_PAIR" == files-tcp-progress || "$RELEASE_PAIR" == files-tcp-archive || "$RELEASE_PAIR" == files-tcp-reopen ]]; then
+            elif [[ "$RELEASE_PAIR" == files-tcp-quad-smp || "$RELEASE_PAIR" == files-tcp-quad-cpu || "$RELEASE_PAIR" == files-tcp-cache || "$RELEASE_PAIR" == files-tcp-balance || "$RELEASE_PAIR" == files-tcp-progress || "$RELEASE_PAIR" == files-tcp-archive || "$RELEASE_PAIR" == files-tcp-memory || "$RELEASE_PAIR" == files-tcp-reopen ]]; then
               feature=quad
               cargo test --locked -p orbita-hw --lib --features protected-read-quad -- usb_storage::
             fi
@@ -305,7 +305,7 @@ jobs:
             cargo test --locked -p orbita-linux-abi --lib --features "desktop-profile,source-desktop-volume,source-system,private-fork,source-r128-seq,worker-series,source-tcp-$feature" -- \
               wayland::native::online:: sockets::client:: profile::tests::public_tcp \
               store::desktop::file::reuse:: memory::desktop::tests::file::
-            if [[ "$RELEASE_PAIR" == files-tcp-512k || "$RELEASE_PAIR" == files-tcp-balance || "$RELEASE_PAIR" == files-tcp-progress || "$RELEASE_PAIR" == files-tcp-archive || "$RELEASE_PAIR" == files-tcp-reopen ]]; then
+            if [[ "$RELEASE_PAIR" == files-tcp-512k || "$RELEASE_PAIR" == files-tcp-balance || "$RELEASE_PAIR" == files-tcp-progress || "$RELEASE_PAIR" == files-tcp-archive || "$RELEASE_PAIR" == files-tcp-memory || "$RELEASE_PAIR" == files-tcp-reopen ]]; then
               RUSTFLAGS="-D warnings" cargo desktop-usb
               cp target/x86_64-orbita-uefi/release/orbita-kernel.efi target/desktop-files-tcp-cache.efi
             elif [[ "$RELEASE_PAIR" == files-tcp-quad-cpu || "$RELEASE_PAIR" == files-tcp-cache ]]; then
@@ -316,7 +316,12 @@ jobs:
               RUSTFLAGS="-D warnings" cargo desktop-usb-tcp128
               cp target/x86_64-orbita-uefi/release/orbita-kernel.efi target/desktop-files-tcp-pair.efi
             fi
-            if [[ "$RELEASE_PAIR" == files-tcp-archive ]]; then
+            if [[ "$RELEASE_PAIR" == files-tcp-memory ]]; then
+              cargo test --locked -p orbita-linux-abi --lib --features "desktop-profile,source-desktop-volume,source-system,private-fork,source-r128-seq,worker-series,source-cache-r256" -- \
+                memory::desktop::tests::file::pair::
+              RUSTFLAGS="-D warnings" cargo desktop-usb --features desktop-cache-r256
+              cp target/x86_64-orbita-uefi/release/orbita-kernel.efi target/desktop-files-tcp-memory.efi
+            elif [[ "$RELEASE_PAIR" == files-tcp-archive ]]; then
               RUSTFLAGS="-D warnings" cargo desktop-usb --features desktop-tcp-archive
               cp target/x86_64-orbita-uefi/release/orbita-kernel.efi target/desktop-files-tcp-archive.efi
             elif [[ "$RELEASE_PAIR" == files-tcp-reopen ]]; then
@@ -723,7 +728,10 @@ jobs:
           QEMU_BIN: ${{ github.workspace }}/scripts/qemu-ci-kvm.sh
         run: |
           bash scripts/qemu-ci-cpu.sh kvm
-          if [[ "$RELEASE_PAIR" == files-tcp-archive ]]; then
+          if [[ "$RELEASE_PAIR" == files-tcp-memory ]]; then
+            policies=(cache memory)
+            kernels=(--efi target/desktop-files-tcp-cache.efi --memory-efi target/desktop-files-tcp-memory.efi)
+          elif [[ "$RELEASE_PAIR" == files-tcp-archive ]]; then
             policies=(cache archive)
             kernels=(--efi target/desktop-files-tcp-cache.efi --archive-efi target/desktop-files-tcp-archive.efi)
           elif [[ "$RELEASE_PAIR" == files-tcp-reopen ]]; then

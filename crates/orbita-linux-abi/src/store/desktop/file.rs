@@ -157,6 +157,23 @@ impl DesktopFile {
         result
     }
 
+    // Never issue a speculative device read. Only data already received
+    // by the owner's successful verification can supply this larger range.
+    #[cfg(feature = "source-cache-r256")]
+    pub(crate) fn visit_cached_data<T>(
+        &self, span: Range<usize>, install: impl FnOnce(&[u8]) -> Result<T>,
+    ) -> Result<Option<T>> {
+        if span.len() != 4 * CHUNK || span.end > self.len || !self.authorized() {
+            return Err(IO);
+        }
+        let Some(data) = self.retained().filter(|v| v.has_blocks()) else { return Ok(None) };
+        let Some(hit) = data.get(&span) else { return Ok(None) };
+        if !self.authorized() {
+            return Err(IO);
+        }
+        install(hit).map(Some)
+    }
+
     // No output slice escapes before the complete command, status and
     // stopped owner have all been checked. The scratch allocation can fail
     // before transport, but no issued command permits a second attempt.

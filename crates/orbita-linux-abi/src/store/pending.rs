@@ -71,7 +71,7 @@ pub(crate) trait Reader {
     }
 
     #[cfg(all(feature = "source-r128", not(any(feature = "tools", target_os = "orbita"))))]
-    fn visit_primary_pair(
+    fn visit_primary_window(
         &self, _range: Range<usize>, _rights: u32, _install: &mut dyn FnMut(&[u8]) -> Result<u64>,
     ) -> Result<Option<u64>> {
         Ok(None)
@@ -211,16 +211,17 @@ impl Member {
     }
 
     #[cfg(all(feature = "source-r128", not(any(feature = "tools", target_os = "orbita"))))]
-    pub(crate) fn visit_primary_pair(
+    pub(crate) fn visit_primary_window(
         &self, range: Range<usize>, rights: u32, install: &mut dyn FnMut(&[u8]) -> Result<u64>,
     ) -> Result<Option<u64>> {
-        if range.len() != 128 << 10 || range.end > self.len || !self.reader.authorized() {
+        let cached = cfg!(feature = "source-cache-r256") && rights == 1 && range.len() == 256 << 10;
+        if (!cached && range.len() != 128 << 10) || range.end > self.len || !self.reader.authorized() {
             return Err(5);
         }
         if self.ready.get().is_some() {
             return Ok(None);
         }
-        self.reader.visit_primary_pair(range, rights, install)
+        self.reader.visit_primary_window(range, rights, install)
     }
 
     pub(crate) fn pages(&self, start: u64, len: u64, rights: u32) -> Result<Option<Bytes>> {

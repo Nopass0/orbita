@@ -206,7 +206,7 @@ fn a_mismatched_source_extent_is_ineligible_before_io() {
             #[cfg(feature = "launch-groups")]
             groups: Default::default(),
         };
-        let result = snapshot.visit_primary_pair(0..2 * CHUNK, current, &mut |_| panic!("published"));
+        let result = snapshot.visit_primary_window(0..2 * CHUNK, current, &mut |_| panic!("published"));
         assert_eq!(result, Ok(None));
         assert_eq!(raw.counts(), (0, 0));
     }
