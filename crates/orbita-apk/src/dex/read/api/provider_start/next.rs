@@ -234,7 +234,7 @@ impl FollowDraft {
     }
 }
 
-fn local_class(
+pub(super) fn local_class(
     symbols: &mut Symbols<'_, '_>,
     file: usize,
     def: usize,

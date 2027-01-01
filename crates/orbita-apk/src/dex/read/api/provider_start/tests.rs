@@ -205,6 +205,7 @@ impl ProviderStart {
             cache: None,
             parser: None,
             following: None,
+            plain: Vec::new(),
             scope,
             attach: 23,
         }

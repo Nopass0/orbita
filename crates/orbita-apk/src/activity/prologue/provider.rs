@@ -17,6 +17,8 @@ mod metadata;
 mod next;
 #[path = "provider_parser.rs"]
 mod parser;
+#[path = "provider_plain.rs"]
+mod plain;
 #[path = "provider_report.rs"]
 mod report;
 #[path = "provider_root.rs"]
@@ -56,6 +58,7 @@ pub(super) struct State {
     calls: [usize; 22],
     steps: [usize; 22],
     following: Option<next::Instance>,
+    plain: Vec<plain::Instance>,
     canonical: Option<Value>,
     inserted: usize,
     built: Option<Value>,
@@ -65,7 +68,8 @@ pub(super) struct State {
 
 impl State {
     pub(super) fn calls(&self) -> usize {
-        self.calls.iter().sum()
+        self.calls.iter().sum::<usize>()
+            + self.plain.iter().map(plain::Instance::calls).sum::<usize>()
     }
 
     fn allocate(&mut self, object: Object) -> Result<Value> {
@@ -269,6 +273,9 @@ impl Event<'_> {
         }
         if state.initialized() && start.following.is_some() {
             self.following_provider(&mut state, start)?;
+            if state.completed() == 2 {
+                self.plain_providers(&mut state, start)?;
+            }
         }
         self.provider = Some(state);
         Ok(())
@@ -287,7 +294,7 @@ impl Event<'_> {
         let methods = start.process_methods();
         let mut frame = Frame::from_methods(methods, index, params)?;
         let body = methods[index].as_ref().ok_or(Bad)?;
-        if state.calls[index] != 0
+        if state.calls.get(index).is_some_and(|n| *n != 0)
             && !(matches!(index, 15..=21)
                 && start
                     .following
@@ -393,6 +400,12 @@ impl Event<'_> {
             }
             let op = *body.ops.get(frame.ip).ok_or(Bad)?;
             frame.ip += 1;
+            if index >= state.calls.len() {
+                if state.plain_service(start, index, op, &frame, cost)? {
+                    return (frame.ip == body.ops.len()).then_some(()).ok_or(Bad);
+                }
+                continue;
+            }
             state.calls[index] += 1;
             state.steps[index] += cost;
             match index {

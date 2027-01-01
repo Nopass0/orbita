@@ -9,7 +9,9 @@ mod attach;
 #[path = "provider_start/lower.rs"]
 mod lower;
 #[cfg(any(test, feature = "startup-probe"))]
-pub(crate) use attach::{Cache, FollowDraft, FollowKind, Following, Override, Parser, XmlApi};
+pub(crate) use attach::{
+    Cache, FollowDraft, FollowKind, Following, Override, Parser, Plain, PlainDraft, XmlApi,
+};
 #[cfg(test)]
 #[path = "provider_start/tests.rs"]
 mod tests;
@@ -241,6 +243,8 @@ pub(crate) struct ProviderStart {
     #[cfg(any(test, feature = "startup-probe"))]
     pub(crate) following: Option<Following>,
     #[cfg(any(test, feature = "startup-probe"))]
+    pub(crate) plain: Vec<Plain>,
+    #[cfg(any(test, feature = "startup-probe"))]
     pub(crate) binding: Option<Override>,
     #[cfg(any(test, feature = "startup-probe"))]
     pub(crate) cache: Option<Cache>,
@@ -380,6 +384,8 @@ impl ProviderStart {
             #[cfg(any(test, feature = "startup-probe"))]
             following: None,
             #[cfg(any(test, feature = "startup-probe"))]
+            plain: Vec::new(),
+            #[cfg(any(test, feature = "startup-probe"))]
             binding,
             #[cfg(any(test, feature = "startup-probe"))]
             cache,
@@ -514,6 +520,20 @@ impl Bootstrap {
                 return Err(Error::Changed);
             }
             next.check_class(loader.lookup(binary)?.ok_or(Bad)?)?;
+        }
+        for (n, plain) in start.plain.iter().enumerate() {
+            let index = n + 2;
+            let (name, _, _, _) = catalog.plain_details(index).ok_or(Bad)?;
+            if attach
+                .lifecycle
+                .as_ref()
+                .and_then(|l| l.providers.get(index))
+                .map(String::as_str)
+                != Some(name)
+            {
+                return Err(Error::Changed);
+            }
+            plain.check_class(loader.lookup(name)?.ok_or(Bad)?)?;
         }
         Ok(start)
     }

@@ -14,6 +14,8 @@ struct Application {
     providers: Option<crate::providers::Catalog>,
     #[cfg(all(feature = "stream-launch", any(test, feature = "startup-probe")))]
     following: Option<bootstrap::FollowDraft>,
+    #[cfg(all(feature = "stream-launch", any(test, feature = "startup-probe")))]
+    plain: Vec<bootstrap::PlainDraft>,
 }
 
 impl ModuleReview for Application {
@@ -44,6 +46,8 @@ impl ModuleReview for Application {
             providers: None,
             #[cfg(all(feature = "stream-launch", any(test, feature = "startup-probe")))]
             following: None,
+            #[cfg(all(feature = "stream-launch", any(test, feature = "startup-probe")))]
+            plain: Vec::new(),
         })
     }
 
@@ -101,6 +105,24 @@ impl ModuleReview for Application {
             if let Some(ordinal) = locate(&owner) {
                 self.following =
                     bootstrap::FollowDraft::capture(bytes, file, ordinal, &owner, locate).ok();
+            }
+        }
+        #[cfg(all(feature = "stream-launch", any(test, feature = "startup-probe")))]
+        if let Some(catalog) = &self.providers {
+            // Project only contiguous, active simple declarations. A
+            // secondary DEX may appear before its predecessor's module.
+            let mut index = 2;
+            while let Some((binary, _, _, _)) = catalog.plain_details(index) {
+                let owner = alloc::format!("L{};", binary.replace('.', "/"));
+                if let Some(ordinal) = self.directory.rows[first..]
+                    .iter()
+                    .position(|row| row.owner.get(&self.directory.text) == owner)
+                    && let Ok(draft) =
+                        bootstrap::PlainDraft::capture(bytes, file, ordinal, &owner, index)
+                {
+                    self.plain.push(draft);
+                }
+                index += 1;
             }
         }
         #[cfg(feature = "stream-launch")]
@@ -204,9 +226,9 @@ impl SignedClassPath {
             if let Some(draft) = app.following
                 && let Some(start) = catalog.as_mut().and_then(|p| p.initial.as_mut())
             {
-                draft.finish(start, &primary, |name| {
-                    app.directory.get(name).map(|c| (c.file, c.ty, c.flags))
-                });
+                let lookup = |name: &str| app.directory.get(name).map(|c| (c.file, c.ty, c.flags));
+                draft.finish(start, &primary, lookup);
+                start.finish_plain(app.plain, lookup);
             }
             catalog
         };

@@ -164,7 +164,7 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         let original=ordinary.native_image()?;
         let full=plan.native_image()?;
         assert!(full.code().starts_with(original.code()));
-        assert_eq!(initial.process_methods().len(),22);
+        assert_eq!(initial.process_methods().len(),24);
         let next=initial.following.as_ref().expect("private provider using inherited attachInfo");
         assert_eq!((next.file,next.ty,next.init,next.create),(4,5487,29653,29661));
         assert_eq!((next.reference,next.target),(0x7a63,12747));
@@ -211,6 +211,12 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         let catalog=plan.loader()?.providers.as_ref().unwrap();
         assert_eq!(catalog.next_details(),Some(("org.telegram.messenger.NotificationImageProvider",
             "org.telegram.messenger.beta.notification_image_provider")));
+        assert_eq!(initial.plain.len(),1);
+        let third=&initial.plain[0];
+        assert_eq!((third.file,third.ty,third.init,third.create),(4,6279,33787,33791));
+        assert_eq!(catalog.plain_details(2),Some(("org.telegram.messenger.voip.CallNotificationSoundProvider",
+            "org.telegram.messenger.beta.call_sound_provider",true,false)));
+        for other in [0,1,3,4,usize::MAX]{assert!(catalog.plain_details(other).is_none());}
         let parser=initial.parser.as_ref().expect("signed strategy parser");
         assert_eq!(parser.ty,1720);
         assert_eq!(parser.init,12738);
@@ -265,7 +271,7 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert_eq!(binding.strategy,12751);
         assert_eq!(binding.strategy_name,"getPathStrategy");
         assert_eq!(initial.create_id(),12757);
-        assert_eq!(full.code().len()-original.code().len(),8258);
+        assert_eq!(full.code().len()-original.code().len(),8347);
         assert_eq!(full.starts.load(Ordering::Relaxed),0);
         let (ids, pending)=initial.ids();
         assert_eq!(ids,[12742,12743]);
@@ -281,7 +287,7 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert!(plan.checked_attach_contract(19).is_err());
         assert!(ordinary.provider_target()?.is_none());
         assert_eq!(original.starts.load(Ordering::Relaxed),0);
-        std::println!("provider process has {} native bytes, twenty-two complete methods appended, no host entry",full.code().len());
+        std::println!("provider process has {} native bytes, twenty-four complete methods appended, no host entry",full.code().len());
         Ok((0,String::new()))
     }).unwrap();
     assert!(constructed);

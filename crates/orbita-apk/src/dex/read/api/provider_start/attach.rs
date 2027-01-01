@@ -10,6 +10,9 @@ pub(crate) use cache::Cache;
 #[path = "next.rs"]
 mod next;
 pub(crate) use next::{FollowDraft, FollowKind, Following};
+#[path = "plain.rs"]
+mod plain;
+pub(crate) use plain::{Plain, PlainDraft};
 #[path = "parser.rs"]
 mod parser;
 pub(super) use parser::compile as parse;

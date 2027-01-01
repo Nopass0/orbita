@@ -27,7 +27,7 @@ APK, CERT, PACKAGE = base["APK"], base["CERT"], base["PACKAGE"]
 MARKER = base["MARKER"]
 REFUSED = "refused File unavailable in this home"
 END = "providers=4 pending before Application.onCreate. No provider or Activity."
-ATTACHED = "providers=4 initialized=2 pending=2. No provider published or Activity."
+ATTACHED = "providers=4 initialized=3 pending=1. No provider published or Activity."
 UTILITY = base["UTILITY"]
 PROVIDERS = (
     (3, 1721, "Landroidx/core/content/FileProvider;"),
@@ -52,7 +52,7 @@ def counts(arm, providers=False):
     image = base["totals"](arm, True)[0]
     calls, steps = sum(m[3] for m in ROUTE), sum(m[4] for m in ROUTE)
     if providers:
-        return image + (11124 if arm else 8258), calls + 548, steps + 812
+        return image + (11240 if arm else 8347), calls + 551, steps + 816
     return image, calls, steps
 
 
@@ -78,7 +78,7 @@ def expected(arm, level, providers=False):
         "field=133 IS_VM_MULTIDEX_CAPABLE=Boolean(false)",
         f"factory returned={base['APP']} entered=13 completed=13 calls={calls} steps={steps} stores=10 code={size}",
         f"BaseContext bound uid=1000 bytes={APK[1]}",
-        *(f"{'initialized' if providers and i < 2 else 'pending'} provider={dex}/{ty} {name}"
+        *(f"{'initialized' if providers and i < 3 else 'pending'} provider={dex}/{ty} {name}"
           for i, (dex, ty, name) in enumerate(PROVIDERS)),
         f"provider info=3/1721 authority={PACKAGE}.provider exported=false grantUriPermissions=true metadata=1",
         f"provider info=4/5487 authority={PACKAGE}.notification_image_provider exported=false grantUriPermissions=true metadata=0",
@@ -120,6 +120,8 @@ def expected(arm, level, providers=False):
             "provider base=9472 calls=24 steps=24 fields=51 index=793 instance=794",
             "provider predicate=12766 isClientActivated calls=20 steps=28 lock=2502 field=2460 "
             "checked=4 active=0 onCreate=29661 returned=true",
+            f"provider inherited=4/6279 init=33787 calls=2 steps=2 uid=1000 authority={PACKAGE}.call_sound_provider "
+            "exported=true grantUriPermissions=false onCreate=33791 calls=1 steps=2 returned=true",
             ATTACHED,
         ]
     return rows + [
@@ -164,11 +166,11 @@ def validate(text, arm, level, providers=False):
     return {"architecture": "aarch64" if arm else "x86_64", "file_sha256": APK[2],
             "certificate_sha256": CERT, "ordinary_sdk": 0, "ordinary_exception": stream.CAUSE,
             "diagnostic_attach_api": level, "code_bytes": event[0], "calls": event[1], "steps": event[2],
-            "completed_methods": len(ROUTE) + (22 if providers else 0),
-            "pending_providers": len(PROVIDERS) - (2 if providers else 0),
+            "completed_methods": len(ROUTE) + (24 if providers else 0),
+            "pending_providers": len(PROVIDERS) - (3 if providers else 0),
             "provider_xml": "res/xml/provider_paths.xml", "declared_roots": 4,
-            "provider_methods_compiled": 22 if providers else 3,
-            "provider_code_bytes": (11124 if arm else 8258) if providers else (568 if arm else 400),
+            "provider_methods_compiled": 24 if providers else 3,
+            "provider_code_bytes": (11240 if arm else 8347) if providers else (568 if arm else 400),
             "provider_invoked": providers, "provider_attached": providers, "provider_published": False, "provider_on_create": providers,
             "provider_super_bound": providers, "pending_provider_method": None,
             "next_provider_constructed": providers,
@@ -179,6 +181,8 @@ def validate(text, arm, level, providers=False):
             "configuration_constructor": [1, 12741] if providers else None,
             "checked_accounts": 4 if providers else 0, "active_accounts": 0 if providers else None,
             "next_provider_on_create": True if providers else None,
+            "simple_provider_methods": [[4, 33787, 33791]] if providers else [],
+            "simple_provider_results": [True] if providers else [],
             "pending_static_target": None,
             "provider_path_built": providers,
             "provider_xml_returned": providers, "provider_xml_events": 12 if providers else 0,

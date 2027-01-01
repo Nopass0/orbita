@@ -102,6 +102,18 @@ impl Catalog {
             .then_some((&row.name, &row.authority))
     }
 
+    // Keep manifest order. A provider with metadata needs its own
+    // verified loader, so it also blocks all later simple callbacks.
+    #[cfg(any(test, feature = "startup-probe"))]
+    pub(crate) fn plain_details(&self, index: usize) -> Option<(&str, &str, bool, bool)> {
+        self.next_details()?;
+        let row = self.rows.get(index)?;
+        if index < 2 || self.rows[2..=index].iter().any(|r| r.metadata_count() != 0) {
+            return None;
+        }
+        Some((&row.name, &row.authority, row.exported, row.grants))
+    }
+
     // GET_META_DATA on the calling package's own active paths provider.
     // No resolver for foreign authorities or published grants is implied.
     #[cfg(any(test, feature = "startup-probe"))]

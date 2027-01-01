@@ -208,7 +208,8 @@ impl Event<'_> {
 
 impl State {
     pub(in crate::activity::prologue) fn completed(&self) -> usize {
-        usize::from(self.initialized())
+        self.plain.iter().filter(|row| row.completed()).count()
+            + usize::from(self.initialized())
             + usize::from(
                 self.following
                     .as_ref()
@@ -237,7 +238,8 @@ impl State {
         writeln!(out,"APK prologue provider next={}/{} init={} calls={} steps={} fields={} uid={} authority={} inherited_attach=true",
             link.file,link.ty,link.init,self.calls[10],self.steps[10],receiver.fields.len(),uid,authority.escape_default()).map_err(|_|Bad)?;
         if link.counter.is_some() {
-            return self.report_counter(link, out);
+            self.report_counter(link, out)?;
+            return self.report_plain(start, out);
         }
         writeln!(out,"APK prologue provider onCreate={} calls={} steps={} waiting={}/{} target=1/{} {}->{}()I before class initialization",
             link.create,self.calls[11],self.steps[11],link.file,link.reference,link.target,link.class.escape_default(),link.name.escape_default()).map_err(|_|Bad)?;
