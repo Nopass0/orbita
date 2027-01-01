@@ -168,6 +168,11 @@ desktop-tcp-work = ["desktop-tcp-pair", "orbita-linux-abi/source-tcp-work"]
 # One admission only. No permission or process is cached.
 desktop-tcp-reuse = ["desktop-tcp-pair", "orbita-linux-abi/source-tcp-reuse"]
 desktop-tcp-cache = ["desktop-tcp-quad", "desktop-tcp-reuse", "orbita-linux-abi/source-tcp-cache"]
+# Only the authorized program file can issue an eight-buffer command.
+desktop-tcp-512k = [
+    "desktop-tcp-cache", "orbita-hw/protected-read-512k",
+    "orbita-fs/protected-file-512k", "orbita-linux-abi/source-tcp-512k",
+]
 desktop-r128-profile = [
     "desktop-group-profile", "orbita-fs/protected-file-pair",
     "orbita-linux-abi/source-r128-profile",

@@ -217,12 +217,25 @@ fn physical_quad(first: u32, sectors: u32, lba: u32, len: usize) -> Option<u32> 
     Some(head)
 }
 
+#[cfg(feature = "desktop-tcp-512k")]
+fn physical_512k(first: u32, sectors: u32, lba: u32, len: usize) -> Option<u32> {
+    if len != 524288 {
+        return None;
+    }
+    // Check both halves in the same partition, including the last LBA.
+    let head = physical_quad(first, sectors, lba, 262144)?;
+    let tail = physical_quad(first, sectors, lba.checked_add(512)?, 262144)?;
+    (head.checked_add(512)? == tail).then_some(head)
+}
+
 #[cfg(any(feature = "desktop-usb-pair", feature = "desktop-r128"))]
 impl orbita_fs::fat::frozen::PairedReadPartition for Partition {
     #[cfg(feature = "desktop-usb-quad")]
     const ARCHIVE_QUADS: bool = true;
     #[cfg(feature = "desktop-tcp-quad")]
     const PROGRAM_QUADS: bool = true;
+    #[cfg(feature = "desktop-tcp-512k")]
+    const PROGRAM_512K: bool = true;
 
     fn read_pair_with_work(
         &mut self,
@@ -235,6 +248,12 @@ impl orbita_fs::fat::frozen::PairedReadPartition for Partition {
         let active = || current(bsp) && live(&self.epoch);
         let mut read = || {
             let (first, sectors) = (self.boot.first, self.boot.sectors);
+            #[cfg(feature = "desktop-tcp-512k")]
+            if dst.len() == 524288 {
+                return physical_512k(first, sectors, lba, dst.len()).is_some_and(|at| {
+                    self.disk.read_512k_with_work(at, dst, work, &active).is_ok()
+                });
+            }
             #[cfg(any(feature = "desktop-usb-quad", feature = "desktop-tcp-quad"))]
             if dst.len() > 131072 {
                 return physical_quad(first, sectors, lba, dst.len()).is_some_and(|at| {
@@ -256,6 +275,20 @@ impl orbita_fs::fat::frozen::PairedReadPartition for Partition {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "desktop-tcp-512k")]
+    #[test]
+    fn eight_buffers_fit_one_command_only_inside_the_partition() {
+        use super::physical_512k;
+        assert_eq!(physical_512k(2048, 65536, 64512, 524288), Some(66560));
+        assert_eq!(physical_512k(2048, 65536, 64513, 524288), None);
+        assert_eq!(physical_512k(2048, 1023, 0, 524288), None);
+        assert_eq!(physical_512k(0, u32::MAX, u32::MAX - 512, 524288), None);
+        assert_eq!(physical_512k(u32::MAX - 1022, 1024, 0, 524288), None);
+        for len in [0, 262144, 524287, 524289, 1025 * 512, usize::MAX] {
+            assert_eq!(physical_512k(2048, 65536, 0, len), None);
+        }
+    }
+
     #[cfg(any(feature = "desktop-usb-pair", feature = "desktop-r128"))]
     #[test]
     fn both_legs_must_fit_the_same_boot_partition() {

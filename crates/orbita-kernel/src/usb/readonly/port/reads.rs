@@ -26,7 +26,8 @@ impl Reads {
         }
         let sectors = u16::from_be_bytes([cbw[22], cbw[23]]);
         let bytes = usize::from(sectors) * 512;
-        let program = cfg!(feature = "desktop-tcp-quad") && sectors == 512;
+        let program = (cfg!(feature = "desktop-tcp-quad") && sectors == 512)
+            || (cfg!(feature = "desktop-tcp-512k") && sectors == 1024);
         if (!program && !(1..=256).contains(&sectors)) || cbw[8..12] != (bytes as u32).to_le_bytes() {
             return false;
         }

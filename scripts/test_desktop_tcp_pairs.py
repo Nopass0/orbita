@@ -223,6 +223,9 @@ class Pairs(unittest.TestCase):
     def test_cache_does_not_change_full_admission_or_offline_reopen(self):
         self.check_full_smp(series.CACHE)
 
+    def test_wide_keeps_the_same_devices_and_the_full_file_check(self):
+        self.check_full_smp(series.WIDE)
+
     def check_full_smp(self, policies):
         self.assertEqual(series.processor_count(policies), 2)
         self.assertFalse(set(policies) & series.PAGED)

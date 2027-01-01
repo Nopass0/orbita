@@ -25,6 +25,8 @@ const CHUNK: usize = 64 << 10;
 const PAIR: usize = 2 * CHUNK;
 #[cfg(all(feature = "source-tcp-quad", not(feature = "source-tcp-work")))]
 const QUAD: usize = 2 * PAIR;
+#[cfg(all(feature = "source-tcp-512k", not(feature = "source-tcp-work")))]
+const HALF_MIB: usize = 2 * QUAD;
 const MAX_BYTES: usize = 1 << 20;
 const MAX_US: u64 = 4_000;
 
@@ -173,6 +175,11 @@ impl SourceTcp {
     fn reserve_buffer(&mut self) -> Result<(), &'static str> {
         // Overlap owns two independent pair buffers. Leave it unchanged
         // if both experiments are requested in a single build.
+        #[cfg(all(feature = "source-tcp-512k", not(feature = "source-tcp-work")))]
+        if self.profile.len >= HALF_MIB && self.buffer.try_reserve_exact(HALF_MIB).is_ok() {
+            self.buffer.resize(HALF_MIB, 0);
+            return Ok(());
+        }
         #[cfg(all(feature = "source-tcp-quad", not(feature = "source-tcp-work")))]
         if self.profile.len >= QUAD && self.buffer.try_reserve_exact(QUAD).is_ok() {
             self.buffer.resize(QUAD, 0);
@@ -198,9 +205,17 @@ impl SourceTcp {
         // The immutable source owns adjacency and media checks. Only a
         // refusal *before* I/O allows a normal read. No partial pair or
         // transport error can reach the digest or cause another command.
+        #[cfg(all(feature = "source-tcp-512k", not(feature = "source-tcp-work")))]
+        if remaining >= HALF_MIB && self.buffer.len() >= HALF_MIB {
+            match self.file.try_read_512k_at(self.read, &mut self.buffer[..HALF_MIB]) {
+                Ok(Some(HALF_MIB)) => return Ok(HALF_MIB),
+                Ok(None) if self.source_live() => {}
+                _ => return Err(DENIED),
+            }
+        }
         #[cfg(all(feature = "source-tcp-quad", not(feature = "source-tcp-work")))]
-        if remaining >= QUAD && self.buffer.len() == QUAD {
-            match self.file.try_read_quad_at(self.read, &mut self.buffer) {
+        if remaining >= QUAD && self.buffer.len() >= QUAD {
+            match self.file.try_read_quad_at(self.read, &mut self.buffer[..QUAD]) {
                 Ok(Some(QUAD)) => return Ok(QUAD),
                 Ok(None) if self.source_live() => {}
                 _ => return Err(DENIED),

@@ -17,17 +17,25 @@ const ACTIVE: bool = !cfg!(any(
 
 #[cfg(feature = "desktop-tcp-quad")]
 #[test]
-fn a_512_sector_command_must_finish_all_four_transfers_before_status() {
+fn every_data_buffer_must_finish_before_the_single_status() {
+    check_buffers(512);
+    #[cfg(feature = "desktop-tcp-512k")]
+    check_buffers(1024);
+}
+
+#[cfg(feature = "desktop-tcp-quad")]
+fn check_buffers(sectors: u16) {
+    let count = sectors / 128;
     let mut policy = Reads::default();
-    assert_eq!(policy.command(&command(512)), ACTIVE);
-    for index in 0..4 {
+    assert_eq!(policy.command(&command(sectors)), ACTIVE);
+    for index in 0..count {
         assert_eq!(policy.input(65536, index == 0), ACTIVE);
     }
     assert_eq!(policy.input(13, false), ACTIVE);
     assert!(!policy.input(13, false));
-    for stop in 0..4 {
+    for stop in 0..count {
         for (size, work) in [(13, false), (65535, false), (131072, false)] {
-            assert_eq!(policy.command(&command(512)), ACTIVE);
+            assert_eq!(policy.command(&command(sectors)), ACTIVE);
             for _ in 0..stop {
                 assert_eq!(policy.input(65536, false), ACTIVE);
             }
@@ -35,7 +43,7 @@ fn a_512_sector_command_must_finish_all_four_transfers_before_status() {
             assert!(!policy.input(65536, false));
         }
     }
-    assert_eq!(policy.command(&command(512)), ACTIVE);
+    assert_eq!(policy.command(&command(sectors)), ACTIVE);
     assert_eq!(policy.input(65536, false), ACTIVE);
     assert!(!policy.input(65536, true));
     assert!(!policy.input(13, false));
@@ -56,7 +64,8 @@ fn only_exact_read10_shapes_never_retain_a_previous_command() {
         assert!(!policy.input(13, false));
     }
     assert_eq!(policy.command(&command(512)), ACTIVE && cfg!(feature = "desktop-tcp-quad"));
-    for sectors in [0, 257, 384, 511, 513, u16::MAX] {
+    assert_eq!(policy.command(&command(1024)), ACTIVE && cfg!(feature = "desktop-tcp-512k"));
+    for sectors in [0, 257, 384, 511, 513, 768, 1023, 1025, u16::MAX] {
         assert!(!policy.command(&command(sectors)));
     }
     for index in [8, 12, 13, 14, 15, 22, 23] {

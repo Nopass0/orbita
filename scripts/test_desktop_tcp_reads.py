@@ -26,7 +26,7 @@ class Requests(unittest.TestCase):
         total = 936*512
         values = requests.collect(data, self.allocation, total)
         self.assertEqual(values, dict(commands=6, program_commands=4, program_bytes=904*512,
-                                      program_256k=1, program_128k=1, program_64k=1))
+                                      program_256k=1, program_128k=1, program_64k=1, program_512k=0))
         checked = requests.checked(values, total, allow_quad=True)
         self.assertEqual(checked["scsi_program_bytes"], 904*512)
         for change in (dict(commands=True), dict(program_bytes=1), dict(program_bytes=total),
@@ -37,6 +37,56 @@ class Requests(unittest.TestCase):
             requests.checked(values, total, allow_quad=False)
         with self.assertRaises(ValueError):
             requests.collect(data, self.allocation, total - 512)
+
+    def test_wide_commands_stay_within_the_program_and_require_a_separate_grant(self):
+        total = 512 << 10
+        for lba in (self.start, self.end - 1024):
+            values = requests.collect(read(lba, 1024), self.allocation, total)
+            self.assertEqual(values["program_512k"], 1)
+            self.assertEqual(values["program_commands"], 1)
+            requests.checked(values, total, allow_quad=True, allow_wide=True)
+            for quad, wide in [(False, False), (True, False), (False, True)]:
+                with self.assertRaises(ValueError):
+                    requests.checked(values, total, allow_quad=quad, allow_wide=wide)
+        for lba, count in [(2048, 1024), (self.start - 1, 1024), (self.end - 1023, 1024),
+                           (self.start, 1023), (self.start, 1025), (self.start, 768)]:
+            with self.assertRaises(ValueError):
+                requests.collect(read(lba, count), self.allocation, count*512)
+
+    def test_wide_comparison_rejects_the_wrong_command_width_in_either_kernel(self):
+        case = fixtures.Pairs()
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        case.check_full_smp(series.WIDE)
+        paths = {}
+        profiles = {}
+        for name, policy, online in series.schedule(series.WIDE):
+            if online:
+                path = case.root / name / "results.json"
+                report = json.loads(path.read_text())
+                count = 1120 if policy == "cache" else 560
+                profiles[policy] = report["runs"][0]["scsi"] = dict(
+                    commands=count + 1600, program_commands=count, program_bytes=280 << 20,
+                    program_64k=0, program_128k=0, program_256k=count if policy == "cache" else 0,
+                    program_512k=count if policy == "wide" else 0)
+                path.write_text(json.dumps(report))
+                paths[policy] = path
+
+        def compare():
+            return series.summary(case.root, case.hashes, series.WIDE, scsi=True)
+
+        result = compare()
+        self.assertEqual(result["paired_median"]["scsi_program_commands"], -560)
+        self.assertEqual(result["paired_median"]["program_bytes_above_file_size"], 0)
+        for policy, other in (("wide", "cache"), ("cache", "wide")):
+            path = paths[policy]
+            saved = path.read_text()
+            report = json.loads(saved)
+            report["runs"][0]["scsi"] = profiles[other]
+            path.write_text(json.dumps(report))
+            with self.assertRaises(ValueError):
+                compare()
+            path.write_text(saved)
 
     def test_truncation_invalid_sizes_and_extent_violations(self):
         for data, sectors in ((b"", 0), (read(self.start, 512)[:-1], 512), (read(self.start, 511), 511),

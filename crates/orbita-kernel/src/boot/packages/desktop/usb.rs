@@ -554,8 +554,10 @@ fn register(fs: &mut MemoryVolume, mount: &Mount) -> Result<usize, FsError> {
             let file = mount.deferred(&path, &item)?;
             #[cfg(all(feature = "desktop-r128", not(feature = "desktop-tcp-quad")))]
             let file = file.with_program_pairs();
-            #[cfg(feature = "desktop-tcp-quad")]
+            #[cfg(all(feature = "desktop-tcp-quad", not(feature = "desktop-tcp-512k")))]
             let file = file.with_program_quads();
+            #[cfg(feature = "desktop-tcp-512k")]
+            let file = file.with_program_512k();
             let file = Arc::new(file);
             #[cfg(not(feature = "desktop-usb-crashpad"))]
             let source = file.clone();

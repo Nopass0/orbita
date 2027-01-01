@@ -12,7 +12,7 @@ import desktop_usb as disk
 import desktop_usb_index as placement
 
 
-READ = re.compile(rb"scsi_disk_dma_command_READ Read \(sector (0|[1-9][0-9]{0,5}), count ([1-9][0-9]{0,2})\)\n")
+READ = re.compile(rb"scsi_disk_dma_command_READ Read \(sector (0|[1-9][0-9]{0,5}), count ([1-9][0-9]{0,2}|1024)\)\n")
 MAX_BYTES = 4 << 20
 MAX_COMMANDS = 65536
 
