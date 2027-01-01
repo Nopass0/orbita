@@ -850,6 +850,10 @@ impl Machine<'_> {
                 }
                 return self.capture.as_mut().ok_or(9)?.write(channel, data);
             }
+            #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(any(feature = "tools", target_os = "orbita"))))]
+            if let Some(capture) = &mut self.capture {
+                capture.observe_console(data);
+            }
             // The native backend deliberately emits no application text
             // through println!. Keep the checked read above, but don't copy
             // discarded output into a second buffer or scan for line ends.

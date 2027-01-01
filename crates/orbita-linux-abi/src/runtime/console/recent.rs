@@ -43,6 +43,18 @@ impl Recent {
 }
 
 impl Capture {
+    #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(any(feature = "tools", target_os = "orbita"))))]
+    pub(in crate::runtime) fn observe_console(&mut self, data: &[u8]) {
+        if self.startup_messages.is_some() && !self.before_trap {
+            self.plain.accept(data);
+        }
+    }
+
+    #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(any(feature = "tools", target_os = "orbita"))))]
+    pub(in crate::runtime) fn console_counts(&self) -> [u32; 3] {
+        self.plain.totals
+    }
+
     pub(in crate::runtime) fn begin_call(&mut self) {
         if self.window && !self.before_trap {
             // A failed or filtered call also breaks adjacency. Calls answered
@@ -50,6 +62,10 @@ impl Capture {
             #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(any(feature = "tools", target_os = "orbita"))))]
             if self.recent.pending != 0 {
                 self.recent.partial = None;
+            }
+            #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(any(feature = "tools", target_os = "orbita"))))]
+            if self.startup_messages.is_some() {
+                self.plain.begin();
             }
             self.recent.pending = 0;
             self.recent.latest = false;
@@ -67,6 +83,10 @@ impl Capture {
             return;
         }
         let r = &mut self.recent;
+        #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(any(feature = "tools", target_os = "orbita"))))]
+        if self.startup_messages.is_some() {
+            self.plain.finish(pid, nr, result);
+        }
         let len = core::mem::take(&mut r.pending);
         let exact = len != 0 && matches!(nr, 1 | 20) && result == Ok(len as u64);
         #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(any(feature = "tools", target_os = "orbita"))))]

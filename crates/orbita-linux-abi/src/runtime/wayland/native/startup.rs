@@ -10,7 +10,7 @@ struct Summary<T> {
     ip: [u64; 5],
     archive: [u64; 3],
     missing: [u16; 4],
-    messages: Option<[u32; 6]>,
+    messages: Option<([u32; 6], [u32; 3])>,
     queues: crate::runtime::unix::observed::Queues,
 }
 
@@ -59,7 +59,9 @@ pub(super) fn sample<'a>(machine: &'a Machine<'_>) -> impl Display + 'a {
     }
     #[cfg(not(any(feature = "tools", target_os = "orbita")))]
     if let Some(capture) = &machine.capture {
-        summary.messages = capture.startup_messages;
+        summary.messages = capture
+            .startup_messages
+            .map(|values| (values, capture.console_counts()));
     }
     summary
 }
@@ -75,10 +77,12 @@ impl<T: Display> Display for Summary<T> {
             "{} services={requests}/{live}/{partial}/{pending}/{streams}/{datagrams}/{attempts}/{open_error}/{connect_error}/{opens}/{read}/{mapped}/{a}/{b}/{c}/{d}",
             self.activity
         )?;
-        if let Some([writes, complete, topics, joined, more, clipped]) = self.messages {
+        if let Some(([writes, complete, topics, joined, more, clipped], [plain, lines, markers])) =
+            self.messages
+        {
             write!(
                 f,
-                "/{writes}/{complete}/{topics}/{joined}/{more}/{clipped}/{}",
+                "/{writes}/{complete}/{topics}/{joined}/{more}/{clipped}/{plain}/{lines}/{markers}/{}",
                 self.queues
             )?;
         }
@@ -261,10 +265,58 @@ mod tests {
             m.record_completion(1, &args, result);
             for _ in 0..2 {
                 let report = sample(&m).to_string();
-                assert_eq!(report.ends_with("/1/1/8/0/0/0/0/0/0/0/0/0/0/0/0"), origin);
+                assert_eq!(
+                    report.ends_with("/1/1/8/0/0/0/0/0/0/0/0/0/0/0/0/0/0/0"),
+                    origin
+                );
                 assert!(!report.contains("private") && !report.contains("495742"));
             }
             assert!(m.capture.as_ref().unwrap().diagnostic()[0].contains("495742"));
+        }
+    }
+
+    #[cfg(not(any(feature = "tools", target_os = "orbita")))]
+    #[test]
+    fn ordinary_console_hints_follow_a_duplicate_and_do_not_expose_redirected_bytes() {
+        use crate::{
+            runtime::{Registers, console::Capture},
+            store::desktop::file::{DesktopFile, tests::Synthetic},
+        };
+        use alloc::rc::Rc;
+        let mut fs = Store::new();
+        let mut m = Machine::new(&mut fs, false);
+        m.fs.pending.origin = Some(Rc::new(DesktopFile::open(Synthetic::new(1 << 20)).unwrap()));
+        Capture::watch_window(&mut m);
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        let alias = m.files(32, [1, 0, 0, 0, 0, 0]).unwrap();
+        assert_eq!(m.files(33, [2, 1, 0, 0, 0, 0]), Ok(1));
+        for (fd, line) in [
+            (alias, b"Starting app.\n".as_slice()),
+            (alias, b"blackbox: private-52834\n"),
+            (1, b"Starting updater.\n"),
+        ] {
+            m.vm.write(p, line).unwrap();
+            let args = [fd, p, line.len() as u64, 0, 0, 0];
+            let result = m
+                .dispatch(
+                    &mut Registers {
+                        rax: 1,
+                        ..Default::default()
+                    },
+                    args,
+                )
+                .unwrap();
+            assert_eq!(result, Ok(line.len() as u64));
+            m.record_completion(1, &args, result);
+        }
+        assert_eq!(
+            m.capture.as_ref().unwrap().diagnostic(),
+            ["stderr  Starting updater."]
+        );
+        for _ in 0..2 {
+            let report = sample(&m).to_string();
+            assert!(report.ends_with("/1/1/0/0/0/0/2/2/33/0/0/0/0/0/0/0/0/0"));
+            assert!(!report.contains("private") && !report.contains("52834"));
         }
     }
 

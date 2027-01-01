@@ -12,6 +12,8 @@ use alloc::sync::Arc;
 pub mod linked;
 #[cfg(feature = "syscall-tail")]
 mod recent;
+#[cfg(all(feature = "source-key-proof", feature = "source-origin", not(any(feature = "tools", target_os = "orbita"))))]
+mod plain;
 
 const OUTPUT: usize = 1 << 20;
 const WINDOW_TAIL: usize = 2048;
@@ -35,6 +37,8 @@ pub(super) struct Capture {
     recent: recent::Recent,
     #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(any(feature = "tools", target_os = "orbita"))))]
     pub(super) startup_messages: Option<[u32; 6]>,
+    #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(any(feature = "tools", target_os = "orbita"))))]
+    plain: plain::Plain,
 }
 
 impl Capture {

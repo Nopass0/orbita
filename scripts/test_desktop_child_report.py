@@ -193,6 +193,30 @@ class ChildReport(unittest.TestCase):
             with self.subTest(line=line), self.assertRaises(ValueError):
                 report.startup(base.format(0) + line, dict(pid=2, mapping_ms=0))
 
+    def test_console_markers_are_bounded_distinct_and_primary_only(self):
+        base = ("usb-loading: pid=2 turns={} calls=30 timers=0 unsupported=0 children=0 clients=0"
+                " protocol=0 commits=0 read=0 mapped=0 phase=1 free_bytes=32 free_blocks=2 used_frames=3"
+                " origin=1/0/0 waits=0/0/1/0/0/0/0/0/0/0/0/0/0 seen=7 leader=3"
+                " recent=1/1/0/1 errors=- files=- services=0/0/0/0/0/0/0/0/0/0/0/0/0/0/0/0"
+                "/1/1/8/0/0/0{}/0/0/0/0/0/0/0/0/0")
+        job = dict(pid=2, mapping_ms=0)
+        for turn, value in [(0, "/0/0/0"), (1, "/2/2/33"), (2, "/3/2/33")]:
+            report.startup(base.format(turn, value), job)
+        details = job["startup"][-1]["activity"]["services"]
+        self.assertEqual(details["console"], dict(writes=3, lines=2,
+                         markers=["starting_app", "blackbox_prefix"]))
+        self.assertEqual(details["stderr"]["topics"], ["missing_module"])
+        self.assertEqual(details["wayland"]["unread_bytes"], 0)
+        for value in ("", "/3", "/3/2", "/4/3/private", "/4/3/64", "/4/3/1", "/3/3/35",
+                      "/2/2/33", "/4/1/33", "/4/3/39", "/7/2/33", "/4/5/33"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                report.startup(base.format(4, value), job)
+        self.assertEqual(len(job["startup"]), 3)
+        legacy = dict(pid=2, mapping_ms=0)
+        report.startup(base.format(0, ""), legacy)
+        with self.assertRaises(ValueError):
+            report.startup(base.format(1, "/0/0/0"), legacy)
+
     def test_display_replies_and_main_reader_are_distinct_and_never_contain_fds(self):
         prefix = ("usb-loading: pid=2 turns={} calls=30 timers=0 unsupported=0 children=0 clients=2"
                   " protocol=0 commits=0 read=0 mapped=0 phase=2 free_bytes=32 free_blocks=2 used_frames=3"

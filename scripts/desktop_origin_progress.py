@@ -100,6 +100,26 @@ def _messages(values, fields, old):
     return result
 
 
+CONSOLE_MARKERS = ("starting_app", "starting_updater", "quitting_secondary",
+                   "modules_prefix", "updates_prefix", "blackbox_prefix")
+
+
+def _console(values, fields, stderr, old):
+    writes, lines, mask = values
+    primary = fields["activity"]["primary"]
+    seen = primary["seen"] if primary else fields["calls"]
+    if (not lines <= writes <= LIMIT or writes + stderr["writes"] > seen
+            or mask >= 1 << len(CONSOLE_MARKERS)):
+        raise ValueError("inconsistent startup console counters")
+    previous = old.get("console", dict(writes=0, lines=0, markers=[]))
+    names = [name for i, name in enumerate(CONSOLE_MARKERS) if mask & (1 << i)]
+    before = previous["markers"]
+    if (not set(before) <= set(names)
+            or not len(names) - len(before) <= lines - previous["lines"] <= writes - previous["writes"]):
+        raise ValueError("inconsistent startup console history")
+    return dict(writes=writes, lines=lines, markers=names)
+
+
 def _reply_queues(values, clients, live, main):
     size, packets, rights, primary, closed, watching, pending = values
     poll = (main or {}).get("poll_interests", {})
@@ -120,7 +140,7 @@ def _reply_queues(values, clients, live, main):
 
 def services(value, fields, prior):
     """A read-only family snapshot. Counts can outlive the original group."""
-    if len(value) > 288:
+    if len(value) > 320:
         raise ValueError("oversized service history")
     (requests, live, partial, pending, streams, datagrams, connects, open_error, connect_error,
      opens, read, mapped, a, b, c, d, *messages) = map(detail.number, value.split("/"))
@@ -138,6 +158,10 @@ def services(value, fields, prior):
                   ip=dict(streams=streams, datagrams=datagrams, connects=connects,
                           open_error=open_error, connect_error=connect_error),
                   archive=dict(opens=opens, read=read, mapped=mapped), unsupported_numbers=missing)
+    console = None
+    if len(messages) == 18:
+        console = messages[6:9]
+        messages = messages[:6] + messages[9:]
     if len(messages) in (8, 15):
         messages, queues = messages[:6], messages[6:]
         server, client, *remaining = queues
@@ -151,8 +175,12 @@ def services(value, fields, prior):
         raise ValueError("unexpected startup service record width")
     if messages:
         result["stderr"] = _messages(messages, fields, prior.get("services", {}))
+    if console is not None:
+        result["console"] = _console(console, fields, result["stderr"], prior.get("services", {}))
     if "services" in prior:
         old = prior["services"]
+        if ("console" in old) != ("console" in result):
+            raise ValueError("mixed startup console observations")
         if ("unread_bytes" in result["wayland"]) != ("unread_bytes" in old["wayland"]):
             raise ValueError("mixed display reply observations")
         if bool(messages) != ("stderr" in old):
