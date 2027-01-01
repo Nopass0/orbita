@@ -127,7 +127,7 @@ pub(super) struct Events(
     pub(in crate::runtime) [u64; 2],
     // Main poll at entry: slots, all/read/write, RDNORM-only and service classes.
     #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(feature = "tools")))]
-    pub(in crate::runtime) Option<[u32; 6]>,
+    pub(in crate::runtime) Option<Interests>,
 );
 
 impl Clone for Events {
@@ -200,10 +200,18 @@ pub(super) struct Waiting {
     pub(super) count: usize,
     pub(super) deadline: Option<Instant>,
 }
+#[cfg(all(feature = "source-key-proof", feature = "source-origin", not(feature = "tools")))]
+#[derive(Default)]
+pub(in crate::runtime) struct Interests {
+    pub(in crate::runtime) fields: [u32; 6],
+    pub(in crate::runtime) readers: super::unix::observed::Readers,
+}
+
 // Only classify rows already validated and looked up by collect. The
 // scheduler never copies, re-reads or queries a descriptor for the report.
 #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(feature = "tools")))]
-fn poll_class(row: &mut [u32; 6], source: Option<&Source>, interest: u32) {
+fn poll_class(observed: &mut Interests, source: Option<&Source>, interest: u32) {
+    let row = &mut observed.fields;
     let bit = match source {
         Some(Source::Counter { .. }) => 1,
         Some(Source::Pipe { output: false, .. }) => 2,
@@ -213,7 +221,11 @@ fn poll_class(row: &mut [u32; 6], source: Option<&Source>, interest: u32) {
             match socket.pair() {
                 None => 8,
                 Some(pair) if socket.is_private_stream() => {
-                    row[5] |= u32::from(pair.poll_service());
+                    let service = pair.poll_service();
+                    row[5] |= u32::from(service);
+                    if service == 1 && interest & (IN | RDNORM) != 0 {
+                        observed.readers.add(pair);
+                    }
                     512
                 }
                 Some(_) => 1024,
@@ -531,7 +543,7 @@ impl Events {
         fds: &BTreeMap<i32, Descriptor>,
         wait: Waiting,
         #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(feature = "tools")))]
-        mut classes: Option<&mut [u32; 6]>,
+        mut classes: Option<&mut Interests>,
     ) -> Result<u64> {
         if wait.ep == -1 {
             let mut count = 0;
@@ -720,7 +732,7 @@ impl Machine<'_> {
         }
         #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(feature = "tools")))]
         let mut classes = (!probe && ep == -1 && self.family.pid() == 1
-            && self.tid == self.family.local_pid()).then_some([0; 6]);
+            && self.tid == self.family.local_pid()).then(Interests::default);
         let ready = self.events.collect_at_entry(
             &mut self.vm, &self.fds, request,
             #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(feature = "tools")))]

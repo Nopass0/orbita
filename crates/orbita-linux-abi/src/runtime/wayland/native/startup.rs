@@ -11,7 +11,7 @@ struct Summary<T> {
     archive: [u64; 3],
     missing: [u16; 4],
     messages: Option<[u32; 6]>,
-    queues: [u8; 2],
+    queues: crate::runtime::unix::observed::Queues,
 }
 
 pub(super) fn sample<'a>(machine: &'a Machine<'_>) -> impl Display + 'a {
@@ -22,7 +22,7 @@ pub(super) fn sample<'a>(machine: &'a Machine<'_>) -> impl Display + 'a {
         archive: [0; 3],
         missing: [0; 4],
         messages: None,
-        queues: [0; 2],
+        queues: Default::default(),
     };
     if let Some(d) = &machine.display {
         summary.display[0] = d.frame.metrics.as_ref().map_or(0, |m| m.requests);
@@ -32,9 +32,8 @@ pub(super) fn sample<'a>(machine: &'a Machine<'_>) -> impl Display + 'a {
         for client in &d.clients {
             summary.display[2] += u64::from(!client.bytes.is_empty());
             summary.display[3] += u64::from(client.has_pending_output());
-            let (incoming, outgoing) = client.socket.pending_directions();
-            summary.queues[0] += u8::from(incoming);
-            summary.queues[1] += u8::from(outgoing);
+            let readers = summary.activity.poll.map(|p| &p.readers);
+            summary.queues.add(&client.socket, readers);
         }
     }
     if let Some(stats) = &machine.metrics {
@@ -77,8 +76,11 @@ impl<T: Display> Display for Summary<T> {
             self.activity
         )?;
         if let Some([writes, complete, topics, joined, more, clipped]) = self.messages {
-            let [server, client] = self.queues;
-            write!(f, "/{writes}/{complete}/{topics}/{joined}/{more}/{clipped}/{server}/{client}")?;
+            write!(
+                f,
+                "/{writes}/{complete}/{topics}/{joined}/{more}/{clipped}/{}",
+                self.queues
+            )?;
         }
         Ok(())
     }
@@ -138,21 +140,92 @@ mod tests {
         let address = b"\x01\0/run/user/1000/wayland-0\0";
         m.vm.write(p, address).unwrap();
         let fd = m.network(41, [1, 1, 0, 0, 0, 0]).unwrap();
-        m.network(42, [fd, p, address.len() as u64, 0, 0, 0]).unwrap();
+        m.network(42, [fd, p, address.len() as u64, 0, 0, 0])
+            .unwrap();
         m.service_display();
         m.vm.put(p + 96, 1 | (12 << 48)).unwrap();
         m.vm.put(p + 104, 2).unwrap();
         assert_eq!(m.files(1, [fd, p + 96, 12, 0, 0, 0]), Ok(12));
-        assert!(sample(&m).to_string().ends_with("/0/0/0/0/0/0/1/0"));
+        assert!(
+            sample(&m)
+                .to_string()
+                .ends_with("/0/0/0/0/0/0/1/0/0/0/0/0/0/0/0")
+        );
         m.service_display();
         for _ in 0..2 {
-            assert!(sample(&m).to_string().ends_with("/0/0/0/0/0/0/0/1"));
+            assert!(
+                sample(&m)
+                    .to_string()
+                    .ends_with("/0/0/0/0/0/0/0/1/24/1/0/1/0/0/0")
+            );
         }
         assert_eq!(m.files(0, [fd, p + 128, 5, 0, 0, 0]), Ok(5));
-        assert!(sample(&m).to_string().ends_with("/0/0/0/0/0/0/0/1"));
+        assert!(
+            sample(&m)
+                .to_string()
+                .ends_with("/0/0/0/0/0/0/0/1/19/1/0/1/0/0/0")
+        );
         assert_eq!(m.files(0, [fd, p + 133, 19, 0, 0, 0]), Ok(19));
-        assert!(sample(&m).to_string().ends_with("/0/0/0/0/0/0/0/0"));
+        assert!(
+            sample(&m)
+                .to_string()
+                .ends_with("/0/0/0/0/0/0/0/0/0/0/0/0/0/0/0")
+        );
         assert_eq!(m.vm.word(p + 128), Ok(2 | (12 << 48)));
+    }
+
+    #[cfg(not(any(feature = "tools", target_os = "orbita")))]
+    #[test]
+    fn compare_the_main_poll_with_each_socket_without_waking_or_draining_either_queue() {
+        use crate::{
+            runtime::{Registers, console::Capture},
+            store::desktop::file::{DesktopFile, tests::Synthetic},
+        };
+        use alloc::rc::Rc;
+        let mut fs = Store::new();
+        let mut env = environment(&mut fs);
+        let mut m = Machine::new(&mut fs, false);
+        m.fs.pending.origin = Some(Rc::new(DesktopFile::open(Synthetic::new(1 << 20)).unwrap()));
+        Capture::watch_window(&mut m);
+        m.start_display(&mut env).unwrap();
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        let address = b"\x01\0/run/user/1000/wayland-0\0";
+        m.vm.write(p, address).unwrap();
+        let connect = |m: &mut Machine<'_>| {
+            let fd = m.network(41, [1, 1, 0, 0, 0, 0]).unwrap();
+            m.network(42, [fd, p, address.len() as u64, 0, 0, 0])
+                .unwrap();
+            m.service_display();
+            fd
+        };
+        let a = connect(&mut m);
+        let b = connect(&mut m);
+        let alias = m.files(32, [a, 0, 0, 0, 0, 0]).unwrap();
+        m.vm.put(p + 96, 1 | (12 << 48)).unwrap();
+        m.vm.put(p + 104, 2).unwrap();
+        assert_eq!(m.files(1, [b, p + 96, 12, 0, 0, 0]), Ok(12));
+        m.service_display();
+        m.vm.put(p + 32, a | (1 << 32)).unwrap();
+        m.vm.put(p + 40, alias | (64 << 32)).unwrap();
+        m.vm.put(p + 64, 60).unwrap();
+        assert_eq!(m.event_syscall(271, [p + 32, 2, p + 64, 0, 0, 0]), Ok(0));
+        let mut regs = Registers::default();
+        m.rotate(&mut regs, false).unwrap();
+        for _ in 0..2 {
+            let row = sample(&m).to_string();
+            assert!(row.ends_with("/0/1/24/1/0/1/0/1/0"), "{row}");
+            assert!(m.scheduler_parked);
+        }
+        assert_eq!(m.files(1, [a, p + 96, 12, 0, 0, 0]), Ok(12));
+        m.service_display();
+        assert!(sample(&m).to_string().ends_with("/0/2/48/2/0/2/0/1/1"));
+        m.poll_runnable(&mut regs).unwrap();
+        assert_eq!(regs.rax, 2);
+        assert!(sample(&m).to_string().ends_with("/0/2/48/2/0/2/0/0/0"));
+        for fd in [a, b] {
+            assert_eq!(m.files(0, [fd, p + 128, 24, 0, 0, 0]), Ok(24));
+            assert_eq!(m.vm.word(p + 128), Ok(2 | (12 << 48)));
+        }
     }
 
     #[cfg(not(any(feature = "tools", target_os = "orbita")))]
@@ -188,7 +261,7 @@ mod tests {
             m.record_completion(1, &args, result);
             for _ in 0..2 {
                 let report = sample(&m).to_string();
-                assert_eq!(report.ends_with("/1/1/8/0/0/0/0/0"), origin);
+                assert_eq!(report.ends_with("/1/1/8/0/0/0/0/0/0/0/0/0/0/0/0"), origin);
                 assert!(!report.contains("private") && !report.contains("495742"));
             }
             assert!(m.capture.as_ref().unwrap().diagnostic()[0].contains("495742"));

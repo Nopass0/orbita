@@ -100,9 +100,27 @@ def _messages(values, fields, old):
     return result
 
 
+def _reply_queues(values, clients, live, main):
+    size, packets, rights, primary, closed, watching, pending = values
+    poll = (main or {}).get("poll_interests", {})
+    # The display uses streams. Empty writes never enqueue a packet and
+    # rights cannot survive its first consumed byte. A poll table can have
+    # aliases, but each identified live connection counts only once.
+    if (not clients <= packets <= min(size, 1024 * clients) or size > 262144 * clients
+            or rights > min(253 * packets, 1024 * clients) or max(primary, closed) > clients
+            or watching > min(live, poll.get("slots", 0)) or pending > min(watching, clients)
+            or watching + clients - pending > live
+            or watching and ("wayland" not in poll.get("private_services", [])
+                             or "unix_named" not in poll.get("read", []))):
+        raise ValueError("inconsistent display reply queues")
+    return dict(unread_bytes=size, unread_packets=packets, unread_rights=rights,
+                unread_primary_connector=primary, unread_read_closed=closed,
+                main_poll_readers=watching, unread_in_main_poll=pending)
+
+
 def services(value, fields, prior):
     """A read-only family snapshot. Counts can outlive the original group."""
-    if len(value) > 272:
+    if len(value) > 288:
         raise ValueError("oversized service history")
     (requests, live, partial, pending, streams, datagrams, connects, open_error, connect_error,
      opens, read, mapped, a, b, c, d, *messages) = map(detail.number, value.split("/"))
@@ -120,17 +138,23 @@ def services(value, fields, prior):
                   ip=dict(streams=streams, datagrams=datagrams, connects=connects,
                           open_error=open_error, connect_error=connect_error),
                   archive=dict(opens=opens, read=read, mapped=mapped), unsupported_numbers=missing)
-    if len(messages) == 8:
-        *messages, server, client = messages
+    if len(messages) in (8, 15):
+        messages, queues = messages[:6], messages[6:]
+        server, client, *remaining = queues
         if max(server, client) > live:
             raise ValueError("invalid pending local socket directions")
         result["wayland"].update(unread_by_server=server, unread_by_client=client)
+        if remaining:
+            summary = _reply_queues(remaining, client, live, fields["activity"]["primary"])
+            result["wayland"].update(summary)
     elif len(messages) not in (0, 3):
         raise ValueError("unexpected startup service record width")
     if messages:
         result["stderr"] = _messages(messages, fields, prior.get("services", {}))
     if "services" in prior:
         old = prior["services"]
+        if ("unread_bytes" in result["wayland"]) != ("unread_bytes" in old["wayland"]):
+            raise ValueError("mixed display reply observations")
         if bool(messages) != ("stderr" in old):
             raise ValueError("mixed startup stderr formats")
         cumulative = (("wayland", ("requests",)), ("ip", ("streams", "datagrams", "connects")),

@@ -20,6 +20,8 @@ pub use native::{Desktop, ParkedDesktop, Statistics, Step, WindowFailure};
 pub use shm::WindowFrame;
 #[cfg(all(feature = "source-desktop-disk", not(any(feature = "tools", target_os = "orbita"))))]
 pub use native::SourceTcp;
+#[cfg(all(feature = "source-tcp-reopen", not(any(feature = "tools", target_os = "orbita"))))]
+pub use native::{ReadBlocks, RecentProgram};
 mod geometry;
 #[cfg(all(any(feature = "syscall-tail", feature = "input-profile"), not(feature = "tools")))]
 mod gesture;
@@ -52,7 +54,7 @@ use surface::Surface;
 use wire::{Arg::*, Request, event};
 
 type Result<T> = core::result::Result<T, &'static str>;
-const MAX_CLIENTS: usize = 4;
+pub(in crate::runtime) const MAX_CLIENTS: usize = 4;
 const MAX_OBJECTS: usize = 512;
 const MAX_RIGHTS: usize = 32;
 const MAX_STREAM: usize = 128 << 10;

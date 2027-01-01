@@ -91,13 +91,13 @@ mod clock;
 // Borrow only the original group, irrespective of the last scheduled
 // group or its namespace. Do not resolve a wait or read registers.
 #[cfg(all(feature = "source-key-proof", feature = "source-origin"))]
-struct Startup<'a> {
+pub(in crate::runtime) struct Startup<'a> {
     #[cfg(not(target_os = "orbita"))]
     tail: &'a crate::runtime::tail::Tail,
     owner: Option<&'a Identity>,
     waits: [usize; 13],
     epolls: [u64; 2],
-    poll: Option<[u32; 6]>,
+    pub(in crate::runtime) poll: Option<&'a crate::runtime::events::Interests>,
     clock: clock::Sample,
     groups: usize,
     peers: usize,
@@ -106,11 +106,11 @@ struct Startup<'a> {
 
 #[cfg(all(feature = "source-key-proof", feature = "source-origin"))]
 impl Machine<'_> {
-    pub(in crate::runtime) fn startup_activity(&self) -> impl core::fmt::Display + '_ {
+    pub(in crate::runtime) fn startup_activity(&self) -> Startup<'_> {
         self.startup_activity_at(crate::time::Instant::now())
     }
 
-    fn startup_activity_at(&self, now: crate::time::Instant) -> impl core::fmt::Display + '_ {
+    fn startup_activity_at(&self, now: crate::time::Instant) -> Startup<'_> {
         let current = (!self.scheduler_parked).then_some(self.tid);
         let active = (&self.family.active, &self.tasks, current, &self.events);
         let queued = self.family.queue.iter().map(|b| (&b.identity, &b.tasks, None, &b.events));
@@ -135,7 +135,7 @@ impl Machine<'_> {
                 sample.waits = waits;
                 sample.epolls = events.1;
                 if polling {
-                    sample.poll = events.2;
+                    sample.poll = events.2.as_ref();
                 }
             } else {
                 sample.peers += waits[2..12].iter().sum::<usize>();
@@ -158,7 +158,7 @@ impl core::fmt::Display for Startup<'_> {
         }
         owner.activity.startup(f, &owner.diagnostics)?;
         write!(f, " clock={}", self.clock)?;
-        if let Some([slots, all, reads, writes, normal, services]) = self.poll {
+        if let Some([slots, all, reads, writes, normal, services]) = self.poll.map(|p| p.fields) {
             write!(f, " interests={slots}/{all}/{reads}/{writes}/{normal}/{services}")?;
         }
         let [checks, ready] = self.epolls;

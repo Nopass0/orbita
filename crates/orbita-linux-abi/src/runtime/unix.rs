@@ -14,6 +14,8 @@ use alloc::rc::{Rc, Weak};
 
 #[cfg(all(any(feature = "syscall-tail", feature = "input-profile", feature = "frame-turn", feature = "initial-paint"), not(feature = "tools")))]
 pub(super) mod receipt;
+#[cfg(all(feature = "source-key-proof", feature = "source-origin", not(feature = "tools")))]
+pub(super) mod observed;
 
 /// Capacity in bytes of each independent direction of a local socket pair.
 pub(super) const MAX_QUEUED: usize = 256 * 1024;
@@ -156,15 +158,6 @@ impl Local {
     #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(feature = "tools")))]
     pub(super) fn poll_service(&self) -> u8 {
         self.inbox.borrow().service
-    }
-
-    #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(feature = "tools")))]
-    pub(super) fn pending_directions(&self) -> (bool, bool) {
-        // At the display endpoint, bytes in the peer inbox have already
-        // left the display output buffer. Never peek, dequeue or wake.
-        let incoming = self.inbox.borrow().bytes != 0;
-        let outgoing = self.remote.upgrade().is_some_and(|q| q.borrow().bytes != 0);
-        (incoming, outgoing)
     }
 
     pub(super) fn ready(&self) -> u32 {
