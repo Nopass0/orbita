@@ -31,7 +31,7 @@ def lines(arm, level, providers=False):
         event(arm, 7, probe["base"]["totals"](arm, True)),
         "APK stream Open elapsed_ms=Some(3) result=" + probe["stream"].THROWN,
         "APK prologue refused File unavailable in this home",
-        event(arm, 8, (26644 if arm else 19595, 753, 1067) if providers else (8932 if arm else 6561, 88, 113)),
+        event(arm, 8, (27740 if arm else 20384, 804, 1130) if providers else (8932 if arm else 6561, 88, 113)),
     ]
     return records + ["APK prologue " + line for line in probe["expected"](arm, level, providers)]
 
@@ -91,17 +91,17 @@ class Contract(unittest.TestCase):
                 text = "\n".join(lines(arm, level, True))
                 with redirect_stdout(StringIO()):
                     result = probe["validate"](text, arm, level, True)
-                self.assertEqual(result["completed_methods"], 43)
-                self.assertEqual(result["calls"], 753)
-                self.assertEqual(result["steps"], 1067)
-                self.assertEqual(result["provider_code_bytes"], 17712 if arm else 13034)
+                self.assertEqual(result["completed_methods"], 45)
+                self.assertEqual(result["calls"], 804)
+                self.assertEqual(result["steps"], 1130)
+                self.assertEqual(result["provider_code_bytes"], 18808 if arm else 13823)
                 self.assertTrue(result["provider_invoked"])
                 self.assertTrue(result["provider_attached"])
                 self.assertFalse(result["provider_published"])
                 self.assertEqual(result["pending_providers"], 1)
                 self.assertTrue(result["provider_on_create"])
                 self.assertTrue(result["provider_super_bound"])
-                self.assertEqual(result["provider_methods_compiled"], 35)
+                self.assertEqual(result["provider_methods_compiled"], 36)
                 self.assertEqual(result["pending_provider_method"], 24726)
                 self.assertTrue(result["next_provider_constructed"])
                 self.assertEqual(result["next_provider_static_target"], [1, 12747])
@@ -123,7 +123,9 @@ class Contract(unittest.TestCase):
                 self.assertEqual(result["selected_initializer"], [3, 2662])
                 self.assertEqual(result["trace_linkage_error"], "NoSuchMethodError")
                 self.assertEqual(result["trace_catch_op"], 8)
-                self.assertEqual(result["pending_initializer_method"], [3, 24750])
+                self.assertEqual(result["trace_app_tag"], 4096)
+                self.assertEqual(result["nested_trace_section"], "EmojiCompatInitializer")
+                self.assertEqual(result["pending_initializer_method"], [3, 18881])
                 self.assertEqual(result["provider_metadata_entries"], 2)
                 self.assertEqual(result["pending_trace_section"], "Startup")
                 self.assertTrue(result["provider_path_built"])
@@ -137,7 +139,7 @@ class Contract(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     probe["validate"](text, arm, level)
                 for a, b in [
-                    ("calls=753", "calls=673"), ("steps=1067", "steps=968"),
+                    ("calls=804", "calls=673"), ("steps=1130", "steps=968"),
                     ("next=4/5487", "next=4/6279"), ("fields=3 uid=1000", "fields=2 uid=1000"),
                     ("inherited_attach=true", "inherited_attach=false"), ("init=29653", "init=29661"),
                     ("onCreate=29661", "onCreate=12757"), ("invoking=4/31331", "invoking=1/31331"),
@@ -188,7 +190,14 @@ class Contract(unittest.TestCase):
                     ("recursive=24716", "recursive=24714"), ("invoking=3/24749", "invoking=3/24744"),
                     ("cache_field=12883", "cache_field=0"), ("trace_missing=2319", "trace_missing=2318"),
                     ("NoSuchMethodError", "NoClassDefFoundError"), ("caught_op=8", "caught_op=6"),
-                    ("waiting=3/24750", "returned=3/24750"),
+                    ("invoking=3/24750", "returned=3/24750"),
+                    ("reflection=24750", "reflection=24749"), ("calls=29 steps=35", "calls=29 steps=34"),
+                    ("tag_field=12885", "tag_field=12883"), ("tag=4096", "tag=0"),
+                    ("invoke=63871", "invoke=63872"), ("enabled=true", "enabled=false"),
+                    ("section=EmojiCompatInitializer", "section=other"), ("started_step=1114", "started_step=1115"),
+                    ("nested=true", "nested=false"), ("getDeclaredConstructor=63413", "getDeclaredConstructor=63412"),
+                    ("newInstance=63832", "newInstance=63833"), ("visiting=1", "visiting=0"),
+                    ("waiting=3/18881", "returned=3/18881"),
                     ("discoverAndInitialize()V", "onCreate()Z"),
                     ("inherited=4/6279", "inherited=3/6279"),
                     ("init=33787", "init=29653"), ("onCreate=33791", "onCreate=29661"),
@@ -214,7 +223,7 @@ class Contract(unittest.TestCase):
                     ("addRoot=12739", "addRoot=12746"), ("invoked=12739", "invoked=12746"),
                     ("file_returned=true", "file_returned=false"), ("addRoot", "buildPath"),
                     ("builder=12746", "builder=12739"), ("calls=20 steps=52", "calls=15 steps=39"),
-                    ("buildPath", "getPathStrategy"), ("sdk_reads=5", "sdk_reads=4"),
+                    ("buildPath", "getPathStrategy"), ("sdk_reads=7", "sdk_reads=5"),
                     ("next=958", "next=957"), ("events=12", "events=5"), ("names=5", "names=3"),
                     ("attrs=10", "attrs=6"), ("equals=15", "equals=12"), ("external=1", "external=0"),
                     ("cache=12751", "cache=12757"), ("parsePathStrategy", "getPathStrategy"),

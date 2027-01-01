@@ -62,7 +62,7 @@ pub(super) struct Walk {
     marker: Option<String>,
     resource: Option<u32>,
     allocated: bool,
-    visiting: Option<BTreeSet<usize>>,
+    pub(super) visiting: Option<BTreeSet<usize>>,
     keys: bool,
     iter: Option<Iter>,
     // A binding retains the class's immutable static values in its signed
@@ -332,7 +332,17 @@ impl Runtime {
         if self.calls[8] == 0
             || !found.contains(&first)
             || !b.initialized.contains(&first)
-            || !b.visiting.as_ref().is_some_and(BTreeSet::is_empty)
+            || !b.visiting.as_ref().is_some_and(|v| {
+                if bundle
+                    .initialize
+                    .as_ref()
+                    .is_some_and(|i| i.reflect.is_some())
+                {
+                    v.len() == 1 && v.contains(&first)
+                } else {
+                    v.is_empty()
+                }
+            })
             || b.resource != Some(bundle.resource)
         {
             return Err(Bad);

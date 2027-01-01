@@ -6,6 +6,8 @@ use super::*;
 mod enabled;
 #[path = "discovery_recursive.rs"]
 mod recursive;
+#[path = "discovery_reflection.rs"]
+mod reflection;
 
 const NO_METHOD: &str = "Ljava/lang/NoSuchMethodError;";
 const NO_CLASS: &str = "Ljava/lang/NoClassDefFoundError;";
@@ -17,10 +19,13 @@ const LIST: &str = "Ljava/util/List;";
 
 pub(crate) struct Initialize {
     pub enabled: u16,
+    pub launch: recursive::Launch,
+    pub reflect: Option<reflection::Binding>,
     pub wrapper: enabled::Guard,
 }
 pub(super) struct Draft {
     link: Initialize,
+    reflect: Option<reflection::Draft>,
     body: Method,
     probe: Method,
     handlers: [[usize; 2]; 2],
@@ -39,20 +44,26 @@ impl Draft {
         locate: &impl Fn(&str) -> Option<usize>,
     ) -> Result<Self> {
         let method = declared(helper, sites.target, &[2, 0x12])?;
-        let (body, enabled, runner) = recursive::read(
+        let (body, enabled, runner, launch) = recursive::read(
             symbols, helper, method, layout, error, interface, sites, trace,
         )?;
         let (def, class) = local(symbols, symbols.d, file, &trace.trace, OBJECT, locate)?;
         let (probe, wrapper, guards) = enabled::read(symbols, &class, def, enabled)?;
         Ok(Self {
-            link: Initialize { enabled, wrapper },
+            reflect: reflection::Draft::capture(symbols, &class, def, &wrapper).ok(),
+            link: Initialize {
+                enabled,
+                wrapper,
+                launch,
+                reflect: None,
+            },
             body,
             probe,
             handlers: [runner, guards],
         })
     }
     pub(super) fn finish(
-        self,
+        mut self,
         bundle: &mut Bundle,
         trace: &mut Trace,
         start: &mut ProviderStart,
@@ -72,6 +83,14 @@ impl Draft {
             }
         }
         start.methods.extend([Some(self.body), Some(self.probe)]);
+        if let Some(draft) = self.reflect
+            && bundle
+                .classes
+                .iter()
+                .all(|c| !c.implements || (c.constructor.is_some() && !c.name.contains('$')))
+        {
+            draft.finish(&mut self.link, trace, start, lookup);
+        }
         bundle.initialize = Some(self.link);
     }
 }

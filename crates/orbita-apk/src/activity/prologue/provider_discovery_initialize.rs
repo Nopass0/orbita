@@ -1,6 +1,10 @@
 //! Linkage errors are dispatched to the exact typed handler declared by the
 //! signed method. The synchronous call cannot return without a real result.
 use super::*;
+#[path = "provider_discovery_launch.rs"]
+mod launch;
+#[path = "provider_discovery_reflection.rs"]
+mod reflection;
 
 const MISSING_METHOD: Value = Value::Object(usize::MAX - 80);
 
@@ -12,10 +16,21 @@ enum Fault {
 #[derive(Default)]
 pub(super) struct Probe {
     cached: Option<Value>,
+    tag: Option<i64>,
+    returns: Option<Value>,
+    reflected: reflection::Reflection,
+    launch: launch::Launch,
     raised: Option<Fault>,
     caught: Option<Fault>,
 }
 impl Probe {
+    fn return_boolean(&mut self, value: Value) -> Result<()> {
+        if !matches!(value, Value::Int(0 | 1)) || self.returns.is_some() {
+            return Err(Bad);
+        }
+        self.returns = Some(value);
+        Ok(())
+    }
     fn load(&mut self) -> Result<Value> {
         if self.caught.is_some() || self.raised.is_some() {
             return Err(Bad);
@@ -91,7 +106,19 @@ impl Event<'_> {
                 },
             ) if id == usize::from(init.enabled) && r.calls[9] == 1 && r.calls[10] == 0 => {
                 self.provider_frame(state, start, link.slot + 10, &[])?;
-                return Ok(true);
+                if init.reflect.is_none() {
+                    return Ok(true);
+                }
+                frame.result = Some(
+                    state
+                        .discovery
+                        .as_mut()
+                        .ok_or(Bad)?
+                        .probe
+                        .returns
+                        .take()
+                        .ok_or(Bad)?,
+                );
             }
             (
                 10,
@@ -128,8 +155,35 @@ impl Event<'_> {
             ) if id == usize::from(guard.fallback)
                 && r.probe.handled(guard.service, guard.handler) =>
             {
-                r.waiting = Some(guard.fallback);
+                if init.reflect.is_none() {
+                    r.waiting = Some(guard.fallback);
+                    return Ok(true);
+                }
+                self.provider_frame(state, start, link.slot + 11, &[])?;
+                frame.result = Some(
+                    state
+                        .discovery
+                        .as_mut()
+                        .ok_or(Bad)?
+                        .probe
+                        .returns
+                        .take()
+                        .ok_or(Bad)?,
+                );
+            }
+            (9 | 10 | 11, Op::Result(dst)) if init.reflect.is_some() => {
+                let value = frame.result.take().ok_or(Bad)?;
+                frame.put(dst, value);
+            }
+            (10 | 11, Op::Return(Some(src))) if init.reflect.is_some() => {
+                r.probe.return_boolean(frame.get(src)?)?;
                 return Ok(true);
+            }
+            (9, _) if init.reflect.is_some() => {
+                return self.launch_service(state, start, op, frame);
+            }
+            (11, _) if init.reflect.is_some() => {
+                return self.reflection_service(state, start, op, frame);
             }
             _ => return Err(Error::Framework),
         }
@@ -152,7 +206,7 @@ impl Runtime {
                 .ok_or(Bad);
         };
         let guard = &init.wrapper;
-        if self.calls[9] != 1
+        if self.calls[9] == 0
             || self.calls[10] == 0
             || !self.probe.handled(guard.service, guard.handler)
         {
@@ -160,9 +214,20 @@ impl Runtime {
         }
         writeln!(out,"APK prologue provider recursive={} calls={} steps={} invoking={}/{} cache_field={} calls={} steps={}",
             bundle.sites.target,self.calls[9],self.steps[9],link.file,init.enabled,guard.field,self.calls[10],self.steps[10]).map_err(|_|Bad)?;
-        writeln!(out,"APK prologue provider trace_missing={} NoSuchMethodError caught_op={} waiting={}/{} {}()Z",
+        let action = if init.reflect.is_some() {
+            "invoking"
+        } else {
+            "waiting"
+        };
+        writeln!(out,"APK prologue provider trace_missing={} NoSuchMethodError caught_op={} {action}={}/{} {}()Z",
             guard.service,guard.handler,link.file,guard.fallback,guard.name.escape_default()).map_err(|_|Bad)?;
-        Ok(())
+        if init.reflect.is_some() {
+            self.report_launch(link, out)
+        } else {
+            (self.calls[11] == 0 && self.calls[9] == 1)
+                .then_some(())
+                .ok_or(Bad)
+        }
     }
 }
 

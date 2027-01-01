@@ -4,6 +4,8 @@ use super::*;
 use crate::dex::ClassId;
 
 const OWNER: ClassId = ClassId::Defined(2);
+pub(super) const APP_TAG: i64 = 1 << 12;
+pub(super) const CHILD_LABEL: Value = Value::Object(usize::MAX - 81);
 const LABEL: Value = Value::Object(usize::MAX - 20);
 const COMPONENT: Value = Value::Object(usize::MAX - 21);
 const INFO: Value = Value::Object(usize::MAX - 22);
@@ -18,6 +20,9 @@ struct Section {
 pub(super) struct Lookup {
     tag: Option<(u16, String)>,
     section: Option<Section>,
+    child: Option<Section>,
+    pending: Option<String>,
+    reading: bool,
     label: bool,
     pub(super) level: Option<i32>,
     component: bool,
@@ -27,7 +32,50 @@ pub(super) struct Lookup {
 }
 
 impl Lookup {
+    // The provider contract collects APP sections in this event only.
+    // The same tag governs direct sections and reflective queries.
+    pub(super) fn enabled(&self, tag: i64) -> bool {
+        let mask = if self.tag.is_some() && matches!(self.level, Some(18..)) {
+            APP_TAG
+        } else {
+            0
+        };
+        mask & tag != 0
+    }
+    pub(super) fn request_child(&mut self, name: &str) -> Result<()> {
+        if self.pending.is_some()
+            || self.child.is_some()
+            || self.section.is_none()
+            || name.is_empty()
+            || name.encode_utf16().count() > 127
+            || !self.enabled(APP_TAG)
+        {
+            return Err(Bad);
+        }
+        self.pending = Some(name.into());
+        Ok(())
+    }
+    pub(super) fn child(&self) -> Option<(&str, usize)> {
+        self.child.as_ref().map(|s| (s.name.as_str(), s.started))
+    }
+    fn next_label(&self) -> Value {
+        if self.pending.is_some() {
+            CHILD_LABEL
+        } else {
+            LABEL
+        }
+    }
     fn begin(&mut self, label: Value, name: &str, step: usize) -> Result<()> {
+        if label == CHILD_LABEL {
+            if !self.enabled(APP_TAG) || self.child.is_some() || self.section.is_none() {
+                return Err(Bad);
+            }
+            self.child = Some(Section {
+                name: self.pending.take().ok_or(Bad)?,
+                started: step,
+            });
+            return Ok(());
+        }
         if !self.label
             || label != LABEL
             || self.tag.is_none()
@@ -86,7 +134,7 @@ impl Event<'_> {
         let trace = link.trace.as_ref().ok_or(Bad)?;
         let sites = &trace.lookup;
         let r = state.discovery.as_mut().ok_or(Bad)?;
-        if !r.looked_up || !r.helper.bound(link)? {
+        if !r.looked_up || !r.helper.connected(link)? || (slot == 5 && !r.helper.bound(link)?) {
             return Err(Bad);
         }
         let lookup = &mut r.trace;
@@ -117,7 +165,10 @@ impl Event<'_> {
                     field,
                     opcode: 0x60,
                 }),
-            ) if field == trace.begin.sdk && lookup.level.is_none() => {
+            ) if field == trace.begin.sdk
+                && !lookup.reading
+                && (lookup.level.is_none() || lookup.pending.is_some()) =>
+            {
                 let value = self
                     .early
                     .as_mut()
@@ -126,6 +177,10 @@ impl Event<'_> {
                 let Value::Int(level) = value else {
                     return Err(Bad);
                 };
+                if lookup.level.is_some_and(|old| old != level) {
+                    return Err(Bad);
+                }
+                lookup.reading = true;
                 lookup.level = Some(level);
                 frame.put(dst, value);
             }
@@ -137,11 +192,13 @@ impl Event<'_> {
                     args,
                 },
             ) if id == usize::from(trace.begin.api)
-                && frame.get(args[0])? == LABEL
+                && frame.get(args[0])? == lookup.next_label()
+                && lookup.reading
                 && matches!(lookup.level, Some(18..))
-                && lookup.section.is_none() =>
+                && (lookup.section.is_none() || lookup.pending.is_some()) =>
             {
-                self.provider_frame(state, start, link.slot + 7, &[LABEL])?;
+                let label = lookup.next_label();
+                self.provider_frame(state, start, link.slot + 7, &[label])?;
             }
             (
                 7,
@@ -154,12 +211,19 @@ impl Event<'_> {
                 let step = self.capacity.checked_sub(self.fuel).ok_or(Bad)?;
                 lookup.begin(frame.get(args[0])?, &sites.section, step)?;
             }
-            (7, Op::Return(None)) if lookup.section.is_some() => return Ok(true),
-            (6, Op::Return(None))
-                if lookup
-                    .level
-                    .is_some_and(|level| (level >= 18) == lookup.section.is_some()) =>
+            (7, Op::Return(None))
+                if lookup.section.is_some() && lookup.pending.is_none() && lookup.reading =>
             {
+                return Ok(true);
+            }
+            (6, Op::Return(None))
+                if lookup.reading
+                    && lookup.pending.is_none()
+                    && lookup
+                        .level
+                        .is_some_and(|level| (level >= 18) == lookup.section.is_some()) =>
+            {
+                lookup.reading = false;
                 return Ok(true);
             }
             (5, Op::Startup(StartupOp::Allocate { dst, kind }))
@@ -321,6 +385,8 @@ impl Runtime {
         let active = &self.trace;
         let level = active.level.ok_or(Bad)?;
         if self.calls[5..7].contains(&0)
+            || active.reading
+            || active.pending.is_some()
             || !active.opened
             || active.data.as_ref().map(BTreeMap::len) != Some(self.metadata)
         {
@@ -392,4 +458,25 @@ mod tests {
         let trace = lookup.section.unwrap();
         assert_eq!((trace.name.as_str(), trace.started), ("example", 9));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn provider_initialization_trace_query_uses_the_event_tag_and_nested_section() {
+    let mut t = Lookup::default();
+    assert!(!t.enabled(APP_TAG));
+    t.level = Some(19);
+    t.tag = Some((1, String::from("Trace")));
+    t.label = true;
+    assert!(t.enabled(APP_TAG));
+    assert!(!t.enabled(0) && !t.enabled(APP_TAG >> 1));
+    assert!(t.request_child("app").is_err());
+    t.begin(LABEL, "outer", 41).unwrap();
+    assert!(t.begin(CHILD_LABEL, "unused", 42).is_err());
+    t.request_child("Example").unwrap();
+    assert!(t.request_child("other").is_err());
+    t.begin(CHILD_LABEL, "unused", 43).unwrap();
+    assert_eq!(t.child(), Some(("Example", 43)));
+    assert_eq!(t.section.as_ref().unwrap().started, 41);
+    assert!(!Lookup::default().enabled(APP_TAG));
 }

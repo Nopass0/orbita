@@ -13,7 +13,7 @@ pub(super) struct Helper {
     initialized: bool,
     pending: Option<(usize, bool)>,
     pub(super) discovered: Option<BTreeSet<usize>>,
-    resolved: Option<BTreeMap<usize, Value>>,
+    pub(super) resolved: Option<BTreeMap<usize, Value>>,
     fields: BTreeMap<u16, Value>,
     constructed: bool,
     result: Option<Value>,

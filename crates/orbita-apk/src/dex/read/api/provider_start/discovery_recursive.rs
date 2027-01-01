@@ -5,6 +5,14 @@ use super::*;
 use iteration::spare;
 const HAS: &str = "(Ljava/lang/Object;)Z";
 
+pub(crate) struct Launch {
+    pub simple: u16,
+    pub contains: u16,
+    pub has: u16,
+    pub constructor: u16,
+    pub invoke: u16,
+}
+
 impl Cursor<'_> {
     fn member_at(&mut self, field: u16, live: &[u8]) -> Result<u8> {
         let (dst, id) = self.member(0x54, self.this)?;
@@ -23,7 +31,7 @@ impl Cursor<'_> {
         self.ops.push(Op::Move(dst, src));
         Ok(dst)
     }
-    fn reference_array(
+    pub(super) fn reference_array(
         &mut self,
         symbols: &mut Symbols<'_, '_>,
         length: u8,
@@ -40,14 +48,14 @@ impl Cursor<'_> {
         self.ops.push(Op::NewArray(dst, length));
         Ok(dst)
     }
-    fn array_value(&mut self, src: u8, array: u8, index: u8) -> Result<()> {
+    pub(super) fn array_value(&mut self, src: u8, array: u8, index: u8) -> Result<()> {
         if self.take(0x4d)? != src || self.next()? != u16::from(array) | (u16::from(index) << 8) {
             return Err(Bad);
         }
         self.ops.push(Op::PutObject(src, array, index));
         Ok(())
     }
-    fn local_number(&mut self, value: i32) -> Result<u8> {
+    pub(super) fn local_number(&mut self, value: i32) -> Result<u8> {
         let pair = self.take(0x12)?;
         let dst = pair & 15;
         if i32::from((pair as i8) >> 4) != value || dst >= self.this {
@@ -62,9 +70,9 @@ impl Cursor<'_> {
         class: u8,
         zero: u8,
         interface: u16,
-    ) -> Result<u8> {
+    ) -> Result<(u8, u16, u16)> {
         let params = self.reference_array(symbols, zero, CLASS_ARRAY, &[zero])?;
-        self.public_call(
+        let constructor = self.public_call(
             symbols,
             0x6e,
             &[class, params],
@@ -75,7 +83,7 @@ impl Cursor<'_> {
         let ctor = self.result()?;
         spare(ctor, &[zero])?;
         let args = self.reference_array(symbols, zero, OBJECT_ARRAY, &[ctor])?;
-        self.public_call(
+        let invoke = self.public_call(
             symbols,
             0x6e,
             &[ctor, args],
@@ -95,7 +103,7 @@ impl Cursor<'_> {
             }),
             Op::Nop,
         ]);
-        Ok(instance)
+        Ok((instance, constructor, invoke))
     }
     fn abstract_call(&mut self, interface: &DexClass, args: &[u8], descriptor: &str) -> Result<()> {
         let id = self.invoke(0x72, args)?;
@@ -207,7 +215,7 @@ pub(super) fn read(
     interface: &DexClass,
     sites: &iteration::Sites,
     trace: &lookup::Sites,
-) -> Result<(Method, u16, [usize; 2])> {
+) -> Result<(Method, u16, [usize; 2], Launch)> {
     let d = symbols.d;
     let at = method.code_offset.ok_or(Bad)?;
     let n = method.code_units;
@@ -241,7 +249,7 @@ pub(super) fn read(
     body::ordinary(symbols, enabled, "()Z")?;
     let disabled = c.boolean(&[])?;
     let first = c.pc;
-    c.public_call(
+    let simple = c.public_call(
         symbols,
         0x6e,
         &[class],
@@ -254,13 +262,13 @@ pub(super) fn read(
         return Err(Bad);
     }
     c.target(disabled)?;
-    c.public_call(symbols, 0x72, &[visiting, class], SET, "contains", HAS)?;
+    let contains = c.public_call(symbols, 0x72, &[visiting, class], SET, "contains", HAS)?;
     let present = c.int_result()?;
     let zero = c.local_number(0)?;
     spare(zero, &[present])?;
     let cycle = c.branch(0x39, present)?;
     let map = c.member_at(layout.map, &[zero])?;
-    c.public_call(symbols, 0x72, &[map, class], TABLE, "containsKey", HAS)?;
+    let has = c.public_call(symbols, 0x72, &[map, class], TABLE, "containsKey", HAS)?;
     let cached = c.int_result()?;
     spare(cached, &[zero])?;
     let hit = c.branch(0x39, cached)?;
@@ -268,7 +276,8 @@ pub(super) fn read(
         return Err(Bad);
     }
     let second = c.pc;
-    let instance = c.initialize_object(symbols, class, zero, sites.literal)?;
+    let (instance, constructor, invoke) =
+        c.initialize_object(symbols, class, zero, sites.literal)?;
     c.dependencies(symbols, instance, interface, layout.map, sites)?;
     let context = c.member_at(layout.context, &[instance])?;
     c.abstract_call(
@@ -355,7 +364,18 @@ pub(super) fn read(
         return Err(Bad);
     }
     isolated(helper, method, p)?;
-    Ok((c.finish(3)?, enabled, [wrap, finally]))
+    Ok((
+        c.finish(3)?,
+        enabled,
+        [wrap, finally],
+        Launch {
+            simple,
+            contains,
+            has,
+            constructor,
+            invoke,
+        },
+    ))
 }
 
 #[cfg(test)]

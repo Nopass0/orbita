@@ -1,0 +1,260 @@
+//! Method and field objects for a bounded Trace API. Resolution accepts
+//! only the verified literal names, a single long parameter and a null
+//! receiver for static calls. Each array has its own component kind.
+use super::*;
+use crate::dex::ClassId;
+use trace::APP_TAG;
+
+const TRACE: Value = Value::Class(ClassId::Defined(20));
+const PRIMITIVE: Value = Value::Class(ClassId::Defined(21));
+const METHOD_NAME: Value = Value::Object(usize::MAX - 82);
+const FIELD_NAME: Value = Value::Object(usize::MAX - 83);
+const FIELD: Value = Value::Object(usize::MAX - 84);
+const METHOD: Value = Value::Object(usize::MAX - 85);
+const PARAMS: Value = Value::Object(usize::MAX - 86);
+const ARGS: Value = Value::Object(usize::MAX - 87);
+const LONG: Value = Value::Object(usize::MAX - 88);
+const BOOLEAN: Value = Value::Object(usize::MAX - 89);
+const NULL: Value = Value::Int(0);
+
+#[derive(Default)]
+pub(super) struct Reflection {
+    field: bool,
+    params: Option<Option<Value>>,
+    arguments: Option<Option<Value>>,
+    pub(super) long: Option<i64>,
+    pub(super) boolean: Option<bool>,
+    resolved: bool,
+}
+
+impl Reflection {
+    fn array(&mut self, cached: Value, size: Value) -> Result<Value> {
+        if size != Value::Int(1) {
+            return Err(Bad);
+        }
+        let (cell, handle) = match cached {
+            NULL if self.field => (&mut self.params, PARAMS),
+            METHOD => (&mut self.arguments, ARGS),
+            _ => return Err(Bad),
+        };
+        if cell.is_some() {
+            return Err(Bad);
+        }
+        *cell = Some(None);
+        Ok(handle)
+    }
+    fn put(&mut self, array: Value, index: Value, item: Value) -> Result<()> {
+        if index != NULL {
+            return Err(Bad);
+        }
+        let cell = match (array, item) {
+            (PARAMS, PRIMITIVE) => self.params.as_mut(),
+            (ARGS, LONG) if self.long.is_some() => self.arguments.as_mut(),
+            _ => None,
+        }
+        .ok_or(Bad)?;
+        if cell.is_some() {
+            return Err(Bad);
+        }
+        *cell = Some(item);
+        Ok(())
+    }
+    fn get_field(&mut self, class: Value, name: Value) -> Result<Value> {
+        if self.field || class != TRACE || name != FIELD_NAME {
+            return Err(Bad);
+        }
+        self.field = true;
+        Ok(FIELD)
+    }
+    fn get_method(&mut self, class: Value, name: Value, params: Value) -> Result<Value> {
+        if self.resolved
+            || class != TRACE
+            || name != METHOD_NAME
+            || params != PARAMS
+            || self.params != Some(Some(PRIMITIVE))
+        {
+            return Err(Bad);
+        }
+        self.resolved = true;
+        Ok(METHOD)
+    }
+    fn invoke(
+        &mut self,
+        method: Value,
+        receiver: Value,
+        params: Value,
+        trace: &trace::Lookup,
+    ) -> Result<Value> {
+        if method != METHOD
+            || receiver != NULL
+            || params != ARGS
+            || self.arguments != Some(Some(LONG))
+            || self.boolean.is_some()
+        {
+            return Err(Bad);
+        }
+        self.boolean = Some(trace.enabled(self.long.ok_or(Bad)?));
+        Ok(BOOLEAN)
+    }
+}
+
+impl Event<'_> {
+    pub(super) fn reflection_service(
+        &mut self,
+        state: &mut State,
+        start: &ProviderStart,
+        op: Op,
+        frame: &mut Frame,
+    ) -> Result<bool> {
+        let link = start.discovery.as_ref().ok_or(Bad)?;
+        let init = link
+            .trace
+            .as_ref()
+            .and_then(|t| t.bundle.as_ref())
+            .and_then(|b| b.initialize.as_ref())
+            .ok_or(Bad)?;
+        let binding = init.reflect.as_ref().ok_or(Bad)?;
+        let runtime = state.discovery.as_mut().ok_or(Bad)?;
+        let p = &mut runtime.probe;
+        let r = &mut p.reflected;
+        match op {
+            Op::Label(dst, 0) => frame.put(dst, METHOD_NAME),
+            Op::Label(dst, 1) => frame.put(dst, FIELD_NAME),
+            Op::Class(dst, ClassId::Defined(20)) => frame.put(dst, TRACE),
+            Op::Startup(StartupOp::ReadStatic {
+                dst,
+                field,
+                opcode: 0x60,
+            }) if field == binding.sdk => {
+                let sdk = self
+                    .early
+                    .as_mut()
+                    .ok_or(Bad)?
+                    .sdk_level(self.plan.early.as_ref().ok_or(Bad)?)?;
+                if sdk != Value::Int(runtime.trace.level.ok_or(Bad)?) {
+                    return Err(Bad);
+                }
+                frame.put(dst, sdk);
+            }
+            Op::Startup(StartupOp::ReadStatic {
+                dst,
+                field,
+                opcode: 0x62,
+            }) if field == init.wrapper.field => {
+                frame.put(dst, p.cached.ok_or(Bad)?);
+            }
+            Op::Startup(StartupOp::ReadStatic {
+                dst,
+                field,
+                opcode: 0x62,
+            }) if field == binding.primitive => {
+                frame.put(dst, PRIMITIVE);
+            }
+            Op::Startup(StartupOp::ReadStatic {
+                dst,
+                field,
+                opcode: 0x61,
+            }) if field == binding.tag => {
+                frame.put_long(dst, p.tag.ok_or(Bad)?)?;
+            }
+            Op::Startup(StartupOp::Store {
+                src,
+                field,
+                opcode: 0x68,
+            }) if field == binding.tag && p.tag.is_none() && r.field => {
+                p.tag = Some(frame.long(src)?);
+            }
+            Op::Startup(StartupOp::Store {
+                src,
+                field,
+                opcode: 0x69,
+            }) if field == init.wrapper.field
+                && p.cached == Some(NULL)
+                && r.resolved
+                && frame.get(src)? == METHOD =>
+            {
+                p.cached = Some(METHOD)
+            }
+            Op::WideResult(dst) => {
+                let Some(Value::Long(value)) = frame.result.take() else {
+                    return Err(Bad);
+                };
+                frame.put_long(dst, value)?;
+            }
+            Op::NewArray(dst, size) => {
+                let value = r.array(p.cached.ok_or(Bad)?, frame.get(size)?)?;
+                frame.put(dst, value);
+            }
+            Op::PutObject(src, array, index) => {
+                r.put(frame.get(array)?, frame.get(index)?, frame.get(src)?)?
+            }
+            Op::Startup(StartupOp::Cast { object, interface })
+                if interface == binding.boolean
+                    && frame.get(object)? == BOOLEAN
+                    && r.boolean.is_some() => {}
+            Op::Invoke {
+                target: Call::Local(id),
+                argc,
+                args,
+            } => {
+                let id = u16::try_from(id).map_err(|_| Bad)?;
+                let get = |i: usize| frame.get(args[i]);
+                let value = match argc {
+                    2 if id == binding.get_field => r.get_field(get(0)?, get(1)?)?,
+                    2 if id == binding.get_long
+                        && r.field
+                        && get(0)? == FIELD
+                        && get(1)? == NULL =>
+                    {
+                        Value::Long(APP_TAG)
+                    }
+                    3 if id == binding.get_method => r.get_method(get(0)?, get(1)?, get(2)?)?,
+                    2 if id == binding.box_long && args[1] == args[0] + 1 && r.long.is_none() => {
+                        r.long = Some(frame.long(args[0])?);
+                        LONG
+                    }
+                    3 if id == binding.invoke && p.cached == Some(METHOD) => {
+                        r.invoke(get(0)?, get(1)?, get(2)?, &runtime.trace)?
+                    }
+                    1 if id == binding.unbox && get(0)? == BOOLEAN => {
+                        Value::Int(i32::from(r.boolean.ok_or(Bad)?))
+                    }
+                    _ => return Err(Error::Framework),
+                };
+                frame.result = Some(value);
+            }
+            _ => return Err(Error::Framework),
+        }
+        Ok(false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn provider_initialization_trace_rejects_forged_members_mixed_arrays_and_non_static_receiver() {
+        let mut r = Reflection::default();
+        assert!(r.get_field(TRACE, METHOD_NAME).is_err());
+        assert_eq!(r.get_field(TRACE, FIELD_NAME), Ok(FIELD));
+        assert!(r.array(NULL, Value::Int(2)).is_err());
+        assert_eq!(r.array(NULL, Value::Int(1)), Ok(PARAMS));
+        assert!(r.put(PARAMS, NULL, LONG).is_err());
+        assert!(r.get_method(TRACE, METHOD_NAME, PARAMS).is_err());
+        r.put(PARAMS, NULL, PRIMITIVE).unwrap();
+        assert!(r.put(PARAMS, NULL, PRIMITIVE).is_err());
+        assert!(r.get_method(PRIMITIVE, METHOD_NAME, PARAMS).is_err());
+        assert_eq!(r.get_method(TRACE, METHOD_NAME, PARAMS), Ok(METHOD));
+        assert_eq!(r.array(METHOD, Value::Int(1)), Ok(ARGS));
+        assert!(r.put(ARGS, NULL, LONG).is_err());
+        r.long = Some(APP_TAG);
+        assert!(r.put(ARGS, Value::Int(1), LONG).is_err());
+        r.put(ARGS, NULL, LONG).unwrap();
+        let trace = trace::Lookup::default();
+        assert!(r.invoke(METHOD, TRACE, ARGS, &trace).is_err());
+        assert!(r.invoke(FIELD, NULL, ARGS, &trace).is_err());
+        assert!(r.invoke(METHOD, NULL, PARAMS, &trace).is_err());
+        assert_eq!(r.invoke(METHOD, NULL, ARGS, &trace), Ok(BOOLEAN));
+        assert_eq!(r.boolean, Some(false));
+    }
+}

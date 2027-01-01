@@ -8,6 +8,7 @@ pub(crate) enum Constant {
     Text(String),
 }
 pub(crate) struct Candidate {
+    pub constructor: Option<u16>,
     pub name: String,
     pub descriptor: String,
     pub ty: usize,
@@ -220,7 +221,12 @@ pub(super) fn read(
         _ => return Err(Error::Framework),
     };
     register(owners, d, def, &class)?;
+    let constructor = class
+        .method("<init>", "()V")
+        .filter(|m| m.access == 0x10001 && m.direct && m.code_offset.is_some() && m.code_units > 0)
+        .map(|m| m.id);
     Ok(Candidate {
+        constructor,
         name: name.into(),
         descriptor,
         ty: d.word(def)?,

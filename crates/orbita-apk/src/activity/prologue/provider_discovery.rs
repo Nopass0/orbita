@@ -29,8 +29,8 @@ pub(super) struct Runtime {
     trace: trace::Lookup,
     bundle: bundle::Walk,
     probe: initialize::Probe,
-    calls: [usize; 11],
-    steps: [usize; 11],
+    calls: [usize; 12],
+    steps: [usize; 12],
 }
 
 impl Runtime {
@@ -98,7 +98,10 @@ impl Event<'_> {
         frame: &mut Frame,
         cost: usize,
     ) -> Result<bool> {
-        if frame.result.is_some() != matches!(op, Op::Result(_)) || slot >= 11 {
+        if frame.result.is_some()
+            != (matches!(op, Op::Result(_)) || slot == 11 && matches!(op, Op::WideResult(_)))
+            || slot >= 12
+        {
             return Err(Bad);
         }
         let link = start.discovery.as_ref().ok_or(Bad)?;
@@ -198,7 +201,7 @@ impl Event<'_> {
                 r.waiting = Some(link.start);
                 return Ok(true);
             }
-            (9 | 10, _) => return self.initialize_service(state, start, slot, op, frame),
+            (9..=11, _) => return self.initialize_service(state, start, slot, op, frame),
             (8, _) => return self.bundle_service(state, start, op, frame),
             (5..=7, _) => return self.lookup_service(state, start, slot, op, frame),
             (2..=4, _) => return self.helper_service(state, start, slot, op, frame),
@@ -222,9 +225,17 @@ impl State {
             || r.waiting
                 != Some(link.trace.as_ref().map_or(link.start, |t| {
                     t.bundle.as_ref().map_or(t.lookup.target, |b| {
-                        b.initialize
-                            .as_ref()
-                            .map_or(b.sites.target, |i| i.wrapper.fallback)
+                        b.initialize.as_ref().map_or(b.sites.target, |i| {
+                            if i.reflect.is_some() {
+                                r.bundle
+                                    .selected
+                                    .and_then(|n| b.classes.get(n))
+                                    .and_then(|c| c.constructor)
+                                    .unwrap_or(i.wrapper.fallback)
+                            } else {
+                                i.wrapper.fallback
+                            }
+                        })
                     })
                 }))
             || r.calls[..5].contains(&0)
