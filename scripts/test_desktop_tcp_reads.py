@@ -64,6 +64,37 @@ class Requests(unittest.TestCase):
             series.boot(options, "efi", "a"*64, "first-quad", True, cpus=2, scsi=True)
             self.assertIs(run.call_args.kwargs["usb_tcp_reads"], True)
 
+    def test_cpu_comparison_requires_256k_commands_in_both_images(self):
+        case = fixtures.Pairs()
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        case.check_full_smp(series.QUAD_CPU)
+        paths = {}
+        for name, policy, online in series.schedule(series.QUAD_CPU):
+            if not online:
+                continue
+            path = case.root / name / "results.json"
+            report = json.loads(path.read_text())
+            report["runs"][0]["scsi"] = dict(
+                commands=2576, program_commands=1024, program_bytes=256 << 20,
+                program_64k=0, program_128k=0, program_256k=1024)
+            path.write_text(json.dumps(report))
+            paths[policy] = path
+
+        def compare():
+            return series.summary(case.root, case.hashes, series.QUAD_CPU, scsi=True)
+
+        self.assertEqual(compare()["paired_median"]["scsi_program_256k"], 0)
+        for path in paths.values():
+            saved = path.read_text()
+            report = json.loads(saved)
+            report["runs"][0]["scsi"].update(commands=3600, program_commands=2048,
+                                              program_128k=2048, program_256k=0)
+            path.write_text(json.dumps(report))
+            with self.assertRaisesRegex(ValueError, "256 KiB"):
+                compare()
+            path.write_text(saved)
+
     def test_all_three_pairs_include_separate_complete_command_records(self):
         case = fixtures.Pairs()
         case.setUp()

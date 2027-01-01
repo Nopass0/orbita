@@ -25,11 +25,14 @@ PAGES = ("pair", "pages")
 VERIFIED = ("pair", "verified")
 CPU_SMP = ("pair", "cpu")
 QUAD_SMP = ("pair", "quad")
+QUAD_CPU = ("quad", "quadcpu")
+SMP = (CPU_SMP, QUAD_SMP, QUAD_CPU)
+SCSI = (QUAD_SMP, QUAD_CPU)
 RETAIN = ("pages", "retain")
 DISPATCH = ("pages", "dispatch")
 METERED = (RETAIN, DISPATCH)
 PAGED = frozenset(p for comparison in METERED for p in comparison) | {"verified"}
-COMPARISONS = (POLICIES, OVERLAP, RETENTION, REUSE, PAGES, VERIFIED, CPU_SMP, QUAD_SMP, *METERED)
+COMPARISONS = (POLICIES, OVERLAP, RETENTION, REUSE, PAGES, VERIFIED, *SMP, *METERED)
 RANKS = ("first", "second", "third")
 FRAMES = ("action_to_welcome", "start_release_to_form")
 SOCKET = ("action_to_first_syn_ns", "action_to_first_payload_ns")
@@ -37,7 +40,7 @@ SOCKET = ("action_to_first_syn_ns", "action_to_first_payload_ns")
 
 def processor_count(policies):
     # Both sides must use identical firmware topology, including denials.
-    return 2 if policies in (CPU_SMP, QUAD_SMP) else 1
+    return 2 if policies in SMP else 1
 
 
 def schedule(policies=POLICIES):
@@ -159,7 +162,7 @@ def retained_counters(row, policy, previous):
 
 
 def summary(root, hashes, policies=POLICIES, *, scsi=False):
-    if scsi and policies != QUAD_SMP:
+    if scsi and policies not in SCSI:
         raise ValueError("unexpected command comparison")
     if len(set(hashes.values())) != 2 or set(hashes) != set(policies):
         raise ValueError("missing distinct kernel pair")
@@ -173,7 +176,10 @@ def summary(root, hashes, policies=POLICIES, *, scsi=False):
         if ("scsi" in first) != (scsi and online) or any("scsi" in row for row in report["runs"][1:]):
             raise ValueError("unexpected or missing cold command profile")
         if scsi and online:
-            values.update(reads.checked(first["scsi"], first["read_bytes"], allow_quad=policy == "quad"))
+            values.update(reads.checked(first["scsi"], first["read_bytes"],
+                                        allow_quad=policy in QUAD_CPU))
+            if policies == QUAD_CPU and not values["scsi_program_256k"]:
+                raise ValueError("missing 256 KiB control or candidate reads")
         if policies in METERED:
             cold = page_counters(first, cold=True)
             # Old runs predate these counters. Do not combine measurements
@@ -197,7 +203,7 @@ def summary(root, hashes, policies=POLICIES, *, scsi=False):
             raise ValueError("different USB allocation")
         fat = actual
         if online:
-            if policies in (RETENTION, REUSE, PAGES, VERIFIED, CPU_SMP, QUAD_SMP, *METERED):
+            if policies in (RETENTION, REUSE, PAGES, VERIFIED, *SMP, *METERED):
                 # checked() has verified the next owner, fresh timing and absent network grant.
                 second = report["runs"][1]
                 values.update({"reopen_" + key: second["host_observed_ns"][key] for key in FRAMES})
@@ -218,6 +224,8 @@ def summary(root, hashes, policies=POLICIES, *, scsi=False):
 def main():
     parser = tcp.arguments(__doc__)
     variant = parser.add_mutually_exclusive_group(required=True)
+    variant.add_argument("--quad-cpu-efi", type=Path,
+                         help="Compare CPU admission on two 256 KiB full-file scans")
     variant.add_argument("--quad-efi", type=Path, help="Compare 128 and 256 KiB scans on two CPUs")
     variant.add_argument("--cpu-efi", type=Path, help="Compare CPU admission on two vCPUs with the full file check")
     variant.add_argument("--pair-efi", type=Path, help="Compare paired reads with the ordinary --efi")
@@ -233,7 +241,9 @@ def main():
     args = parser.parse_args()
     if args.cpu_accelerator != "kvm" or args.program.name != "Telegram":
         parser.error("requires KVM and the original Telegram")
-    if args.quad_efi is not None:
+    if args.quad_cpu_efi is not None:
+        policies, paths = QUAD_CPU, dict(quad=args.efi, quadcpu=args.quad_cpu_efi)
+    elif args.quad_efi is not None:
         policies, paths = QUAD_SMP, dict(pair=args.efi, quad=args.quad_efi)
     elif args.cpu_efi is not None:
         policies, paths = CPU_SMP, dict(pair=args.efi, cpu=args.cpu_efi)
@@ -258,7 +268,7 @@ def main():
     CLIENT["validate"](args.program, CLIENT["PROGRAM"])
     CLIENT["validate"](args.system, CLIENT["SYSTEM"])
     args.out.mkdir(parents=True)
-    scsi = policies == QUAD_SMP
+    scsi = policies in SCSI
     for sample, policy, online in schedule(policies):
         boot(args, paths[policy], digests[policy], sample, online, paged=policy in PAGED, cpus=cpus,
              scsi=scsi and online)
