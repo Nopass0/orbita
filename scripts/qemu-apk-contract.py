@@ -52,7 +52,7 @@ def counts(arm, providers=False):
     image = base["totals"](arm, True)[0]
     calls, steps = sum(m[3] for m in ROUTE), sum(m[4] for m in ROUTE)
     if providers:
-        return image + (12736 if arm else 9422), calls + 585, steps + 855
+        return image + (13748 if arm else 10145), calls + 607, steps + 880
     return image, calls, steps
 
 
@@ -64,7 +64,7 @@ def expected(arm, level, providers=False):
           for m, at, units, n, k, owner, name in ROUTE),
         "interface=Landroidx/core/app/CoreComponentFactory$CompatWrapped; getter=696 implemented=false",
         *("field=" + item for item in base["STORES"]),
-        f"diagnostic attach API={level} minSdk=19 platform_sdk=0 sdk_reads={4 if providers else 3}",
+        f"diagnostic attach API={level} minSdk=19 platform_sdk=0 sdk_reads={5 if providers else 3}",
         "diagnostic monitor_held=false",
         f"ApplicationInfo.sourceDir=/data/app/{PACKAGE}/base.apk",
         f"ApplicationInfo.dataDir=/data/user/0/{PACKAGE}",
@@ -127,8 +127,12 @@ def expected(arm, level, providers=False):
             "provider onCreate=24726 calls=7 steps=9 getContext=24723 getApplicationContext=590 invoking=3/24717",
             "provider class=3/3383 clinit=24711 calls=4 steps=4 lock=12876 factory=24717 calls=10 steps=13 "
             "instance=12875 monitor_held=false",
-            "provider constructor=24712 calls=11 steps=11 context=12872 set=12873 map=12874 waiting=3/24713 "
+            "provider constructor=24712 calls=11 steps=11 context=12872 set=12873 map=12874 invoking=3/24713 "
             "Landroidx/startup/AppInitializer;->discoverAndInitialize()V",
+            f"provider trace=24744 calls=3 steps=5 sdk={level} bridge=24754 calls=2 steps=2 "
+            "section=Startup started_step=975 end_pending=24747",
+            "provider lookup=24713 calls=17 steps=18 getProviderInfo=758 flags=128 field=56 entries=2 "
+            "waiting=3/24714 discoverAndInitialize(Landroid/os/Bundle;)V",
             ATTACHED,
         ]
     return rows + [
@@ -173,11 +177,11 @@ def validate(text, arm, level, providers=False):
     return {"architecture": "aarch64" if arm else "x86_64", "file_sha256": APK[2],
             "certificate_sha256": CERT, "ordinary_sdk": 0, "ordinary_exception": stream.CAUSE,
             "diagnostic_attach_api": level, "code_bytes": event[0], "calls": event[1], "steps": event[2],
-            "completed_methods": len(ROUTE) + (28 if providers else 0),
+            "completed_methods": len(ROUTE) + (30 if providers else 0),
             "pending_providers": len(PROVIDERS) - (3 if providers else 0),
             "provider_xml": "res/xml/provider_paths.xml", "declared_roots": 4,
-            "provider_methods_compiled": 29 if providers else 3,
-            "provider_code_bytes": (12736 if arm else 9422) if providers else (568 if arm else 400),
+            "provider_methods_compiled": 32 if providers else 3,
+            "provider_code_bytes": (13748 if arm else 10145) if providers else (568 if arm else 400),
             "provider_invoked": providers, "provider_attached": providers, "provider_published": False, "provider_on_create": providers,
             "provider_super_bound": providers, "pending_provider_method": 24726 if providers else None,
             "next_provider_constructed": providers,
@@ -192,7 +196,9 @@ def validate(text, arm, level, providers=False):
             "simple_provider_results": [True] if providers else [],
             "initializer_context_bound": providers,
             "initializer_factory": [3, 24717] if providers else None,
-            "pending_initializer_method": [3, 24713] if providers else None,
+            "pending_initializer_method": [3, 24714] if providers else None,
+            "provider_metadata_entries": 2 if providers else None,
+            "pending_trace_section": "Startup" if providers else None,
             "pending_static_target": None,
             "provider_path_built": providers,
             "provider_xml_returned": providers, "provider_xml_events": 12 if providers else 0,

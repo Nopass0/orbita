@@ -5,6 +5,8 @@ use super::*;
 mod body;
 #[path = "discovery_fields.rs"]
 mod fields;
+#[path = "discovery_trace.rs"]
+mod trace;
 
 const OBJECT: &str = "Ljava/lang/Object;";
 const HASH_SET: &str = "Ljava/util/HashSet;";
@@ -36,6 +38,7 @@ pub(crate) struct Discovery {
     pub collections: [(u16, u16, u16); 2],
     pub lock_ty: u16,
     pub object_init: u16,
+    pub trace: Option<trace::Trace>,
     edges: early::Edges,
 }
 
@@ -59,15 +62,22 @@ impl Discovery {
         cost: usize,
         changed: u64,
     ) -> bool {
-        index
-            .checked_sub(self.slot)
-            .is_some_and(|key| self.edges.allows(key, from, to, cost, changed))
+        index.checked_sub(self.slot).is_some_and(|key| {
+            if key < 5 {
+                self.edges.allows(key, from, to, cost, changed)
+            } else {
+                self.trace
+                    .as_ref()
+                    .is_some_and(|t| t.edges.allows(key, from, to, cost, changed))
+            }
+        })
     }
 }
 
 pub(crate) struct DiscoveryDraft {
     link: Discovery,
     methods: [Method; 5],
+    trace: Option<trace::Draft>,
 }
 
 fn local(
@@ -199,6 +209,17 @@ impl DiscoveryDraft {
         let members = c.finish(2)?;
         let helper_ty = u16::try_from(d.word(base)?).map_err(|_| Bad)?;
         let (get, handler) = body::factory(&d, &helper, factory, helper_ty, &layout, ctor.id)?;
+        let trace = trace::Draft::capture(
+            &mut symbols,
+            file,
+            &helper,
+            run,
+            &layout,
+            ty,
+            &error,
+            &locate,
+        )
+        .ok();
         let methods = [constructor, callback, shared, get, members];
         let mut edges = early::Edges::default();
         for (i, m) in methods.iter().enumerate() {
@@ -229,9 +250,11 @@ impl DiscoveryDraft {
                 collections,
                 lock_ty,
                 object_init,
+                trace: None,
                 edges,
             },
             methods,
+            trace,
         })
     }
 
@@ -266,6 +289,9 @@ impl DiscoveryDraft {
         }
         self.link.slot = start.methods.len();
         start.methods.extend(self.methods.map(Some));
+        if let Some(draft) = self.trace {
+            draft.finish(&mut self.link, start, lookup);
+        }
         start.discovery = Some(self.link);
     }
 }

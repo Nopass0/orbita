@@ -5,6 +5,8 @@ use crate::dex::bootstrap::Discovery;
 use alloc::collections::BTreeSet;
 #[path = "provider_discovery_helper.rs"]
 mod helper;
+#[path = "provider_discovery_trace.rs"]
+mod trace;
 
 const LOCK: Value = Value::Object(usize::MAX - 16);
 const HELPER: Value = Value::Object(usize::MAX - 17);
@@ -20,8 +22,9 @@ pub(super) struct Runtime {
     helper: helper::Helper,
     looked_up: bool,
     waiting: Option<u16>,
-    calls: [usize; 5],
-    steps: [usize; 5],
+    trace: trace::Lookup,
+    calls: [usize; 8],
+    steps: [usize; 8],
 }
 
 impl Runtime {
@@ -89,7 +92,7 @@ impl Event<'_> {
         frame: &mut Frame,
         cost: usize,
     ) -> Result<bool> {
-        if frame.result.is_some() != matches!(op, Op::Result(_)) || slot >= 5 {
+        if frame.result.is_some() != matches!(op, Op::Result(_)) || slot >= 8 {
             return Err(Bad);
         }
         let link = start.discovery.as_ref().ok_or(Bad)?;
@@ -182,9 +185,14 @@ impl Event<'_> {
             {
                 // The caller is suspended at the actual virtual invoke.
                 // No continuation to a boolean return without this body.
+                if link.trace.is_some() {
+                    self.provider_frame(state, start, link.slot + 5, &[HELPER])?;
+                    return Ok(true);
+                }
                 r.waiting = Some(link.start);
                 return Ok(true);
             }
+            (5..=7, _) => return self.lookup_service(state, start, slot, op, frame),
             (2..=4, _) => return self.helper_service(state, start, slot, op, frame),
             _ => return Err(Error::Framework),
         }
@@ -203,8 +211,8 @@ impl State {
             .private_authority(self.attachment.as_ref().ok_or(Bad)?.uid)?;
         if !r.looked_up
             || self.completed() != link.index
-            || r.waiting != Some(link.start)
-            || r.calls.contains(&0)
+            || r.waiting != Some(link.trace.as_ref().map_or(link.start, |t| t.lookup.target))
+            || r.calls[..5].contains(&0)
             || !r.helper.bound(link)?
         {
             return Err(Bad);
@@ -215,9 +223,14 @@ impl State {
             link.create,r.calls[1],r.steps[1],link.context,link.application,link.file,link.factory).map_err(|_|Bad)?;
         writeln!(out,"APK prologue provider class={}/{} clinit={} calls={} steps={} lock={} factory={} calls={} steps={} instance={} monitor_held=false",
             link.file,link.helper,link.clinit,r.calls[2],r.steps[2],link.lock,link.factory,r.calls[3],r.steps[3],link.instance).map_err(|_|Bad)?;
-        writeln!(out,"APK prologue provider constructor={} calls={} steps={} context={} set={} map={} waiting={}/{} {}->{}()V",
+        let action = if link.trace.is_some() {
+            "invoking"
+        } else {
+            "waiting"
+        };
+        writeln!(out,"APK prologue provider constructor={} calls={} steps={} context={} set={} map={} {action}={}/{} {}->{}()V",
             link.constructor,r.calls[4],r.steps[4],link.context_field,link.collections[0].2,link.collections[1].2,
             link.file,link.start,link.target.escape_default(),link.name.escape_default()).map_err(|_|Bad)?;
-        Ok(())
+        r.report_lookup(link, out)
     }
 }

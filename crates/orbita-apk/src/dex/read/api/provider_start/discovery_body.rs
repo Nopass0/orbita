@@ -14,7 +14,7 @@ pub(super) struct Sites {
     pub error_init: u16,
 }
 
-fn owner(symbols: &mut Symbols<'_, '_>, id: u16) -> Result<String> {
+pub(super) fn owner(symbols: &mut Symbols<'_, '_>, id: u16) -> Result<String> {
     let row = symbols.methods.at(usize::from(id))?;
     let name = symbols.ty(symbols.d.u16(row)?)?;
     if !valid_class(&name) {
@@ -23,7 +23,7 @@ fn owner(symbols: &mut Symbols<'_, '_>, id: u16) -> Result<String> {
     Ok(name)
 }
 
-fn ordinary(symbols: &mut Symbols<'_, '_>, id: u16, expected: &str) -> Result<()> {
+pub(super) fn ordinary(symbols: &mut Symbols<'_, '_>, id: u16, expected: &str) -> Result<()> {
     let (name, signature) = symbols.signature(symbols.methods.at(usize::from(id))?)?;
     if !valid_identifier(&name) || signature.descriptor != expected {
         return Err(Bad);
@@ -32,7 +32,7 @@ fn ordinary(symbols: &mut Symbols<'_, '_>, id: u16, expected: &str) -> Result<()
 }
 
 impl Cursor<'_> {
-    fn short_jump(&mut self) -> Result<(usize, usize)> {
+    pub(super) fn short_jump(&mut self) -> Result<(usize, usize)> {
         let at = self.pc;
         let off = self.take(0x28)? as i8;
         if off <= 0 {

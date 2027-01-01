@@ -132,6 +132,26 @@ impl Catalog {
         Some((&row.name, &row.authority, row.metadata.len()))
     }
 
+    // The package manager can open only this installed declaration and
+    // only for a request using the matching binary class and GET_META_DATA.
+    #[cfg(any(test, feature = "startup-probe"))]
+    pub(crate) fn installed_metadata<'a>(
+        &'a self,
+        plan: &Bootstrap,
+        index: usize,
+        package: &str,
+        class: &str,
+        flags: i32,
+    ) -> Result<&'a BTreeMap<String, String>> {
+        self.live(plan)?;
+        let (name, _, _) = self.discovery_details(index).ok_or(Bad)?;
+        if package != plan.package || class != name || flags != 0x80 {
+            return Err(Error::Framework);
+        }
+        let row = self.rows.get(index).ok_or(Bad)?;
+        Ok(&row.metadata)
+    }
+
     // GET_META_DATA on the calling package's own active paths provider.
     // No resolver for foreign authorities or published grants is implied.
     #[cfg(any(test, feature = "startup-probe"))]

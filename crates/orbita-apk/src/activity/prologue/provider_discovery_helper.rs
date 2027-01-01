@@ -32,7 +32,7 @@ impl Helper {
         }
         Ok(())
     }
-    fn read(&self, id: u16) -> Result<Value> {
+    pub(super) fn read(&self, id: u16) -> Result<Value> {
         self.fields.get(&id).copied().ok_or(Bad)
     }
     fn set(&mut self, id: u16, value: Value) -> Result<()> {

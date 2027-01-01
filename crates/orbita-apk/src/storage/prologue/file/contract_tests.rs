@@ -164,7 +164,7 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         let original=ordinary.native_image()?;
         let full=plan.native_image()?;
         assert!(full.code().starts_with(original.code()));
-        assert_eq!(initial.process_methods().len(),29);
+        assert_eq!(initial.process_methods().len(),32);
         let next=initial.following.as_ref().expect("private provider using inherited attachInfo");
         assert_eq!((next.file,next.ty,next.init,next.create),(4,5487,29653,29661));
         assert_eq!((next.reference,next.target),(0x7a63,12747));
@@ -231,6 +231,24 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert_eq!(discovery.collections,[(0x2244,0xfbc7,12873),(0x2243,0xfbb6,12874)]);
         assert!(discovery.allows(27,1,14,2,0));
         assert!(!discovery.allows(27,1,14,1,0));
+        let trace=discovery.trace.as_ref().expect("trace wrappers and signed metadata reader");
+        assert_eq!((trace.lookup.begin,trace.lookup.end,trace.begin.sdk,trace.begin.api,trace.begin.service),(24744,24747,225,24754,0x90c));
+        assert_eq!((trace.lookup.info,trace.lookup.metadata,trace.lookup.target),(758,56,24714));
+        assert_eq!(trace.lookup.section,"Startup");
+        assert_eq!(trace.lookup.name,"discoverAndInitialize");
+        assert!(discovery.allows(30,1,3,3,2));
+        assert!(discovery.allows(30,1,4,3,2));
+        assert!(!discovery.allows(30,1,3,1,2));
+        let owner="androidx.startup.InitializationProvider";
+        let rows=catalog.installed_metadata(plan,3,&plan.package,owner,0x80)?;
+        assert_eq!(rows.len(),2);
+        for key in ["androidx.emoji2.text.EmojiCompatInitializer","androidx.lifecycle.ProcessLifecycleInitializer"]{
+            assert_eq!(rows.get(key).map(String::as_str),Some("androidx.startup"));
+        }
+        assert!(catalog.installed_metadata(plan,3,"foreign",owner,0x80).is_err());
+        assert!(catalog.installed_metadata(plan,3,&plan.package,"foreign",0x80).is_err());
+        assert!(catalog.installed_metadata(plan,2,&plan.package,owner,0x80).is_err());
+        assert!(catalog.installed_metadata(plan,3,&plan.package,owner,0).is_err());
         let parser=initial.parser.as_ref().expect("signed strategy parser");
         assert_eq!(parser.ty,1720);
         assert_eq!(parser.init,12738);
@@ -285,7 +303,7 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert_eq!(binding.strategy,12751);
         assert_eq!(binding.strategy_name,"getPathStrategy");
         assert_eq!(initial.create_id(),12757);
-        assert_eq!(full.code().len()-original.code().len(),9422);
+        assert_eq!(full.code().len()-original.code().len(),10145);
         assert_eq!(full.starts.load(Ordering::Relaxed),0);
         let (ids, pending)=initial.ids();
         assert_eq!(ids,[12742,12743]);
@@ -301,7 +319,7 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert!(plan.checked_attach_contract(19).is_err());
         assert!(ordinary.provider_target()?.is_none());
         assert_eq!(original.starts.load(Ordering::Relaxed),0);
-        std::println!("provider process has {} native bytes, twenty-nine complete methods appended, no host entry",full.code().len());
+        std::println!("provider process has {} native bytes, thirty-two complete methods appended, no host entry",full.code().len());
         Ok((0,String::new()))
     }).unwrap();
     assert!(constructed);
