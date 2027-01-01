@@ -97,6 +97,8 @@ pub(in crate::runtime) struct Startup<'a> {
     owner: Option<&'a Identity>,
     waits: [usize; 13],
     epolls: [u64; 2],
+    #[cfg(not(target_os = "orbita"))]
+    resumed: Option<&'a crate::runtime::events::resume::Resumed>,
     pub(in crate::runtime) poll: Option<&'a crate::runtime::events::Interests>,
     clock: clock::Sample,
     groups: usize,
@@ -134,6 +136,8 @@ impl Machine<'_> {
             owner: None,
             waits: [0; 13],
             epolls: [0; 2],
+            #[cfg(not(target_os = "orbita"))]
+            resumed: None,
             poll: None,
             clock: clock::Sample::new(self.start, now),
             groups: 1 + self.family.queue.len(),
@@ -148,6 +152,8 @@ impl Machine<'_> {
                 sample.owner = Some(identity);
                 sample.waits = waits;
                 sample.epolls = events.1;
+                #[cfg(not(target_os = "orbita"))]
+                { sample.resumed = Some(&events.3); }
                 if polling {
                     sample.poll = events.2.as_ref();
                 }
@@ -172,6 +178,10 @@ impl core::fmt::Display for Startup<'_> {
         }
         owner.activity.startup(f, &owner.diagnostics)?;
         write!(f, " clock={}", self.clock)?;
+        #[cfg(not(target_os = "orbita"))]
+        if let Some(resumed) = self.resumed {
+            resumed.write(f)?;
+        }
         if let Some([slots, all, reads, writes, normal, services]) = self.poll.map(|p| p.fields) {
             write!(f, " interests={slots}/{all}/{reads}/{writes}/{normal}/{services}")?;
         }

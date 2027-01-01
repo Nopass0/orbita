@@ -407,13 +407,18 @@ impl Tasks {
                     // A child can write a packet, then exit before the
                     // parent runs. Ready descriptors win over a signal,
                     // just as when both are pending on initial entry.
-                    if result == Ok(0) && t.local.poll_interrupted(None, actions) {
+                    let interrupted = result == Ok(0) && t.local.poll_interrupted(None, actions);
+                    if interrupted {
                         t.wait = None;
                         t.regs.rax = (-4i64) as u64;
                     } else if result != Ok(0) || w.deadline.is_some_and(|d| d <= now) {
                         t.local.finish_poll();
                         t.wait = None;
                         t.regs.rax = result.unwrap_or_else(|e| (-i64::from(e)) as u64);
+                    }
+                    #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(any(feature = "tools", target_os = "orbita"))))]
+                    if t.wait.is_none() && family.pid() == 1 && t.tid == family.local_pid() {
+                        events.3.complete(if interrupted { Err(4) } else { result });
                     }
                 }
                 Some(Block::Sleep(d)) if d <= now => {
@@ -1191,6 +1196,36 @@ mod tests {
             m.wait_events(wait);
             assert!(m.tasks.wait.is_none());
         }
+    }
+
+    #[cfg(all(feature = "source-key-proof", feature = "source-origin",
+              not(any(feature = "tools", target_os = "orbita"))))]
+    #[test]
+    fn only_the_original_leader_fills_the_record_after_expiry() {
+        let mut store = Store::new();
+        let mut m = Machine::new(&mut store, false);
+        let mut regs = Registers::default();
+        let p = m.vm.allocate(8192, 4096, 3).unwrap();
+        let sibling = m.thread(&regs, [0x10100, p + 8192, 0, 0, 0, 0]).unwrap();
+        m.vm.put(p, 60).unwrap();
+        assert_eq!(m.event_syscall(271, [0, 0, p, 0, 0, 0]), Ok(0));
+        m.events.3.arm(true);
+        m.rotate(&mut regs, false).unwrap();
+        assert_eq!(m.tid, sibling);
+        let Some(Block::Events(wait)) = &mut m.tasks.pending[0].wait else {
+            panic!("the leader must be parked");
+        };
+        wait.deadline = Some(Instant::now());
+        m.rotate(&mut regs, true).unwrap();
+        assert_eq!((m.tid, regs.rax), (1, 0));
+        m.record_call(202, None);
+        m.yield_thread();
+        m.rotate(&mut regs, false).unwrap();
+        assert_eq!(m.tid, sibling);
+        m.record_call(28, Some(22));
+        let text = m.startup_activity().to_string();
+        assert!(text.contains(" resume=0/1/0/0/202/0"));
+        assert!(!text.contains("/202/0/28/22"));
     }
 
     #[test]

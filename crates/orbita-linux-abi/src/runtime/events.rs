@@ -9,6 +9,8 @@ use crate::time::Duration;
 
 #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(feature = "tools")))]
 mod display_watchers;
+#[cfg(all(feature = "source-key-proof", feature = "source-origin", not(any(feature = "tools", target_os = "orbita"))))]
+pub(in crate::runtime) mod resume;
 mod delivery;
 mod identity;
 use identity::Key;
@@ -134,6 +136,8 @@ pub(super) struct Events(
     // Main poll at entry: slots, all/read/write, RDNORM-only and service classes.
     #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(feature = "tools")))]
     pub(in crate::runtime) Option<Interests>,
+    #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(any(feature = "tools", target_os = "orbita"))))]
+    pub(in crate::runtime) resume::Resumed,
 );
 
 impl Clone for Events {
@@ -161,6 +165,8 @@ impl Clone for Events {
             [0; 2],
             #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(feature = "tools")))]
             None,
+            #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(any(feature = "tools", target_os = "orbita"))))]
+            resume::Resumed::default(),
         )
     }
 }
@@ -775,6 +781,12 @@ impl Machine<'_> {
                     } else {
                         self.local.display_readers = interest.readers;
                     }
+                }
+                #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(any(feature = "tools", target_os = "orbita"))))]
+                if self.family.pid() == 1 && self.tid == self.family.local_pid() {
+                    self.events.3.arm(ep == -1
+                        && duration.is_some_and(|d| d >= Duration::from_secs(1))
+                        && self.fs.resources.as_ref().is_some_and(|r| r.archive_counts()[1] != 0));
                 }
                 self.wait_events(request);
             }

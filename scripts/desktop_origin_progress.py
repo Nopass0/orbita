@@ -48,6 +48,36 @@ def _values(text):
     return [detail.number(n, LIMIT) for n in text.split("/")]
 
 
+POLL_RETURNS = ("ready", "timeouts", "interrupted", "failed")
+
+
+def _resume(raw, leader):
+    values = _values(raw)
+    counts = values[:4]
+    prefix = values[4:]
+    if (len(counts) != 4 or not 0 < sum(counts) <= leader
+            or len(prefix) % 2 or len(prefix) > 12 or len(prefix) // 2 >= leader
+            or prefix and counts[1] == 0):
+        raise ValueError("inconsistent parked poll outcomes")
+    calls = []
+    for number, error in zip(prefix[::2], prefix[1::2], strict=True):
+        if number > 512 or error > 133 and error != 255:
+            raise ValueError("unbounded dispatch after a poll timeout")
+        calls.append([number, error])
+    return dict(zip(POLL_RETURNS, counts, strict=True), after_first_timeout=calls)
+
+
+def check_resumes(current, previous):
+    old, new = previous.get("poll_returns"), current.get("poll_returns")
+    if not old:
+        return
+    if (not new or any(new[k] < old[k] for k in POLL_RETURNS)
+            or new["after_first_timeout"][:len(old["after_first_timeout"])] != old["after_first_timeout"]
+            or len(new["after_first_timeout"]) - len(old["after_first_timeout"])
+            > current["leader"] - previous["leader"]):
+        raise ValueError("inconsistent parked poll history")
+
+
 def _interests(raw, primary):
     slots, sources, reads, writes, *extras = _values(raw)
     if (primary["main"] != "poll" or sources >= 1 << len(POLL_SOURCES)
@@ -343,7 +373,10 @@ def parse(value, calls):
                 or sum(row[3] for row in rows if row[0] == 1) > primary["leader"]):
             raise ValueError("unbound primary call")
     if measured:
+        times, resumed, outcomes = times.partition(" resume=")
         result["clock"] = _clock(times, primary, peers - runnable)
+        if resumed:
+            primary["poll_returns"] = _resume(outcomes, primary["leader"])
     if tracked:
         primary["poll_interests"] = _interests(interests, primary)
     if polled:

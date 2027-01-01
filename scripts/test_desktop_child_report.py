@@ -103,6 +103,36 @@ class ChildReport(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 report.startup(sample + " epolls=" + value, dict(pid=2, mapping_ms=0))
 
+    def test_long_poll_replies_preserve_the_first_timeout_prefix(self):
+        def sample(turn, seen, suffix):
+            return (f"usb-loading: pid=2 turns={turn} calls={seen} timers=0 unsupported=0 children=0 clients=0"
+                    " protocol=0 commits=0 read=0 mapped=0 phase=1 free_bytes=32 free_blocks=2 used_frames=3"
+                    " origin=1/0/0 waits=2/1/0/0/1/0/0/0/0/0/0/0/1"
+                    f" seen={seen} leader={seen} recent=1/271/0/1 errors=- files=-"
+                    f" clock={turn}/2/2/2/0/1{suffix} interests=1/1/1/0 epolls=2/1 assets=1/1/0/0/0")
+
+        job = dict(pid=2, mapping_ms=0)
+        report.startup(sample(0, 10, ""), job)
+        report.startup(sample(1, 11, " resume=1/0/0/0"), job)
+        report.startup(sample(2, 14, " resume=1/1/0/0/202/0/257/2"), job)
+        expected = dict(ready=1, timeouts=1, interrupted=0, failed=0,
+                        after_first_timeout=[[202, 0], [257, 2]])
+        primary = job["startup"][-1]["activity"]["primary"]
+        self.assertEqual(primary["poll_returns"], expected)
+        self.assertEqual(primary["poll_interests"]["read"], ["eventfd"])
+        self.assertEqual(primary["poll_epoll"], dict(checks=2, ready=1))
+        self.assertEqual(primary["origin_assets"]["open"], ["app_archive"])
+        for bad in ("", " resume=1/0/0/0", " resume=1/1/1/0/202/0", " resume=1/1/0/0/202/0/257/5",
+                    " resume=1/1/0/0/202/0/257/2/52/0/11/0"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                report.startup(sample(4, 15, bad), job)
+        report.startup(sample(4, 15, " resume=1/1/0/0/202/0/257/2/512/255"), job)
+        for bad in ("0/0/0/0", "1/2/0", "1/1/0/0/5", "1/0/0/0/3/0",
+                    "0/1/0/0/513/0", "0/1/0/0/1/134", "1/1/0/0/2/256",
+                    "8/3/0/0", "9/1/0/0/word/0", "0/1/0/0/" + "1/0/" * 6 + "1/0"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                report.startup(sample(0, 10, " resume=" + bad), dict(pid=2, mapping_ms=0))
+
     def test_origin_clock_tracks_primary_and_child_deadlines_until_long_idle_turns(self):
         base = ("usb-loading: pid=2 turns={} calls=17 timers=2 unsupported=0 children=0 clients=0"
                 " protocol=0 commits=0 read=0 mapped=0 phase=1 free_bytes=32 free_blocks=2 used_frames=3"

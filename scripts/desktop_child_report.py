@@ -80,6 +80,7 @@ def startup(line, job):
             if (("clock" in current) != ("clock" in previous) or "clock" in current
                     and current["clock"]["elapsed_ms"] < previous["clock"]["elapsed_ms"]):
                 raise ValueError("inconsistent startup clock")
+            desktop_origin_progress.check_resumes(current["primary"], previous["primary"])
     job.setdefault("startup", []).append(fields)
 
 

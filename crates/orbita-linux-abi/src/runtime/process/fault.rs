@@ -8,6 +8,10 @@ impl Machine<'_> {
         let primary = self.family.pid() == 1;
         let call = self.tail.push(nr, self.tid == self.family.local_pid(), primary, error);
         self.family.active.activity.push(call);
+        #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(any(feature = "tools", target_os = "orbita"))))]
+        if primary && self.tid == self.family.local_pid() {
+            self.events.3.after(nr, error);
+        }
     }
 
     pub(in crate::runtime) fn retire_faulted_child(
