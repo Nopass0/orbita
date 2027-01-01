@@ -14,7 +14,7 @@ type Epoch = (usize, u64);
 
 /// Read-only file blocks returned with the first committed client frame.
 /// Dropping the frame without accepting it must also drop these bytes.
-pub struct ReadBlocks(Startup);
+pub struct ReadBlocks(Startup, usize);
 
 /// A bounded, single-use set of verified bytes bound to one login session.
 /// No references into the first or next process are kept.
@@ -29,7 +29,13 @@ impl ReadBlocks {
         // The old weak file readers must expire at the first frame, even
         // when the data is subsequently consumed by a second job.
         let mut data = Arc::try_unwrap(data).ok()?;
-        (data.keep_recent(MAX_BYTES) != 0).then_some(Self(data))
+        let retained = data.keep_recent(MAX_BYTES);
+        (retained != 0).then_some(Self(data, retained))
+    }
+
+    /// Bytes charged to the one-use cache, excluding discarded blocks.
+    pub fn retained_bytes(&self) -> usize {
+        self.1
     }
 
     /// Bind the accepted first frame to its desktop volume and login
@@ -44,6 +50,11 @@ impl ReadBlocks {
 }
 
 impl RecentProgram {
+    /// Capacity still held for the next file check. No process or file contents.
+    pub fn retained_bytes(&self) -> usize {
+        self.blocks.retained_bytes()
+    }
+
     /// Check age and available heap. A clock reset is a miss.
     pub fn expired(&self, now_ms: u64, free: usize) -> bool {
         Startup::under_pressure(free)
@@ -96,6 +107,14 @@ impl RecentProgram {
         let mut app = Desktop::open_source(program, arguments)?;
         app.startup = data.map(|bytes| (bytes, Instant::now() + Duration::from_secs(5)));
         Ok(app)
+    }
+}
+
+impl Desktop<'_> {
+    /// Whether verified bytes were bound to the new root during open.
+    /// This says nothing about the number of later reads served.
+    pub fn has_startup_bytes(&self) -> bool {
+        self.startup.is_some()
     }
 }
 

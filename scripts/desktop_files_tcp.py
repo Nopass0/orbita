@@ -58,6 +58,7 @@ def check_boot(log, previous):
 
 PAGE_FIELDS = ("batches", "bytes", "read_us", "digest_us")
 HELD_FIELDS = ("hit", "stored", "refused", "pressure", "expired")
+REOPEN_FIELDS = ("network", "bytes", "matched", "bound", "free_mib")
 
 
 def measurement(serial, owner, tag, fields):
@@ -71,6 +72,20 @@ def measurement(serial, owner, tag, fields):
     if not match:
         raise ValueError("malformed page measurement")
     return dict(zip(fields, map(int, match.groups()), strict=True))
+
+
+def reopen_row(serial, owner, online):
+    """Distinguish a missing offer from a miss at the next offline open."""
+    row = measurement(serial, owner, "usb-reopen", REOPEN_FIELDS)
+    if row is None:
+        return None
+    if (row["network"] != int(online) or not 0 <= row["bound"] <= row["matched"] <= 1
+            or row["bytes"] > 128 << 20 or row["free_mib"] > 3072
+            or row["matched"] and not row["bytes"]
+            or online and bool(row["bytes"]) != bool(row["matched"])
+            or row["bound"] and row["free_mib"] < 192):
+        raise ValueError("inconsistent program cache measurement")
+    return row
 
 
 def page_row(serial, owner):
@@ -205,6 +220,9 @@ def launch(qmp, serial, out, key, capture, target, counters, *, online, previous
                read_bytes=reads, read_operations=operations,
                action="allow_once" if online else "double_click",
                host_observed_ns={key: event["upper_ns"] for key, event in events.items()})
+    cache = reopen_row(finished[len(before):], pid, online)
+    if cache is not None:
+        row["program_cache"] = cache
     meter = page_row(finished[len(before):], pid)
     held = retained_row(finished[len(before):], pid)
     if (meter is None) != (held is None):
@@ -249,6 +267,10 @@ def exercise(qmp, out, root, verifier, *, online, efi, counters, sample=None, pa
     if sample is not None:
         report.update(sample=sample, topology=cases.confirm(before, serial.read_text(errors="replace"), cpus),
                       common_fat=layout.allocation(root / "packages.img", CLIENT))
+    if sample is not None:
+        for row in runs:
+            if ("program_cache" in row) != sample.endswith("-reopen"):
+                raise ValueError("cache counters do not match the selected kernel")
     if trace is not None:
         if not online or cpus != 2 or paged or sample is None:
             raise ValueError("unexpected TCP command profile")

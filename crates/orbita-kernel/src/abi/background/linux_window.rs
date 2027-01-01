@@ -1256,8 +1256,8 @@ impl Session {
             }
             if port(|b| b.stage_frame(Arc::new(image))) == Some(true) {
                 #[cfg(feature = "desktop-tcp-reopen")]
-                if self.frames == 0 && self.tcp && let Some(bytes) = step.read_blocks {
-                    recent::accepted(bytes, self.epoch);
+                if self.frames == 0 && self.tcp {
+                    recent::accepted(step.read_blocks, self.epoch);
                 }
                 #[cfg(feature = "desktop-usb-profile")]
                 if self.frames == 0 { self.source.profile_accepted(); }

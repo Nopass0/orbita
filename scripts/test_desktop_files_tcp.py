@@ -93,6 +93,26 @@ class FilesNetwork(unittest.TestCase):
             self.assertEqual(edges, dict(lower_ns=5, previous_end_ns=9, accepted_start_ns=20, upper_ns=24))
             self.assertEqual((out / "desktop-welcome.ppm").read_text(), "app25")
 
+    def test_cache_reports_are_bounded_and_belong_to_the_current_owner(self):
+        row = "usb-reopen: pid=3 network=0 bytes=2097152 matched=1 bound=1 free_mib=192"
+        self.assertIsNone(tcp.reopen_row("unrelated", 3, False))
+        self.assertEqual(tcp.reopen_row(row, 3, False), dict(
+            network=0, bytes=2097152, matched=1, bound=1, free_mib=192))
+        for line in (row + "\n" + row, row + " path=extra", row.replace("pid=3", "pid=2"),
+                     row.replace("network=0", "network=1"), row.replace("matched=1", "matched=0"),
+                     row.replace("2097152", "0"), row.replace("2097152", "134217729"),
+                     row.replace("192", "191"), row.replace("192", "3073")):
+            with self.subTest(line=line), self.assertRaises(ValueError):
+                tcp.reopen_row(line, 3, False)
+
+    def test_cache_offer_can_be_dropped_due_to_pressure_or_before_offline_open(self):
+        offered = "usb-reopen: pid=2 network=1 bytes=2097152 matched=1 bound=0 free_mib=180"
+        self.assertEqual(tcp.reopen_row(offered, 2, True)["bound"], 0)
+        empty = "usb-reopen: pid=3 network=0 bytes=0 matched=0 bound=0 free_mib=1024"
+        self.assertEqual(tcp.reopen_row(empty, 3, False)["bytes"], 0)
+        with self.assertRaises(ValueError):
+            tcp.reopen_row(offered.replace("matched=1", "matched=0"), 2, True)
+
     def test_consent_defaults_to_cancel(self):
         for online in (False, True):
             key, capture = Mock(), Mock()

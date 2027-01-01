@@ -58,6 +58,7 @@ fn bound_to_exact_file_version_and_desktop_login() {
 #[test]
 fn reopens_only_used_blocks_without_another_program_read() {
     let (source, file, recent) = saved();
+    assert_eq!(recent.retained_bytes(), 2 << 20);
     let data = recent
         .into_startup(&file, SESSION, 124, usize::MAX)
         .unwrap();
