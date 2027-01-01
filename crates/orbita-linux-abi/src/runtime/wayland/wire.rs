@@ -63,7 +63,7 @@ pub(super) enum Arg<'a> {
 /// participates in extending the send buffer.
 pub(super) fn event(out: &mut Vec<u8>, id: u32, opcode: u16, fields: &[Arg<'_>]) -> Result<()> {
     let base = out.len();
-    if base >= 128 << 10 {
+    if base >= super::MAX_STREAM {
         return Err("Wayland reply limit");
     }
     out.extend_from_slice(&id.to_le_bytes());

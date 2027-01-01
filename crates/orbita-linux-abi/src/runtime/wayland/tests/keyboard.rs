@@ -2,6 +2,8 @@ use super::*;
 use crate::runtime::unix::MAX_QUEUED;
 use orbita_abi::window::{CanvasInput, CanvasKey};
 
+mod stream;
+
 #[test]
 fn interactive_activation_at_first_configure_is_independent_of_decoration_mode() {
     for (interactive, keyboard, decoration) in [

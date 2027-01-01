@@ -387,9 +387,13 @@ impl Client {
         }
     }
 
+    fn advance_serial(serial: &mut u32) -> u32 {
+        *serial = serial.wrapping_add(1).max(1);
+        *serial
+    }
+
     fn next_serial(&mut self) -> u32 {
-        self.serial = self.serial.wrapping_add(1).max(1);
-        self.serial
+        Self::advance_serial(&mut self.serial)
     }
 
     fn has_pending_output(&self) -> bool {

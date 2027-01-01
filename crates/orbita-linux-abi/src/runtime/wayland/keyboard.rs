@@ -110,7 +110,7 @@ impl Client {
                 // All presses are paired, so no key remains held at enter.
                 let serial = self.next_serial();
                 event(&mut self.output, id, 1, &[Word(serial), Word(new), Word(0)])?;
-                self.modifiers(id, 0)?;
+                Self::modifiers(&mut self.output, &mut self.serial, id, 0)?;
             }
             if let Some(Object::Keyboard(keys)) = self.objects.get_mut(&id) {
                 keys.focus = target.map(|(_, owner)| owner.clone());
@@ -119,48 +119,60 @@ impl Client {
         Ok(())
     }
 
-    fn modifiers(&mut self, id: u32, mask: u32) -> Result<()> {
-        let serial = self.next_serial();
+    fn modifiers(output: &mut Vec<u8>, serial: &mut u32, id: u32, mask: u32) -> Result<()> {
+        let serial = Self::advance_serial(serial);
         event(
-            &mut self.output,
+            output,
             id,
             4,
             &[Word(serial), Word(mask), Word(0), Word(0), Word(0)],
         )
     }
 
+    fn stroke(
+        output: &mut Vec<u8>,
+        serial: &mut u32,
+        id: u32,
+        ms: u32,
+        code: u32,
+        mask: u32,
+    ) -> Result<()> {
+        // The two wl_keyboard.key events have four words each. A modified
+        // stroke also has two five-word modifiers events including reset.
+        let bytes = 2 * (8 + 4 * 4) + if mask == 0 { 0 } else { 2 * (8 + 5 * 4) };
+        if output.len() > super::MAX_STREAM - bytes {
+            return Err("Wayland reply limit");
+        }
+        output.try_reserve(bytes).map_err(|_| "Wayland reply limit")?;
+        if mask != 0 {
+            Self::modifiers(output, serial, id, mask)?;
+        }
+        for state in [1, 0] {
+            let next = Self::advance_serial(serial);
+            event(output, id, 3, &[Word(next), Word(ms), Word(code), Word(state)])?;
+        }
+        if mask != 0 {
+            Self::modifiers(output, serial, id, 0)?;
+        }
+        Ok(())
+    }
+
     fn key(&mut self, owner: &Rc<(u32, u32)>, ms: u32, code: u32, mask: u32) -> Result<bool> {
-        let ids: Vec<_> = self
-            .objects
-            .iter()
-            .filter_map(|(&id, object)| {
-                if let Object::Keyboard(keys) = object
-                    && keys.focus.as_ref().is_some_and(|o| Rc::ptr_eq(o, owner))
-                {
-                    Some(id)
-                } else {
-                    None
-                }
-            })
-            .collect();
-        for &id in &ids {
-            if mask != 0 {
-                self.modifiers(id, mask)?;
-            }
-            for state in [1, 0] {
-                let serial = self.next_serial();
-                event(
-                    &mut self.output,
-                    id,
-                    3,
-                    &[Word(serial), Word(ms), Word(code), Word(state)],
-                )?;
-            }
-            if mask != 0 {
-                self.modifiers(id, 0)?;
+        // Walk the live bindings once. No temporary receiver list. Until
+        // all strokes fit, neither their serials nor any prefix may escape.
+        let start = self.output.len();
+        let mut serial = self.serial;
+        for (&id, object) in &self.objects {
+            if let Object::Keyboard(keys) = object
+                && keys.focus.as_ref().is_some_and(|o| Rc::ptr_eq(o, owner))
+                && let Err(problem) = Self::stroke(&mut self.output, &mut serial, id, ms, code, mask)
+            {
+                self.output.truncate(start);
+                return Err(problem);
             }
         }
-        Ok(!ids.is_empty())
+        self.serial = serial;
+        Ok(self.output.len() > start)
     }
 }
 
@@ -202,13 +214,15 @@ impl Display {
             return Ok(false);
         };
         let token = self.clients[index].key_owner(owner);
+        let current = self.clients[index].keymap.as_ref()
+            .is_some_and(|m| m.presented.as_ptr() == Rc::as_ptr(&token));
+        // If focus stays unchanged, successful dispatch below already
+        // requires a binding focused on this exact owner.
         #[cfg(feature = "source-key-proof")]
-        let focused = self.clients[index].objects.values().any(|obj| {
+        let focused = current || self.clients[index].objects.values().any(|obj| {
             matches!(obj, Object::Keyboard(k) if k.focus.as_ref().is_some_and(|o| Rc::ptr_eq(o, &token)))
         });
-        if !self.clients[index].keymap.as_ref()
-            .is_some_and(|m| m.presented.as_ptr() == Rc::as_ptr(&token))
-        {
+        if !current {
             self.focus_keys(owner)?;
         }
         let client = &mut self.clients[index];
