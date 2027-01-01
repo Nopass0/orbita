@@ -14,7 +14,7 @@ let requestCounters=null,requestDirty=false;
 let codecRefusals=null,headerRefusals=null,firstHeader=null;
 // The agreed extra number describes only the first header rejection of
 // this document. Strict matching never reads a field value or calls user
-// code. In groups 8..15 only an explicit Authorization field may pass.
+// code. Groups 8..27 use fixed codes for matching rejected fields.
 // Keep the combinations in sync with refusal_sample and web_origins.py.
 function headerClass(name) {
     switch(name) {
@@ -38,6 +38,42 @@ function headerClass(name) {
         case "content-length":case "content-encoding":case "content-range":
         case "transfer-encoding":case "content-disposition":return 13;
         case "client-integrity":case "x-client-integrity":case "x-integrity":return 14;
+        case "traceparent":case "tracestate":case "baggage":case "x-trace-id":
+        case "x-correlation-id":case "client-trace-id":case "x-client-trace-id":
+        case "sentry-trace":case "x-amzn-trace-id":case "x-b3-traceid":return 16;
+        case "client-platform":case "x-client-platform":case "client-device":
+        case "client-type":case "x-client-type":case "client-platform-version":
+        case "platform":case "x-platform":case "client-os":return 17;
+        case "client-name":case "x-client-name":case "client-build-id":
+        case "x-client-build-id":case "client-build":case "x-client-build":
+        case "client-hints":case "client-features":case "x-client-data":return 18;
+        case "locale":case "x-locale":case "client-locale":case "x-client-locale":
+        case "client-language":case "x-language":case "language":case "timezone":
+        case "time-zone":case "x-timezone":case "x-time-zone":return 19;
+        case "x-apollo-operation-name":case "apollo-require-preflight":
+        case "apollographql-client-name":case "apollographql-client-version":
+        case "x-graphql-operation":case "x-graphql-operation-name":case "graphql-client-name":
+        case "graphql-client-version":case "x-operation-name":return 20;
+        case "if-match":case "if-none-match":case "if-modified-since":
+        case "if-unmodified-since":case "if-range":case "etag":case "last-modified":return 21;
+        case "dnt":case "sec-gpc":case "tcf-consent":case "consent":case "gpc":return 22;
+        case "access-control-allow-credentials":case "access-control-allow-origin":
+        case "access-control-allow-methods":case "access-control-allow-headers":
+        case "access-control-request-method":case "access-control-request-headers":
+        case "access-control-expose-headers":return 23;
+        case "client-served-site":case "client-source":case "client-url":
+        case "client-origin":case "referrer":case "referrer-policy":case "x-origin":
+        case "x-referer":return 24;
+        case "content-md5":case "accept-charset":case "vary":case "te":
+        case "priority":case "expires":case "keep-alive":case "purpose":
+        case "allow":case "link":case "upgrade-insecure-requests":case "x-http-method-override":return 25;
+        case "sec-ch-ua":case "sec-ch-ua-mobile":case "sec-ch-ua-platform":
+        case "sec-fetch-dest":case "sec-fetch-mode":case "sec-fetch-site":
+        case "sec-fetch-user":case "save-data":case "viewport-width":
+        case "dpr":return 26;
+        case "playback-session-id":case "x-playback-session-id":case "client-player-id":
+        case "player-id":case "player-version":case "player-type":case "x-player-type":
+        case "x-player-id":case "content-client-id":case "x-player-version":return 27;
         default:return 15;
     }
 }

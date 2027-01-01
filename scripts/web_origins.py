@@ -175,7 +175,10 @@ REQUEST_REFUSALS = re.compile(r"web-online: request-refusals ([1-9][0-9]{0,19}) 
 FIRST_HEADER = re.compile(r"web-online: request-first-header ([1-9][0-9]{0,19}) ([1-9][0-9]{0,2})")
 HEADER_GROUPS = (None, "accept", "range", "content_type", "language", "client", "cache",
                  "request_metadata", "session", "device", "authorization", "cookie",
-                 "routing", "content", "integrity", "other")
+                 "routing", "content", "integrity", "other",
+                 "trace", "client_platform", "client_metadata", "locale",
+                 "graphql", "conditional", "privacy", "access_control",
+                 "navigation", "request_options", "client_hints", "player")
 HEADER_ERRORS = (None, "value", "field_count", "byte_count", "method", "blocked", "insecure", "missing_token")
 POST_OUTCOMES = re.compile(
     r"web-online: post-outcomes ([1-9][0-9]{0,19})((?: (?:0|[1-9][0-9]{0,9})){5})")

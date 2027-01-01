@@ -153,6 +153,24 @@ fn retained_canvas_paths_copy_transform_and_fill() {
 }
 
 #[test]
+fn hit_rows_keep_borders_vertices_and_implicit_closing_edges() {
+    check(r#"(()=>{
+        const c=document.createElement("canvas"), ctx=c.getContext("2d");
+        const p=new Path2D("M0 2h8v3H0 M2 20h4v4H2");
+        for(const rule of ["nonzero","evenodd"]) {
+            for(const [x,y] of [[0,2],[8,5],[3,2],[4,5],[0,4],[4,20],[2,23],[6,22]])
+                if(!ctx.isPointInPath(p,x,y,rule)) throw Error("missing border");
+            for(const [x,y] of [[-1,2],[9,5],[4,5.1],[4,19.9],[2,25],[1,22]])
+                if(ctx.isPointInPath(p,x,y,rule)) throw Error("outside");
+        }
+        const copy=new Path2D(p);
+        copy.lineTo(0,21); copy.moveTo(3,3); copy.lineTo(1,2);
+        if(!ctx.isPointInPath(copy,0,21) || ctx.isPointInPath(p,0,21)) throw Error("copy");
+        return "ok";
+    })()"#);
+}
+
+#[test]
 fn retained_path_limits_are_atomic() {
     check(include_str!("../script/tests/path2d_quota.js"));
 }

@@ -74,7 +74,7 @@ class RequestRefusalTests(TestCase):
                 reason = header_detail(code, mask)
                 permitted = ((kind in [1, 4, 5, 6, 7] and why in [1, 2, 3]) or
                              (kind == 2 and why in [1, 4]) or (kind == 3 and why == 4) or
-                             (8 <= kind <= 15 and why == 5) or
+                             (8 <= kind <= 27 and why == 5) or
                              (kind == 10 and why in [1, 2, 3, 4, 6, 7]))
                 expected = permitted and mask == 1 << (min(kind, 5) - 1)
                 self.assertEqual(bool(reason), expected, (mask, code))

@@ -58,8 +58,12 @@ function publishCanvases() {
         }
         point(x,y,move=false) {
             if(!Number.isFinite(x) || !Number.isFinite(y)) return;
-            this.reserve(1);
-            if(move || !this.length) this.spans[this.count++]=0;
+            // Curves reserve their entire span up front. Only a new
+            // contour can need another span when coordinate space remains.
+            const first=move || !this.length;
+            if(this.length===this.xy.length || (first && this.count===this.spans.length))
+                this.reserve(1);
+            if(first) this.spans[this.count++]=0;
             this.spans[this.count-1]+=2;
             this.xy[this.length++]=x; this.xy[this.length++]=y;
         }
@@ -70,12 +74,19 @@ function publishCanvases() {
             // Drawing after closePath starts again at the initial point.
             if(i+2<this.length) this.point(this.xy[i],this.xy[i+1],true);
         }
-        edges(visit) {
+        edges(visit,scanY) {
+            const xy=this.xy;
             for(let first=0,s=0;s<this.count;s++) {
                 const end=first+this.spans[s];
                 if(end-first>2) {
-                    for(let i=first,j=end-2;i<end;j=i,i+=2)
-                        if(visit(this.xy[j],this.xy[j+1],this.xy[i],this.xy[i+1])) return true;
+                    for(let i=first,j=end-2;i<end;j=i,i+=2) {
+                        const ay=xy[j+1], by=xy[i+1];
+                        // Keep both vertices on the query row. Horizontal
+                        // borders are hits too. Fills need every edge.
+                        if(scanY!==undefined && ((ay<scanY && by<scanY) || (ay>scanY && by>scanY)))
+                            continue;
+                        if(visit(xy[j],ay,xy[i],by)) return true;
+                    }
                 }
                 first=end;
             }
@@ -324,7 +335,7 @@ function publishCanvases() {
                x>=Math.min(ax,bx) && x<=Math.max(ax,bx) &&
                y>=Math.min(ay,by) && y<=Math.max(ay,by)) return true;
             if((ay>y)!==(by>y) && (by>ay?cross<0:cross>0)) winding+=by>ay?1:-1;
-        });
+        },y);
         return boundary || (odd?!!(winding&1):winding!==0);
     }
     function paint(ctx,p,odd) {
