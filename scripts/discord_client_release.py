@@ -5,6 +5,7 @@ import tempfile
 
 import deb_command as deb
 import discord_client as client
+from discord_module_report import ADDON, ADDON_PIN, ADDON_PAGES as ADDON_TABLE_SHA256
 import upstream_apps as upstream
 
 
@@ -22,6 +23,8 @@ LIBRARY_PIN = (2219880, "9cb646df7e0bb1a1b7cf20e9acf55bfd273c95dd2ed71222ffd0f7d
 LIBRARY_TABLE_SHA256 = "9e5151178190794ec38598a85da6d172fa293810234f45b266635b75ab66f363"
 OWNER_TABLE = "owner.pages"
 LIBRARY_TABLE = "library.pages"
+ADDON_TABLE = "addon.pages"
+ADDON_PATH = "/programs/Discord.tools/" + ADDON
 ARCHIVE = "resources/app.asar"
 ARCHIVE_PIN = (4271633, "3a40b56079d7f7ec48888718f2a916a07687e9ca4acacf84f62be1b02b79b11a")
 ASSETS = {
@@ -48,11 +51,13 @@ def fetch(root):
     return package
 
 
-def members(package, visit, *, origin=False):
+def members(package, visit, *, origin=False, addon=False):
     """Permit a flat archive or one common wrapper, never a filesystem path."""
     allowed = {NAME, *assets(origin=origin)}
     if origin:
         allowed.add(LIBRARY)
+        if addon:
+            allowed.add(ADDON)
     parent = None
 
     def selected(key, item, stream):
@@ -77,14 +82,22 @@ def origin_members(package, visit):
     members(package, visit, origin=True)
 
 
-def verify(root, manifest, *, origin=False):
+def addon_members(package, visit):
+    members(package, visit, origin=True, addon=True)
+
+
+def verify(root, manifest, *, origin=False, addon=False):
     """A rejected archive or changed staged file must never be published."""
     selected = [("program", PROGRAM, OWNER_TABLE, PAGE_TABLE_SHA256)]
+    if addon and not origin:
+        raise ValueError("addon requires the private client")
     checked = assets(origin=origin)
     if origin:
         if set(manifest) != checked.keys():
             raise ValueError("private library requires all reviewed client data")
         selected.append((LIBRARY, LIBRARY_PIN, LIBRARY_TABLE, LIBRARY_TABLE_SHA256))
+        if addon:
+            selected.append((ADDON, ADDON_PIN, ADDON_TABLE, ADDON_TABLE_SHA256))
     for name, pin, table, table_pin in selected:
         sink = (root / table).open("xb") if origin else nullcontext()
         with sink as target, (root / name).open("rb") as source:
@@ -97,29 +110,33 @@ def verify(root, manifest, *, origin=False):
             raise ValueError("unreviewed desktop resource")
 
 
-def publish(root, folder):
+def publish(root, folder, *, addon=False):
     """Publish the raw sibling, never its native metadata or build-only tables on USB."""
     private = folder / (NAME + ".tools")
     private.mkdir()
     (private / LIBRARY).hardlink_to(root / LIBRARY)
+    if addon:
+        (private / ADDON).hardlink_to(root / ADDON)
+        (folder / ADDON_TABLE).hardlink_to(root / ADDON_TABLE)
     for table in (OWNER_TABLE, LIBRARY_TABLE):
         (folder / table).hardlink_to(root / table)
 
 
-def binding(programs, module):
+def binding(programs, module, *, addon=False):
     """Allow exactly one original, non-executable module next to its staged owner."""
     if len(programs) != 1 or programs[0].name != NAME:
         raise ValueError("incorrect private library owner")
     owner = programs[0]
     folder = owner.parent / (NAME + ".tools")
-    if (module != folder / LIBRARY or folder.is_symlink() or not folder.is_dir()
+    expected = ADDON if addon else LIBRARY
+    if (module != folder / expected or folder.is_symlink() or not folder.is_dir()
             or owner.is_symlink() or not owner.is_file() or module.is_symlink()
             or not module.is_file() or module.stat().st_mode & 0o6111):
         raise ValueError("incorrect private library path or mode")
-    return module, LIBRARY_PATH
+    return module, ADDON_PATH if addon else LIBRARY_PATH
 
 
-def check_medium(expected, resources, *, origin=False):
+def check_medium(expected, resources, *, origin=False, addon=False):
     """Exclude any other program, installer, native module or extra file."""
     path = "/programs/" + NAME
     approved = {path: PROGRAM}
@@ -129,5 +146,9 @@ def check_medium(expected, resources, *, origin=False):
         if not resources:
             raise ValueError("private library requires client data")
         approved[LIBRARY_PATH] = LIBRARY_PIN
+    if addon:
+        if not origin:
+            raise ValueError("addon requires the original owner and media library")
+        approved[ADDON_PATH] = ADDON_PIN
     if expected != approved:
         raise ValueError("incorrect desktop client medium")

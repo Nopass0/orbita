@@ -123,14 +123,122 @@ fn record_shape_preserves_the_entire_load_payload_and_both_pins_are_required() {
     let mut original = vec![0x5a; BYTES];
     let mut bytes = original.clone();
     let digest = Sha256::digest(&bytes).into();
-    assert!(native(&mut bytes, SOURCE, IMAGE).is_err());
+    assert!(native(&mut bytes, &MEDIA).is_err());
     assert_eq!(bytes, original);
-    assert!(native(&mut bytes, digest, IMAGE).is_err());
+    assert!(
+        native(
+            &mut bytes,
+            &Layout {
+                original: digest,
+                ..MEDIA
+            }
+        )
+        .is_err()
+    );
     let image = Sha256::digest(&bytes).into();
-    native(&mut original, digest, image).unwrap();
+    native(
+        &mut original,
+        &Layout {
+            original: digest,
+            expected: image,
+            ..MEDIA
+        },
+    )
+    .unwrap();
     assert_eq!(original, bytes);
     assert!(bytes[FIRST..LAST].iter().all(|v| *v == 0x5a));
     assert_eq!(&bytes[..8], b"ORBIMG\x04\x01");
     assert!(bytes[LAST..].iter().all(|v| *v == 0));
     assert_eq!(ROWS[4], [3, 1, 2047328, 2055520, 0, 16, 8]);
+}
+
+#[cfg(feature = "source-origin-addon")]
+#[test]
+fn addon_preserves_the_initialized_tls_and_the_nonzero_entry() {
+    let profile = addon::PROFILE;
+    let mut raw = vec![0x63; profile.bytes];
+    let mut bytes = raw.clone();
+    assert_eq!(native(&mut bytes, &profile), Err(IO));
+    assert_eq!(raw, bytes);
+    let original = Sha256::digest(&raw).into();
+    assert_eq!(
+        native(
+            &mut bytes,
+            &Layout {
+                original,
+                ..addon::PROFILE
+            }
+        ),
+        Err(IO)
+    );
+    let expected = Sha256::digest(&bytes).into();
+    native(
+        &mut raw,
+        &Layout {
+            original,
+            expected,
+            ..addon::PROFILE
+        },
+    )
+    .unwrap();
+    assert_eq!(raw, bytes);
+    assert_eq!(&bytes[8..12], &352_960_u32.to_le_bytes());
+    assert_eq!(profile.rows[5], [3, 1, 5_475_088, 5_479_184, 152, 736, 8]);
+    assert!(
+        bytes[profile.first..profile.last]
+            .iter()
+            .all(|b| *b == 0x63)
+    );
+    assert!(bytes[profile.last..].iter().all(|b| *b == 0));
+}
+
+#[cfg(feature = "source-origin-addon")]
+#[test]
+fn addon_rejects_an_unrelated_handle_a_missing_archive_and_replacement() {
+    let (mut fs, _main, _media) = files();
+    let profile = addon::PROFILE;
+    let extra = add(&mut fs, profile.disk, profile.bytes, 0o444);
+    let source = fs.file_source(profile.disk).unwrap();
+    let media = fs.file_source(DISK).unwrap();
+    assert!(
+        bind(&mut fs, media.clone())
+            .unwrap()
+            .with_addon(&fs, source.clone())
+            .is_err()
+    );
+    let archive = "/programs/.Discord.files/resources/app.asar";
+    add(&mut fs, archive, ARCHIVE_BYTES, 0o444);
+    let prepare = |fs: &mut MemoryVolume| {
+        let files = vec![(ARCHIVE.into(), fs.file_source(archive).unwrap())];
+        Plan::for_origin(fs, 1000, APP, files, media.clone()).unwrap()
+    };
+    assert!(
+        prepare(&mut fs)
+            .with_addon(&fs, Synthetic::new(profile.bytes))
+            .is_err()
+    );
+    let plan = prepare(&mut fs).with_addon(&fs, source.clone()).unwrap();
+    assert!(plan.with_addon(&fs, source.clone()).is_err());
+    let mut store = Store::new();
+    store.insert(MAIN, vec![0x90; 4096]);
+    let owner = fs.file_source(APP).unwrap();
+    store.pending.owner = Some(Rc::new(DesktopFile::open(owner).unwrap()));
+    store.pending.system = Some(Rc::new(DesktopFile::open(Synthetic::new(1 << 20)).unwrap()));
+    let plan = prepare(&mut fs).with_addon(&fs, source).unwrap();
+    plan.install(&mut store).unwrap();
+    let bound = store.resources.as_ref().unwrap();
+    assert_eq!(bound.grant(&fs), Ok(()));
+    assert_eq!(extra.totals(), (0, 0));
+    fs.remove_path(profile.disk).unwrap();
+    add(&mut fs, profile.disk, profile.bytes, 0o444);
+    assert_eq!(bound.grant(&fs), Err(DENIED));
+    let access = Access::Volume(&fs);
+    let key = profile.guest;
+    assert_eq!(bound.open(Some(&access), key, key, key, 0), Err(DENIED));
+    extra.len.store(0, Ordering::Relaxed);
+    assert!(store.pending.failed());
+    for key in [GUEST, profile.guest, ARCHIVE_GUEST] {
+        assert!(store.pending.files[key].read(0, 1).is_err());
+    }
+    assert_eq!(extra.totals(), (0, 0));
 }

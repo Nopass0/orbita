@@ -80,7 +80,7 @@ def _transfer(stream, item, size, output):
 
 
 def copy_member(package, entry, size, output, *, data=None, directory=None, pair=None, widget=False,
-                members=None, origin=False):
+                members=None, origin=False, addon=False):
     """Stream one executable and an optional fixed manifest without extracting archive paths."""
     key = PurePosixPath(entry.removeprefix("/"))
     pending = {key: size}
@@ -89,12 +89,17 @@ def copy_member(package, entry, size, output, *, data=None, directory=None, pair
             raise ValueError("unexpected parent program")
         pending[key.with_name(pair.name)] = pair.tool_pin[0]
     module = key.parent / "widgets/common.so" if widget else None
+    if addon and not origin:
+        raise ValueError("addon requires the private client")
     if origin:
-        if (pair or widget or key != PurePosixPath(bundle.NAME) or members is not bundle.origin_members
+        reader = bundle.addon_members if addon else bundle.origin_members
+        if (pair or widget or key != PurePosixPath(bundle.NAME) or members is not reader
                 or not data or directory is None or size != bundle.PROGRAM[0]):
             raise ValueError("private library requires the pinned desktop client")
         module = key.with_name(bundle.LIBRARY)
         pending[module] = bundle.LIBRARY_PIN[0]
+        if addon:
+            pending[key.with_name(bundle.ADDON)] = bundle.ADDON_PIN[0]
     if widget:
         if pair != private.BROWSER:
             raise ValueError("browser module requires both verified executables")
@@ -106,6 +111,15 @@ def copy_member(package, entry, size, output, *, data=None, directory=None, pair
     seen = set()
 
     def visit(path, item, stream):
+        if addon and path == key.with_name(bundle.ADDON):
+            length = pending.pop(path, None)
+            if (length is None or item.size != length or not item.isreg() or item.issparse()
+                    or item.mode & 0o7000 or not item.mode & 0o111 or not item.mode & 0o400):
+                raise ValueError("unexpected native addon")
+            # Preserve the exact source bytes. Archive mode never grants exec.
+            with (directory / bundle.ADDON).open("xb") as dest:
+                _transfer(stream, item, length, dest)
+            return
         if path == module:
             length = pending.pop(path, None)
             invalid = (item.mode & 0o7111 or not item.mode & 0o400) if origin else item.mode != 0o644
@@ -205,7 +219,9 @@ def _download_deb(app, root, size, digest):
     return package
 
 
-def download(app, folder, *, resources=False, tools=False, crashpad=False, widget=False, origin=False):
+def download(app, folder, *, resources=False, tools=False, crashpad=False, widget=False, origin=False, addon=False):
+    if addon and not origin:
+        raise ValueError("addon requires the standalone client and private library")
     if origin and (app != bundle.PROFILE or not resources or tools or crashpad or widget):
         raise ValueError("private origin requires the standalone desktop client and its data")
     if widget and not crashpad:
@@ -223,13 +239,15 @@ def download(app, folder, *, resources=False, tools=False, crashpad=False, widge
         manifest = resource_sizes(app, origin=origin) if resources else {}
         pair = private.for_owner(path.name) if tools or crashpad else None
         members = bundle.origin_members if origin else bundle.members if distro else None
+        if addon:
+            members = bundle.addon_members
         with (root / "program").open("xb") as out:
             copy_member(package, entry, length, out, data=manifest, directory=root, pair=pair,
-                        widget=widget, members=members, origin=origin)
+                        widget=widget, members=members, origin=origin, addon=addon)
         if distro:
-            bundle.verify(root, manifest, origin=origin)
+            bundle.verify(root, manifest, origin=origin, addon=addon)
         if origin:
-            bundle.publish(root, folder)
+            bundle.publish(root, folder, addon=addon)
         if pair:
             publish_pair(pair, root, folder)
             if widget:
@@ -288,10 +306,13 @@ if __name__ == "__main__":
                          help="include the reviewed Yandex data, crash handler and both build-only tables")
     options.add_argument("--with-origin", action="store_true",
                          help="include the original Discord desktop library, data and two build-only tables")
+    options.add_argument("--with-origin-addon", action="store_true",
+                         help="include --with-origin and the verified sibling updater.node library")
     options.add_argument("--with-updater", action="store_true",
                         help="include the reviewed Discord launcher data, executable and build-only digests")
     args = parser.parse_args()
-    if args.with_origin and args.profile != bundle.PROFILE:
+    origin = args.with_origin or args.with_origin_addon
+    if origin and args.profile != bundle.PROFILE:
         parser.error("--with-origin requires the reviewed standalone desktop client")
     if args.with_widget and not args.with_crashpad:
         parser.error("--with-widget requires --with-crashpad")
@@ -307,7 +328,7 @@ if __name__ == "__main__":
         if args.cache or args.tool or args.fetch:
             parser.error("supply only the release name and new output directory")
         args.out.mkdir()
-        program = download(args.profile, args.out, resources=args.with_updater or args.with_crashpad or args.with_origin,
+        program = download(args.profile, args.out, resources=args.with_updater or args.with_crashpad or origin,
                            tools=args.with_updater, crashpad=args.with_crashpad, widget=args.with_widget,
-                           origin=args.with_origin)
+                           origin=origin, addon=args.with_origin_addon)
         print(program.name, program.stat().st_size, deb.digest(program))

@@ -1,10 +1,12 @@
-//! One version-pinned private library. Only the selected owner can obtain
-//! this pair. Neither a sibling directory nor a basename alone grants access.
+//! Version-pinned private libraries. Only the selected owner can obtain
+//! them. Neither a sibling directory nor a basename alone grants access.
 use super::{
     Arc, CATALOG, FatDirEntry, FatVolume, FileSource, FsError, InodePermissions, MemoryVolume,
     Mount, String, disk_source, finish_install,
 };
 pub(super) use orbita_compat::native::image::source::origin::OWNER_PATH as APP;
+#[cfg(feature = "desktop-usb-origin-addon")]
+use orbita_compat::native::image::source::origin::{ADDON, ADDON_BYTES, ADDON_PATH};
 use orbita_compat::native::image::source::origin::{
     LIBRARY, LIBRARY_BYTES, LIBRARY_PATH as FILE, OWNER_BYTES, Pair,
 };
@@ -18,47 +20,85 @@ const OWNER_PAGES: &[u8; OWNER_BYTES.div_ceil(4096) * 32] =
 const LIBRARY_PAGES: &[u8; LIBRARY_BYTES.div_ceil(4096) * 32] =
     include_bytes!(concat!(env!("OUT_DIR"), "/origin-library-pages"));
 
+#[cfg(feature = "desktop-usb-origin-addon")]
+const ADDON_USB: &str = "/programs/Discord.tools/updater.node";
+#[cfg(feature = "desktop-usb-origin-addon")]
+const ADDON_PAGES: &[u8; ADDON_BYTES.div_ceil(4096) * 32] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/origin-addon-pages"));
+
+pub(super) struct Selection {
+    library: FatDirEntry,
+    #[cfg(feature = "desktop-usb-origin-addon")]
+    addon: FatDirEntry,
+}
+
 pub(super) struct Registered {
     pub(super) pair: Pair,
     folder: InodeId,
     inode: InodeId,
+    #[cfg(feature = "desktop-usb-origin-addon")]
+    addon: InodeId,
 }
 
 fn select(
     folder: &FatDirEntry,
     files: &[FatDirEntry],
     programs: &[(String, FatDirEntry)],
-) -> Result<FatDirEntry, FsError> {
-    let [file] = files else {
-        return Err(FsError::Corrupted);
+) -> Result<Selection, FsError> {
+    let count = if cfg!(feature = "desktop-usb-origin-addon") {
+        2
+    } else {
+        1
     };
-    if !folder.is_dir
+    if files.len() != count
+        || !folder.is_dir
         || folder.name != "Discord.tools"
         || folder.size != 0
         || folder.first_cluster < 2
-        || file.first_cluster < 2
-        || file.is_dir
-        || file.name != LIBRARY
-        || file.size as usize != LIBRARY_BYTES
         || !programs
             .iter()
             .any(|(path, f)| path == APP && f.size as usize == OWNER_BYTES)
-        || file.first_cluster == folder.first_cluster
         || programs.iter().any(|(name, f)| {
-            name.eq_ignore_ascii_case(FOLDER)
-                || [folder.first_cluster, file.first_cluster].contains(&f.first_cluster)
+            name.eq_ignore_ascii_case(FOLDER) || f.first_cluster == folder.first_cluster
         })
     {
         return Err(FsError::Corrupted);
     }
-    Ok(file.clone())
+    let select = |name: &str, bytes: usize| {
+        files
+            .iter()
+            .find(|f| {
+                f.name == name
+                    && !f.is_dir
+                    && f.size as usize == bytes
+                    && f.first_cluster >= 2
+                    && f.first_cluster != folder.first_cluster
+                    && !programs
+                        .iter()
+                        .any(|(_, item)| f.first_cluster == item.first_cluster)
+            })
+            .cloned()
+            .ok_or(FsError::Corrupted)
+    };
+    let library = select(LIBRARY, LIBRARY_BYTES)?;
+    #[cfg(feature = "desktop-usb-origin-addon")]
+    let addon = select(ADDON, ADDON_BYTES)?;
+    #[cfg(feature = "desktop-usb-origin-addon")]
+    if addon.first_cluster == library.first_cluster {
+        return Err(FsError::Corrupted);
+    }
+    Ok(Selection {
+        library,
+        #[cfg(feature = "desktop-usb-origin-addon")]
+        addon,
+    })
 }
 
 pub(super) fn discover(
     fat: &mut FatVolume<'_>,
     folder: Option<FatDirEntry>,
     programs: &[(String, FatDirEntry)],
-) -> Result<Option<FatDirEntry>, FsError> {
+) -> Result<Option<Selection>, FsError> {
     let Some(folder) = folder else {
         if programs.iter().any(|(name, _)| name == APP) {
             return Err(FsError::Corrupted);
@@ -73,20 +113,35 @@ pub(super) fn register(
     fs: &mut MemoryVolume,
     mount: &Mount,
     main: Arc<dyn FileSource>,
-    entry: &FatDirEntry,
+    entry: &Selection,
 ) -> Result<Registered, FsError> {
     if !matches!(fs.stat_path_nofollow(ROOT), Err(FsError::NotFound)) {
         return Err(FsError::AlreadyExists);
     }
-    let source = Arc::new(mount.deferred(USB, entry)?);
+    let source = Arc::new(mount.deferred(USB, &entry.library)?);
+    #[cfg(feature = "desktop-usb-origin-addon")]
+    let addon = Arc::new(mount.deferred(ADDON_USB, &entry.addon)?);
     fs.create_dir_all(ROOT)?;
     let mut installed = false;
     let result = (|| {
         fs.set_owner_path(ROOT, 0, 0)?;
         fs.set_permissions_path(ROOT, InodePermissions(0o555))?;
         let folder = fs.stat_path_nofollow(ROOT)?.inode;
+        #[cfg(not(feature = "desktop-usb-origin-addon"))]
         let pair = Pair::install(fs, main, OWNER_PAGES, source, LIBRARY_PAGES)?;
+        #[cfg(feature = "desktop-usb-origin-addon")]
+        let pair = Pair::install_with_addon(
+            fs,
+            main,
+            OWNER_PAGES,
+            source,
+            LIBRARY_PAGES,
+            addon,
+            ADDON_PAGES,
+        )?;
         installed = true;
+        #[cfg(feature = "desktop-usb-origin-addon")]
+        finish_install(fs, ADDON_PATH, 0o444)?;
         finish_install(fs, FILE, 0o444)?;
         finish_install(fs, APP, 0o555)?;
         let inode = fs.metadata_literal_file(FILE)?.inode;
@@ -94,6 +149,8 @@ pub(super) fn register(
             pair,
             folder,
             inode,
+            #[cfg(feature = "desktop-usb-origin-addon")]
+            addon: fs.metadata_literal_file(ADDON_PATH)?.inode,
         })
     })();
     if result.is_err() {
@@ -106,6 +163,8 @@ pub(super) fn register(
 }
 
 fn remove(fs: &mut MemoryVolume) {
+    #[cfg(feature = "desktop-usb-origin-addon")]
+    let _ = fs.remove_path(ADDON_PATH);
     let _ = fs.remove_path(FILE);
     let _ = fs.remove_path(ROOT);
 }
@@ -122,29 +181,43 @@ impl Registered {
         main: &Arc<dyn FileSource>,
     ) -> Result<(), FsError> {
         let folder = fs.stat_path_nofollow(ROOT)?;
-        let file = fs.metadata_literal_file(FILE)?;
-        let caps = fs.capability_sets_path(FILE)?;
+        let check_file =
+            |path: &str, inode: InodeId, bytes: usize, source: &Arc<dyn FileSource>| {
+                let file = fs.metadata_literal_file(path)?;
+                let caps = fs.capability_sets_path(path)?;
+                if file.inode != inode
+                    || file.uid != 0
+                    || file.gid != 0
+                    || file.permissions.0 != 0o444
+                    || file.size_bytes != bytes as u64
+                    || caps.permitted != 0
+                    || caps.inheritable != 0
+                    || caps.effective
+                    || !Arc::ptr_eq(source, &fs.file_source(path)?)
+                {
+                    return Err(FsError::PermissionDenied);
+                }
+                fs.check_access_path(path, uid, uid, AccessRequest::READ)
+            };
         if !folder.is_directory()
             || folder.inode != self.folder
             || folder.uid != 0
             || folder.gid != 0
             || folder.permissions.0 != 0o555
-            || file.inode != self.inode
-            || file.uid != 0
-            || file.gid != 0
-            || file.permissions.0 != 0o444
-            || file.size_bytes != LIBRARY_BYTES as u64
-            || caps.permitted != 0
-            || caps.inheritable != 0
-            || caps.effective
             || !self.pair.available()
             || !Arc::ptr_eq(self.pair.owner(), main)
-            || !Arc::ptr_eq(self.pair.library(), &fs.file_source(FILE)?)
             || !Arc::ptr_eq(main, &disk_source(fs, APP)?)
         {
             return Err(FsError::PermissionDenied);
         }
-        fs.check_access_path(FILE, uid, uid, AccessRequest::READ)
+        #[cfg(feature = "desktop-usb-origin-addon")]
+        check_file(
+            ADDON_PATH,
+            self.addon,
+            ADDON_BYTES,
+            self.pair.addon().ok_or(FsError::PermissionDenied)?,
+        )?;
+        check_file(FILE, self.inode, LIBRARY_BYTES, self.pair.library())
     }
 }
 
@@ -166,7 +239,7 @@ pub(crate) fn program_origin(
 }
 
 #[test]
-fn one_exact_private_dependency_and_no_shared_cluster() {
+fn exact_private_dependencies_and_no_shared_cluster() {
     let folder = FatDirEntry {
         name: "Discord.tools".into(),
         is_dir: true,
@@ -188,7 +261,60 @@ fn one_exact_private_dependency_and_no_shared_cluster() {
             size: OWNER_BYTES as u32,
         },
     )];
-    let single = core::slice::from_ref(&library);
+    #[cfg(feature = "desktop-usb-origin-addon")]
+    let addon = FatDirEntry {
+        name: ADDON.into(),
+        is_dir: false,
+        first_cluster: 5,
+        size: ADDON_BYTES as u32,
+    };
+    let single = &[
+        library.clone(),
+        #[cfg(feature = "desktop-usb-origin-addon")]
+        addon.clone(),
+    ];
+    #[cfg(feature = "desktop-usb-origin-addon")]
+    {
+        assert!(select(&folder, &[addon.clone(), library.clone()], &programs).is_ok());
+        assert!(select(&folder, core::slice::from_ref(&library), &programs).is_err());
+        assert!(select(&folder, core::slice::from_ref(&addon), &programs).is_err());
+        for bad in [
+            FatDirEntry {
+                name: "Updater.node".into(),
+                ..addon.clone()
+            },
+            FatDirEntry {
+                size: addon.size - 1,
+                ..addon.clone()
+            },
+            FatDirEntry {
+                first_cluster: folder.first_cluster,
+                ..addon.clone()
+            },
+            FatDirEntry {
+                first_cluster: library.first_cluster,
+                ..addon.clone()
+            },
+            FatDirEntry {
+                first_cluster: 4,
+                ..addon.clone()
+            },
+            FatDirEntry {
+                is_dir: true,
+                ..addon.clone()
+            },
+        ] {
+            assert!(select(&folder, &[library.clone(), bad], &programs).is_err());
+        }
+        assert!(
+            select(
+                &folder,
+                &[library.clone(), addon.clone(), addon.clone()],
+                &programs
+            )
+            .is_err()
+        );
+    }
     assert!(select(&folder, single, &programs).is_ok());
     assert!(select(&folder, &[], &programs).is_err());
     assert!(select(&folder, &[library.clone(), library.clone()], &programs).is_err());
@@ -214,7 +340,9 @@ fn one_exact_private_dependency_and_no_shared_cluster() {
             ..library.clone()
         },
     ] {
-        assert!(select(&folder, &[other], &programs).is_err());
+        let mut invalid = single.clone();
+        invalid[0] = other;
+        assert!(select(&folder, &invalid, &programs).is_err());
     }
     programs[0].1.size -= 1;
     assert!(select(&folder, single, &programs).is_err());

@@ -18,6 +18,14 @@ impl FileSource for Source {
 
 fn file(size: usize) -> Arc<Source> { Arc::new(Source(size, AtomicBool::new(false))) }
 
+fn pair(owner: Arc<dyn FileSource>, library: Arc<dyn FileSource>) -> Pair {
+    Pair {
+        owner, library,
+        #[cfg(feature = "source-desktop-origin-addon")]
+        addon: None,
+    }
+}
+
 fn reply() -> Vec<u8> {
     let mut data = Vec::from(*b"ORBRNG\x01\x01");
     for value in [LOADS[1][0], HEADERS as u32, 4, PROFILE] {
@@ -66,7 +74,7 @@ fn distinct_page_tables_are_authenticated_before_use_and_revocation_stops_both()
     let module = file(LIBRARY_BYTES);
     assert!(Pair::new(main.clone(), &[], module.clone(), &[]).is_err());
     assert!(Pair::new(main.clone(), &[], main.clone(), &[]).is_err());
-    let pair = Pair { owner: main.clone(), library: module.clone() };
+    let pair = pair(main.clone(), module.clone());
     assert!(pair.available());
     for raw in [main, module] {
         raw.1.store(true, Ordering::Relaxed);
@@ -99,11 +107,11 @@ fn both_installed_versions_are_required_and_replacements_never_rebind() {
     fs.create_dir_all("/programs/.Discord.tools").unwrap();
     let raw: Arc<dyn FileSource> = file(OWNER_BYTES);
     let library = file(LIBRARY_BYTES);
-    let pair = Pair { owner: raw.clone(), library: library.clone() }.mount(&mut fs).unwrap();
+    let pair = pair(raw.clone(), library.clone()).mount(&mut fs).unwrap();
     assert!(Arc::ptr_eq(pair.owner(), &fs.file_source(OWNER_PATH).unwrap()));
     assert!(Arc::ptr_eq(pair.library(), &fs.file_source(LIBRARY_PATH).unwrap()));
     assert!(!Arc::ptr_eq(pair.owner(), &raw));
-    let other = Pair { owner: file(OWNER_BYTES), library: file(LIBRARY_BYTES) };
+    let other = self::pair(file(OWNER_BYTES), file(LIBRARY_BYTES));
     assert!(matches!(other.mount(&mut fs), Err(FsError::AlreadyExists)));
     assert!(Arc::ptr_eq(pair.owner(), &fs.file_source(OWNER_PATH).unwrap()));
     fs.remove_path(LIBRARY_PATH).unwrap();
@@ -111,4 +119,43 @@ fn both_installed_versions_are_required_and_replacements_never_rebind() {
     assert!(!Arc::ptr_eq(pair.library(), &fs.file_source(LIBRARY_PATH).unwrap()));
     library.1.store(true, Ordering::Relaxed);
     assert!(!pair.available());
+}
+
+#[cfg(feature = "source-desktop-origin-addon")]
+#[test]
+fn optional_extension_has_a_distinct_slot_table_and_revocation() {
+    use orbita_fs::{BlockSize, FsCapabilities, VolumeId};
+    let mut fs = MemoryVolume::new(
+        VolumeId(9), BlockSize(4096), 262144,
+        FsCapabilities { block_size: BlockSize(4096), features: &[] },
+    );
+    fs.create_dir_all("/programs/.Discord.tools").unwrap();
+    assert_ne!(ADDON_PAGES, OWNER_PAGES);
+    assert_ne!(ADDON_PAGES, LIBRARY_PAGES);
+    let addon = file(ADDON_BYTES);
+    static BAD: [u8; ADDON_BYTES.div_ceil(4096) * 32] = [0; ADDON_BYTES.div_ceil(4096) * 32];
+    assert!(bind(addon.clone(), &BAD, ADDON_BYTES, ADDON_PAGES).is_err());
+    assert!(Pair::install_with_addon(
+        &mut fs, addon.clone(), &[], file(LIBRARY_BYTES), &[], addon.clone(), &BAD,
+    ).is_err());
+    let make = || {
+        let mut set = pair(file(OWNER_BYTES), file(LIBRARY_BYTES));
+        set.addon = Some(addon.clone());
+        set
+    };
+    fs.install_source(ADDON_PATH, ADDON_BYTES, addon.clone()).unwrap();
+    assert!(matches!(make().mount(&mut fs), Err(FsError::AlreadyExists)));
+    for path in [OWNER_PATH, LIBRARY_PATH] {
+        assert!(matches!(fs.stat_path_nofollow(path), Err(FsError::NotFound)));
+    }
+    fs.remove_path(ADDON_PATH).unwrap();
+    let set = make().mount(&mut fs).unwrap();
+    let original = set.addon().unwrap();
+    assert!(Arc::ptr_eq(original, &fs.file_source(ADDON_PATH).unwrap()));
+    assert!(set.available());
+    fs.remove_path(ADDON_PATH).unwrap();
+    fs.install_source(ADDON_PATH, ADDON_BYTES, addon.clone()).unwrap();
+    assert!(!Arc::ptr_eq(original, &fs.file_source(ADDON_PATH).unwrap()));
+    addon.1.store(true, Ordering::Relaxed);
+    assert!(!set.available());
 }

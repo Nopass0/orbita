@@ -384,7 +384,7 @@ fn system_selection_consumes_exactly_the_required_files() {
 
 struct Inventory {
     #[cfg(feature = "desktop-usb-origin")]
-    origin: Option<FatDirEntry>,
+    origin: Option<origin::Selection>,
     system: Option<SystemFiles>,
     entries: Vec<(String, FatDirEntry)>,
     #[cfg(feature = "desktop-usb-resources")]

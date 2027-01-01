@@ -105,6 +105,8 @@ pub(crate) struct Plan {
     files: Vec<Input>,
     #[cfg(feature = "source-origin")]
     origin: Option<Input>,
+    #[cfg(feature = "source-origin-addon")]
+    addon: Option<Input>,
     #[cfg(feature = "source-tools")]
     tool: Option<Box<tools::Queued>>,
 }
@@ -167,6 +169,8 @@ impl Plan {
             tool: None,
             #[cfg(feature = "source-origin")]
             origin: None,
+            #[cfg(feature = "source-origin-addon")]
+            addon: None,
         })
     }
 
@@ -190,7 +194,10 @@ impl Plan {
         }
         #[cfg(feature = "source-origin")]
         let mut origin = self.origin.as_ref().map(|module| {
-            origin::install(store, &self.main, module)
+            origin::install(
+                store, &self.main, module,
+                #[cfg(feature = "source-origin-addon")] self.addon.as_ref(),
+            )
         }).transpose()?;
         for input in &self.files {
             let path = input.guest.as_str();
@@ -446,6 +453,8 @@ impl Bound {
         #[cfg(feature = "source-origin")]
         if let Some(module) = &self.plan.origin {
             module.check(fs, self.plan.uid, false)?;
+            #[cfg(feature = "source-origin-addon")]
+            if let Some(addon) = &self.plan.addon { addon.check(fs, self.plan.uid, false)?; }
             if !self.origin.as_ref().is_some_and(|source| source.authorized()) {
                 return Err(DENIED);
             }
@@ -483,7 +492,11 @@ impl Bound {
         self.tool_open(key, access)?;
         #[cfg(feature = "source-origin")]
         if let Some(module) = &self.plan.origin {
-            if let Access::Volume(fs) = access { module.check(fs, self.plan.uid, false)?; }
+            if let Access::Volume(fs) = access {
+                module.check(fs, self.plan.uid, false)?;
+                #[cfg(feature = "source-origin-addon")]
+                if let Some(addon) = &self.plan.addon { addon.check(fs, self.plan.uid, false)?; }
+            }
             if !module.current() || !self.origin.as_ref().is_some_and(|source| source.authorized()) {
                 return Err(DENIED);
             }

@@ -344,12 +344,31 @@ impl SourceWindow {
         let mut system = system.into().for_disk(image)?;
         if system.origin.is_some() { return Err(INVALID); }
         system.origin = Some(program.library().clone());
+        #[cfg(feature = "source-origin-addon")]
+        {
+            use orbita_compat::native::image::source::origin::ADDON_BYTES;
+            if system.addon.is_some() || program.addon().is_some_and(|f|
+                f.range_failed() || f.range_len() != Some(ADDON_BYTES))
+            {
+                return Err(INVALID);
+            }
+            system.addon = program.addon().cloned();
+        }
         Ok(Self {
             name: OWNER.into(), main: Main::from_disk(image)?, system: Libraries::Desktop(system),
             resources: None,
             #[cfg(feature = "source-tools")]
             tool: None,
         })
+    }
+
+    /// Optional original sibling. Recheck the exact handle before mounting.
+    #[cfg(feature = "source-origin-addon")]
+    pub fn origin_addon(&self) -> Option<&Arc<dyn orbita_fs::FileSource>> {
+        match &self.system {
+            Libraries::Desktop(system) => system.addon.as_ref(),
+            Libraries::Client(_) => None,
+        }
     }
 
     /// The original private handle is reauthorized with the main before mounting.
@@ -461,6 +480,11 @@ impl SourceWindow {
             #[cfg(feature = "source-tools")]
             if self.tool.is_some() { return Err(INVALID); }
             let plan = Plan::for_origin(fs, uid, path, data, module.clone()).map_err(|_| INVALID)?;
+            #[cfg(feature = "source-origin-addon")]
+            let plan = match self.origin_addon() {
+                Some(file) => plan.with_addon(fs, file.clone()).map_err(|_| INVALID)?,
+                None => plan,
+            };
             self.resources = Some(Box::new(plan));
             return Ok(self);
         }

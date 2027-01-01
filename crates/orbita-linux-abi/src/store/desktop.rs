@@ -79,6 +79,8 @@ pub struct DesktopSystem {
     supplement: Option<DesktopSupplement>,
     #[cfg(feature = "source-origin")]
     pub(crate) origin: Option<Arc<dyn orbita_fs::FileSource>>,
+    #[cfg(feature = "source-origin-addon")]
+    pub(crate) addon: Option<Arc<dyn orbita_fs::FileSource>>,
 }
 
 impl DesktopSystem {
@@ -104,6 +106,8 @@ impl DesktopSystem {
             supplement: None,
             #[cfg(feature = "source-origin")]
             origin: None,
+            #[cfg(feature = "source-origin-addon")]
+            addon: None,
         })
     }
 

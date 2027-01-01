@@ -115,7 +115,13 @@ pub(crate) fn recheck(
         match (crate::boot::packages::desktop::program_origin(fs, uid, path, file)
                 .map_err(|_| DENIED)?, program.origin_library()) {
             (None, None) => {}
-            (Some(pair), Some(library)) if Arc::ptr_eq(pair.library(), library) => {}
+            (Some(pair), Some(library)) if Arc::ptr_eq(pair.library(), library) => {
+                #[cfg(feature = "desktop-usb-origin-addon")]
+                match (pair.addon(), program.origin_addon()) {
+                    (Some(installed), Some(queued)) if Arc::ptr_eq(installed, queued) => {}
+                    _ => return Err(DENIED.into()),
+                }
+            }
             _ => return Err(DENIED.into()),
         }
         return same_system(fs, program, system);

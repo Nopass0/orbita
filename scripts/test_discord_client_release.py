@@ -49,7 +49,13 @@ class ClientDelivery(unittest.TestCase):
                                          LIBRARY_TABLE_SHA256=sha256(table).hexdigest()))
         return ("files/" + bundle.LIBRARY, library, 0o644), table
 
-    def stage(self, *entries, resources=True, extra=0, origin=False):
+    def addon(self):
+        body = b"unexecuted private extension".ljust(2 * 4096 + 3, b"!")
+        table = b"".join(sha256(body[i:i+4096]).digest() for i in range(0, len(body), 4096))
+        self.enterContext(patch.multiple(bundle, ADDON_PIN=pin(body), ADDON_TABLE_SHA256=sha256(table).hexdigest()))
+        return ("files/" + bundle.ADDON, body, 0o755), table
+
+    def stage(self, *entries, resources=True, extra=0, origin=False, addon=False):
         import brotli
         raw = io.BytesIO()
         with tarfile.open(fileobj=raw, mode="w") as archive:
@@ -73,7 +79,71 @@ class ClientDelivery(unittest.TestCase):
         spec = (digest, size, bundle.NAME, len(self.app))
         with patch.object(client.upstream, "download", download), patch.object(client, "SHA256", digest), \
                 patch.object(bundle, "PACKED", size + extra), patch.dict(release.PROGRAMS, {PROFILE: spec}):
-            return release.download(PROFILE, self.root, resources=resources, origin=origin)
+            return release.download(PROFILE, self.root, resources=resources, origin=origin, addon=addon)
+
+    def test_extension_requires_an_opt_in_and_the_sealed_pair_from_the_same_package(self):
+        media, _ = self.pair()
+        addon, table = self.addon()
+        entries = (self.main, self.data, media, self.archive, addon)
+        with self.assertRaises(ValueError):
+            self.stage(*entries, addon=True)
+        program = self.stage(*entries, origin=True, addon=True)
+        library = self.root / (bundle.NAME + ".tools") / bundle.LIBRARY
+        sibling = library.with_name(bundle.ADDON)
+        self.assertEqual(sibling.read_bytes(), addon[1])
+        self.assertFalse(sibling.stat().st_mode & 0o111)
+        self.assertEqual((self.root / bundle.ADDON_TABLE).read_bytes(), table)
+        self.assertEqual(set(library.parent.iterdir()), {sibling, library})
+        self.assertEqual(bundle.binding([program], sibling, addon=True), (sibling, bundle.ADDON_PATH))
+        rows = release.resources_for(PROFILE, program, origin=True)
+        key = "/programs/" + bundle.NAME
+        pins = {key: pin(self.app), key + ".files/locales/en-US.pak": pin(self.asset),
+                bundle.LIBRARY_PATH: pin(media[1]), key + ".files/" + bundle.ARCHIVE: pin(self.archive[1]),
+                bundle.ADDON_PATH: pin(addon[1])}
+        verify = TRIAL["verify_inputs"]
+        spec = ("", 0, bundle.NAME, len(self.app))
+        with patch.dict(release.PROGRAMS, {PROFILE: spec}):
+            verify(pins, PROFILE, program, rows, origin=library, addon=sibling)
+            for kwargs in [dict(origin=library), dict(addon=sibling), dict(origin=library, addon=library)]:
+                with self.assertRaises(ValueError):
+                    verify(pins, PROFILE, program, rows, **kwargs)
+            sibling.chmod(0o755)
+            with self.assertRaises(ValueError):
+                verify(pins, PROFILE, program, rows, origin=library, addon=sibling)
+            sibling.chmod(0o644)
+            wrong = addon[1][:-1] + b"?"
+            sibling.write_bytes(wrong)
+            with self.assertRaises(ValueError):
+                verify({**pins, bundle.ADDON_PATH: pin(wrong)}, PROFILE, program, rows,
+                       origin=library, addon=sibling)
+            sibling.unlink()
+            sibling.symlink_to(library)
+            with self.assertRaises(ValueError):
+                verify(pins, PROFILE, program, rows, origin=library, addon=sibling)
+
+    def test_unchanged_origin_control_omits_addon_even_when_package_contains_it(self):
+        media, _ = self.pair()
+        addon, _ = self.addon()
+        self.stage(self.main, self.data, media, self.archive, addon, origin=True)
+        self.assertFalse((self.root / bundle.ADDON_TABLE).exists())
+        self.assertFalse((self.root / (bundle.NAME + ".tools") / bundle.ADDON).exists())
+
+    def test_addon_cannot_cross_the_wrapper_or_publish_unreviewed_code(self):
+        media, _ = self.pair()
+        addon, _ = self.addon()
+        name, body, mode = addon
+        for tail in [
+            [], [addon, addon], [(name.upper(), body, mode)], [(bundle.ADDON, body, mode)],
+            [("files/resources/" + bundle.ADDON, body, mode)], [(name, body[:-1], mode)],
+            [(name, body, 0o644)], [(name, body, 0o4755)], [(name, body[:-1] + b"?", mode)],
+            [(name, (tarfile.SYMTYPE, bundle.NAME), mode)],
+        ]:
+            with self.subTest(names=[entry[0] for entry in tail]), self.assertRaises(ValueError):
+                self.stage(self.main, self.data, media, self.archive, *tail, origin=True, addon=True)
+            self.assertFalse(list(self.root.iterdir()))
+        with patch.object(bundle, "ADDON_TABLE_SHA256", "0" * 64), self.assertRaises(ValueError):
+            self.stage(self.main, self.data, media, self.archive, addon, origin=True, addon=True)
+        self.assertFalse(list(self.root.iterdir()))
 
     def test_one_private_library_with_two_distinct_build_only_page_tables(self):
         sibling, table = self.pair()
@@ -198,10 +268,16 @@ class ClientDelivery(unittest.TestCase):
     def test_usb_preserves_the_library_and_excludes_both_tables(self):
         self.offline_boot(True)
 
-    def offline_boot(self, origin):
+    @unittest.skipUnless(all(shutil.which(cmd) for cmd in ("mcopy", "mmd", "mkfs.fat")),
+                         "needs mtools and dosfstools")
+    def test_only_the_selected_extension_reaches_the_offline_fat(self):
+        self.offline_boot(True, addon=True)
+
+    def offline_boot(self, origin, *, addon=False):
         from test_make_live_usb import sample_efi
         sibling, _ = self.pair()
-        program = self.stage(self.main, self.data, sibling, self.archive, origin=origin)
+        module, _ = self.addon()
+        program = self.stage(self.main, self.data, sibling, self.archive, module, origin=origin, addon=addon)
         loader = self.root / "boot.efi"
         loader.write_bytes(sample_efi() + b"usb: protected BOT capacity=")
         for file, suffix in [("desktop.tar", ""), ("desktop.idx", "-index"),
@@ -211,7 +287,7 @@ class ClientDelivery(unittest.TestCase):
             (self.root / f"source-desktop{suffix}.lock").write_text("%d %s\n" % pin(data))
         opts = SimpleNamespace(app=PROFILE, resources=True, offline_page=False, efi=loader,
                                updater_root=None, crashpad_root=None, widget=False,
-                               origin_root=self.root if origin else None,
+                               origin_root=self.root if origin else None, origin_addon=addon,
                                system=self.root / "desktop.tar", index=self.root / "desktop.idx",
                                extra=self.root)
         image = self.root / "boot.img"
@@ -229,6 +305,8 @@ class ClientDelivery(unittest.TestCase):
             self.assertEqual(build["readback"](image, target + ".files/locales/en-US.pak"), pin(self.asset))
             if origin:
                 self.assertEqual(build["readback"](image, bundle.LIBRARY_PATH), pin(sibling[1]))
+                if addon:
+                    self.assertEqual(build["readback"](image, bundle.ADDON_PATH), pin(module[1]))
                 self.assertEqual(build["readback"](image, target + ".files/" + bundle.ARCHIVE),
                                  pin(self.archive[1]))
                 self.assertEqual(program.read_bytes(), self.app)
@@ -282,6 +360,34 @@ class ClientDelivery(unittest.TestCase):
     def test_selected_names_can_be_at_the_root_without_a_host_prefix(self):
         program = self.stage(("./" + bundle.NAME, self.app, 0o755), ("locales/en-US.pak", self.asset, 0o644))
         self.assertEqual(program.read_bytes(), self.app)
+
+
+class AddonWorkflow(unittest.TestCase):
+    """The optional module must be selected together for extraction, EFI and FAT."""
+
+    def test_offline_module_has_one_switch_and_requires_its_original_owner(self):
+        workflow = Path(__file__).resolve().parents[1] / ".github/workflows/desktop-release.yml"
+        source = workflow.read_text()
+        block = source.split("      origin_addon:\n", 1)[1].split("      client_jitless:", 1)[0]
+        self.assertIn("type: boolean", block)
+        self.assertIn("default: false", block)
+        check = 'if [[ "${{ inputs.origin_addon }}" == true ]]; then'
+        self.assertEqual(source.count(check), 3)
+        gate, build, mount = [part.split(" fi", 1)[0] for part in source.split(check)[1:]]
+        for key, expect in (("app", "discord-client"), ("resources", "true"), ("reexec", "true"),
+                            ("tool_network", "false"), ("tools", "false")):
+            self.assertIn('"${{ inputs.' + key + ' }}" == ' + expect, gate)
+        self.assertIn('"$RETAIN_RESOURCES" == true', gate)
+        self.assertIn("inputs.resources && inputs.resource_table && inputs.reexec && "
+                      "!inputs.reuse_pair && !inputs.resource_pair", source)
+        for option in ("mode=--with-origin-addon", "origin_features+=,source-origin-addon",
+                       "features+=,desktop-usb-origin-addon",
+                       'export ORBITA_ORIGIN_ADDON_PAGES="$bin/addon.pages"',
+                       'export ORBITA_ORIGIN_ADDON="$bin/Discord.tools/updater.node"'):
+            self.assertIn(option, build)
+            self.assertEqual(source.count(option), 1)
+        self.assertIn("options+=(--origin-addon)", mount)
+        self.assertIn('options+=(--origin-root "$RUNNER_TEMP/discord-client-release")', source)
 
 
 class Linkage(unittest.TestCase):

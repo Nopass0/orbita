@@ -9,7 +9,7 @@ compile_error!("select one desktop USB helper profile per build");
 #[cfg(all(feature = "desktop-usb-origin", any(feature = "desktop-usb-tools", feature = "desktop-usb-crashpad")))]
 compile_error!("select the private library or the helper profile separately");
 
-// Discord 1.0.177 x64. Two independent page tables, no executable bytes.
+// Discord 1.0.177 x64. Independent page tables, no executable bytes.
 #[cfg(feature = "desktop-usb-origin")]
 const ORIGIN_OWNER: Table = Table {
     bytes: 219_729_224,
@@ -19,6 +19,12 @@ const ORIGIN_OWNER: Table = Table {
 const ORIGIN_LIBRARY: Table = Table {
     bytes: 2_219_880,
     pin: "9e5151178190794ec38598a85da6d172fa293810234f45b266635b75ab66f363",
+};
+
+#[cfg(feature = "desktop-usb-origin-addon")]
+const ORIGIN_ADDON: Table = Table {
+    bytes: 5_745_952,
+    pin: "32b2aa4185731d52c0fa4d039a90e601e6a706a4e310bfe50a4f53488944ef58",
 };
 
 // Discord 1.0.177 amd64, /usr/share/discord/updater_bootstrap.
@@ -96,6 +102,8 @@ pub(super) fn stage(out: &Path) {
         ORIGIN_OWNER.stage(out, "ORBITA_ORIGIN_OWNER_PAGES", "origin-owner-pages");
         ORIGIN_LIBRARY.stage(out, "ORBITA_ORIGIN_LIBRARY_PAGES", "origin-library-pages");
     }
+    #[cfg(feature = "desktop-usb-origin-addon")]
+    ORIGIN_ADDON.stage(out, "ORBITA_ORIGIN_ADDON_PAGES", "origin-addon-pages");
     #[cfg(feature = "desktop-tcp-pages")]
     CLIENT.stage(out, "ORBITA_DESKTOP_CLIENT_PAGES", "desktop-client-pages");
     #[cfg(any(feature = "desktop-usb-tools", feature = "desktop-usb-crashpad",
@@ -119,6 +127,17 @@ mod tests {
             assert_eq!(table.pin.len(), 64);
             assert!(!verified(&vec![0; table.len()], table.len(), table.pin));
         }
+    }
+
+    #[cfg(feature = "desktop-usb-origin-addon")]
+    #[test]
+    fn the_private_extension_has_a_separate_pin_and_short_final_page() {
+        assert_eq!(ORIGIN_ADDON.len(), 44_896);
+        for table in [ORIGIN_OWNER, ORIGIN_LIBRARY, TOOL] {
+            assert_ne!(ORIGIN_ADDON.pin, table.pin);
+        }
+        let length = ORIGIN_ADDON.len();
+        assert!(!verified(&vec![0; length], length, ORIGIN_ADDON.pin));
     }
 
     const PAGES: usize = TOOL.len();

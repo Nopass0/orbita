@@ -68,6 +68,8 @@ impl DesktopArchive {
             supplement: None,
             #[cfg(feature = "source-origin")]
             origin: None,
+            #[cfg(feature = "source-origin-addon")]
+            addon: None,
         }))
     }
 }

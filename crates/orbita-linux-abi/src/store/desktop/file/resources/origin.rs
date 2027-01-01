@@ -9,6 +9,9 @@ use orbita_compat::native::image::source::origin::{ARCHIVE, ARCHIVE_BYTES, OWNER
 use orbita_compat::native::image::source::origin::{LIBRARY_BYTES as BYTES, OWNER_BYTES};
 use sha2::{Digest, Sha256};
 
+#[cfg(feature = "source-origin-addon")]
+mod addon;
+
 pub(super) const ARCHIVE_GUEST: &str = "/opt/Discord/resources/app.asar";
 const ARCHIVE_SHA256: [u8; 32] = [
     0x3a, 0x40, 0xb5, 0x60, 0x79, 0xd7, 0xf7, 0xec, 0x48, 0x88, 0x87, 0x18, 0xf2, 0xa9, 0x16, 0xa0,
@@ -73,28 +76,56 @@ const ROWS: [[u32; 7]; 10] = [
     [7, 1, 680, 680, 36, 36, 4],
 ];
 
-fn native(bytes: &mut [u8], original: [u8; 32], expected: [u8; 32]) -> Result<()> {
-    if bytes.len() != BYTES || Sha256::digest(&*bytes)[..] != original {
+// Only fixed, reviewed records are written. No extension supplies a path,
+// permissions, entry point or load layout for any other file.
+struct Layout {
+    disk: &'static str,
+    guest: &'static str,
+    bytes: usize,
+    first: usize,
+    last: usize,
+    entry: u32,
+    rows: &'static [[u32; 7]],
+    original: [u8; 32],
+    expected: [u8; 32],
+}
+
+const MEDIA: Layout = Layout {
+    disk: DISK,
+    guest: GUEST,
+    bytes: BYTES,
+    first: FIRST,
+    last: LAST,
+    entry: 0,
+    rows: &ROWS,
+    original: SOURCE,
+    expected: IMAGE,
+};
+
+fn native(bytes: &mut [u8], layout: &Layout) -> Result<()> {
+    if bytes.len() != layout.bytes || Sha256::digest(&*bytes)[..] != layout.original {
         return Err(IO);
     }
-    bytes[..FIRST].fill(0);
-    bytes[LAST..].fill(0);
+    bytes[..layout.first].fill(0);
+    bytes[layout.last..].fill(0);
     bytes[..8].copy_from_slice(b"ORBIMG\x04\x01");
-    let size = 64 + ROWS.len() * 28;
-    for (slot, word) in bytes[12..24]
-        .chunks_exact_mut(4)
-        .zip([BYTES, ROWS.len(), size])
+    bytes[8..12].copy_from_slice(&layout.entry.to_le_bytes());
+    let size = 64 + layout.rows.len() * 28;
+    for (slot, word) in
+        bytes[12..24]
+            .chunks_exact_mut(4)
+            .zip([layout.bytes, layout.rows.len(), size])
     {
         slot.copy_from_slice(&(word as u32).to_le_bytes());
     }
     for (slot, word) in bytes[64..size]
         .chunks_exact_mut(4)
-        .zip(ROWS.iter().flatten())
+        .zip(layout.rows.iter().flatten())
     {
         slot.copy_from_slice(&word.to_le_bytes());
     }
     crate::image::validate_library(bytes).map_err(|_| IO)?;
-    if Sha256::digest(&*bytes)[..] != expected {
+    if Sha256::digest(&*bytes)[..] != layout.expected {
         return Err(IO);
     }
     Ok(())
@@ -192,63 +223,123 @@ impl Bound {
     }
 
     pub(crate) fn is_origin_module(&self, key: &str) -> bool {
+        #[cfg(feature = "source-origin-addon")]
+        if key == addon::PROFILE.guest {
+            return self.plan.addon.is_some();
+        }
         key == GUEST && self.plan.origin.is_some()
     }
 }
 
+// Keep a single health check even if the application closes both files.
+// An existing script descriptor retains this exact authority.
 struct Module {
     file: DesktopFile,
     owner: Arc<dyn FileSource>,
+    #[cfg(feature = "source-origin-addon")]
+    addon: Option<DesktopFile>,
+}
+
+type Installed<T> = core::result::Result<T, &'static str>;
+
+fn open(store: &Store, input: &Input, layout: &Layout) -> Installed<DesktopFile> {
+    let path = layout.guest;
+    if input.guest != path
+        || input.disk != layout.disk
+        || !input.current()
+        || input.len != layout.bytes
+        || store.has_file(path)
+        || store.dirs.contains(path)
+        || store.links.contains_key(path)
+        || store.hardlinks.contains_key(path)
+        || store.command_images.contains_key(path)
+    {
+        return Err(BAD);
+    }
+    DesktopFile::open(input.source.clone()).map_err(|_| BAD)
+}
+
+fn publish(store: &mut Store, reader: Rc<dyn Reader>, layout: &Layout) {
+    let path = layout.guest;
+    let member = Member::new(path.into(), layout.bytes, reader);
+    store.pending.files.insert(path.into(), Rc::new(member));
+    store.modes.insert(path.into(), 0o444);
 }
 
 pub(super) fn install(
     store: &mut Store,
     main: &Input,
     input: &Input,
-) -> core::result::Result<Rc<dyn Reader>, &'static str> {
+    #[cfg(feature = "source-origin-addon")] addon: Option<&Input>,
+) -> Installed<Rc<dyn Reader>> {
     if store.pending.origin.is_some()
         || main.guest != MAIN
         || !main.current()
         || main.len != OWNER_BYTES
-        || input.guest != GUEST
-        || input.disk != DISK
-        || !input.current()
-        || input.len != BYTES
         || !store
             .pending
             .system
             .as_ref()
             .is_some_and(|s| s.authorized())
         || !store.pending.owner.as_ref().is_some_and(|s| s.authorized())
-        || store.has_file(GUEST)
-        || store.dirs.contains(GUEST)
-        || store.links.contains_key(GUEST)
-        || store.hardlinks.contains_key(GUEST)
-        || store.command_images.contains_key(GUEST)
     {
         return Err(BAD);
     }
     let reader = Rc::new(Module {
-        file: DesktopFile::open(input.source.clone()).map_err(|_| BAD)?,
+        file: open(store, input, &MEDIA)?,
         owner: main.source.clone(),
+        #[cfg(feature = "source-origin-addon")]
+        addon: addon.map(|a| open(store, a, &addon::PROFILE)).transpose()?,
     });
-    let member = Member::new(GUEST.into(), BYTES, reader.clone());
-    store.pending.files.insert(GUEST.into(), Rc::new(member));
-    store.modes.insert(GUEST.into(), 0o444);
+    publish(store, reader.clone(), &MEDIA);
+    #[cfg(feature = "source-origin-addon")]
+    if reader.addon.is_some() {
+        publish(
+            store,
+            Rc::new(addon::Extension(reader.clone())),
+            &addon::PROFILE,
+        );
+    }
     Ok(reader)
 }
 
 impl Module {
-    fn read_once(&self) -> Result<Vec<u8>> {
+    fn read_once(&self, file: &DesktopFile, layout: &Layout) -> Result<Vec<u8>> {
         let mut bytes = Vec::new();
-        bytes.try_reserve_exact(BYTES).map_err(|_| 12)?;
-        bytes.resize(BYTES, 0);
-        self.file.read(0, &mut bytes)?;
-        native(&mut bytes, SOURCE, IMAGE)?;
+        bytes.try_reserve_exact(layout.bytes).map_err(|_| 12)?;
+        bytes.resize(layout.bytes, 0);
+        file.read(0, &mut bytes)?;
+        native(&mut bytes, layout)?;
         if !self.authorized() {
             return Err(IO);
         }
         Ok(bytes)
+    }
+
+    fn load_library(
+        &self,
+        file: &DesktopFile,
+        layout: &Layout,
+        name: &str,
+        range: Range<usize>,
+        rights: Option<u32>,
+    ) -> Result<Option<Vec<u8>>> {
+        if name != layout.guest || !self.authorized() {
+            return Err(IO);
+        }
+        // Use the ordinary, complete-library mmap and W^X policy. A private
+        // descriptor never supplies unauthenticated individual mappings.
+        if rights.is_some() {
+            return Ok(None);
+        }
+        if range != (0..layout.bytes) {
+            return Err(DENIED);
+        }
+        let result = self.read_once(file, layout);
+        if result.is_err() {
+            file.failed.set(true);
+        }
+        result.map(Some)
     }
 }
 
@@ -257,11 +348,19 @@ impl Reader for Module {
         true
     }
     fn failed(&self) -> bool {
+        #[cfg(feature = "source-origin-addon")]
+        if self.addon.as_ref().is_some_and(Reader::failed) {
+            return true;
+        }
         self.file.failed()
             || self.owner.range_failed()
             || self.owner.range_len() != Some(OWNER_BYTES)
     }
     fn authorized(&self) -> bool {
+        #[cfg(feature = "source-origin-addon")]
+        if self.addon.as_ref().is_some_and(|file| !file.authorized()) {
+            return false;
+        }
         !self.failed() && self.file.authorized()
     }
     fn io_usage(&self) -> Option<(u64, u64)> {
@@ -274,22 +373,7 @@ impl Reader for Module {
         range: Range<usize>,
         rights: Option<u32>,
     ) -> Result<Option<Vec<u8>>> {
-        if name != GUEST || !self.authorized() {
-            return Err(IO);
-        }
-        // Use the ordinary, complete-library mmap and W^X policy. A private
-        // descriptor never supplies unauthenticated individual mappings.
-        if rights.is_some() {
-            return Ok(None);
-        }
-        if range != (0..BYTES) {
-            return Err(DENIED);
-        }
-        let result = self.read_once();
-        if result.is_err() {
-            self.file.failed.set(true);
-        }
-        result.map(Some)
+        self.load_library(&self.file, &MEDIA, name, range, rights)
     }
 }
 

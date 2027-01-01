@@ -56,6 +56,10 @@ on:
         type: boolean
         description: Allow the active process to exec the exact selected USB file again
         default: false
+      origin_addon:
+        type: boolean
+        description: Include the pinned Discord updater module from this same offline release
+        default: false
       client_jitless:
         type: boolean
         description: Ask the pinned Discord client to run V8 without JIT (requires resources and reexec)
@@ -110,6 +114,11 @@ jobs:
           fi
           if [[ "${{ inputs.tool_reads }}" == true ]]; then
             [[ "${{ inputs.tools }}" == true && "$RETAIN_RESOURCES" == true && "${{ inputs.tool_network }}" == false ]]
+          fi
+          if [[ "${{ inputs.origin_addon }}" == true ]]; then
+            [[ "${{ inputs.app }}" == discord-client && "${{ inputs.resources }}" == true ]]
+            [[ "${{ inputs.reexec }}" == true && "$RETAIN_RESOURCES" == true ]]
+            [[ "${{ inputs.tool_network }}" == false && "${{ inputs.tools }}" == false ]]
           fi
           if [[ "${{ inputs.client_jitless }}" == true ]]; then
             [[ "${{ inputs.app }}" == discord-client && "${{ inputs.resources }}" == true && "${{ inputs.reexec }}" == true ]]
@@ -233,12 +242,20 @@ jobs:
               features+=,desktop-usb-extra
               if [[ "$APP" == discord-client && "${{ inputs.resources }}" == true ]]; then
                 bin="$RUNNER_TEMP/discord-client-release"
-                /usr/bin/python3 -B scripts/desktop_release.py discord-client "$bin" --with-origin
+                mode=--with-origin
+                origin_features=source-origin,source-reexec,source-system,source-resource-reuse,source-key-proof
+                if [[ "${{ inputs.origin_addon }}" == true ]]; then
+                  mode=--with-origin-addon
+                  origin_features+=,source-origin-addon
+                  features+=,desktop-usb-origin-addon
+                  export ORBITA_ORIGIN_ADDON_PAGES="$bin/addon.pages"
+                  export ORBITA_ORIGIN_ADDON="$bin/Discord.tools/updater.node"
+                fi
+                /usr/bin/python3 -B scripts/desktop_release.py discord-client "$bin" "$mode"
                 ORBITA_ORIGIN_ARCHIVE="$bin/Discord.files/client-archive" \
                 ORBITA_ORIGIN_LIBRARY="$bin/Discord.tools/libffmpeg.so" \
                   cargo test --locked --lib -p orbita-linux-abi \
-                    --features source-origin,source-reexec,source-system,source-resource-reuse,source-key-proof \
-                    -- --include-ignored resources::origin::
+                    --features "$origin_features" -- --include-ignored resources::origin::
                 export ORBITA_ORIGIN_OWNER_PAGES="$bin/owner.pages"
                 export ORBITA_ORIGIN_LIBRARY_PAGES="$bin/library.pages"
                 features+=,desktop-usb-origin,desktop-usb-key-proof
@@ -321,7 +338,10 @@ jobs:
           options=()
           if [[ "${{ inputs.resources }}" == true ]]; then
             options+=(--resources)
-            if [[ "$APP" == discord-client ]]; then options+=(--origin-root "$RUNNER_TEMP/discord-client-release"); fi
+            if [[ "$APP" == discord-client ]]; then
+              options+=(--origin-root "$RUNNER_TEMP/discord-client-release")
+              if [[ "${{ inputs.origin_addon }}" == true ]]; then options+=(--origin-addon); fi
+            fi
           fi
           if [[ "$RETAIN_RESOURCES" == true ]]; then options+=(--retain-resources); fi
           if [[ "${{ inputs.tools }}" == true ]]; then options+=(--updater-root "$RUNNER_TEMP/discord-release"); fi

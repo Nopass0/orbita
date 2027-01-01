@@ -39,6 +39,23 @@ const LIBRARY_PAGES: [u8; 32] = [
     0x66, 0x63, 0x5b, 0x75, 0xab, 0x66, 0xf3, 0x63,
 ];
 
+/// Exact optional extension in the same distribution. Never a command.
+#[cfg(feature = "source-desktop-origin-addon")]
+pub const ADDON: &str = "updater.node";
+/// This private slot has no search path or public alias.
+#[cfg(feature = "source-desktop-origin-addon")]
+pub const ADDON_PATH: &str = "/programs/.Discord.tools/updater.node";
+/// Original byte length before any native header is written.
+#[cfg(feature = "source-desktop-origin-addon")]
+pub const ADDON_BYTES: usize = 5_745_952;
+#[cfg(feature = "source-desktop-origin-addon")]
+const ADDON_PAGES: [u8; 32] = [
+    0x32, 0xb2, 0xaa, 0x41, 0x85, 0x73, 0x1d, 0x52,
+    0xc0, 0xfa, 0x4d, 0x03, 0x9a, 0x90, 0xe6, 0x01,
+    0xe6, 0xa7, 0x06, 0xa4, 0xe3, 0x10, 0xbf, 0xe5,
+    0x0a, 0x4f, 0x53, 0x48, 0x89, 0x44, 0xef, 0x58,
+];
+
 const PROFILE: u32 = 7;
 const IMPORTS: u64 = 0x7f_ffff_c76f;
 const HEADERS: usize = 12;
@@ -54,6 +71,8 @@ const LOADS: [[u32; 5]; 4] = [
 pub struct Pair {
     owner: Arc<dyn FileSource>,
     library: Arc<dyn FileSource>,
+    #[cfg(feature = "source-desktop-origin-addon")]
+    addon: Option<Arc<dyn FileSource>>,
 }
 
 fn bind(
@@ -76,6 +95,8 @@ impl Pair {
         let pair = Self {
             owner: bind(owner, pages, OWNER_BYTES, OWNER_PAGES)?,
             library: bind(library, library_pages, LIBRARY_BYTES, LIBRARY_PAGES)?,
+            #[cfg(feature = "source-desktop-origin-addon")]
+            addon: None,
         };
         if !pair.available() { return Err(FsError::InvalidHandle); }
         Ok(pair)
@@ -91,8 +112,28 @@ impl Pair {
         Self::new(owner, pages, library, library_pages)?.mount(fs)
     }
 
+    /// Only the fixed owner and media pair can carry this separately
+    /// authenticated addon. Prove all three tables before publishing a file.
+    #[cfg(feature = "source-desktop-origin-addon")]
+    pub fn install_with_addon(
+        fs: &mut MemoryVolume,
+        owner: Arc<dyn FileSource>, pages: &'static [u8],
+        library: Arc<dyn FileSource>, library_pages: &'static [u8],
+        addon: Arc<dyn FileSource>, addon_pages: &'static [u8],
+    ) -> core::result::Result<Self, FsError> {
+        if Arc::ptr_eq(&owner, &addon) || Arc::ptr_eq(&library, &addon) {
+            return Err(FsError::Corrupted);
+        }
+        let mut pair = Self::new(owner, pages, library, library_pages)?;
+        pair.addon = Some(bind(addon, addon_pages, ADDON_BYTES, ADDON_PAGES)?);
+        pair.mount(fs)
+    }
+
     fn mount(self, fs: &mut MemoryVolume) -> core::result::Result<Self, FsError> {
-        for path in [OWNER_PATH, LIBRARY_PATH] {
+        let paths = [OWNER_PATH, LIBRARY_PATH].into_iter();
+        #[cfg(feature = "source-desktop-origin-addon")]
+        let paths = paths.chain(self.addon.as_ref().map(|_| ADDON_PATH));
+        for path in paths {
             match fs.stat_path_nofollow(path) {
                 Err(FsError::NotFound) => {}
                 Err(e) => return Err(e),
@@ -104,15 +145,27 @@ impl Pair {
             let _ = fs.remove_path(OWNER_PATH);
             return Err(e);
         }
+        #[cfg(feature = "source-desktop-origin-addon")]
+        if let Some(source) = &self.addon
+            && let Err(e) = fs.install_source(ADDON_PATH, ADDON_BYTES, source.clone())
+        {
+            let _ = fs.remove_path(LIBRARY_PATH);
+            let _ = fs.remove_path(OWNER_PATH);
+            return Err(e);
+        }
         let result = (|| {
             let pair = Self {
                 owner: fs.file_source(OWNER_PATH)?,
                 library: fs.file_source(LIBRARY_PATH)?,
+                #[cfg(feature = "source-desktop-origin-addon")]
+                addon: self.addon.as_ref().map(|_| fs.file_source(ADDON_PATH)).transpose()?,
             };
             if !pair.available() { return Err(FsError::InvalidHandle); }
             Ok(pair)
         })();
         if result.is_err() {
+            #[cfg(feature = "source-desktop-origin-addon")]
+            if self.addon.is_some() { let _ = fs.remove_path(ADDON_PATH); }
             let _ = fs.remove_path(LIBRARY_PATH);
             let _ = fs.remove_path(OWNER_PATH);
         }
@@ -125,8 +178,16 @@ impl Pair {
     /// Immutable private handle. Access alone confers no executable mapping.
     pub fn library(&self) -> &Arc<dyn FileSource> { &self.library }
 
+    /// Exact installed extension, if requested by the boot profile.
+    #[cfg(feature = "source-desktop-origin-addon")]
+    pub fn addon(&self) -> Option<&Arc<dyn FileSource>> { self.addon.as_ref() }
+
     /// Recheck both original version lengths and their revocation state.
     pub fn available(&self) -> bool {
+        #[cfg(feature = "source-desktop-origin-addon")]
+        if self.addon().is_some_and(|f| f.range_failed() || f.range_len() != Some(ADDON_BYTES)) {
+            return false;
+        }
         self.owner.range_len() == Some(OWNER_BYTES) && !self.owner.range_failed()
             && self.library.range_len() == Some(LIBRARY_BYTES) && !self.library.range_failed()
     }
@@ -137,6 +198,8 @@ impl Pair {
 pub struct Program {
     image: DiskImage,
     library: Arc<dyn FileSource>,
+    #[cfg(feature = "source-desktop-origin-addon")]
+    addon: Option<Arc<dyn FileSource>>,
 }
 
 impl Program {
@@ -145,6 +208,10 @@ impl Program {
 
     /// Borrow the private module source retained through admission.
     pub fn library(&self) -> &Arc<dyn FileSource> { &self.library }
+
+    /// Exact installed extension, if requested by the boot profile.
+    #[cfg(feature = "source-desktop-origin-addon")]
+    pub fn addon(&self) -> Option<&Arc<dyn FileSource>> { self.addon.as_ref() }
 }
 
 fn plan(size: usize, used: usize, reply: &[u8]) -> Result<super::Plan> {
@@ -177,6 +244,10 @@ impl Gate {
         {
             return Err(Error::Layout);
         }
+        #[cfg(feature = "source-desktop-origin-addon")]
+        if files.addon().is_some_and(|f| Arc::ptr_eq(f, extra.archive())) {
+            return Err(Error::Layout);
+        }
         let metadata = self.desktop.ok_or(Error::Format)?;
         #[cfg(feature = "source-desktop-tool")]
         if metadata.1.is_some() { return Err(Error::Format); }
@@ -187,7 +258,11 @@ impl Gate {
         if !files.available() || !image.supplement().is_some_and(DesktopSupplement::available) {
             return Err(Error::Layout);
         }
-        Ok(Program { image, library: files.library().clone() })
+        Ok(Program {
+            image, library: files.library().clone(),
+            #[cfg(feature = "source-desktop-origin-addon")]
+            addon: files.addon().cloned(),
+        })
     }
 }
 
