@@ -449,8 +449,13 @@ impl Runtime {
             let w = site.wrap.as_ref().ok_or(Bad)?;
             let field = w.fields[1];
             let heap = &self.probe.heap;
-            if self.waiting != Some(site.pop)
-                || reg.stage != Stage::Dispatched
+            if self.waiting != Some(site.pending())
+                || reg.stage
+                    != if site.cleanup.is_some() {
+                        Stage::Synchronizing
+                    } else {
+                        Stage::Dispatched
+                    }
                 || heap.value(reg.wrapper.ok_or(Bad)?.0, field)? != value
                 || heap.value(reg.wrap.adapter()?, w.captures[1])? != Value::Int(0)
             {
@@ -463,6 +468,36 @@ impl Runtime {
             }
             writeln!(out,"APK prologue provider observer_listener={}/{} calls={} steps={} companion={} method={} calls={} steps={} field={} ordinal={}",
                 link.file,arm.target,calls[0],steps[0],f.ty,f.entry,calls[1],steps[1],field,ordinal).map_err(|_|Bad)?;
+            if let Some(cleanup) = site.cleanup.as_ref() {
+                let b = site.target.as_ref().ok_or(Bad)?;
+                let calls = *self.calls.get(cleanup.slot).ok_or(Bad)?;
+                let steps = *self.steps.get(cleanup.slot).ok_or(Bad)?;
+                let Value::Int(parent) =
+                    self.probe.selection.ordinal(1, reg.removal.complete()?)?
+                else {
+                    return Err(Bad);
+                };
+                if calls == 0
+                    || steps == 0
+                    || reg.first.is_none()
+                    || !reg.target.caught_up()
+                    || reg.target.returned()? != value
+                    || self.waiting != Some(cleanup.sync)
+                {
+                    return Err(Bad);
+                }
+                writeln!(out,"APK prologue provider observer_pop={}/{} calls={} steps={} size={} remove={} parent={} compare={} difference={}",
+                    link.file,site.pop,calls,steps,cleanup.size,cleanup.remove,parent,b.compare,reg.target.difference()?).map_err(|_|Bad)?;
+                return writeln!(
+                    out,
+                    "APK prologue provider waiting={}/{} {}->{}()V",
+                    link.file,
+                    cleanup.sync,
+                    o.target.escape_default(),
+                    cleanup.name.escape_default()
+                )
+                .map_err(|_| Bad);
+            }
             return writeln!(
                 out,
                 "APK prologue provider waiting={}/{} {}->{}()V",

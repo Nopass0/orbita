@@ -8,6 +8,8 @@ mod append;
 mod calculate;
 #[path = "provider_discovery_dispatch.rs"]
 mod dispatch;
+#[path = "provider_discovery_pop.rs"]
+mod pop;
 #[path = "provider_discovery_push.rs"]
 mod push;
 #[path = "provider_discovery_wrap.rs"]
@@ -53,6 +55,9 @@ enum Stage {
     Selected,
     Dispatching,
     Dispatched,
+    Popping,
+    Popped,
+    Synchronizing,
     Pending,
 }
 
@@ -68,6 +73,8 @@ pub(super) struct Registration {
     target: calculate::Target,
     push: push::Push,
     dispatch: dispatch::Dispatch,
+    removal: pop::Removal,
+    first: Option<calculate::Target>,
 }
 
 impl Registration {
@@ -137,6 +144,9 @@ impl Event<'_> {
             .ok_or(Bad)?;
         let o = a.observer.as_ref().ok_or(Bad)?;
         let site = o.registration.as_ref().ok_or(Bad)?;
+        if site.cleanup.as_ref().is_some_and(|b| slot == b.slot) {
+            return self.resume_pop_service(state, start, slot, op, frame);
+        }
         if site.push.is_some()
             && site.dispatch.as_ref().is_some_and(|x| {
                 slot == x.slot
@@ -476,7 +486,18 @@ impl Event<'_> {
                 if id != usize::from(append.calculate) {
                     return Err(Bad);
                 }
-                p.advance(Stage::Handling, Stage::Calculating)?;
+                if p.stage == Stage::Popped {
+                    if p.first.is_some()
+                        || p.removal.complete()? != p.initial.ok_or(Bad)?
+                        || !p.dispatch.returned()
+                    {
+                        return Err(Bad);
+                    }
+                    p.first = Some(core::mem::take(&mut p.target));
+                    p.advance(Stage::Popped, Stage::Calculating)?;
+                } else {
+                    p.advance(Stage::Handling, Stage::Calculating)?;
+                }
                 if let Some(b) = site.target.as_ref() {
                     p.target
                         .begin(b.allowance, &mut self.capacity, &mut self.fuel)?;
@@ -518,11 +539,12 @@ impl Event<'_> {
                 && frame.get(receiver)? == p.wrapper.ok_or(Bad)?.0 =>
             {
                 let initial = heap.value(frame.get(receiver)?, field)?;
-                if p.initial != Some(initial) {
+                if p.dispatch.final_state(p.initial.ok_or(Bad)?)? != initial {
                     return Err(Bad);
                 }
                 p.stage = match p.stage {
                     Stage::Counted => Stage::Start,
+                    Stage::Calculated if p.first.is_some() => Stage::Start,
                     Stage::Contained => Stage::BeforePush,
                     Stage::Pushed => Stage::Parent,
                     _ => return Err(Bad),
@@ -537,7 +559,7 @@ impl Event<'_> {
                 .target
                 .as_ref()
                 .is_some_and(|b| id == usize::from(b.compare))
-                && p.initial == Some(frame.get(args[0])?)
+                && p.dispatch.final_state(p.initial.ok_or(Bad)?)? == frame.get(args[0])?
                 && frame.get(args[1])? == p.target.returned()? =>
             {
                 p.advance(Stage::Start, Stage::Ordered)?;
@@ -693,8 +715,54 @@ impl Event<'_> {
                 && frame.get(args[0])? == registry
                 && p.stage == Stage::Dispatched =>
             {
+                if let Some(c) = site.cleanup.as_ref() {
+                    p.advance(Stage::Dispatched, Stage::Popping)?;
+                    p.removal
+                        .begin(c.allowance, &mut self.capacity, &mut self.fuel)?;
+                    self.provider_frame(state, start, link.slot + c.slot, &[registry])?;
+                    let p = &mut state
+                        .discovery
+                        .as_mut()
+                        .ok_or(Bad)?
+                        .probe
+                        .deferred
+                        .delay
+                        .observer
+                        .registration;
+                    if p.removal.complete()? != p.initial.ok_or(Bad)? {
+                        return Err(Bad);
+                    }
+                    p.advance(Stage::Popping, Stage::Popped)?;
+                } else {
+                    d.phase = Phase::Waiting;
+                    r.waiting = Some(site.pop);
+                    return Ok(true);
+                }
+            }
+            Op::Invoke {
+                target: Call::Local(id),
+                argc: 1,
+                args,
+            } if id == usize::from(transition.sync)
+                && frame.get(args[0])? == registry
+                && site
+                    .cleanup
+                    .as_ref()
+                    .is_some_and(|p| p.sync == transition.sync) =>
+            {
+                let active = heap.value(registry, transition.state)?;
+                if p.first.is_none()
+                    || p.target.returned()? != active
+                    || !p.target.caught_up()
+                    || p.dispatch.final_state(p.initial.ok_or(Bad)?)? != active
+                    || heap.value(registry, transition.counter)? != Value::Int(1)
+                    || heap.boolean(registry, transition.handling)?
+                {
+                    return Err(Bad);
+                }
+                p.advance(Stage::Ordered, Stage::Synchronizing)?;
                 d.phase = Phase::Waiting;
-                r.waiting = Some(site.pop);
+                r.waiting = Some(transition.sync);
                 return Ok(true);
             }
             _ => return Err(Error::Framework),

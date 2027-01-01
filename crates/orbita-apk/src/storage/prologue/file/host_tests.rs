@@ -13,23 +13,24 @@ fn checked(plan: &Bootstrap, ordinary: bool) -> Result<(u32, String)> {
     }
     let code = plan.native_image()?.code().len();
     assert!(text.contains(&alloc::format!(
-        "entered=13 completed=13 calls=1665 steps=2177 stores=10 code={code}"
+        "entered=13 completed=13 calls=1702 steps=2229 stores=10 code={code}"
     )));
     assert!(text.contains("defer_resume=3/18884 calls=11 steps=11 component=24718 calls=3 steps=3 query=24715 calls=7 steps=8"));
     assert!(text.contains(
-        "provider waiting=3/21433 Landroidx/lifecycle/LifecycleRegistry;->popParentState()V"
+        "provider waiting=3/21437 Landroidx/lifecycle/LifecycleRegistry;->sync()V"
     ));
     assert!(
         text.contains("provider observer_map=3/10297 calls=7 steps=9 lookup=10293 calls=5 steps=5")
     );
     assert!(text.contains("provider observer_insert=3/10296 inherited=10336 calls=8 steps=10 entry=1324 ctor=10306 calls=4 steps=4"));
-    assert!(text.contains("provider observer_target=3/21422 calls=12 steps=18"));
-    assert!(text.contains("provider observer_previous=3/10289 calls=8 steps=9"));
+    assert!(text.contains("provider observer_target=3/21422 calls=24 steps=36"));
+    assert!(text.contains("provider observer_previous=3/10289 calls=16 steps=18"));
     assert!(text.contains("provider observer_push=3/21434 calls=3 steps=3 add=64207 up_ref=3/21393 target=1/743 calls=6 steps=11 selector=113 ordinal=747 key=5 event=116"));
     assert!(text.contains("provider observer_dispatch=3/21417 calls=10 steps=10 target_ref=3/21391 selector=1/741 difference=1 interface=21414"));
     assert!(text.contains("provider observer_callback=3/21375 calls=8 steps=11 table=2959 clinit=21373 calls=40 steps=54 field=10958 key=1 interface=21367"));
     assert!(text.contains("events=7 values=1/746 calls=10 steps=10"));
     assert!(text.contains("provider observer_listener=3/18862 calls=2 steps=2 companion=2955 method=21347 calls=1 steps=1 field=10982 ordinal=2"));
+    assert!(text.contains("provider observer_pop=3/21433 calls=5 steps=6 size=64224 remove=64219 parent=1 compare=21398 difference=0"));
     assert!(text.contains("providers=4 initialized=3 pending=1"));
     Ok((status, text))
 }

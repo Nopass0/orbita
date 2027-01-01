@@ -74,6 +74,18 @@ impl Target {
         self.comparison = Some(difference);
         Ok(Value::Int(difference))
     }
+    // The second comparison can leave the insertion loop only
+    // after the predecessor check and both minimum calls have returned.
+    pub(super) fn difference(&self) -> Result<i32> {
+        self.comparison.ok_or(Bad)
+    }
+    pub(super) fn caught_up(&self) -> bool {
+        self.step == Progress::Returned
+            && self.result.is_some()
+            && self.comparison == Some(0)
+            && self.checks == 1
+            && self.contains.is_none()
+    }
     pub(super) fn ask_again(&mut self) -> Result<()> {
         if self.checks != 1
             || !self.comparison.is_some_and(|difference| difference < 0)
@@ -444,15 +456,21 @@ impl Runtime {
         let heap = &self.probe.heap;
         let registry = observer.registry()?;
         let parents = heap.value(registry, b.parents)?;
-        let result = p.target.returned()?;
+        let first = p.first.as_ref().unwrap_or(&p.target);
+        let result = first.returned()?;
         let initial = p.initial.ok_or(Bad)?;
         let difference = self.probe.selection.compare_states(initial, result)?;
         if self.waiting != Some(site.pending())
             || (site.push.is_none()
                 && (p.stage != Stage::Pushing || !heap.list_is_empty(parents)?))
-            || p.target.parents != Some(parents)
-            || p.target.checks != 2
-            || p.target.comparison != Some(difference)
+            || first.parents != Some(parents)
+            || first.checks != 2
+            || first.comparison != Some(difference)
+            || p.first.is_some() != site.cleanup.is_some()
+            || (p.first.is_some()
+                && (!p.target.caught_up()
+                    || p.target.parents != Some(parents)
+                    || p.target.returned()? != result))
             || difference >= 0
             || heap.value(registry, t.counter)? != Value::Int(1)
             || result != heap.value(registry, t.state)?

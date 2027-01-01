@@ -502,6 +502,12 @@ impl Discovery {
                                         )
                                         .is_some()
                                 {
+                                    if let Some(f) = callback.forward.as_ref()
+                                        && let Some(draft) = registration.removal.take()
+                                    {
+                                        registration.cleanup =
+                                            draft.install(start, f.slot + 2, &mut proofs);
+                                    }
                                     listener_edges = Some((callback.slot, proofs));
                                     dispatch.callback = Some(callback);
                                 }

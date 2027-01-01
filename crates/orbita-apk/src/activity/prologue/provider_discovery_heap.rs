@@ -136,6 +136,30 @@ impl Heap {
         self.parent = Some((index, value));
         Ok(())
     }
+    pub(super) fn parent_count(&self, list: Value) -> Result<Value> {
+        self.only_parent(list)?;
+        let Body::List(items) = &self.get(list)?.body else {
+            return Err(Bad);
+        };
+        Ok(Value::Int(i32::try_from(items.len()).map_err(|_| Bad)?))
+    }
+    pub(super) fn pop_parent(&mut self, list: Value, index: Value, state: Value) -> Result<Value> {
+        if !self.active.is_empty() || self.only_parent(list)? != state {
+            return Err(Bad);
+        }
+        let Value::Int(index) = index else {
+            return Err(Bad);
+        };
+        let Body::List(items) = &mut self.get_mut(list)?.body else {
+            return Err(Bad);
+        };
+        if usize::try_from(index).ok() != items.len().checked_sub(1) {
+            return Err(Bad);
+        }
+        let removed = items.pop().ok_or(Bad)?;
+        self.parent = None;
+        Ok(removed)
+    }
     pub(super) fn only_parent(&self, list: Value) -> Result<Value> {
         let Body::List(items) = &self.get(list)?.body else {
             return Err(Bad);
@@ -823,6 +847,17 @@ mod tests {
         assert!(h.push_parent(list, state, 2).is_err());
         assert!(h.push_parent(second, state, 2).is_err());
         assert!(h.only_parent(second).is_err());
+        assert_eq!(h.parent_count(list), Ok(Value::Int(1)));
+        assert!(h.pop_parent(list, Value::Int(-1), state).is_err());
+        assert!(h.pop_parent(list, Value::Int(1), state).is_err());
+        assert!(h.pop_parent(second, Value::Int(0), state).is_err());
+        assert!(h.pop_parent(list, Value::Int(0), second).is_err());
+        assert_eq!(h.only_parent(list), Ok(state));
+        assert_eq!(h.pop_parent(list, Value::Int(0), state), Ok(state));
+        assert_eq!(h.list_is_empty(list), Ok(true));
+        assert!(h.pop_parent(list, Value::Int(0), state).is_err());
+        h.push_parent(second, state, 2).unwrap();
+        assert_eq!(h.only_parent(second), Ok(state));
     }
 
     #[test]

@@ -28,10 +28,10 @@ def lines(arm, level, providers=False):
     records = ["Orbita Phone ARM64 EL1", probe["arm_fixture"].READY] if arm else ["UEFI entry reached"]
     records += [
         "APK stream Install elapsed_ms=Some(100) result=Ok(None)",
-        event(arm, 7, (62240 if arm else 45412, 1665, 2177)),
+        event(arm, 7, (62428 if arm else 45552, 1702, 2229)),
         "APK stream Open elapsed_ms=Some(3) result=Ok(Some(Providers { count: 1 }))",
         "APK prologue refused File unavailable in this home",
-        event(arm, 8, (62240 if arm else 45412, 1665, 2177) if providers else (8932 if arm else 6561, 88, 113)),
+        event(arm, 8, (62428 if arm else 45552, 1702, 2229) if providers else (8932 if arm else 6561, 88, 113)),
     ]
     return records + ["APK prologue " + line for line in probe["expected"](arm, level, providers)]
 
@@ -95,17 +95,17 @@ class Contract(unittest.TestCase):
                 text = "\n".join(lines(arm, level, True))
                 with redirect_stdout(StringIO()):
                     result = probe["validate"](text, arm, level, True)
-                self.assertEqual(result["completed_methods"], 136)
-                self.assertEqual(result["calls"], 1665)
-                self.assertEqual(result["steps"], 2177)
-                self.assertEqual(result["provider_code_bytes"], 53308 if arm else 38851)
+                self.assertEqual(result["completed_methods"], 137)
+                self.assertEqual(result["calls"], 1702)
+                self.assertEqual(result["steps"], 2229)
+                self.assertEqual(result["provider_code_bytes"], 53496 if arm else 38991)
                 self.assertTrue(result["provider_invoked"])
                 self.assertTrue(result["provider_attached"])
                 self.assertFalse(result["provider_published"])
                 self.assertEqual(result["pending_providers"], 1)
                 self.assertTrue(result["provider_on_create"])
                 self.assertTrue(result["provider_super_bound"])
-                self.assertEqual(result["provider_methods_compiled"], 130)
+                self.assertEqual(result["provider_methods_compiled"], 131)
                 self.assertEqual(result["pending_provider_method"], 24726)
                 self.assertTrue(result["next_provider_constructed"])
                 self.assertEqual(result["next_provider_static_target"], [1, 12747])
@@ -228,7 +228,8 @@ class Contract(unittest.TestCase):
                 self.assertEqual(result["listener_interface"], [3, 21367])
                 self.assertEqual(result["observer_listener"], [3, 18862])
                 self.assertEqual(result["listener_default"], [3, 21347])
-                self.assertEqual(result["pending_initializer_method"], [3, 21433])
+                self.assertEqual(result["observer_pop"], [3, 21433])
+                self.assertEqual(result["pending_initializer_method"], [3, 21437])
                 self.assertEqual(result["provider_metadata_entries"], 2)
                 self.assertEqual(result["pending_trace_section"], "Startup")
                 self.assertTrue(result["provider_path_built"])
@@ -242,7 +243,7 @@ class Contract(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     probe["validate"](text, arm, level)
                 for a, b in [
-                    ("calls=1665", "calls=673"), ("steps=2177", "steps=968"),
+                    ("calls=1702", "calls=673"), ("steps=2229", "steps=968"),
                     ("next=4/5487", "next=4/6279"), ("fields=3 uid=1000", "fields=2 uid=1000"),
                     ("inherited_attach=true", "inherited_attach=false"), ("init=29653", "init=29661"),
                     ("onCreate=29661", "onCreate=12757"), ("invoking=4/31331", "invoking=1/31331"),
@@ -419,7 +420,7 @@ class Contract(unittest.TestCase):
                     ("key=5 event=116", "key=4 event=116"), ("key=5 event=116", "key=5 event=117"),
                     ("observer_dispatch=3/21417", "observer_dispatch=3/21416"),
                     ("selector=1/741", "selector=3/21391"), ("difference=1 interface=21414", "difference=-1 interface=21414"),
-                    ("interface=21414", "interface=21415"), ("min=21431 calls=5 steps=12", "min=21431 calls=2 steps=6"),
+                    ("interface=21414", "interface=21415"), ("min=21431 calls=7 steps=18", "min=21431 calls=2 steps=6"),
                     ("observer_callback=3/21375", "observer_callback=3/21374"),
                     ("values=1/746 calls=10", "values=1/746 calls=5"),
                     ("table=2959 clinit=21373", "table=2960 clinit=21388"),
@@ -427,7 +428,11 @@ class Contract(unittest.TestCase):
                     ("observer_listener=3/18862", "observer_listener=3/18864"),
                     ("companion=2955 method=21347", "companion=2956 method=21353"),
                     ("field=10982 ordinal=2", "field=10982 ordinal=1"),
-                    ("waiting=3/21433", "returned=3/21433"), ("popParentState()", "pushParentState()"),
+                    ("observer_pop=3/21433", "observer_pop=3/21434"),
+                    ("size=64224 remove=64219", "size=64224 remove=64213"),
+                    ("parent=1 compare=21398", "parent=2 compare=21398"),
+                    ("compare=21398 difference=0", "compare=21398 difference=-1"),
+                    ("waiting=3/21437", "returned=3/21437"), (";->sync()", ";->popParentState()"),
                     ("discoverAndInitialize()V", "onCreate()Z"),
                     ("inherited=4/6279", "inherited=3/6279"),
                     ("init=33787", "init=29653"), ("onCreate=33791", "onCreate=29661"),
@@ -500,7 +505,7 @@ class Contract(unittest.TestCase):
                 ("text_defaults=11", "text_defaults=10"), ("ops=19", "ops=18"),
                 ("pending attachInfo=12745", "attached"), ("no entry", "started"),
                 ("calls=88", "calls=87"), ("steps=113", "steps=112"),
-                ("calls=1665", "calls=88"), ("steps=2177", "steps=113"),
+                ("calls=1702", "calls=88"), ("steps=2229", "steps=113"),
                 ("Providers { count: 1 }", "Providers { count: 4 }"),
                 (probe["CERT"], "0"*64), (probe["APK"][2], "1"*64),
                 ("Providers { count: 1 }", "Providers { count: 3 }"),

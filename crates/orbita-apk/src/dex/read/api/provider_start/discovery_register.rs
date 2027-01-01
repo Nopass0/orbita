@@ -7,6 +7,8 @@ mod append;
 mod calculate;
 #[path = "discovery_dispatch.rs"]
 mod dispatch;
+#[path = "discovery_pop.rs"]
+mod pop;
 #[path = "discovery_push.rs"]
 mod push;
 #[path = "discovery_wrap.rs"]
@@ -23,6 +25,8 @@ pub(crate) struct Registration {
     pub label: u16,
     pub pop: u16,
     pub pop_name: String,
+    pub removal: Option<pop::Draft>,
+    pub cleanup: Option<pop::Cleanup>,
     pub wrapper: u16,
     pub constructor: u16,
     pub owner: String,
@@ -187,7 +191,7 @@ impl Registration {
                         self.dispatch.as_ref().map_or(p.dispatch, |d| {
                             d.callback.as_ref().map_or(d.target, |c| {
                                 if c.forward.is_some() {
-                                    self.pop
+                                    self.cleanup.as_ref().map_or(self.pop, |p| p.sync)
                                 } else {
                                     c.target
                                 }
@@ -200,6 +204,7 @@ impl Registration {
     }
     pub(crate) fn owns(&self, slot: usize) -> bool {
         self.slot == slot
+            || self.cleanup.as_ref().is_some_and(|p| p.slot == slot)
             || (self.push.is_some()
                 && self.dispatch.as_ref().is_some_and(|d| {
                     d.slot == slot || d.callback.as_ref().is_some_and(|c| c.owns(slot))
@@ -418,6 +423,9 @@ impl Registration {
         let ascending = target.as_ref().and_then(|t| {
             push::Draft::capture(s, owner, t, up, name, signature.descriptor, callback).ok()
         });
+        let removal = target
+            .as_ref()
+            .and_then(|t| pop::Draft::capture(s, owner, pop, t.parents, movement.sync).ok());
         let dispatch = wrap.as_ref().zip(target.as_ref()).and_then(|(w, t)| {
             dispatch::Dispatch::capture(
                 s,
@@ -446,6 +454,8 @@ impl Registration {
             label,
             pop,
             pop_name,
+            cleanup: None,
+            removal,
             wrapper,
             constructor,
             owner: class.descriptor.clone(),

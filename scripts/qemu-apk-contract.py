@@ -52,7 +52,7 @@ def counts(arm, providers=False):
     image = base["totals"](arm, True)[0]
     calls, steps = sum(m[3] for m in ROUTE), sum(m[4] for m in ROUTE)
     if providers:
-        return image + (53308 if arm else 38851), calls + 1577, steps + 2064
+        return image + (53496 if arm else 38991), calls + 1614, steps + 2116
     return image, calls, steps
 
 
@@ -204,7 +204,7 @@ def expected(arm, level, providers=False):
             "query=24715 calls=7 steps=8 map_get=64561 dependency=1 interface=2976",
             "provider registry_get=3/21415 target=21536 calls=2 steps=2 field=11031 listener=2656 "
             "ctor=18861 calls=4 steps=4 captures=9239,9240 add=21404",
-            "provider registry_add=3/21420 calls=34 steps=46 label=35504 destroyed=false observer_state=2977",
+            "provider registry_add=3/21420 calls=40 steps=55 label=35504 destroyed=false observer_state=2977",
             "provider observer_wrapper=3/21416 calls=6 steps=6 clinit=21442 calls=7 steps=7 caches=10994,10995 "
             "factory=21450 calls=6 steps=10 event=2974 full=2958",
             "provider observer_adapter=3/2960 ctor=21374 calls=4 steps=4 captures=10959,10960 fields=10981,10982",
@@ -212,8 +212,8 @@ def expected(arm, level, providers=False):
             "table=3845 hash_get=64446 hash_put=64450",
             "provider observer_insert=3/10296 inherited=10336 calls=8 steps=10 entry=1324 "
             "ctor=10306 calls=4 steps=4 fields=3846,3849 links=3858,3855 count=1",
-            "provider observer_target=3/21422 calls=12 steps=18 parents=10989 is_empty=64216 min=21431 calls=5 steps=12",
-            "provider observer_previous=3/10289 calls=8 steps=9 field=3848 contains=10290 calls=8 steps=8 "
+            "provider observer_target=3/21422 calls=24 steps=36 parents=10989 is_empty=64216 min=21431 calls=7 steps=18",
+            "provider observer_previous=3/10289 calls=16 steps=18 field=3848 contains=10290 calls=12 steps=12 "
             "hash_contains=64443 compare=21398 difference=-1",
             "provider observer_push=3/21434 calls=3 steps=3 add=64207 up_ref=3/21393 target=1/743 "
             "calls=6 steps=11 selector=113 ordinal=747 key=5 event=116",
@@ -223,7 +223,9 @@ def expected(arm, level, providers=False):
             "field=10958 key=1 interface=21367",
             "provider observer_listener=3/18862 calls=2 steps=2 companion=2955 method=21347 calls=1 steps=1 "
             "field=10982 ordinal=2",
-            "provider waiting=3/21433 Landroidx/lifecycle/LifecycleRegistry;->popParentState()V",
+            "provider observer_pop=3/21433 calls=5 steps=6 size=64224 remove=64219 parent=1 "
+            "compare=21398 difference=0",
+            "provider waiting=3/21437 Landroidx/lifecycle/LifecycleRegistry;->sync()V",
             ATTACHED,
         ]
     return rows + [
@@ -270,11 +272,11 @@ def validate(text, arm, level, providers=False):
             "ordinary_initialized_providers": 3, "ordinary_pending_providers": len(PROVIDERS) - 3,
             "ordinary_guest_open_ms": timings[1],
             "diagnostic_attach_api": level, "code_bytes": event[0], "calls": event[1], "steps": event[2],
-            "completed_methods": len(ROUTE) + (123 if providers else 0),
+            "completed_methods": len(ROUTE) + (124 if providers else 0),
             "pending_providers": len(PROVIDERS) - (3 if providers else 0),
             "provider_xml": "res/xml/provider_paths.xml", "declared_roots": 4,
-            "provider_methods_compiled": 130 if providers else 3,
-            "provider_code_bytes": (53308 if arm else 38851) if providers else (568 if arm else 400),
+            "provider_methods_compiled": 131 if providers else 3,
+            "provider_code_bytes": (53496 if arm else 38991) if providers else (568 if arm else 400),
             "provider_invoked": providers, "provider_attached": providers, "provider_published": False, "provider_on_create": providers,
             "provider_super_bound": providers, "pending_provider_method": 24726 if providers else None,
             "next_provider_constructed": providers,
@@ -395,7 +397,8 @@ def validate(text, arm, level, providers=False):
             "listener_interface": [3, 21367] if providers else None,
             "observer_listener": [3, 18862] if providers else None,
             "listener_default": [3, 21347] if providers else None,
-            "pending_initializer_method": [3, 21433] if providers else None,
+            "observer_pop": [3, 21433] if providers else None,
+            "pending_initializer_method": [3, 21437] if providers else None,
             "provider_metadata_entries": 2 if providers else None,
             "pending_trace_section": "Startup" if providers else None,
             "pending_static_target": None,

@@ -259,13 +259,19 @@ impl Runtime {
             .ok_or(Bad)?;
         if self.waiting != Some(site.pending())
             || p.stage
-                != if p.dispatch.returned() {
+                != if site.cleanup.is_some() {
+                    Stage::Synchronizing
+                } else if p.dispatch.returned() {
                     Stage::Dispatched
                 } else {
                     Stage::Dispatching
                 }
             || p.push.parent != p.initial
-            || heap.only_parent(parents)? != p.initial.ok_or(Bad)?
+            || if site.cleanup.is_some() {
+                !heap.list_is_empty(parents)? || p.removal.complete()? != p.initial.ok_or(Bad)?
+            } else {
+                heap.only_parent(parents)? != p.initial.ok_or(Bad)?
+            }
             || x.rise.cases.get(case) != Some(&Some(field))
             || self.probe.primary.constant(info.init, field, info.ty)?.0 != event
             || p.push.event()? != event
