@@ -27,7 +27,9 @@ class Pairs(unittest.TestCase):
         self.assertFalse(set(kernel["desktop-usb-files"]) & set(kernel[cases.FAST]))
         profile = "desktop-usb-release"
         reference = "desktop-usb-tcp128"
-        self.assertEqual(kernel[profile], [reference, "desktop-tcp-quad"])
+        quad = "desktop-usb-tcp256"
+        self.assertEqual(kernel[profile], [quad, "desktop-tcp-cache"])
+        self.assertEqual(kernel[quad], [reference, "desktop-tcp-quad"])
         self.assertEqual(kernel[reference], [cases.FAST, "desktop-r128-seq", "desktop-worker-series",
                                            "desktop-tcp-pair", "desktop-usb-pair-port"])
         # The former baseline must not pull in its new default transitively.
@@ -51,9 +53,14 @@ class Pairs(unittest.TestCase):
         self.assertFalse(control - previous)
         # A normal build changes the consent scan alone. It still avoids
         # preload tables, benchmarks, guest logs and archive-wide quads.
-        self.assertEqual(closure(kernel[profile]) - previous, {
+        self.assertEqual(closure(kernel[quad]) - previous, {
             reference, "desktop-tcp-quad", "orbita-hw/protected-read-quad",
             "orbita-fs/protected-file-quad", "orbita-linux-abi/source-tcp-quad"})
+        self.assertEqual(closure(kernel[profile]) - closure(kernel[quad]), {
+            quad, "desktop-tcp-cache", "desktop-tcp-reuse",
+            "orbita-linux-abi/source-tcp-cache", "orbita-linux-abi/source-tcp-reuse"})
+        self.assertNotIn("desktop-tcp-cache", closure([quad]))
+        self.assertIn("desktop-tcp-cache", closure(["desktop-usb-apps"]))
         self.assertNotIn("desktop-tcp-quad", previous)
         self.assertNotIn("desktop-usb-quad", closure(kernel[profile]))
         self.assertIn("desktop-tcp-quad", closure(["desktop-usb-apps"]))

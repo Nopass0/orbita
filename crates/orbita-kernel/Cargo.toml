@@ -29,9 +29,11 @@ desktop-usb-files = [
 desktop-usb-fast = [
     "desktop-usb-files", "desktop-owner-gdtr", "desktop-private-fork", "desktop-media-gdtr",
 ]
-# Ordinary USB. A larger request is allowed only for a consented,
-# contiguous program check, with the same immutable source and digest.
-desktop-usb-release = ["desktop-usb-tcp128", "desktop-tcp-quad"]
+# Reuse the bytes of the consented identity scan until the first frame,
+# only while enough heap remains. Never retain a launch or network grant.
+desktop-usb-release = ["desktop-usb-tcp256", "desktop-tcp-cache"]
+# A fixed 256 KiB control without retention for same-revision trials.
+desktop-usb-tcp256 = ["desktop-usb-tcp128", "desktop-tcp-quad"]
 # Freeze the 128 KiB control for same-revision comparisons, including
 # page and overlap experiments. Do not inherit newer release policies.
 desktop-usb-tcp128 = [

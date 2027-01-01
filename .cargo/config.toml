@@ -14,6 +14,7 @@ RAYON_NUM_THREADS = "2"
 kernel = "build --release -p orbita-kernel --target targets/x86_64-orbita-uefi.json -Z json-target-spec -Z build-std=core,alloc,compiler_builtins -Z build-std-features=compiler-builtins-mem"
 desktop-usb = "kernel --locked --no-default-features --features v8-browser,v8-inline-url,desktop-screenshots,package-pipeline,desktop-usb-release"
 desktop-usb-tcp128 = "kernel --locked --no-default-features --features v8-browser,v8-inline-url,desktop-screenshots,package-pipeline,desktop-usb-tcp128"
+desktop-usb-tcp256 = "kernel --locked --no-default-features --features v8-browser,v8-inline-url,desktop-screenshots,package-pipeline,desktop-usb-tcp256"
 handset = "build --release -p orbita-handset --target aarch64-unknown-none -Z build-std=core,alloc,compiler_builtins -Z build-std-features=compiler-builtins-mem"
 
 # Final binaries using getrandom 0.4 register the SDK's kernel-backed

@@ -442,7 +442,8 @@ class Pairs(unittest.TestCase):
         abi = tomllib.loads((root / "crates/orbita-linux-abi/Cargo.toml").read_text())["features"]
         flag = "desktop-tcp-pair"
         reference = "desktop-usb-tcp128"
-        self.assertEqual(kernel["desktop-usb-release"], [reference, "desktop-tcp-quad"])
+        self.assertEqual(kernel["desktop-usb-release"], ["desktop-usb-tcp256", "desktop-tcp-cache"])
+        self.assertEqual(kernel["desktop-usb-tcp256"], [reference, "desktop-tcp-quad"])
         self.assertIn(flag, kernel[reference])
         self.assertEqual(kernel[flag], ["desktop-r128", "orbita-linux-abi/source-tcp-pair"])
         self.assertEqual(abi["source-tcp-pair"], ["source-desktop-disk", "orbita-fs/protected-file-pair"])
@@ -521,27 +522,28 @@ class Pairs(unittest.TestCase):
             "desktop-tcp-pair", "orbita-hw/protected-read-quad", "orbita-fs/protected-file-quad",
             "orbita-linux-abi/source-tcp-quad"])
         self.assertNotIn("desktop-tcp-quad", kernel[reference])
-        self.assertRegex(build, r"cargo desktop-usb\n +cp target/x86_64-orbita-uefi/release/"
+        self.assertRegex(build, r"cargo desktop-usb-tcp256\n +cp target/x86_64-orbita-uefi/release/"
                          r"orbita-kernel\.efi target/desktop-files-tcp-quad\.efi\n")
-        self.assertEqual([line.split("cargo ", 1)[1] for line in build.splitlines()
-                          if "cargo desktop-usb --features desktop-tcp-" in line],
-                         ["desktop-usb --features desktop-tcp-cache"])
+        self.assertEqual(build.count("cargo desktop-usb-tcp256\n"), 2)
+        self.assertEqual(aliases["desktop-usb-tcp256"],
+                         aliases["desktop-usb"].replace("desktop-usb-release", "desktop-usb-tcp256"))
         self.assertIn("feature=quad", build)
         self.assertIn("--efi target/desktop-files-tcp-pair.efi --quad-efi target/desktop-files-tcp-quad.efi", trial)
         self.assertIn("policies=(pair quad)", trial)
         self.assertEqual([s for s in flow if "inputs.release_pair == 'files-tcp-quad-cpu'" in s],
                          [build, trial, convert, failed, save])
-        self.assertIn("cargo desktop-usb --features desktop-sha-admission", build)
+        self.assertIn("cargo desktop-usb-tcp256 --features desktop-sha-admission", build)
         self.assertIn("--efi target/desktop-files-tcp-quad.efi --quad-cpu-efi "
                       "target/desktop-files-tcp-quadcpu.efi", trial)
         self.assertIn("policies=(quad quadcpu)", trial)
         self.assertEqual([s for s in flow if "inputs.release_pair == 'files-tcp-cache'" in s],
                          [build, trial, convert, failed, save])
-        self.assertNotIn("desktop-tcp-cache", kernel["desktop-usb-release"])
+        self.assertNotIn("desktop-tcp-cache", kernel["desktop-usb-tcp256"])
         self.assertEqual(kernel["desktop-tcp-cache"], ["desktop-tcp-quad", "desktop-tcp-reuse",
                                                        "orbita-linux-abi/source-tcp-cache"])
         self.assertEqual(abi["source-tcp-cache"], ["source-tcp-reuse", "source-tcp-quad"])
-        self.assertIn("cargo desktop-usb --features desktop-tcp-cache", build)
+        self.assertRegex(build, r"cargo desktop-usb\n +cp target/x86_64-orbita-uefi/release/"
+                         r"orbita-kernel\.efi target/desktop-files-tcp-cache\.efi\n")
         self.assertIn("--efi target/desktop-files-tcp-quad.efi --cache-efi "
                       "target/desktop-files-tcp-cache.efi", trial)
         self.assertIn("policies=(quad cache)", trial)
