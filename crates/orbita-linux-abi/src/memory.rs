@@ -1109,14 +1109,24 @@ impl Memory {
         if out.is_empty() {
             return Ok(());
         }
-        self.checked(at, out.len() as u64, if writable { 3 } else { 1 })?;
-        #[cfg(all(feature = "demand-primary", not(any(feature = "tools", target_os = "orbita"))))]
-        if ((!writable && self.has_primary()) || self.stack_overlaps(at, at + out.len() as u64))
-            && self.copy_primary(at, out)?
-        {
+        if let Some(data) = self.prepare_read(at, out.len(), writable)? {
+            out.copy_from_slice(&data);
             return Ok(());
         }
         self.copy_backed(at, out)
+    }
+
+    // Check the whole nonempty interval before any allocation or media
+    // access. A stopped space cannot change underneath a backed copy.
+    // Both readers can consume one completed logical copy of missing pages.
+    #[inline]
+    fn prepare_read(&self, at: u64, len: usize, writable: bool) -> Result<Option<Vec<u8>>> {
+        let _end = self.checked(at, len as u64, if writable { 3 } else { 1 })?;
+        #[cfg(all(feature = "demand-primary", not(any(feature = "tools", target_os = "orbita"))))]
+        if (!writable && self.has_primary()) || self.stack_overlaps(at, _end) {
+            return self.read_primary(at, _end);
+        }
+        Ok(None)
     }
     // Only use this after checking permissions and excluding deferred pages.
     fn copy_backed(&self, at: u64, out: &mut [u8]) -> Result<()> {
@@ -1143,11 +1153,16 @@ impl Memory {
     }
     /// Return a copy of the requested process bytes.
     pub fn read(&self, at: u64, len: usize) -> Result<Vec<u8>> {
-        self.readable(at, len)?;
+        if len == 0 {
+            return Ok(Vec::new());
+        }
+        if let Some(data) = self.prepare_read(at, len, false)? {
+            return Ok(data);
+        }
         let mut bytes = Vec::new();
         bytes.try_reserve_exact(len).map_err(|_| ENOMEM)?;
         bytes.resize(len, 0);
-        self.copy_out(at, &mut bytes)?;
+        self.copy_backed(at, &mut bytes)?;
         Ok(bytes)
     }
     /// Copy a buffer into a fully writable process interval.

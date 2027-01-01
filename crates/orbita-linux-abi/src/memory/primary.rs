@@ -600,28 +600,35 @@ impl Memory {
     // Stage the complete range, including its resident portions, so a late
     // device failure exposes no prefix to the caller. A kernel fault never
     // triggers any disk operation.
-    pub(super) fn copy_primary(&self, at: u64, out: &mut [u8]) -> Result<bool> {
-        let end = at.checked_add(out.len() as u64).ok_or(EFAULT)?;
+    pub(super) fn read_primary(&self, at: u64, end: u64) -> Result<Option<Vec<u8>>> {
         let mapping = self.primary.as_ref();
         if mapping.is_none_or(|m| end <= m.base || at >= m.end)
             && !self.stack_overlaps(at, end)
         {
-            return Ok(false);
+            return Ok(None);
         }
+        let first = self.first_for_copy(at);
         let areas = || {
-            self.areas[self.first(at)..]
+            self.areas[first..]
                 .iter()
                 .take_while(|a| a.lo < end)
         };
         if !areas().any(|a| a.deferred_primary() || a.deferred_stack()) {
-            return Ok(false);
+            return Ok(None);
         }
         if self.parked != 0 {
             return Err(EFAULT);
         }
+        let len = (end - at) as usize;
+        // Mapping::read owns a completely checked result already. If it
+        // covers the whole request, no intermediate allocation is needed.
+        let area = self.areas[first];
+        if area.hi >= end && area.deferred_primary() {
+            return mapping.ok_or(EFAULT)?.read(at, len).map(Some);
+        }
         let mut staged = Vec::new();
-        staged.try_reserve_exact(out.len()).map_err(|_| ENOMEM)?;
-        staged.resize(out.len(), 0);
+        staged.try_reserve_exact(len).map_err(|_| ENOMEM)?;
+        staged.resize(len, 0);
         for area in areas() {
             let begin = at.max(area.lo);
             let limit = end.min(area.hi);
@@ -638,8 +645,7 @@ impl Memory {
                 return Err(EFAULT);
             }
         }
-        out.copy_from_slice(&staged);
-        Ok(true)
+        Ok(Some(staged))
     }
 }
 

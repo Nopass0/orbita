@@ -7,6 +7,7 @@ const N: u64 = 8 * PAGE;
 #[derive(Default)]
 struct Medium {
     calls: Cell<usize>,
+    issued: Cell<usize>,
     fail_on: Cell<usize>,
     dead: Cell<bool>,
     #[cfg(feature = "demand-cluster")]
@@ -39,7 +40,9 @@ impl Reader for Medium {
             self.dead.set(true);
             return Err(5);
         }
-        Ok(Some(range.map(|n| (n / PAGE as usize) as u8 + 1).collect()))
+        let data = range.map(|n| (n / PAGE as usize) as u8 + 1).collect::<Vec<_>>();
+        self.issued.set(data.as_ptr() as usize);
+        Ok(Some(data))
     }
 }
 
@@ -587,4 +590,34 @@ fn digest_span_never_crosses_a_table_or_changed_mapping_and_retries_one_leaf_ato
     assert!(!vm.fault_primary(base + 56 * PAGE, 4));
     assert!(!vm.executable_at(base + 57 * PAGE));
     assert_eq!(vm.read(base + 55 * PAGE, 1).unwrap(), [56]);
+}
+
+#[test]
+fn one_logical_read_returns_the_exact_owned_buffer_without_mapping_any_pages() {
+    let (mut vm, at, source) = fresh();
+    let first = at + PAGE - 3;
+    let mut data = vm.read(first, 7).unwrap();
+    assert_eq!(data.as_ptr() as usize, source.issued.get());
+    assert_eq!(data, [1, 1, 1, 2, 2, 2, 2]);
+    data.fill(90);
+    assert_eq!(vm.read(first, 1).unwrap(), [1]);
+    let mut out = [99; 7];
+    source.fail_on.set(3);
+    assert_eq!(vm.copy_out(first, &mut out), Err(5));
+    assert_eq!(out, [99; 7]);
+    assert!(vm.pages.is_empty());
+    assert_eq!(source.calls.get(), 3);
+    vm.release(at + PAGE, PAGE).unwrap();
+    assert_eq!(vm.read(first, 7), Err(EFAULT));
+    assert_eq!(source.calls.get(), 3);
+}
+
+#[test]
+fn a_parked_root_never_supplies_missing_bytes_and_empty_reads_skip_the_medium() {
+    let (mut vm, at, source) = fresh();
+    let child = vm.fork(1).unwrap();
+    assert_eq!(child.read(at, 1), Err(EFAULT));
+    assert!(child.read(u64::MAX, 0).unwrap().is_empty());
+    assert!(vm.read(at, 0).unwrap().is_empty());
+    assert_eq!(source.calls.get(), 0);
 }
