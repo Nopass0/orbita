@@ -143,6 +143,7 @@ OrbitaFS и сохраняет содержимое в `path-proof.txt`.
 | `narrow` | UTF-8 через `GetCommandLineA` | 31 |
 | `wide` | UTF-16LE через `GetCommandLineW` | 31 |
 | `argv` | `GetCommandLineW` и четыре слова через `CommandLineToArgvW` | 32 |
+| `both` | Обе кодировки через `GetCommandLineA` и `GetCommandLineW` | 32 |
 
 ~~~sh
 python3 scripts/fixtures/desktop-files/build.py \
@@ -159,7 +160,10 @@ python3 scripts/qemu-desktop-files.py \
 В `desktop-files.json` поле `sent_arguments` содержит три аргумента
 после имени программы. В варианте `argv` дополнительно проверяются
 имя `winhome.exe` без пути, сохранение пробела в одном слове,
-пустая последняя строка и нулевой указатель за ней.
+пустая последняя строка и нулевой указатель за ней. В варианте `both`
+проверяются два разных указателя на один и тот же текст в UTF-8 и
+UTF-16. В этой команде все символы входят в ASCII. Программа сверяет
+кавычки, разделители и завершающие нули в обеих строках.
 
 #### Проверка четырёх программ на одном ядре
 

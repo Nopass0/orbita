@@ -84,6 +84,7 @@ class DesktopFilesTest(unittest.TestCase):
             ("narrow", b" line A", ["GetCommandLineA"]),
             ("wide", b" line W", ["GetCommandLineW"]),
             ("argv", b" argv 4", ["GetCommandLineW", "CommandLineToArgvW"]),
+            ("both", b" lines A W", ["GetCommandLineA", "GetCommandLineW"]),
         ]:
             flags = dict(timestamps=False, resize=False, tree=False, offsets=False, args=name)
             report = b"windows saved UTF-8 cwd" + suffix + b"\r\n"
@@ -100,7 +101,7 @@ class DesktopFilesTest(unittest.TestCase):
                     check(candidate, seed, seed, line, **flags)
                 self.assertNotIn("checked_arguments", candidate["Windows"])
             if suffix:
-                for wrong in (b"", b" line A", b" line W", b" argv 4"):
+                for wrong in (b"", b" line A", b" line W", b" argv 4", b" lines A W"):
                     if wrong != suffix:
                         with self.assertRaises(AssertionError):
                             check(rows, seed, seed, report.replace(suffix, wrong), **flags)
@@ -115,10 +116,14 @@ class DesktopFilesTest(unittest.TestCase):
                  + b"linux verified UTF-8 file\nlinux verified Win64 dates and size\n")
         flags = dict(resize=True, tree=True, offsets=True, paths=True)
         rows = dict(Windows=dict(calls=98), LinuxReader=dict(calls=17))
-        for mode in (None, "files", "narrow", "wide"):
+        for mode in (None, "files", "narrow", "wide", "both"):
             with self.assertRaises(AssertionError):
                 check(rows, win, linux, args=mode, **flags)
         check(rows, win, linux, args="argv", **flags)
+        both = win.replace(b" argv 4", b" lines A W")
+        check(rows, both, linux, args="both", **flags)
+        with self.assertRaises(AssertionError):
+            check(rows, both, linux, args="argv", **flags)
         marked = win.replace(b" argv 4", b" argv 4 module A W")
         rows["Windows"]["calls"] += 8
         check(rows, marked, linux, args="argv", module=True, **flags)

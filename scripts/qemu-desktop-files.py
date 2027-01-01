@@ -176,6 +176,7 @@ ARGUMENTS = {
     "narrow": (b" line A", ["GetCommandLineA"]),
     "wide": (b" line W", ["GetCommandLineW"]),
     "argv": (b" argv 4", ["GetCommandLineW", "CommandLineToArgvW"]),
+    "both": (b" lines A W", ["GetCommandLineA", "GetCommandLineW"]),
 }
 
 

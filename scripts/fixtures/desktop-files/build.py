@@ -29,7 +29,7 @@ def main():
                         help="compare Win64 handle information with Linux fstat, requires --win-times")
     parser.add_argument("--win-tree", action="store_true",
                         help="create and remove entries shared with both Linux commands, requires --win-info")
-    parser.add_argument("--win-args", choices=("files", "narrow", "wide", "argv"),
+    parser.add_argument("--win-args", choices=("files", "narrow", "wide", "argv", "both"),
                         help="test a Win64 command line import with --win-paths, or leave the PE unchanged with files")
     parser.add_argument("--win-find", action="store_true",
                         help="exercise UTF-8 directory search on the --win-paths disk")
@@ -108,7 +108,7 @@ def main():
         if args.win_info:
             flags.append("-DWIN_INFO_PROBE")
         if args.win_args and args.win_args != "files":
-            route = {"narrow": 1, "wide": 2, "argv": 3}[args.win_args]
+            route = {"narrow": 1, "wide": 2, "argv": 3, "both": 4}[args.win_args]
             flags.append(f"-DWIN_ARGUMENT_PROBE={route}")
         if args.win_find:
             flags.append("-DWIN_FIND_PROBE")
