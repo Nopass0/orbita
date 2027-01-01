@@ -11,6 +11,11 @@ const NOREPLACE: u64 = 0x100000;
 type Change = (u64, u64, u64, u32);
 std::thread_local! {
     static CHANGES: RefCell<Vec<Change>> = const { RefCell::new(Vec::new()) };
+    static LOOKUPS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
+pub(super) fn record_lookup() {
+    LOOKUPS.set(LOOKUPS.get() + 1);
 }
 
 fn record(op: u64, start: u64, len: u64, prot: u32) -> bool {
@@ -508,3 +513,39 @@ fn excluded_file_page_is_neither_copied_nor_aliased_and_a_replacement_resets_it(
 
 #[cfg(all(feature = "desktop-profile", not(target_os = "orbita")))]
 mod telegram;
+
+#[test]
+fn consecutive_private_segments_use_one_version_lookup_per_checked_mapping() {
+    let mut root = Store::new();
+    let (mut m, _, fd) = setup(&mut root, 16 * PAGE);
+    let base = m.mmap([0, 16 * PAGE, 1, PRIVATE, fd, 0]).unwrap();
+    LOOKUPS.set(0);
+    for page in 0..16 {
+        let offset = page * PAGE;
+        let at = base + offset;
+        assert_eq!(fixed(&mut m, at, PAGE, 5, fd, offset), [(PROTECT, at, PAGE, 5)]);
+        assert_eq!(m.vm.read(at, 1).unwrap(), [page as u8 + 1]);
+        assert!(m.vm.write(at, b"x").is_err());
+    }
+    assert_eq!(LOOKUPS.get(), 16);
+}
+
+#[test]
+fn replacing_a_dirty_shared_neighbour_reloads_the_version_after_writeback() {
+    let mut root = Store::new();
+    let (mut m, name, fd) = setup(&mut root, 3 * PAGE);
+    let writable = m.files(2, [name, 2, 0, 0, 0, 0]).unwrap();
+    let base = m.mmap([0, 3 * PAGE, 1, PRIVATE, fd, 0]).unwrap();
+    let middle = base + PAGE;
+    m.mmap([middle, PAGE, 3, FIXED | 1, writable, PAGE]).unwrap();
+    m.vm.write(middle, b"dirty").unwrap();
+    LOOKUPS.set(0);
+    let actions = fixed(&mut m, base, 3 * PAGE, 5, fd, 0);
+    assert!(actions.iter().any(|op| op.0 == COMMIT));
+    assert_eq!(LOOKUPS.get(), 2);
+    assert_eq!(m.vm.read(middle, 5).unwrap(), b"dirty");
+    assert_eq!(&m.file_data(fd as i32).unwrap()[PAGE as usize..][..5], b"dirty");
+    assert_eq!(m.vm.read(base, 1).unwrap(), [1]);
+    assert_eq!(m.vm.read(base + 2 * PAGE, 1).unwrap(), [3]);
+    assert!(m.vm.write(middle, b"x").is_err());
+}

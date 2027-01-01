@@ -579,6 +579,16 @@ impl<'a> Machine<'a> {
         };
         let at = if flags & (0x10 | 0x100000) != 0 {
             if flags & 0x100000 == 0 {
+                // Success requires one fully covering private area of
+                // this same immutable version. No shared page exists in
+                // that interval, so writebacks() would have no entries.
+                #[cfg(not(feature = "tools"))]
+                if private_file && !fragment && size == len
+                    && let Some(data) = &file
+                    && self.vm.remap_file(hint, len, prot, data, offset)?
+                {
+                    return Ok(hint);
+                }
                 // A fixed mapping may replace another offset of this very
                 // file. Reacquire its bytes after flushing the old pages.
                 // An authenticated fragment has no writable aliases. Its
@@ -590,15 +600,7 @@ impl<'a> Machine<'a> {
                     blocks = Some(self.block_file(fd as i32).ok_or(9)?);
                 }
                 if reload {
-                    let data = self.mapping_data(fd as i32)?;
-                    #[cfg(not(feature = "tools"))]
-                    if private_file
-                        && size == len
-                        && self.vm.remap_file(hint, len, prot, &data, offset)?
-                    {
-                        return Ok(hint);
-                    }
-                    file = Some(data);
+                    file = Some(self.mapping_data(fd as i32)?);
                 }
                 self.vm.release(hint, len)?;
             }

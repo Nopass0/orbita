@@ -346,6 +346,8 @@ impl Machine<'_> {
 
     pub(super) fn mapping_data(&self, fd: i32) -> Result<Bytes> {
         self.check_mapping_access(fd)?;
+        #[cfg(all(test, not(feature = "tools")))]
+        super::remap::record_lookup();
         self.file_data(fd)
     }
 
