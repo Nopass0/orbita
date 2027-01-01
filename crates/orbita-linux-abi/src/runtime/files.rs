@@ -1777,11 +1777,31 @@ impl Machine<'_> {
                 if len == 0 || len > i32::MAX as u64 {
                     return Err(22);
                 }
-                let k = self.key(dir, &self.vm.string(p)?)?;
+                let raw = self.vm.string(p)?;
+                if raw.is_empty() && (dir == CWD || self.fd(dir)?.status() & 0x20_0000 == 0) {
+                    return Err(2);
+                }
+                // readlink leaves a final link untouched, but a trailing
+                // slash requires its target to exist and be a directory.
+                // Check the prefix before a final ".." can erase it.
+                let parent = raw.trim_end_matches('/').strip_suffix("/..");
+                let name = match parent {
+                    Some("") => "/",
+                    Some(path) => path,
+                    None => &raw,
+                };
+                let k = self.key(dir, name)?;
+                if parent.is_some() || lookup::directory_suffix(&raw) {
+                    let key = self.resolve_proc(&k)?;
+                    return Err(if self.is_directory(&key) { 22 } else { self.directory_error(&key) });
+                }
                 let k = self.unfollowed(&k)?;
+                #[cfg(all(feature = "source-origin", feature = "source-outcome",
+                          not(any(feature = "tools", target_os = "orbita"))))]
+                if !raw.is_empty() { self.tail.origin.resolved(&k); }
                 if self.desktop_path(&k) {
                     self.desktop_lookup(&k, 0)?;
-                    return Err(22);
+                    return Err(if raw.is_empty() { 2 } else { 22 });
                 }
                 // realpath(3) probes each directory with readlink, expecting
                 // EINVAL for an existing non-link and ENOENT for a missing path.
@@ -1791,13 +1811,14 @@ impl Machine<'_> {
                     None if k == proc_status::THREAD_SELF => Cow::Owned(self.thread_target()),
                     Some(target) => Cow::Borrowed(target.as_str()),
                     None if self.fs.has_file(&k)
+                        || lookup::character_device(&k)
                         || self.task_file_tid(&k).is_some()
                         || self.info_fd(&k).is_some()
                         || self.family.userns().control(&k).is_some()
                         || self.is_directory(&k)
                         || self.domain.contains(&k) =>
                     {
-                        return Err(22);
+                        return Err(if raw.is_empty() { 2 } else { 22 });
                     }
                     None => {
                         let number = k.strip_prefix(fdlinks::PREFIX).ok_or(2)?;

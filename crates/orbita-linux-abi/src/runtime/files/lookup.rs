@@ -278,6 +278,59 @@ mod tests {
     }
 
     #[test]
+    fn readlink_requires_a_directory_after_a_slash_and_leaves_failed_output_untouched() {
+        let mut fs = Store::new();
+        fs.insert("/tmp/file", vec![0x33]);
+        fs.mkdir_all("/tmp/dir");
+        for (link, target) in [("folder", "dir"), ("link", "file"), ("missing", "absent")] {
+            fs.links.insert(format!("/tmp/{link}"), target.into());
+        }
+        let mut m = Machine::new(&mut fs, false);
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        let out = p + 512;
+        m.vm.write(p, b"/tmp\0").unwrap();
+        let dir = m.files(2, [p, DIRECTORY, 0, 0, 0, 0]).unwrap();
+        for (name, errno) in [
+            ("file", 20),
+            ("dir", 22),
+            ("link", 20),
+            ("folder", 22),
+            ("missing", 2),
+            ("absent", 2),
+        ] {
+            for suffix in ["/", "/.", "/.."] {
+                m.vm.write(out, &[0xaa; 16]).unwrap();
+                m.vm.write(p, format!("/tmp/{name}{suffix}\0").as_bytes())
+                    .unwrap();
+                assert_eq!(
+                    m.files(89, [p, out, 16, 0, 0, 0]),
+                    Err(errno),
+                    "{name}{suffix}"
+                );
+                assert_eq!(
+                    m.files(267, [dir, p + 5, out, 16, 0, 0]),
+                    Err(errno),
+                    "{name}{suffix}"
+                );
+                assert_eq!(m.vm.read(out, 16).unwrap(), &[0xaa; 16]);
+            }
+        }
+        m.vm.write(p, b"missing\0").unwrap();
+        assert_eq!(m.files(267, [dir, p, out, 3, 0, 0]), Ok(3));
+        assert_eq!(m.vm.read(out, 4).unwrap(), b"abs\xaa");
+        m.vm.write(p, b"/dev/null\0").unwrap();
+        assert_eq!(m.files(89, [p, out, 16, 0, 0, 0]), Err(22));
+        assert!(!m.fs.has_file("/dev/null"));
+        m.vm.write(p, b"/tmp/file\0").unwrap();
+        let path = m.files(2, [p, 0x20_0000, 0, 0, 0, 0]).unwrap();
+        m.vm.write(p, b"\0").unwrap();
+        assert_eq!(m.files(89, [p, out, 16, 0, 0, 0]), Err(2));
+        for (fd, errno) in [(dir, 2), (path, 2), (CWD as u64, 2), (u64::MAX, 9)] {
+            assert_eq!(m.files(267, [fd, p, out, 16, 0, 0]), Err(errno));
+        }
+    }
+
+    #[test]
     fn slash_after_symlink_requires_and_reports_the_target_directory() {
         let mut fs = Store::new();
         fs.links.insert("/tmp/link".into(), "/dev".into());

@@ -13,6 +13,7 @@ enum Request {
     Stat,
     Open,
     Access,
+    ReadLink,
 }
 
 // Bit order shared with scripts/desktop_failure.py. The two enum options
@@ -60,6 +61,7 @@ impl Assets {
             2 | 257 => Some(Request::Open),
             4 | 6 | 262 | 332 => Some(Request::Stat),
             21 | 269 | 439 => Some(Request::Access),
+            89 | 267 => Some(Request::ReadLink),
             _ => None,
         };
         self.selected = None;
@@ -80,7 +82,11 @@ impl Assets {
                 Request::Stat => 0,
                 Request::Open => 1,
                 Request::Access => 5,
+                // Neither a symlink target nor an ordinary realpath
+                // component proves that the application opened a file.
+                Request::ReadLink => return,
             },
+            Some(22) if matches!(request, Request::ReadLink) => return,
             Some(2) => 2,
             Some(1 | 13) => 3,
             Some(_) => 4,
@@ -171,6 +177,45 @@ mod tests {
         let report = m.tail.outcome(m.family.current_lookups()).to_string();
         assert!(report.ends_with(" assets=1/1/128/0/0"), "{report}");
         assert!(!report.contains("1234") && !report.contains("Discord"));
+    }
+
+    #[test]
+    fn realpath_can_find_a_missing_extension_without_ever_opening_a_file() {
+        let mut fs = Store::new();
+        fs.insert("/opt/Discord/resources/app.asar", vec![0x41; 24]);
+        fs.links
+            .insert("/opt/Discord/linked.node".into(), "private".into());
+        let mut m = Machine::new(&mut fs, false);
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        let out = p + 512;
+        let cwd = (-100i64) as u64;
+        let call = |m: &mut Machine<'_>, n, args| {
+            m.dispatch(
+                &mut Registers {
+                    rax: n,
+                    ..Default::default()
+                },
+                args,
+            )
+            .unwrap()
+        };
+        m.vm.write(p, b"/opt/Discord/updater.node\0").unwrap();
+        assert_eq!(call(&mut m, 89, [p, out, 16, 0, 0, 0]), Err(2));
+        assert_eq!(m.tail.origin.masks, [0; 6]);
+        m.fs.pending.origin = Some(Rc::new(DesktopFile::open(Synthetic::new(1 << 20)).unwrap()));
+        assert_eq!(call(&mut m, 267, [cwd, p, out, 16, 0, 0]), Err(2));
+        m.vm.write(p, b"/opt/Discord/resources/build_info.json\0")
+            .unwrap();
+        assert_eq!(call(&mut m, 89, [p, out, 16, 0, 0, 0]), Err(2));
+        m.vm.write(p, b"/opt/Discord/resources/app.asar\0").unwrap();
+        assert_eq!(call(&mut m, 89, [p, out, 16, 0, 0, 0]), Err(22));
+        m.vm.write(p, b"/opt/Discord/linked.node\0").unwrap();
+        assert_eq!(call(&mut m, 267, [cwd, p, out, 16, 0, 0]), Ok(7));
+        m.vm.write(p, b"/home/user/private.node\0").unwrap();
+        assert_eq!(call(&mut m, 89, [p, out, 16, 0, 0, 0]), Err(2));
+        let report = m.tail.outcome(m.family.current_lookups()).to_string();
+        assert!(report.ends_with(" assets=0/0/136/0/0"), "{report}");
+        assert!(!report.contains("private") && !report.contains("Discord"));
     }
 
     #[test]
