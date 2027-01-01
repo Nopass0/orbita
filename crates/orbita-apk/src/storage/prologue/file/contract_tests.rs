@@ -177,7 +177,7 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         let original=ordinary.native_image()?;
         let full=plan.native_image()?;
         assert_eq!(full.code(), original.code());
-        assert_eq!(initial.process_methods().len(),87);
+        assert_eq!(initial.process_methods().len(),90);
         let predicate=&initial.process_methods()[21].as_ref().unwrap().ops;
         let end=predicate.len()-3;
         assert!(crate::dex::bootstrap::ProviderStart::valid_return(21,predicate,end));
@@ -435,6 +435,16 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert!(discovery.allows(86,0,0,1,0));
         assert!(discovery.allows(86,1,1,1,0));
         assert!(!discovery.allows(86,0,1,2,0));
+        let deferred=init.bridges.as_ref().unwrap()[0].deferred.as_ref().expect("signed configuration and application loader");
+        assert_eq!((deferred.slot,deferred.sdk,deferred.config,deferred.constructor),(63,225,2657,18868));
+        assert_eq!((deferred.loader,deferred.create,deferred.context,deferred.application),(2660,18875,9247,590));
+        assert_eq!((deferred.object_init,deferred.parent),(63621,18804));
+        assert!(discovery.allows(87,1,3,3,2));
+        assert!(discovery.allows(87,1,12,4,3));
+        assert!(!discovery.allows(87,1,3,2,2));
+        assert!(!discovery.allows(87,1,3,3,1));
+        assert!(discovery.allows(88,0,0,1,0));
+        assert!(discovery.allows(89,3,3,1,0));
         assert_eq!((init.launch.remove,init.launch.put),(0xfc9a,0xfc35));
         assert!(discovery.allows(84,0,0,1,0));
         assert!(discovery.allows(84,1,1,1,0));
@@ -521,7 +531,7 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert_eq!(binding.strategy,12751);
         assert_eq!(binding.strategy_name,"getPathStrategy");
         assert_eq!(initial.create_id(),12757);
-        assert_eq!(full.code().len()-6561,25847);
+        assert_eq!(full.code().len()-6561,26399);
         assert_eq!(full.starts.load(Ordering::Relaxed),0);
         let (ids, pending)=initial.ids();
         assert_eq!(ids,[12742,12743]);
@@ -537,7 +547,7 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert!(plan.checked_attach_contract(19).is_err());
         assert!(ordinary.provider_target()?.is_some());
         assert_eq!(original.starts.load(Ordering::Relaxed),0);
-        std::println!("provider process has {} native bytes, eighty-seven complete methods appended, no host entry",full.code().len());
+        std::println!("provider process has {} native bytes, ninety complete methods appended, no host entry",full.code().len());
         Ok((0,String::new()))
     }).unwrap();
     assert!(constructed);

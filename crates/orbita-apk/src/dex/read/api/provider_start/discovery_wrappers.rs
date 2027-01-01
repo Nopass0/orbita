@@ -133,7 +133,7 @@ fn bridge_class(
 }
 
 impl Cursor<'_> {
-    fn if_supported(&mut self, opening: bool) -> Result<(u16, u16)> {
+    pub(in super::super) fn sdk_guard(&mut self, minimum: i32) -> Result<(u16, (usize, usize))> {
         let dst = self.local(0x60)?;
         let field = self.next()?;
         self.ops.push(Op::Startup(StartupOp::ReadStatic {
@@ -143,7 +143,7 @@ impl Cursor<'_> {
         }));
         let level = self.local(0x13)?;
         let threshold = i32::from(self.next()? as i16);
-        if threshold != 18 || level == dst {
+        if threshold != minimum || level == dst {
             return Err(Bad);
         }
         self.ops.push(Op::Const(level, threshold));
@@ -162,6 +162,10 @@ impl Cursor<'_> {
             right: Some(level),
             target: 0,
         });
+        Ok((field, branch))
+    }
+    fn if_supported(&mut self, opening: bool) -> Result<(u16, u16)> {
+        let (field, branch) = self.sdk_guard(18)?;
         let api = if opening {
             self.invoke(0x71, &[self.this])?
         } else {

@@ -5,6 +5,8 @@ use super::*;
 mod activation;
 #[path = "provider_discovery_affinity.rs"]
 mod affinity;
+#[path = "provider_discovery_deferred.rs"]
+mod deferred;
 #[path = "provider_discovery_delegates.rs"]
 mod delegates;
 #[path = "provider_discovery_eager.rs"]
@@ -63,6 +65,7 @@ pub(super) struct Probe {
     launch: launch::Launch,
     receiver: delegates::Receiver,
     eager: eager::Eager,
+    deferred: deferred::Deferred,
     hooks: hooks::Hooks,
     heap: heap::Heap,
     primary: heap::Heap,
@@ -354,6 +357,15 @@ impl Event<'_> {
                 let pool = guard.and_then(|g| g.pool.as_ref());
                 let movement = guard.and_then(|g| g.transition.as_ref());
                 let inside = |base: usize, count: usize| (base..base + count).contains(&slot);
+                if init
+                    .bridges
+                    .as_ref()
+                    .and_then(|b| b.get(current))
+                    .and_then(|b| b.deferred.as_ref())
+                    .is_some_and(|b| inside(b.slot, 3))
+                {
+                    return self.deferred_service(state, start, slot, op, frame);
+                }
                 if entry.is_some_and(|e| inside(e.slot, 2)) {
                     return self.eager_service(state, start, slot, op, frame);
                 }

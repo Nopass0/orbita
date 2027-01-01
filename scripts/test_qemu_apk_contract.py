@@ -28,10 +28,10 @@ def lines(arm, level, providers=False):
     records = ["Orbita Phone ARM64 EL1", probe["arm_fixture"].READY] if arm else ["UEFI entry reached"]
     records += [
         "APK stream Install elapsed_ms=Some(100) result=Ok(None)",
-        event(arm, 7, (44460 if arm else 32408, 1289, 1711)),
+        event(arm, 7, (45212 if arm else 32960, 1300, 1724)),
         "APK stream Open elapsed_ms=Some(3) result=Ok(Some(Providers { count: 1 }))",
         "APK prologue refused File unavailable in this home",
-        event(arm, 8, (44460 if arm else 32408, 1289, 1711) if providers else (8932 if arm else 6561, 88, 113)),
+        event(arm, 8, (45212 if arm else 32960, 1300, 1724) if providers else (8932 if arm else 6561, 88, 113)),
     ]
     return records + ["APK prologue " + line for line in probe["expected"](arm, level, providers)]
 
@@ -95,17 +95,17 @@ class Contract(unittest.TestCase):
                 text = "\n".join(lines(arm, level, True))
                 with redirect_stdout(StringIO()):
                     result = probe["validate"](text, arm, level, True)
-                self.assertEqual(result["completed_methods"], 96)
-                self.assertEqual(result["calls"], 1289)
-                self.assertEqual(result["steps"], 1711)
-                self.assertEqual(result["provider_code_bytes"], 35528 if arm else 25847)
+                self.assertEqual(result["completed_methods"], 97)
+                self.assertEqual(result["calls"], 1300)
+                self.assertEqual(result["steps"], 1724)
+                self.assertEqual(result["provider_code_bytes"], 36280 if arm else 26399)
                 self.assertTrue(result["provider_invoked"])
                 self.assertTrue(result["provider_attached"])
                 self.assertFalse(result["provider_published"])
                 self.assertEqual(result["pending_providers"], 1)
                 self.assertTrue(result["provider_on_create"])
                 self.assertTrue(result["provider_super_bound"])
-                self.assertEqual(result["provider_methods_compiled"], 87)
+                self.assertEqual(result["provider_methods_compiled"], 90)
                 self.assertEqual(result["pending_provider_method"], 24726)
                 self.assertTrue(result["next_provider_constructed"])
                 self.assertEqual(result["next_provider_static_target"], [1, 12747])
@@ -172,7 +172,10 @@ class Contract(unittest.TestCase):
                 self.assertEqual(result["trace_end_service"], 2318)
                 self.assertEqual(result["returned_initializer"], [3, 24716])
                 self.assertEqual(result["resumed_bridge"], [3, 18883])
-                self.assertEqual(result["pending_initializer_method"], [3, 18882])
+                self.assertEqual(result["typed_config_factory"], [3, 18882])
+                self.assertEqual(result["configuration_loader"], [3, 18875])
+                self.assertEqual(result["loader_context_field"], 9247)
+                self.assertEqual(result["pending_initializer_method"], [3, 18804])
                 self.assertEqual(result["provider_metadata_entries"], 2)
                 self.assertEqual(result["pending_trace_section"], "Startup")
                 self.assertTrue(result["provider_path_built"])
@@ -186,7 +189,7 @@ class Contract(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     probe["validate"](text, arm, level)
                 for a, b in [
-                    ("calls=1289", "calls=673"), ("steps=1711", "steps=968"),
+                    ("calls=1300", "calls=673"), ("steps=1724", "steps=968"),
                     ("next=4/5487", "next=4/6279"), ("fields=3 uid=1000", "fields=2 uid=1000"),
                     ("inherited_attach=true", "inherited_attach=false"), ("init=29653", "init=29661"),
                     ("onCreate=29661", "onCreate=12757"), ("invoking=4/31331", "invoking=1/31331"),
@@ -301,7 +304,11 @@ class Contract(unittest.TestCase):
                     ("bridge=3/21510 calls=3 steps=3", "bridge=3/21510 calls=1 steps=1"),
                     ("end=3/24747", "end=3/24744"), ("service=2318", "service=2316"),
                     ("ended_step=1701", "ended_step=1696"), ("returned=3/24716", "invoking=3/24716"),
-                    ("bridge=3/18883", "bridge=3/21510"), ("waiting=3/18882", "returned=3/18882"),
+                    ("bridge=3/18883", "bridge=3/21510"), ("invoking=3/18882", "returned=3/18882"),
+                    ("deferred=3/18882", "deferred=3/18883"), ("config=2657", "config=2660"),
+                    ("constructor=18868", "constructor=18804"), ("loader=3/2660", "loader=3/2657"),
+                    ("constructor=18875", "constructor=18868"), ("field=9247", "field=9240"),
+                    ("waiting=3/18804", "returned=3/18804"), ("$MetadataRepoLoader;", "$GlyphChecker;"),
                     ("discoverAndInitialize()V", "onCreate()Z"),
                     ("inherited=4/6279", "inherited=3/6279"),
                     ("init=33787", "init=29653"), ("onCreate=33791", "onCreate=29661"),
@@ -327,7 +334,7 @@ class Contract(unittest.TestCase):
                     ("addRoot=12739", "addRoot=12746"), ("invoked=12739", "invoked=12746"),
                     ("file_returned=true", "file_returned=false"), ("addRoot", "buildPath"),
                     ("builder=12746", "builder=12739"), ("calls=20 steps=52", "calls=15 steps=39"),
-                    ("buildPath", "getPathStrategy"), ("sdk_reads=10", "sdk_reads=9"),
+                    ("buildPath", "getPathStrategy"), ("sdk_reads=11", "sdk_reads=10"),
                     ("next=958", "next=957"), ("events=12", "events=5"), ("names=5", "names=3"),
                     ("attrs=10", "attrs=6"), ("equals=15", "equals=12"), ("external=1", "external=0"),
                     ("cache=12751", "cache=12757"), ("parsePathStrategy", "getPathStrategy"),
@@ -374,7 +381,7 @@ class Contract(unittest.TestCase):
                 ("text_defaults=11", "text_defaults=10"), ("ops=19", "ops=18"),
                 ("pending attachInfo=12745", "attached"), ("no entry", "started"),
                 ("calls=88", "calls=87"), ("steps=113", "steps=112"),
-                ("calls=1289", "calls=88"), ("steps=1711", "steps=113"),
+                ("calls=1300", "calls=88"), ("steps=1724", "steps=113"),
                 ("Providers { count: 1 }", "Providers { count: 4 }"),
                 (probe["CERT"], "0"*64), (probe["APK"][2], "1"*64),
                 ("Providers { count: 1 }", "Providers { count: 3 }"),

@@ -245,6 +245,23 @@ impl Event<'_> {
                     frame.result = Some(r.probe.receiver.publication.value(Passed::Typed)?);
                     return Ok(false);
                 }
+            } else if let Some(deferred) = &bridge.deferred {
+                let object = receiver.object();
+                r.probe.deferred.begin(
+                    current,
+                    deferred.allowance,
+                    &mut self.capacity,
+                    &mut self.fuel,
+                )?;
+                self.provider_frame(
+                    state,
+                    start,
+                    link.slot + deferred.slot,
+                    &[object, Value::Application],
+                )?;
+                if state.discovery.as_ref().ok_or(Bad)?.waiting.is_none() {
+                    return Err(Bad);
+                }
             } else {
                 r.waiting = Some(bridge.target);
             }
@@ -582,7 +599,16 @@ impl Runtime {
                     Ok(next.dispatch)
                 }
             } else {
-                Ok(bridges.get(current).ok_or(Bad)?.target)
+                let bridge = bridges.get(current).ok_or(Bad)?;
+                if let Some(b) = &bridge.deferred {
+                    return self.probe.deferred.waiting(
+                        current,
+                        b.constructor,
+                        b.parent,
+                        b.context,
+                    );
+                }
+                Ok(bridge.target)
             }
         } else {
             Ok(binding.create)
@@ -687,13 +713,16 @@ impl Runtime {
                 let action = if receiver.inserted() {
                     receiver.publication.confirm(resolved, current)?;
                     "returned"
-                } else if eager.is_some() {
+                } else if eager.is_some() || target.deferred.is_some() {
                     "invoking"
                 } else {
                     "waiting"
                 };
                 writeln!(out,"APK prologue provider interface={} bridge={}/{} calls={} steps={} {action}={}/{} (Landroid/content/Context;){}",
                     init.launch.create,link.file,binding.create,self.calls[slot],self.steps[slot],link.file,target.target,target.result.escape_default()).map_err(|_|Bad)?;
+                if target.deferred.is_some() {
+                    self.report_deferred(link, current, out)?;
+                }
                 if let Some(next) = eager {
                     self.probe.eager.ready(current)?;
                     let slot = next.slot;

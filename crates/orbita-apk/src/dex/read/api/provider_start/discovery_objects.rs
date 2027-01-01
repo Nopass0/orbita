@@ -9,6 +9,8 @@ pub(super) mod activation;
 mod constants;
 #[path = "discovery_constructors.rs"]
 mod constructors;
+#[path = "discovery_deferred.rs"]
+pub(in super::super) mod deferred;
 #[path = "discovery_members.rs"]
 mod members;
 use members::Class;

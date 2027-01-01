@@ -19,6 +19,7 @@ pub(crate) struct Binding {
 pub(crate) struct Bridge {
     pub target: u16,
     pub result: String,
+    pub deferred: Option<eager::Deferred>,
 }
 
 pub(super) struct Draft {
@@ -127,7 +128,14 @@ fn bridge(d: &File<'_>, owner: &DexClass, id: u16) -> Result<(Method, Bridge)> {
         return Err(Bad);
     }
     cursor.ops.extend([Op::Result(dst), Op::Return(Some(dst))]);
-    Ok((cursor.finish(2)?, Bridge { target, result }))
+    Ok((
+        cursor.finish(2)?,
+        Bridge {
+            target,
+            result,
+            deferred: None,
+        },
+    ))
 }
 
 fn literal(classes: &[candidates::Candidate], ty: usize) -> Result<usize> {
@@ -227,20 +235,22 @@ impl Draft {
                 create,
             });
         }
-        let bridges = definitions
+        let mut bridges = definitions
             .iter()
             .zip(&bindings)
             .map(|(owner, binding)| bridge(symbols.d, owner, binding.create))
             .collect::<Result<Vec<_>>>()
             .ok();
         let mut eager = Vec::new();
-        if let Some(bridges) = &bridges {
+        if let Some(bridges) = &mut bridges {
             for (index, (owner, (_, target))) in definitions.iter().zip(bridges).enumerate() {
-                if bindings[index].child.is_none()
-                    && let Ok(draft) = eager::Draft::capture(
-                        symbols, owner, index, target, helper, layout, launch, locate,
-                    )
-                {
+                if bindings[index].child.is_some() {
+                    target.deferred =
+                        eager::Deferred::capture(symbols, owner, classes[index].ty, target, locate)
+                            .ok();
+                } else if let Ok(draft) = eager::Draft::capture(
+                    symbols, owner, index, target, helper, layout, launch, locate,
+                ) {
                     eager.push(draft);
                 }
             }

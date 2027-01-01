@@ -421,6 +421,21 @@ impl Discovery {
             && let Some(edges) = closing.install(start, slot)
         {
             self.extensions.push((slot, edges));
+            if let Some(bridges) = init.bridges.as_mut() {
+                for result in bridges {
+                    let slot = start.methods.len() - self.slot;
+                    if let Some(mut config) = result.deferred.take()
+                        && let Some(edges) = config.install(start, slot, trace.begin.sdk, lookup)
+                    {
+                        self.extensions.push((slot, edges));
+                        result.deferred = Some(config);
+                    }
+                }
+            }
+        } else if let Some(bridges) = init.bridges.as_mut() {
+            for result in bridges {
+                result.deferred = None;
+            }
         }
     }
 }

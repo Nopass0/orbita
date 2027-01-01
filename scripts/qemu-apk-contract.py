@@ -52,7 +52,7 @@ def counts(arm, providers=False):
     image = base["totals"](arm, True)[0]
     calls, steps = sum(m[3] for m in ROUTE), sum(m[4] for m in ROUTE)
     if providers:
-        return image + (35528 if arm else 25847), calls + 1201, steps + 1598
+        return image + (36280 if arm else 26399), calls + 1212, steps + 1611
     return image, calls, steps
 
 
@@ -64,7 +64,7 @@ def expected(arm, level, providers=False):
           for m, at, units, n, k, owner, name in ROUTE),
         "interface=Landroidx/core/app/CoreComponentFactory$CompatWrapped; getter=696 implemented=false",
         *("field=" + item for item in base["STORES"]),
-        f"diagnostic attach API={level} minSdk=19 platform_sdk=0 sdk_reads={10 if providers else 3}",
+        f"diagnostic attach API={level} minSdk=19 platform_sdk=0 sdk_reads={11 if providers else 3}",
         "diagnostic monitor_held=false",
         f"ApplicationInfo.sourceDir=/data/app/{PACKAGE}/base.apk",
         f"ApplicationInfo.dataDir=/data/user/0/{PACKAGE}",
@@ -185,8 +185,12 @@ def expected(arm, level, providers=False):
             "remove=64666 visiting=1 put=64565 cached=1",
             "provider end=3/24747 calls=3 steps=5 bridge=24755 calls=2 steps=2 service=2318 "
             "section=ProcessLifecycleInitializer ended_step=1701 returned=3/24716",
-            "provider interface=24729 bridge=3/18883 calls=1 steps=1 waiting=3/18882 "
+            "provider interface=24729 bridge=3/18883 calls=1 steps=1 invoking=3/18882 "
             "(Landroid/content/Context;)Ljava/lang/Boolean;",
+            f"provider deferred=3/18882 calls=3 steps=5 sdk={level} config=2657 constructor=18868 calls=3 steps=3",
+            "provider loader=3/2660 constructor=18875 calls=5 steps=5 getApplicationContext=590 field=9247 returned=true",
+            "provider waiting=3/18804 Landroidx/emoji2/text/EmojiCompat$Config;->"
+            "<init>(Landroidx/emoji2/text/EmojiCompat$MetadataRepoLoader;)V",
             ATTACHED,
         ]
     return rows + [
@@ -233,11 +237,11 @@ def validate(text, arm, level, providers=False):
             "ordinary_initialized_providers": 3, "ordinary_pending_providers": len(PROVIDERS) - 3,
             "ordinary_guest_open_ms": timings[1],
             "diagnostic_attach_api": level, "code_bytes": event[0], "calls": event[1], "steps": event[2],
-            "completed_methods": len(ROUTE) + (83 if providers else 0),
+            "completed_methods": len(ROUTE) + (84 if providers else 0),
             "pending_providers": len(PROVIDERS) - (3 if providers else 0),
             "provider_xml": "res/xml/provider_paths.xml", "declared_roots": 4,
-            "provider_methods_compiled": 87 if providers else 3,
-            "provider_code_bytes": (35528 if arm else 25847) if providers else (568 if arm else 400),
+            "provider_methods_compiled": 90 if providers else 3,
+            "provider_code_bytes": (36280 if arm else 26399) if providers else (568 if arm else 400),
             "provider_invoked": providers, "provider_attached": providers, "provider_published": False, "provider_on_create": providers,
             "provider_super_bound": providers, "pending_provider_method": 24726 if providers else None,
             "next_provider_constructed": providers,
@@ -302,7 +306,10 @@ def validate(text, arm, level, providers=False):
             "trace_end_service": 2318 if providers else None,
             "returned_initializer": [3, 24716] if providers else None,
             "resumed_bridge": [3, 18883] if providers else None,
-            "pending_initializer_method": [3, 18882] if providers else None,
+            "typed_config_factory": [3, 18882] if providers else None,
+            "configuration_loader": [3, 18875] if providers else None,
+            "loader_context_field": 9247 if providers else None,
+            "pending_initializer_method": [3, 18804] if providers else None,
             "provider_metadata_entries": 2 if providers else None,
             "pending_trace_section": "Startup" if providers else None,
             "pending_static_target": None,

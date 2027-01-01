@@ -6,6 +6,7 @@ use super::*;
 mod hooks;
 #[path = "discovery_objects.rs"]
 mod objects;
+pub(super) use objects::deferred::Binding as Deferred;
 
 pub(crate) struct Binding {
     pub index: usize,

@@ -110,6 +110,31 @@ impl Heap {
             _ => Err(Bad),
         }
     }
+    pub(super) fn for_configuration() -> Self {
+        // The primary, lifecycle and executor graphs occupy three
+        // disjoint 64-handle windows in this event.
+        Self {
+            partition: 192,
+            ..Self::default()
+        }
+    }
+    pub(super) fn bind_application(
+        &mut self,
+        id: u16,
+        actor: Value,
+        field: u16,
+        context: Value,
+    ) -> Result<()> {
+        if self.current(id)? != Some(actor) || context != Value::Application {
+            return Err(Bad);
+        }
+        let item = self.get_mut(actor)?;
+        if !matches!(item.body, Body::Instance) || item.fields.iter().any(|(f, _)| *f == field) {
+            return Err(Bad);
+        }
+        item.fields.push((field, context));
+        Ok(())
+    }
     pub(super) fn begin_executors(&mut self, id: u16) -> Result<()> {
         if !self.items.is_empty() {
             return Err(Bad);
