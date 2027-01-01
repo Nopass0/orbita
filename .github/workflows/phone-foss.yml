@@ -51,7 +51,7 @@ jobs:
           exec /usr/bin/qemu-system-x86_64 "$@"
           SH
           chmod 700 "$QEMU_BIN"
-          /usr/bin/python3 -B scripts/phone_foss_ci.py --download
+          /usr/bin/python3 -B scripts/phone_foss_ci.py --download --check-native
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: ${{ !cancelled() && (steps.guests.outcome == 'success' || steps.guests.outcome == 'failure') }}
         with:

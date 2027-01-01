@@ -1,6 +1,7 @@
 """Measure a pinned signed Telegram FOSS APK in fresh, offline x86-64 Phone boots."""
 import argparse
 import json
+import os
 from pathlib import Path
 import runpy
 import subprocess
@@ -61,12 +62,27 @@ def save(raw, dest, names):
         (dest / (frame + ".png")).write_bytes(data)
 
 
-def run(out):
+def check_native(apk):
+    """Execute the pinned native test separately. Never count an empty test filter."""
+    name = "storage::prologue::file::tests::host::pinned_provider_native_execution"
+    cmd = ["cargo", "test", "--locked", "--lib", "-p", "orbita-apk", "--features",
+           "startup-probe-usb", "--", name, "--exact", "--ignored", "--test-threads=1"]
+    result = subprocess.run(cmd, check=True, cwd=ROOT.parent, text=True, timeout=900,
+                            env=dict(os.environ, ORBITA_TELEGRAM_FOSS_APK=str(apk.resolve(strict=True))),
+                            stdout=subprocess.PIPE)
+    if result.stdout.splitlines().count(f"test {name} ... ok") != 1:
+        raise ValueError("pinned native host test did not run exactly once")
+    print("PHONE_FOSS_HOST_PASS", flush=True)
+
+
+def run(out, *, host=False):
     out.mkdir(parents=True)
     with tempfile.TemporaryDirectory(prefix="orbita-phone-foss-") as folder:
         work = Path(folder)
         apk = work / "release.apk"
         PROBE["release"]["materialize"](PROBE["APK"], apk, None, True)
+        if host:
+            check_native(apk)
         expected = None
         for name, (cpus, _) in CASES.items():
             raw = work / name
@@ -92,5 +108,7 @@ def run(out):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--download", required=True, action="store_true", help="obtain the pinned upstream APK")
-    parser.parse_args()
-    run(Path("target/phone-foss"))
+    parser.add_argument("--check-native", action="store_true",
+                        help="first run the pinned x86-64 host test with a test service return")
+    args = parser.parse_args()
+    run(Path("target/phone-foss"), host=args.check_native)

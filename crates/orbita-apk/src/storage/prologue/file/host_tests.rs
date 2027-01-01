@@ -1,0 +1,43 @@
+//! The usual host suite never enters generated APK code. This opt-in
+//! test is scoped to the exact FOSS APK signed by the pinned certificate.
+use super::*;
+use crate::activity::prologue::test_pinned_event;
+
+fn checked(plan: &Bootstrap, ordinary: bool) -> Result<(u32, String)> {
+    let (status, text) = test_pinned_event(plan, ordinary)?;
+    std::println!("verified signed native event status={status} ordinary={ordinary}\n{text}");
+    assert_eq!(status, 2);
+    if ordinary {
+        assert!(text.is_empty());
+        return Ok((status, text));
+    }
+    let code = plan.native_image()?.code().len();
+    assert!(text.contains(&alloc::format!(
+        "entered=13 completed=13 calls=1502 steps=1962 stores=10 code={code}"
+    )));
+    assert!(text.contains("defer_resume=3/18884 calls=11 steps=11 component=24718 calls=3 steps=3 query=24715 calls=7 steps=8"));
+    assert!(text.contains(
+        "provider waiting=3/10297 Landroidx/arch/core/internal/FastSafeIterableMap;->putIfAbsent"
+    ));
+    assert!(text.contains("providers=4 initialized=3 pending=1"));
+    Ok((status, text))
+}
+
+#[test]
+#[ignore = "requires the pinned ORBITA_TELEGRAM_FOSS_APK and a Linux x86-64 cc toolchain"]
+fn pinned_provider_native_execution() {
+    let (mut fs, _source) = volume();
+    let mut preview = preview(&fs, PATH).unwrap();
+    while !preview.advance() {}
+    let mut stream = stream_review(&mut fs, PATH, &mut preview).unwrap().unwrap();
+    stream.verify_dex().unwrap();
+    assert_eq!(stream.apply(&mut fs, StreamAction::Install), Ok(None));
+    checked(stream.linked_for_test(), true).unwrap();
+    let mut session = ProbeSession::default();
+    for api in [19, 20] {
+        let command = alloc::format!("apk-prologue --providers {api} org.telegram.messenger.beta");
+        session
+            .dispatch(&mut fs, 1000, "/", &command, |plan| checked(plan, false))
+            .unwrap();
+    }
+}

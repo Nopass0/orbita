@@ -3,6 +3,15 @@ extern crate std;
 #[cfg(all(feature = "stream-launch", target_os = "linux"))]
 #[path = "contract_tests.rs"]
 mod contract;
+#[cfg(all(
+    test,
+    feature = "stream-launch",
+    feature = "storage",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+#[path = "host_tests.rs"]
+mod host;
 
 use super::*;
 use core::sync::atomic::AtomicUsize;

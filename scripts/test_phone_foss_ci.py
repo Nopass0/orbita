@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 import yaml
 import phone_foss_ci as runner
@@ -43,6 +44,27 @@ class SignedPhone(unittest.TestCase):
             (folder / "contract.json").write_text(json.dumps(case))
             self.assertEqual(runner.read_case("providers", folder), case)
 
+    def test_native_probe_accepts_only_one_exact_pass_in_a_pinned_host_run(self):
+        name = "storage::prologue::file::tests::host::pinned_provider_native_execution"
+        passed = f"test {name} ... ok\n"
+        with TemporaryDirectory() as tmp, patch.object(subprocess, "run") as run:
+            apk = Path(tmp) / "fixture.apk"
+            apk.touch()
+            run.return_value.stdout = "running 1 test\n" + passed
+            runner.check_native(apk)
+            cmd = run.call_args.args[0]
+            self.assertIn("--locked", cmd)
+            self.assertIn("--ignored", cmd)
+            self.assertIn("--exact", cmd)
+            self.assertIn(name, cmd)
+            self.assertEqual(run.call_args.kwargs["env"]["ORBITA_TELEGRAM_FOSS_APK"], str(apk.resolve()))
+            self.assertTrue(run.call_args.kwargs["check"])
+            for text in ("running 0 tests\n", passed * 2, passed.replace("ok", "ignored"),
+                         passed.replace(name, name + "_other")):
+                run.return_value.stdout = text
+                with self.assertRaises(ValueError):
+                    runner.check_native(apk)
+
     def test_only_screen_and_measurement_outputs(self):
         flow = runner.ROOT.parent / ".github/workflows/phone-foss.yml"
         data = yaml.safe_load(flow.read_text())
@@ -56,6 +78,7 @@ class SignedPhone(unittest.TestCase):
             "target/phone-foss/*/report.json", "target/phone-foss/*/*.png"])
         self.assertIn("test-android-bootstrap", steps[-3]["run"])
         self.assertIn("scripts/qemu-ci-cpu.sh", steps[-2]["run"])
+        self.assertIn("scripts/phone_foss_ci.py --download --check-native", steps[-2]["run"])
 
 
 if __name__ == "__main__":

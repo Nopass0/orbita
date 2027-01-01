@@ -920,6 +920,32 @@ fn execute(
     event.run()
 }
 
+#[cfg(all(
+    test,
+    feature = "stream-launch",
+    feature = "storage",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub(crate) fn test_pinned_event(plan: &Bootstrap, ordinary: bool) -> Result<(u32, String)> {
+    extern crate std;
+    let image = plan.native_image()?;
+    let mut worker = crate::native::signed_host::start(plan)?;
+    let mut event = Event::new(plan, image, &mut worker);
+    if ordinary {
+        event.installed_contract = plan.installed_attach_contract()?;
+    }
+    let result = event.run();
+    std::println!(
+        "pinned process entry count and last native method/site {:?}",
+        worker.position()
+    );
+    let (status, report, stop) = result?;
+    assert_eq!(stop, Some(StreamStop::Providers { count: 1 }));
+    assert_eq!(worker.position().0, 1502);
+    Ok((status, report))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -46,6 +46,14 @@ pub(crate) use platform::begin;
 #[cfg(any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64")))]
 pub use platform::{Factory, register};
 
+#[cfg(all(
+    test,
+    feature = "stream-launch",
+    feature = "storage",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+pub(crate) mod signed_host;
 #[cfg(test)]
 mod tests;
 
