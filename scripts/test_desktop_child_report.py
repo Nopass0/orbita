@@ -133,6 +133,32 @@ class ChildReport(unittest.TestCase):
         with self.assertRaises(ValueError):
             report.startup(row(1), legacy)
 
+    def test_startup_stderr_topics_are_fixed_cumulative_and_bound_to_primary_calls(self):
+        base = ("usb-loading: pid=2 turns={} calls=30 timers=0 unsupported=0 children=0 clients=0"
+                " protocol=0 commits=0 read=0 mapped=0 phase=1 free_bytes=32 free_blocks=2 used_frames=3"
+                " origin=1/0/0 waits=0/0/1/0/0/0/0/0/0/0/0/0/0 seen=7 leader=3"
+                " recent=1/1/0/1 errors=- files=- services=0/0/0/0/0/0/0/0/0/0/0/0/0/0/0/0")
+        job = dict(pid=2, mapping_ms=0)
+        report.startup(base.format(0) + "/1/0/0", job)
+        report.startup(base.format(1) + "/2/1/7", job)
+        report.startup(base.format(2) + "/4/3/143", job)
+        last = job["startup"][-1]["activity"]["services"]["stderr"]
+        self.assertEqual(last, dict(writes=4, complete=3,
+                         topics=["electron_main", "uncaught_exception", "syntax_error",
+                                 "missing_module", "wasm_unavailable"]))
+        for suffix in ("", "/1", "/4/3", "/4/3/143/0", "/4/3/private", "/4/3/65536",
+                       "/3/3/143", "/4/4/143", "/4/3/15", "/4/3/159", "/5/4/191", "/8/4/143"):
+            with self.subTest(suffix=suffix), self.assertRaises(ValueError):
+                report.startup(base.format(4) + suffix, job)
+        self.assertEqual(len(job["startup"]), 3)
+        for suffix in ("/1/0/4", "/1/1/12", "/1/1/65536", "/2/3/0"):
+            with self.assertRaises(ValueError):
+                report.startup(base.format(0) + suffix, dict(pid=2, mapping_ms=0))
+        legacy = dict(pid=2, mapping_ms=0)
+        report.startup(base.format(0), legacy)
+        with self.assertRaises(ValueError):
+            report.startup(base.format(1) + "/0/0/0", legacy)
+
     def test_primary_poll_interests_omit_numbers_and_only_count_enabled_slots(self):
         base = ("usb-loading: pid=2 turns=0 calls=3 timers=0 unsupported=0 children=0 clients=0"
                 " protocol=0 commits=0 read=0 mapped=0 phase=1 free_bytes=32 free_blocks=2 used_frames=3"

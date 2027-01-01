@@ -5,6 +5,8 @@ use crate::prelude::*;
 use core::fmt::Write;
 
 mod record;
+#[cfg(all(feature = "source-key-proof", feature = "source-origin", not(any(feature = "tools", target_os = "orbita"))))]
+mod startup;
 
 #[derive(Default)]
 pub(super) struct Recent {
@@ -68,6 +70,10 @@ impl Capture {
                 joined: r.joined,
             });
             r.latest = true;
+            #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(any(feature = "tools", target_os = "orbita"))))]
+            if pid == 1 && let Some(totals) = &mut self.startup_messages {
+                startup::accept(totals, &self.err, len, r.joined);
+            }
         }
     }
 

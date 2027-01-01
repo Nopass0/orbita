@@ -49,12 +49,37 @@ def _clock(raw, primary, waiting_children):
                 due=due, timed=timed)
 
 
+# Bit order matches runtime/console/recent/startup.rs. These are untrusted
+# message categories, never evidence of a successful or failed launch.
+TOPICS = ("electron_main", "uncaught_exception", "syntax_error", "missing_module", "native_module",
+          "missing_file", "access_denied", "wasm_unavailable", "reference_error", "type_error",
+          "range_error", "v8", "wayland", "dbus", "graphics", "sandbox")
+
+
+def _messages(values, fields, old):
+    writes, complete, mask = values
+    primary = fields["activity"]["primary"]
+    seen = primary["seen"] if primary else fields["calls"]
+    if not complete <= writes <= min(seen, LIMIT) or mask >= 1 << len(TOPICS):
+        raise ValueError("inconsistent startup stderr totals")
+    names = [name for i, name in enumerate(TOPICS) if mask & (1 << i)]
+    previous = old.get("stderr", dict(writes=0, complete=0, topics=[]))
+    added = set(names) - set(previous["topics"])
+    delta = complete - previous["complete"]
+    # One completed write has at most one category in addition to the two
+    # optional prologue labels. No topic may appear without a new record.
+    if (not 0 <= delta <= writes - previous["writes"] or added and not delta
+            or len(added.difference(TOPICS[:2])) > delta or not set(previous["topics"]) <= set(names)):
+        raise ValueError("inconsistent startup stderr history")
+    return dict(writes=writes, complete=complete, topics=names)
+
+
 def services(value, fields, prior):
     """A read-only family snapshot. Counts can outlive the original group."""
     if len(value) > 272:
         raise ValueError("oversized service history")
     (requests, live, partial, pending, streams, datagrams, connects, open_error, connect_error,
-     opens, read, mapped, a, b, c, d) = map(detail.number, value.split("/"))
+     opens, read, mapped, a, b, c, d, *messages) = map(detail.number, value.split("/"))
     slots = [a, b, c, d]
     missing = [number - 1 for number in slots if number]
     if (live > min(fields["clients"], 4) or max(partial, pending) > live
@@ -69,8 +94,12 @@ def services(value, fields, prior):
                   ip=dict(streams=streams, datagrams=datagrams, connects=connects,
                           open_error=open_error, connect_error=connect_error),
                   archive=dict(opens=opens, read=read, mapped=mapped), unsupported_numbers=missing)
+    if messages:
+        result["stderr"] = _messages(messages, fields, prior.get("services", {}))
     if "services" in prior:
         old = prior["services"]
+        if bool(messages) != ("stderr" in old):
+            raise ValueError("mixed startup stderr formats")
         cumulative = (("wayland", ("requests",)), ("ip", ("streams", "datagrams", "connects")),
                       ("archive", ("opens", "read", "mapped")))
         omitted = old["unsupported_numbers"]

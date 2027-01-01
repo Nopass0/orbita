@@ -10,6 +10,7 @@ struct Summary<T> {
     ip: [u64; 5],
     archive: [u64; 3],
     missing: [u16; 4],
+    messages: Option<[u32; 3]>,
 }
 
 pub(super) fn sample<'a>(machine: &'a Machine<'_>) -> impl Display + 'a {
@@ -19,6 +20,7 @@ pub(super) fn sample<'a>(machine: &'a Machine<'_>) -> impl Display + 'a {
         ip: [0; 5],
         archive: [0; 3],
         missing: [0; 4],
+        messages: None,
     };
     if let Some(d) = &machine.display {
         summary.display[0] = d.frame.metrics.as_ref().map_or(0, |m| m.requests);
@@ -51,6 +53,10 @@ pub(super) fn sample<'a>(machine: &'a Machine<'_>) -> impl Display + 'a {
     if let Some(resources) = &machine.fs.resources {
         summary.archive = resources.archive_counts();
     }
+    #[cfg(not(any(feature = "tools", target_os = "orbita")))]
+    if let Some(capture) = &machine.capture {
+        summary.messages = capture.startup_messages;
+    }
     summary
 }
 
@@ -64,7 +70,11 @@ impl<T: Display> Display for Summary<T> {
             f,
             "{} services={requests}/{live}/{partial}/{pending}/{streams}/{datagrams}/{attempts}/{open_error}/{connect_error}/{opens}/{read}/{mapped}/{a}/{b}/{c}/{d}",
             self.activity
-        )
+        )?;
+        if let Some([writes, complete, topics]) = self.messages {
+            write!(f, "/{writes}/{complete}/{topics}")?;
+        }
+        Ok(())
     }
 }
 
@@ -102,6 +112,46 @@ mod tests {
         }
         assert_eq!(m.files(0, [fd, p + 128, 24, 0, 0, 0]), Ok(24));
         assert_eq!(m.vm.word(p + 128), Ok(2 | (12 << 48)));
+    }
+
+    #[cfg(not(any(feature = "tools", target_os = "orbita")))]
+    #[test]
+    fn only_an_origin_window_reports_complete_stderr_categories() {
+        use crate::{
+            runtime::{Registers, console::Capture},
+            store::desktop::file::{DesktopFile, tests::Synthetic},
+        };
+        use alloc::rc::Rc;
+        for origin in [false, true] {
+            let mut fs = Store::new();
+            let mut m = Machine::new(&mut fs, false);
+            if origin {
+                m.fs.pending.origin =
+                    Some(Rc::new(DesktopFile::open(Synthetic::new(1 << 20)).unwrap()));
+            }
+            Capture::watch_window(&mut m);
+            let p = m.vm.allocate(4096, 4096, 3).unwrap();
+            let line = b"Error: Cannot find module 'private/495742'\n";
+            m.vm.write(p, line).unwrap();
+            let args = [2, p, line.len() as u64, 0, 0, 0];
+            let result = m
+                .dispatch(
+                    &mut Registers {
+                        rax: 1,
+                        ..Default::default()
+                    },
+                    args,
+                )
+                .unwrap();
+            assert_eq!(result, Ok(line.len() as u64));
+            m.record_completion(1, &args, result);
+            for _ in 0..2 {
+                let report = sample(&m).to_string();
+                assert_eq!(report.ends_with("/1/1/8"), origin);
+                assert!(!report.contains("private") && !report.contains("495742"));
+            }
+            assert!(m.capture.as_ref().unwrap().diagnostic()[0].contains("495742"));
+        }
     }
 
     #[test]
