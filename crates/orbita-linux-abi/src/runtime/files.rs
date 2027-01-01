@@ -33,6 +33,7 @@ pub(super) mod native;
 mod range;
 mod root;
 mod timestamps;
+mod unread;
 mod write_input;
 use write_input::Input;
 
@@ -1267,6 +1268,7 @@ impl Machine<'_> {
                 file.offset.set(pos);
                 Ok(pos as u64)
             }
+            16 if b as u32 == 0x541b => self.fionread(fd, c),
             16 if b as u32 == 0x5421 => {
                 // FIONBIO updates the open file description, like F_SETFL.
                 // Linux takes a pointer to a four-byte integer here.

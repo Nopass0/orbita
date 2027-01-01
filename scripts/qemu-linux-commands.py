@@ -82,7 +82,7 @@ CASES.update({
     "wx-policy": ("orb-wx", "", 0,
                   b"NONE RW RX RW, RX write EFAULT, WX RWX EACCES, memfd seal and noexec verified\n", 0),
     "ipc-poll": ("orb-ipc", "", 0,
-                 b"ppoll epoll_pwait SIGCHLD wait4 socketpair SCM_RIGHTS SCM_CREDENTIALS verified\n", 0),
+                 b"ppoll epoll_pwait SIGCHLD wait4 socketpair FIONREAD SCM_RIGHTS SCM_CREDENTIALS verified\n", 0),
     "child-fault": ("orb-child", "", 0,
                     b"wait4 SIGSEGV, exit 139 distinct, parent memory and queue intact\n", 0),
     "proc-status": ("orb-status", "", 0,

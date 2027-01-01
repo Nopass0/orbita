@@ -101,13 +101,13 @@ class DynamicCommands(unittest.TestCase):
                 check(record.replace(field, field[:-1] + "1"), proof, sizes)
 
     def test_ipc_poll_requires_both_control_messages_and_reap(self):
-        output = b"ppoll epoll_pwait SIGCHLD wait4 socketpair SCM_RIGHTS SCM_CREDENTIALS verified\n"
+        output = b"ppoll epoll_pwait SIGCHLD wait4 socketpair FIONREAD SCM_RIGHTS SCM_CREDENTIALS verified\n"
         record = self.log.partition("native: ORBIMG command pid=9")[0]
         record = record.replace("stdout=14", f"stdout={len(output)}")
         proof = [("ipc-poll", output)]
         sizes = {"orb-ipc": 12345}
         self.assertEqual(check(record, proof, sizes)[0]["case"], "ipc-poll")
-        for term in (b"SIGCHLD", b"SCM_RIGHTS", b"SCM_CREDENTIALS", b"epoll_pwait"):
+        for term in (b"SIGCHLD", b"FIONREAD", b"SCM_RIGHTS", b"SCM_CREDENTIALS", b"epoll_pwait"):
             with self.assertRaises(ValueError):
                 check(record, [("ipc-poll", output.replace(term, b"?" * len(term)))], sizes)
         for field in ("exit=0", "enosys=0", "stderr=0"):

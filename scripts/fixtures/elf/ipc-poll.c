@@ -7,6 +7,7 @@
 #include <signal.h>
 #include <string.h>
 #include <sys/epoll.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -22,9 +23,15 @@ static void handler(int sig, siginfo_t *info, void *context) {
     }
 }
 
+static int queued(int fd, int expected) {
+    int count = -1;
+    return ioctl(fd, FIONREAD, &count) == 0 && count == expected;
+}
+
 static int post(int socket) {
     int fds[2];
     if (pipe2(fds, O_CLOEXEC) || write(fds[1], "p", 1) != 1) return 20;
+    if (!queued(fds[0], 1) || !queued(fds[1], 1)) return 22;
     char byte = 'x';
     struct iovec io = {&byte, 1};
     _Alignas(struct cmsghdr) char buf[CMSG_SPACE(sizeof(int))] = {0};
@@ -48,10 +55,12 @@ static int receive(int socket, pid_t pid) {
     _Alignas(struct cmsghdr) char buf[CMSG_SPACE(sizeof(cred)) + CMSG_SPACE(sizeof(int))];
     struct msghdr m = {.msg_iov = &io, .msg_iovlen = 1,
                        .msg_control = buf, .msg_controllen = 24};
+    if (!queued(socket, 1)) return 38;
     if (recvmsg(socket, &m, MSG_PEEK | MSG_CMSG_CLOEXEC) != 1 ||
         m.msg_controllen != 24 || m.msg_flags != (MSG_CMSG_CLOEXEC | MSG_CTRUNC)) return 31;
     struct cmsghdr *c = CMSG_FIRSTHDR(&m);
     if (!c || c->cmsg_type != SCM_CREDENTIALS || c->cmsg_len != 24) return 32;
+    if (!queued(socket, 1)) return 39;
     m.msg_controllen = sizeof(buf);
     if (recvmsg(socket, &m, MSG_CMSG_CLOEXEC) != 1 || byte != 'x' ||
         m.msg_flags != MSG_CMSG_CLOEXEC || m.msg_controllen != sizeof(buf)) return 33;
@@ -65,8 +74,9 @@ static int receive(int socket, pid_t pid) {
         c->cmsg_len != CMSG_LEN(sizeof(int)) || CMSG_NXTHDR(&m, c)) return 36;
     int fd;
     memcpy(&fd, CMSG_DATA(c), sizeof(fd));
+    if (!queued(socket, 0) || !queued(fd, 1)) return 40;
     if (fcntl(fd, F_GETFD) != FD_CLOEXEC || read(fd, &byte, 1) != 1 ||
-        byte != 'p' || read(fd, &byte, 1) != 0 || close(fd)) return 37;
+        byte != 'p' || !queued(fd, 0) || read(fd, &byte, 1) != 0 || close(fd)) return 37;
     return 0;
 }
 
@@ -108,6 +118,6 @@ int main(void) {
             return 10;
     }
     if (close(pair[0]) || close(pair[1]) || close(ep)) return 11;
-    static const char ok[] = "ppoll epoll_pwait SIGCHLD wait4 socketpair SCM_RIGHTS SCM_CREDENTIALS verified\n";
+    static const char ok[] = "ppoll epoll_pwait SIGCHLD wait4 socketpair FIONREAD SCM_RIGHTS SCM_CREDENTIALS verified\n";
     return write(1, ok, sizeof(ok) - 1) == sizeof(ok) - 1 ? 0 : 12;
 }

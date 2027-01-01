@@ -131,6 +131,17 @@ impl Local {
         credentials(scope.visible(self.creator) as u32, ids)
     }
 
+    // Linux SIOCINQ reports all unread bytes for stream and sequenced
+    // packet sockets but only the first datagram for SOCK_DGRAM.
+    pub(super) fn unread(&self) -> usize {
+        let q = self.inbox.borrow();
+        if self.kind == DGRAM {
+            q.packets.front().map_or(0, |packet| packet.bytes.len())
+        } else {
+            q.bytes
+        }
+    }
+
     pub(super) fn poll_generation(&self) -> (u64, u64) {
         let arrivals = self.inbox.borrow().arrivals;
         let releases = self.remote.upgrade().map_or(0, |peer| peer.borrow().releases);
@@ -716,6 +727,8 @@ mod tests {
                 m.files(3, [5, 0, 0, 0, 0, 0]).unwrap();
                 assert_eq!(m.files(32, [1, 0, 0, 0, 0, 0]), Ok(5));
                 assert_eq!(m.network(48, [alias, how, 0, 0, 0, 0]), Ok(0));
+                assert_eq!(m.files(16, [alias, 0x541b, p + 288, 0, 0, 0]), Ok(0));
+                assert_eq!(m.vm.word(p + 288), Ok(4));
                 assert_eq!(m.events.write(3, b"more", 1), Err(32));
                 assert_eq!(m.network(45, [alias, p + 200, 4, 2, 0, 0]), Ok(4));
                 assert_eq!(&m.vm.read(p + 200, 4).unwrap(), b"test");

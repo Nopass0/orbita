@@ -301,6 +301,18 @@ impl Events {
         matches!(self.0.get(&fd), Some(Source::Changes(_)))
     }
 
+    // Inspect a queue without producing a readiness edge, rearming a
+    // watch, peeking at user data or transferring ancillary descriptors.
+    pub(super) fn unread(&self, fd: i32, confined: bool) -> Option<Result<usize>> {
+        Some(match self.0.get(&fd)? {
+            Source::Pipe { buf, .. } => Ok(buf.borrow().unread()),
+            Source::Changes(_) if confined => Err(13),
+            Source::Changes(queue) => Ok(queue.borrow().unread()),
+            Source::Socket(socket) => socket.borrow().unread(),
+            _ => Err(25),
+        })
+    }
+
     pub(super) fn is_pipe(&self, n: i32) -> bool {
         matches!(self.0.get(&n), Some(Source::Pipe { .. }))
     }

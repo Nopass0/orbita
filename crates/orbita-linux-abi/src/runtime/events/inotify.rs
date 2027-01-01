@@ -127,6 +127,10 @@ impl Queue {
         self.messages.push_back(bytes);
     }
 
+    pub(super) fn unread(&self) -> usize {
+        self.size
+    }
+
     pub(super) fn ready(&self) -> u32 {
         u32::from(!self.messages.is_empty()) * super::IN
     }

@@ -239,6 +239,15 @@ impl Socket {
         self.named.is_some() || matches!(self.connected, Endpoint::Control(_) | Endpoint::Client(_))
     }
 
+    pub(super) fn unread(&self) -> Result<usize> {
+        match &self.connected {
+            Endpoint::Local(pair) => Ok(pair.unread()),
+            Endpoint::New if self.named.as_ref().is_some_and(Named::listening) => Err(22),
+            Endpoint::New if self.named.is_some() => Ok(0),
+            _ => Err(25),
+        }
+    }
+
     pub(super) fn pair(&self) -> Option<&super::unix::Local> {
         match &self.connected {
             Endpoint::Local(pair) => Some(pair),

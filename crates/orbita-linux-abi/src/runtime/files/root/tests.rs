@@ -228,6 +228,7 @@ fn every_path_route_and_inherited_directory_are_closed_after_narrowing() {
     }
     assert_eq!(call(&mut m, 254, [watch, p, 256, 0, 0, 0]), Err(13));
     assert_eq!(call(&mut m, 0, [watch, p + 512, 512, 0, 0, 0]), Err(13));
+    assert_eq!(call(&mut m, 16, [watch, 0x541b, p + 512, 0, 0, 0]), Err(13));
     for path in ["/bin/tool", "/tmp/script", "/bin/sh", "/bin/echo"] {
         m.vm.write(p, format!("{path}\0").as_bytes()).unwrap();
         assert_eq!(call(&mut m, 59, [p, 0, 0, 0, 0, 0]), Err(13));

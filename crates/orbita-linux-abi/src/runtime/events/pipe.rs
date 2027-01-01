@@ -28,6 +28,10 @@ impl Pipe {
         usize::from(self.slots) < SLOTS
     }
 
+    pub(super) fn unread(&self) -> usize {
+        self.bytes.len()
+    }
+
     pub(super) fn readable(&self) -> bool {
         !self.bytes.is_empty()
     }
