@@ -9,7 +9,7 @@ use core::fmt;
 #[derive(Default)]
 pub(in crate::runtime) struct Advice {
     count: u32,
-    kinds: u16,
+    kinds: u32,
     first: Option<(u8, Range)>,
 }
 
@@ -38,6 +38,8 @@ fn kind(hint: u32) -> u8 {
         24 => 12,      // DONTNEED_LOCKED
         25 => 13,      // COLLAPSE
         0..=3 => 14,   // ordinary access pattern
+        102 => 16,     // GUARD_INSTALL
+        103 => 17,     // GUARD_REMOVE
         _ => 15,
     }
 }
@@ -140,6 +142,22 @@ mod tests {
         assert_eq!(m.family.pid(), child);
         assert_eq!(call(&mut m, page + 1, PAGE, 8), Err(22));
         assert_eq!(m.tail.advice.count, 3);
+    }
+
+    #[test]
+    fn guard_hints_have_separate_categories_without_promoting_unknown_values() {
+        let mut store = Store::new();
+        let mut m = Machine::new(&mut store, false);
+        attach(&mut m);
+        let p = m.vm.allocate_as(PAGE, PAGE, 3, true).unwrap();
+        for (hint, expected) in [
+            (102, " advice=1/65536/16/Anonymous/Rw"),
+            (103, " advice=2/196608/16/Anonymous/Rw"),
+            (104, " advice=3/229376/16/Anonymous/Rw"),
+        ] {
+            m.tail.advice.reject(&m.vm, p, PAGE, hint);
+            assert!(m.startup_activity().to_string().ends_with(expected));
+        }
     }
 
     #[test]

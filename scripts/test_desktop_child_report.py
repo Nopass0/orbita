@@ -72,8 +72,17 @@ class ChildReport(unittest.TestCase):
                 report.startup(sample(2, 4, bad), job)
         report.startup(sample(2, 4, latest), job)
 
+        guards = dict(pid=2, mapping_ms=0)
+        report.startup(sample(0, 1, " advice=1/65536/16/Anonymous/Rw"), guards)
+        report.startup(sample(1, 3, " advice=3/229376/16/Anonymous/Rw"), guards)
+        observed = guards["startup"][-1]["activity"]["primary"]["rejected_advice"]
+        self.assertEqual(observed, dict(
+            count=3, requests=["other", "guard_install", "guard_remove"],
+            first="guard_install", source="Anonymous", access="Rw"))
+
         for bad in ("0/0/0/Anonymous/R", "1/3/0/Private/R", "1/1/1/Private/R",
-                    "1/65536/16/Shared/None", "2/1/4294967295/NoExec/None",
+                    "1/262144/18/Shared/None", "1/65536/17/Shared/None",
+                    "2/1/4294967295/NoExec/None",
                     "1/1/0/Empty/R", "1/1/0/Unmapped/Rx", "1/1/0/Private/Wx",
                     "01/1/0/Private/R", "1/2/1/path/None", "6/2/1/Private/R",
                     "1/1/0/Empty/Unknown/0", "1/1/0/Empty/Unknown advice=1"):

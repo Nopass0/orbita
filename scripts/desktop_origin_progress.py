@@ -12,7 +12,8 @@ LIMIT = (1 << 32) - 1
 # Each fixed category covers one or more Linux advice values.
 ADVICE = ("dontneed", "free", "remove", "fork", "merge", "hugepage",
           "dontdump", "dodump", "wipe", "cold", "pageout", "populate",
-          "dontneed_locked", "collapse", "pattern", "other")
+          "dontneed_locked", "collapse", "pattern", "other",
+          "guard_install", "guard_remove")
 
 
 def _advice(text, seen):
