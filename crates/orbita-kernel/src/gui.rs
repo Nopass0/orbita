@@ -418,8 +418,7 @@ impl SystemPort for KernelPort {
             let fs = unsafe { &mut *self.k.fs };
             #[cfg(any(feature = "test-source-desktop-disk", feature = "desktop-usb-files"))]
             if selection.mounted() {
-                let handle = selection.resolve_mounted(fs, uid, path)?;
-                let grant = folder.map(|f| f.grant(fs, uid)).transpose()?;
+                let (handle, grant) = selection.resolve_mounted_offline(fs, uid, path, folder)?;
                 return crate::abi::linux_window::start_mounted(path, handle, &[], uid, fs, grant)
                     .map_err(|_| Failure::Unavailable);
             }

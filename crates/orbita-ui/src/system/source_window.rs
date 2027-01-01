@@ -148,6 +148,22 @@ impl Selection {
         Ok(active)
     }
 
+    /// Revalidate the exact program and the optional folder from the same
+    /// Files action. The offline dispatcher consumes the pair together.
+    /// Neither check reads the program or confers a network permission.
+    #[cfg(feature = "source-desktop-disk")]
+    pub fn resolve_mounted_offline(
+        &self,
+        fs: &mut MemoryVolume,
+        uid: u32,
+        path: &str,
+        folder: Option<Folder>,
+    ) -> Result<(Arc<dyn orbita_fs::FileSource>, Option<orbita_fs::DesktopGrant>), Failure> {
+        let source = self.resolve_mounted(fs, uid, path)?;
+        let grant = folder.map(|choice| choice.grant(fs, uid)).transpose()?;
+        Ok((source, grant))
+    }
+
     /// Recheck the first-click selection on every activation. Replacement bytes do
     /// not count as the selected version, even at the original path.
     pub fn resolve(

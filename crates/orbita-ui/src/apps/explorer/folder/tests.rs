@@ -56,18 +56,18 @@ impl SystemPort for Port {
         selection: &Selection,
         folder: Option<Folder>,
     ) -> Result<u32, Failure> {
-        #[cfg(feature = "source-desktop-disk")]
-        if selection.mounted() {
-            assert!(folder.is_none());
-            selection.resolve_mounted(&mut self.inner.fs, 1000, path)?;
-            self.isolated += 1;
-            return Ok(1);
-        }
-        assert_eq!(path, CLIENT);
         let fs = &mut self.inner.fs;
-        let verified = selection
-            .resolve(fs, 1000, path)
-            .and_then(|_| folder.map(|f| f.grant(fs, 1000)).transpose());
+        let verified = (|| {
+            #[cfg(feature = "source-desktop-disk")]
+            if selection.mounted() {
+                return selection
+                    .resolve_mounted_offline(fs, 1000, path, folder)
+                    .map(|(_, grant)| grant);
+            }
+            assert_eq!(path, CLIENT);
+            selection.resolve(fs, 1000, path)?;
+            folder.map(|f| f.grant(fs, 1000)).transpose()
+        })();
         match verified {
             Ok(Some(grant)) => self.grants.push(grant),
             Ok(None) => self.isolated += 1,
