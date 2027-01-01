@@ -354,6 +354,8 @@ pub(super) struct Session {
     fresh: bool,
     wake: u64,
     progress: u8,
+    #[cfg(feature = "desktop-tcp-progress")]
+    pub(super) reading: orbita_ui::apps::native::ReadingProgress,
     seconds: u64,
     started: u64,
     frames: u64,
@@ -409,6 +411,8 @@ impl Session {
             fresh: true,
             wake: 0,
             progress: 0,
+            #[cfg(feature = "desktop-tcp-progress")]
+            reading: Default::default(),
             seconds: 0,
             started: monotonic_ms(),
             frames: 0,
@@ -897,14 +901,25 @@ impl Session {
                         check.release_under_pressure(crate::ALLOCATOR.stats().free_bytes);
                         let done = check.advance(crate::abi::foreign::source::micros)?;
                         let percent = check.percent();
-                        let seconds = monotonic_ms().saturating_sub(self.started) / 1000;
-                        if self.progress != percent || self.seconds != seconds {
+                        let elapsed = monotonic_ms().saturating_sub(self.started);
+                        let seconds = elapsed / 1000;
+                        #[cfg(feature = "desktop-tcp-progress")]
+                        let publish = self.reading.publish(elapsed, percent);
+                        #[cfg(not(feature = "desktop-tcp-progress"))]
+                        let publish = self.progress != percent || self.seconds != seconds;
+                        if publish {
+                            let value_changed = self.progress != percent;
+                            let clock_changed = self.seconds != seconds;
                             self.progress = percent;
                             self.seconds = seconds;
                             port(|b| {
-                                b.labels.set("loaded", &alloc::format!("{}", u16::from(percent) * 10));
-                                b.labels.set("percent", &alloc::format!("{percent}%"));
-                                b.labels.set("elapsed", &alloc::format!("{:02}:{:02}", seconds / 60, seconds % 60));
+                                if value_changed || !cfg!(feature = "desktop-tcp-progress") {
+                                    b.labels.set("loaded", &alloc::format!("{}", u16::from(percent) * 10));
+                                    b.labels.set("percent", &alloc::format!("{percent}%"));
+                                }
+                                if clock_changed || !cfg!(feature = "desktop-tcp-progress") {
+                                    b.labels.set("elapsed", &alloc::format!("{:02}:{:02}", seconds / 60, seconds % 60));
+                                }
                             });
                         }
                         if !done { return Ok(None); }

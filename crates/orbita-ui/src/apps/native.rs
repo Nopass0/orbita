@@ -18,6 +18,8 @@ mod meter;
 mod paint;
 mod panel;
 pub(crate) use panel::Widget;
+mod reading;
+pub use reading::ReadingProgress;
 mod style;
 #[cfg(test)]
 mod tests;

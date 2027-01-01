@@ -1123,6 +1123,10 @@ pub(crate) fn sync_windows(
     let mut canvas_active = false;
     for job in JOBS.lock().iter_mut() {
         let b = job.bridge.as_mut().unwrap();
+        #[cfg(feature = "desktop-tcp-progress")]
+        if let Some(session) = &mut job.linux {
+            session.reading.set_rate(desktop.settings.animation_hz);
+        }
         if b.view.is_some() && b.window.is_none() {
             b.window = Some(if let Some(id) = b.reserved.take() {
                 id

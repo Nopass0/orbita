@@ -256,8 +256,13 @@ class Pairs(unittest.TestCase):
     def test_wide_keeps_the_same_devices_and_the_full_file_check(self):
         self.check_full_smp(series.WIDE)
 
+    def test_progress_comparison_requires_cache_and_256k_in_both_images(self):
+        self.check_cache_control(series.PROGRESS)
+
     def test_worker_comparison_requires_full_identity_and_256k_on_both_images(self):
-        policies = series.BALANCE
+        self.check_cache_control(series.BALANCE)
+
+    def check_cache_control(self, policies):
         self.check_full_smp(policies)
         paths = {}
         for sample, policy, online in series.schedule(policies):
@@ -274,7 +279,7 @@ class Pairs(unittest.TestCase):
             return series.summary(self.root, self.hashes, policies, scsi=True)
 
         result = compare()
-        self.assertEqual((result["control"], result["variant"]), ("cache", "balance"))
+        self.assertEqual((result["control"], result["variant"]), policies)
         self.assertEqual(result["paired_median"]["scsi_program_256k"], 0)
         for path in paths.values():
             saved = path.read_text()

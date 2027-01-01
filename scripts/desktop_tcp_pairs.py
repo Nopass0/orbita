@@ -29,7 +29,8 @@ QUAD_CPU = ("quad", "quadcpu")
 CACHE = ("quad", "cache")
 WIDE = ("cache", "wide")
 BALANCE = ("cache", "balance")
-SCSI = (QUAD_SMP, QUAD_CPU, CACHE, WIDE, BALANCE)
+PROGRESS = ("cache", "progress")
+SCSI = (QUAD_SMP, QUAD_CPU, CACHE, WIDE, BALANCE, PROGRESS)
 SMP = (CPU_SMP, *SCSI)
 RETAIN = ("pages", "retain")
 DISPATCH = ("pages", "dispatch")
@@ -202,14 +203,14 @@ def summary(root, hashes, policies=POLICIES, *, scsi=False):
         if scsi and online:
             values.update(reads.checked(first["scsi"], first["read_bytes"],
                                         allow_quad=policy != "pair", allow_wide=policy == "wide"))
-            if policies in (QUAD_CPU, CACHE, BALANCE) and not values["scsi_program_256k"]:
+            if policies in (QUAD_CPU, CACHE, BALANCE, PROGRESS) and not values["scsi_program_256k"]:
                 raise ValueError("missing 256 KiB control or candidate reads")
             if policies == WIDE:
                 if policy == "cache" and not values["scsi_program_256k"]:
                     raise ValueError("missing 256 KiB control reads")
                 if policy == "wide" and not values["scsi_program_512k"]:
                     raise ValueError("missing 512 KiB candidate reads")
-            if policies in (CACHE, WIDE, BALANCE):
+            if policies in (CACHE, WIDE, BALANCE, PROGRESS):
                 # A reduction in device bytes is meaningful only after a
                 # complete check of the file, on the same physical extent.
                 extra = values["scsi_program_bytes"] - CLIENT["PROGRAM"][0]
@@ -260,6 +261,8 @@ def summary(root, hashes, policies=POLICIES, *, scsi=False):
 def main():
     parser = tcp.arguments(__doc__)
     variant = parser.add_mutually_exclusive_group(required=True)
+    variant.add_argument("--progress-efi", type=Path,
+                         help="Compare verification label cadence on the same two-CPU release profile")
     variant.add_argument("--worker-balance-efi", type=Path,
                          help="Compare worker handoffs on the same two-CPU release profile")
     variant.add_argument("--wide-efi", type=Path,
@@ -283,7 +286,9 @@ def main():
     args = parser.parse_args()
     if args.cpu_accelerator != "kvm" or args.program.name != "Telegram":
         parser.error("requires KVM and the original Telegram")
-    if args.worker_balance_efi is not None:
+    if args.progress_efi is not None:
+        policies, paths = PROGRESS, dict(cache=args.efi, progress=args.progress_efi)
+    elif args.worker_balance_efi is not None:
         policies, paths = BALANCE, dict(cache=args.efi, balance=args.worker_balance_efi)
     elif args.wide_efi is not None:
         policies, paths = WIDE, dict(cache=args.efi, wide=args.wide_efi)
