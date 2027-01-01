@@ -43,7 +43,12 @@ impl Watch {
         let fresh = u32::from(generation.0 != self.generation.0) * (IN | RDNORM)
             | u32::from(generation.1 != self.generation.1) * (OUT | WRNORM);
         let current = source.ready();
-        (current, current & self.mask & (!self.last | fresh), generation)
+        // The edge selects a watch. epoll_wait then reports its entire
+        // current readiness mask, including a still-writable socket on
+        // a read edge. An unrequested edge must not select the watch.
+        let selected = current & self.mask;
+        let ready = if selected & (!self.last | fresh) != 0 { selected } else { 0 };
+        (current, ready, generation)
     }
 }
 #[derive(Default)]

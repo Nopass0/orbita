@@ -177,3 +177,59 @@ fn a_real_wayland_sync_reply_wakes_only_the_named_socket_of_a_three_source_ppoll
     assert_eq!(m.vm.word(p + 128), Ok(2 | (12 << 48)));
     assert_eq!(m.vm.word(p + 140), Ok(1 | (1 << 32) | (12 << 48)));
 }
+
+#[test]
+fn a_matching_edge_reports_all_requested_bits_that_are_currently_ready() {
+    for kind in [1, 2, 5] {
+        for selected in [IN | OUT, RDNORM | WRNORM, IN | RDNORM | OUT | WRNORM, OUT] {
+            let mut store = Store::new();
+            let mut m = Machine::new(&mut store, false);
+            let p = m.vm.allocate(4096, 4096, 3).unwrap();
+            let (r, alias, writer) = pair(&mut m, p, kind);
+            let ep = m.event_syscall(291, [0; 6]).unwrap();
+            m.vm.put(p, u64::from(EDGE | selected)).unwrap();
+            m.event_syscall(233, [ep, 1, r, p, 0, 0]).unwrap();
+            let wait = [ep, p + 32, 1, 0, 0, 0];
+            assert_eq!(m.event_syscall(232, wait), Ok(1));
+            assert_eq!(m.vm.word(p + 32).unwrap() as u32, selected & (OUT | WRNORM));
+            assert_eq!(m.events.write(writer, b"x", 1), Ok(1));
+            if selected == OUT {
+                // An unrequested read edge cannot wake a writer.
+                assert_eq!(m.event_syscall(232, wait), Ok(0));
+            } else {
+                assert_eq!(m.event_syscall(232, wait), Ok(1));
+                assert_eq!(m.vm.word(p + 32).unwrap() as u32, selected);
+            }
+            assert_eq!(m.event_syscall(232, wait), Ok(0));
+            assert_eq!(m.events.write(alias as i32, b"y", 1), Ok(1));
+            assert_eq!(m.files(0, [writer as u64, p + 96, 1, 0, 0, 0]), Ok(1));
+            assert_eq!(m.event_syscall(232, wait), Ok(1));
+            assert_eq!(m.vm.word(p + 32).unwrap() as u32, selected);
+            assert_eq!(m.event_syscall(232, wait), Ok(0));
+        }
+    }
+}
+
+#[test]
+fn eventfd_combined_interest_keeps_write_ready_on_a_read_edge() {
+    let mut store = Store::new();
+    let mut m = Machine::new(&mut store, false);
+    let p = m.vm.allocate(4096, 4096, 3).unwrap();
+    let fd = m.event_syscall(290, [0, 0x80800, 0, 0, 0, 0]).unwrap();
+    let ep = m.event_syscall(291, [0; 6]).unwrap();
+    m.vm.put(p, u64::from(EDGE | IN | OUT)).unwrap();
+    m.event_syscall(233, [ep, 1, fd, p, 0, 0]).unwrap();
+    let wait = [ep, p + 32, 1, 0, 0, 0];
+    assert_eq!(m.event_syscall(232, wait), Ok(1));
+    assert_eq!(m.vm.word(p + 32).unwrap() as u32, OUT);
+    for _ in 0..2 {
+        assert_eq!(m.events.write(fd as i32, &1u64.to_le_bytes(), 1), Ok(8));
+        assert_eq!(m.event_syscall(232, wait), Ok(1));
+        assert_eq!(m.vm.word(p + 32).unwrap() as u32, IN | OUT);
+        assert_eq!(m.event_syscall(232, wait), Ok(0));
+    }
+    assert_eq!(m.files(0, [fd, p + 96, 8, 0, 0, 0]), Ok(8));
+    assert_eq!(m.event_syscall(232, wait), Ok(1));
+    assert_eq!(m.vm.word(p + 32).unwrap() as u32, OUT);
+    assert_eq!(m.event_syscall(232, wait), Ok(0));
+}
