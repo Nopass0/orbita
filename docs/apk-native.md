@@ -2474,8 +2474,17 @@ FOSS все четыре ссылки пусты. При нулевом резу
 читает исходное множество обнаруженных классов. Отрицательный ответ
 не даёт перейти к инициализации служб жизненного цикла.
 В [подписанном методе](../crates/orbita-apk/src/dex/read/api/provider_start/discovery_eager.rs)
-Telegram FOSS следующий вызов — `LifecycleDispatcher.init(Context)`.
-Его тело ещё ожидает исполнения.
+Telegram FOSS вызывается `LifecycleDispatcher.init(Context)`.
+
+[Инициализатор диспетчера](../crates/orbita-apk/src/dex/read/api/provider_start/discovery_hooks.rs)
+создаёт `AtomicBoolean`, сохраняет его в собственном статическом поле
+и меняет значение с помощью атомарного обмена. Ветвление получает
+фактическое предыдущее значение. [Регистрация слушателя](../crates/orbita-apk/src/activity/prologue/provider_discovery_hooks.rs)
+следует после возврата обоих конструкторов. Приложению принадлежат
+экземпляр и семь проверенных ссылок на методы обратного вызова,
+в том числе унаследованные методы. Пока Activity не создана,
+слушатель не получает уведомлений. Следующая граница — статический
+вызов `ProcessLifecycleOwner.init(Context)`.
 Четвёртый `onCreate` ещё не вернул результат. До его завершения
 `Application.onCreate` и Activity не вызываются.
 

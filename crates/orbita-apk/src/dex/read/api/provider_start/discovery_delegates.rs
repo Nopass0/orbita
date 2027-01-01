@@ -280,8 +280,10 @@ impl Draft {
             start.methods.extend(methods.into_iter().map(Some));
             let first = offset + targets.len();
             link.bridges = Some(targets);
+            let base = start.methods.len();
             for draft in self.eager {
-                draft.finish(link, trace, start, first + link.eager.len() * 2, &lookup);
+                let offset = first + (start.methods.len() - base);
+                draft.finish(link, trace, start, offset, &lookup);
             }
         }
     }

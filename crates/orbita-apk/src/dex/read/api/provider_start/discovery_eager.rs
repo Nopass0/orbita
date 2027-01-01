@@ -2,6 +2,8 @@
 //! set. Bind the actual membership method and the typed entrypoint together.
 //! The static dispatch and owner calls remain distinct DEX references.
 use super::*;
+#[path = "discovery_hooks.rs"]
+mod hooks;
 
 pub(crate) struct Binding {
     pub index: usize,
@@ -10,6 +12,7 @@ pub(crate) struct Binding {
     pub class_of: u16,
     pub check: u16,
     pub dispatch: u16,
+    pub hooks: Option<hooks::Binding>,
     pub owner: String,
     pub name: String,
     pub error: u16,
@@ -19,6 +22,7 @@ pub(crate) struct Binding {
 
 pub(super) struct Draft {
     link: Binding,
+    hooks: Option<hooks::Draft>,
     methods: [Method; 2],
     classes: [Local; 2],
 }
@@ -43,6 +47,7 @@ fn open(
     symbols: &mut Symbols<'_, '_>,
     caller: &DexClass,
     method: u16,
+    parent_is_object: bool,
     locate: &impl Fn(&str) -> Option<usize>,
 ) -> Result<(usize, Local, DexClass)> {
     let d = symbols.d;
@@ -60,7 +65,8 @@ fn open(
     let parent = symbols.parent(def, &owner)?;
     if !matches!(access, 0 | 1 | 0x10 | 0x11)
         || symbols.ty(usize::from(ty))? != owner
-        || parent.as_deref() != Some(OBJECT)
+        || parent.is_none()
+        || (parent_is_object && parent.as_deref() != Some(OBJECT))
         || (access & 1 == 0 && !same_package(&owner, &caller.descriptor))
     {
         return Err(Error::Framework);
@@ -213,15 +219,15 @@ impl Draft {
         c.throw(exception)?;
         let body = c.finish(2)?;
 
-        let (_, first, dispatcher) = open(symbols, caller, dispatch, locate)?;
-        let (_, second, owner) = open(symbols, caller, init, locate)?;
+        let (def, first, dispatcher) = open(symbols, caller, dispatch, true, locate)?;
+        let (_, second, owner) = open(symbols, caller, init, true, locate)?;
         let run = accessible(
             &dispatcher,
             caller,
             dispatch,
             "(Landroid/content/Context;)V",
         )?;
-        accessible(&owner, caller, init, "(Landroid/content/Context;)V")?;
+        let then = accessible(&owner, caller, init, "(Landroid/content/Context;)V")?;
         accessible(&owner, caller, get, &alloc::format!("(){}", target.result))?;
         if first.ty == second.ty
             || !dispatcher.interfaces.is_empty()
@@ -229,8 +235,12 @@ impl Draft {
         {
             return Err(Error::Framework);
         }
+        let hooks =
+            hooks::Draft::capture(symbols, def, &dispatcher, run, then, &second.owner, locate).ok();
         Ok(Self {
+            hooks,
             link: Binding {
+                hooks: None,
                 index,
                 slot: 0,
                 factory,
@@ -267,8 +277,14 @@ impl Draft {
                 return;
             }
         }
+        if slot + 2 > 92 {
+            return;
+        }
         self.link.slot = slot;
         start.methods.extend(self.methods.into_iter().map(Some));
+        if let Some(hooks) = self.hooks {
+            self.link.hooks = hooks.finish(trace, start, slot + 2, lookup);
+        }
         link.eager.push(self.link);
     }
 }

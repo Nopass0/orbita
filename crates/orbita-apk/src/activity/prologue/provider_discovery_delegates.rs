@@ -434,7 +434,14 @@ impl Runtime {
         } else if let Some(bridges) = &init.bridges {
             if let Some(next) = init.eager.iter().find(|b| b.index == current) {
                 self.probe.eager.ready(current)?;
-                Ok(next.dispatch)
+                if let Some(hooks) = &next.hooks {
+                    self.probe
+                        .hooks
+                        .completed(self.uid, hooks.callback, hooks.events)?;
+                    Ok(hooks.next)
+                } else {
+                    Ok(next.dispatch)
+                }
             } else {
                 Ok(bridges.get(current).ok_or(Bad)?.target)
             }
@@ -528,6 +535,9 @@ impl Runtime {
                     }
                     writeln!(out,"APK prologue provider typed={} calls={} steps={} reused={} getClass={} membership={} calls={} steps={} discovered=true",
                         target.target,self.calls[slot],self.steps[slot],next.factory,next.class_of,next.check,self.calls[slot+1],self.steps[slot+1]).map_err(|_|Bad)?;
+                    if next.hooks.is_some() {
+                        return self.report_hooks(link, current, out);
+                    }
                     writeln!(
                         out,
                         "APK prologue provider waiting={}/{} {}->{}(Landroid/content/Context;)V",

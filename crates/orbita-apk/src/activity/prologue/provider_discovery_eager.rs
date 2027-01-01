@@ -206,7 +206,38 @@ impl Event<'_> {
                 && frame.get(args[0])? == Value::Application =>
             {
                 e.ready(current)?;
+                if binding.hooks.is_some() {
+                    self.provider_frame(state, start, link.slot + binding.slot + 2, &[])?;
+                    self.provider_frame(
+                        state,
+                        start,
+                        link.slot + binding.slot + 3,
+                        &[Value::Application],
+                    )?;
+                    return Ok(false);
+                }
                 r.waiting = Some(binding.dispatch);
+                return Ok(true);
+            }
+            (
+                0,
+                Op::Invoke {
+                    target: Call::Local(id),
+                    argc: 1,
+                    args,
+                },
+            ) if binding
+                .hooks
+                .as_ref()
+                .is_some_and(|h| usize::from(h.next) == id)
+                && frame.get(args[0])? == Value::Application =>
+            {
+                let hooks = binding.hooks.as_ref().ok_or(Bad)?;
+                e.ready(current)?;
+                r.probe
+                    .hooks
+                    .completed(r.uid, hooks.callback, hooks.events)?;
+                r.waiting = Some(hooks.next);
                 return Ok(true);
             }
             (0, Op::Startup(StartupOp::Allocate { dst, kind }))

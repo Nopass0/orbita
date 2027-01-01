@@ -176,7 +176,7 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         let original=ordinary.native_image()?;
         let full=plan.native_image()?;
         assert!(full.code().starts_with(original.code()));
-        assert_eq!(initial.process_methods().len(),44);
+        assert_eq!(initial.process_methods().len(),48);
         let predicate=&initial.process_methods()[21].as_ref().unwrap().ops;
         let end=predicate.len()-3;
         assert!(crate::dex::bootstrap::ProviderStart::valid_return(21,predicate,end));
@@ -312,6 +312,22 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert!(!discovery.allows(42,6,7,1,0));
         assert!(discovery.allows(43,0,0,1,0));
         assert!(!discovery.allows(43,0,1,2,0));
+        let hooks=next.hooks.as_ref().expect("signed dispatcher and constructors");
+        assert_eq!((hooks.clinit,hooks.atomic,hooks.init,hooks.field,hooks.exchange),(21411,0x2286,0xfd86,0x2ae4,0xfd89));
+        assert_eq!((hooks.context,hooks.application,hooks.callback),(590,0x21,2972));
+        assert_eq!((hooks.construct,hooks.parent,hooks.base,hooks.register),(21407,21359,0xf885,180));
+        assert_eq!(hooks.events,[21408,21365,21363,21362,21410,21409,21361]);
+        assert_eq!((hooks.next,hooks.owner.as_str(),hooks.name.as_str()),(21537,"Landroidx/lifecycle/ProcessLifecycleOwner;","init"));
+        assert!(discovery.allows(44,1,2,2,2));
+        assert!(!discovery.allows(44,1,2,2,1));
+        assert!(discovery.allows(45,4,5,2,0));
+        assert!(discovery.allows(45,4,6,2,0));
+        assert!(!discovery.allows(45,4,6,1,0));
+        for slot in 46..48{
+            assert!(discovery.allows(slot,0,0,1,0));
+            assert!(discovery.allows(slot,1,1,1,0));
+            assert!(!discovery.allows(slot,0,1,2,0));
+        }
         assert_eq!(bundle.classes.len(),2);
         assert_eq!((bundle.classes[0].constructor,bundle.classes[1].constructor),(Some(18881),Some(21508)));
         for (index,(ty,name,fields)) in [(2662,"androidx.emoji2.text.EmojiCompatInitializer",2),(2994,"androidx.lifecycle.ProcessLifecycleInitializer",0)].iter().enumerate(){
@@ -391,7 +407,7 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert_eq!(binding.strategy,12751);
         assert_eq!(binding.strategy_name,"getPathStrategy");
         assert_eq!(initial.create_id(),12757);
-        assert_eq!(full.code().len()-original.code().len(),14585);
+        assert_eq!(full.code().len()-original.code().len(),15048);
         assert_eq!(full.starts.load(Ordering::Relaxed),0);
         let (ids, pending)=initial.ids();
         assert_eq!(ids,[12742,12743]);
@@ -407,7 +423,7 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert!(plan.checked_attach_contract(19).is_err());
         assert!(ordinary.provider_target()?.is_none());
         assert_eq!(original.starts.load(Ordering::Relaxed),0);
-        std::println!("provider process has {} native bytes, forty-four complete methods appended, no host entry",full.code().len());
+        std::println!("provider process has {} native bytes, forty-eight complete methods appended, no host entry",full.code().len());
         Ok((0,String::new()))
     }).unwrap();
     assert!(constructed);
