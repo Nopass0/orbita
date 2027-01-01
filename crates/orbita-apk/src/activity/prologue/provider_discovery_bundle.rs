@@ -5,7 +5,7 @@ use crate::dex::ClassId;
 use trace::BUNDLE;
 
 const MARKER: Value = Value::Object(usize::MAX - 24);
-const VISITING: Value = Value::Object(usize::MAX - 25);
+pub(super) const VISITING: Value = Value::Object(usize::MAX - 25);
 const KEYS: Value = Value::Object(usize::MAX - 26);
 const NAMES: Value = Value::Object(usize::MAX - 27);
 const CLASSES: Value = Value::Object(usize::MAX - 28);
@@ -23,7 +23,7 @@ fn text(index: usize) -> Result<Value> {
     }
     Ok(Value::Object(usize::MAX - 33 - 2 * index))
 }
-fn token(index: usize) -> Result<Value> {
+pub(super) fn token(index: usize) -> Result<Value> {
     if index >= 16 {
         return Err(Bad);
     }
@@ -68,7 +68,7 @@ pub(super) struct Walk {
     // A binding retains the class's immutable static values in its signed
     // definition. Classes with an executable initializer cannot link here.
     initialized: BTreeSet<usize>,
-    selected: Option<usize>,
+    pub(super) selected: Option<usize>,
 }
 
 impl Walk {
@@ -295,7 +295,16 @@ impl Event<'_> {
                         if b.selected.replace(index).is_some() {
                             return Err(Bad);
                         }
-                        r.waiting = Some(id);
+                        if bundle.initialize.is_some() {
+                            self.provider_frame(
+                                state,
+                                start,
+                                link.slot + 9,
+                                &[HELPER, token(index)?, VISITING],
+                            )?;
+                        } else {
+                            r.waiting = Some(id);
+                        }
                         return Ok(true);
                     }
                     _ => return Err(Error::Framework),
@@ -345,9 +354,14 @@ impl Runtime {
             )
             .map_err(|_| Bad)?;
         }
-        writeln!(out,"APK prologue provider initializer={}/{} visiting=0 waiting={}/{} {}(Ljava/lang/Class;Ljava/util/Set;)Ljava/lang/Object;",
+        let action = if bundle.initialize.is_some() {
+            "invoking"
+        } else {
+            "waiting"
+        };
+        writeln!(out,"APK prologue provider initializer={}/{} visiting=0 {action}={}/{} {}(Ljava/lang/Class;Ljava/util/Set;)Ljava/lang/Object;",
             link.file,class.ty,link.file,bundle.sites.target,bundle.sites.name.escape_default()).map_err(|_|Bad)?;
-        Ok(())
+        self.report_initialize(link, out)
     }
 }
 

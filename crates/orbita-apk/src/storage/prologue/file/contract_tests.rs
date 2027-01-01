@@ -164,7 +164,7 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         let original=ordinary.native_image()?;
         let full=plan.native_image()?;
         assert!(full.code().starts_with(original.code()));
-        assert_eq!(initial.process_methods().len(),33);
+        assert_eq!(initial.process_methods().len(),35);
         let predicate=&initial.process_methods()[21].as_ref().unwrap().ops;
         let end=predicate.len()-3;
         assert!(crate::dex::bootstrap::ProviderStart::valid_return(21,predicate,end));
@@ -248,6 +248,15 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert_eq!((bundle.sites.marker,bundle.sites.get_string,bundle.sites.for_name),(12877,0x269,0xf7ad));
         assert_eq!((bundle.sites.target,bundle.sites.name.as_str()),(24716,"doInitialize"));
         assert_eq!((bundle.sites.literal,bundle.interface.as_str()),(3385,"Landroidx/startup/Initializer;"));
+        let init=bundle.initialize.as_ref().expect("verified recursive initializer and typed trace guard");
+        let guard=&init.wrapper;
+        assert_eq!((init.enabled,guard.field,guard.service),(24749,0x3253,0x90f));
+        assert_eq!((guard.fallback,guard.name.as_str()),(24750,"isEnabledFallback"));
+        assert_eq!((guard.invoke,guard.handler),(2,8));
+        assert!(discovery.allows(33,0,0,1,0));
+        assert!(discovery.allows(34,1,2,2,0));
+        assert!(discovery.allows(34,8,8,1,0));
+        assert!(!discovery.allows(34,1,8,2,0));
         assert_eq!(bundle.classes.len(),2);
         for (index,(ty,name,fields)) in [(2662,"androidx.emoji2.text.EmojiCompatInitializer",2),(2994,"androidx.lifecycle.ProcessLifecycleInitializer",0)].iter().enumerate(){
             let candidate=&bundle.classes[index];
@@ -326,7 +335,7 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert_eq!(binding.strategy,12751);
         assert_eq!(binding.strategy_name,"getPathStrategy");
         assert_eq!(initial.create_id(),12757);
-        assert_eq!(full.code().len()-original.code().len(),11206);
+        assert_eq!(full.code().len()-original.code().len(),13034);
         assert_eq!(full.starts.load(Ordering::Relaxed),0);
         let (ids, pending)=initial.ids();
         assert_eq!(ids,[12742,12743]);
@@ -342,7 +351,7 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert!(plan.checked_attach_contract(19).is_err());
         assert!(ordinary.provider_target()?.is_none());
         assert_eq!(original.starts.load(Ordering::Relaxed),0);
-        std::println!("provider process has {} native bytes, thirty-three complete methods appended, no host entry",full.code().len());
+        std::println!("provider process has {} native bytes, thirty-five complete methods appended, no host entry",full.code().len());
         Ok((0,String::new()))
     }).unwrap();
     assert!(constructed);

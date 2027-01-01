@@ -32,7 +32,7 @@ fn field(symbols: &mut Symbols<'_, '_>, id: u16) -> Result<()> {
 }
 
 impl Cursor<'_> {
-    fn end_call(&mut self) -> Result<u16> {
+    pub(super) fn end_call(&mut self) -> Result<u16> {
         if self.next()? != 0x71 {
             return Err(Bad);
         }
@@ -47,7 +47,7 @@ impl Cursor<'_> {
         });
         Ok(id)
     }
-    fn catch_register(&mut self) -> Result<u8> {
+    pub(super) fn catch_register(&mut self) -> Result<u8> {
         let register = self.local(0xd)?;
         self.ops.push(Op::Startup(StartupOp::Catch(register)));
         Ok(register)

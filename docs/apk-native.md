@@ -2367,8 +2367,18 @@ FOSS все четыре ссылки пусты. При нулевом резу
 `ProcessLifecycleInitializer`. После проверки `isAssignableFrom`
 оба попадают в множество приложения. Порядок обхода определяется
 локальными идентификаторами, присвоенными в порядке имён метаданных.
-Первый вызов `doInitialize(Class, Set)` ещё ожидает исполнения.
-Секция трассировки остаётся открытой внутри одного события.
+[Первый вызов](../crates/orbita-apk/src/dex/read/api/provider_start/discovery_recursive.rs)
+`doInitialize(Class, Set)` начинает с проверки состояния трассировки.
+В [AOSP 4.4.4](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-4.4.4_r2/core/java/android/os/Trace.java)
+у класса `android.os.Trace` есть `isTagEnabled(long)`.
+Вызов `isEnabled()`, доступный в
+[AOSP 10](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-10.0.0_r1/core/java/android/os/Trace.java),
+на уровнях 19 и 20 вызывает `NoSuchMethodError`.
+[Типизированный обработчик](../crates/orbita-apk/src/activity/prologue/provider_discovery_initialize.rs)
+принимает ошибку только от проверенного места вызова и только
+в объявленной точке перехвата этого же метода. Вызов
+`isEnabledFallback()` ещё ожидает исполнения. Секция трассировки
+остаётся открытой внутри одного события.
 Четвёртый `onCreate` ещё не вернул результат. До его завершения
 `Application.onCreate` и Activity не вызываются.
 

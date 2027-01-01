@@ -8,7 +8,7 @@ pub(super) struct Layout {
     pub(super) lock: u16,
     pub(super) context: u16,
     pub(super) set: u16,
-    map: u16,
+    pub(super) map: u16,
 }
 
 impl Layout {

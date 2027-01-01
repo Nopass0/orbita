@@ -19,7 +19,7 @@ pub(super) struct Lookup {
     tag: Option<(u16, String)>,
     section: Option<Section>,
     label: bool,
-    level: Option<i32>,
+    pub(super) level: Option<i32>,
     component: bool,
     identity: Option<(String, String)>,
     pub(super) data: Option<BTreeMap<String, String>>,

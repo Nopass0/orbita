@@ -7,6 +7,8 @@ use alloc::collections::BTreeSet;
 mod bundle;
 #[path = "provider_discovery_helper.rs"]
 mod helper;
+#[path = "provider_discovery_initialize.rs"]
+mod initialize;
 #[path = "provider_discovery_trace.rs"]
 mod trace;
 
@@ -26,8 +28,9 @@ pub(super) struct Runtime {
     waiting: Option<u16>,
     trace: trace::Lookup,
     bundle: bundle::Walk,
-    calls: [usize; 9],
-    steps: [usize; 9],
+    probe: initialize::Probe,
+    calls: [usize; 11],
+    steps: [usize; 11],
 }
 
 impl Runtime {
@@ -95,7 +98,7 @@ impl Event<'_> {
         frame: &mut Frame,
         cost: usize,
     ) -> Result<bool> {
-        if frame.result.is_some() != matches!(op, Op::Result(_)) || slot >= 9 {
+        if frame.result.is_some() != matches!(op, Op::Result(_)) || slot >= 11 {
             return Err(Bad);
         }
         let link = start.discovery.as_ref().ok_or(Bad)?;
@@ -195,6 +198,7 @@ impl Event<'_> {
                 r.waiting = Some(link.start);
                 return Ok(true);
             }
+            (9 | 10, _) => return self.initialize_service(state, start, slot, op, frame),
             (8, _) => return self.bundle_service(state, start, op, frame),
             (5..=7, _) => return self.lookup_service(state, start, slot, op, frame),
             (2..=4, _) => return self.helper_service(state, start, slot, op, frame),
@@ -217,9 +221,11 @@ impl State {
             || self.completed() != link.index
             || r.waiting
                 != Some(link.trace.as_ref().map_or(link.start, |t| {
-                    t.bundle
-                        .as_ref()
-                        .map_or(t.lookup.target, |b| b.sites.target)
+                    t.bundle.as_ref().map_or(t.lookup.target, |b| {
+                        b.initialize
+                            .as_ref()
+                            .map_or(b.sites.target, |i| i.wrapper.fallback)
+                    })
                 }))
             || r.calls[..5].contains(&0)
             || !r.helper.connected(link)?

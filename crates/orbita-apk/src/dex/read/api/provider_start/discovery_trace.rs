@@ -46,17 +46,9 @@ impl Draft {
         let (reader, sites, catches) =
             lookup::read(symbols, helper, run, layout.context, provider, error)?;
         let (outer, inner, begin, owners) = wrappers::read(symbols, file, &sites, locate)?;
-        let bundle = bundle::Draft::capture(
-            symbols,
-            file,
-            helper,
-            sites.target,
-            layout,
-            error,
-            names,
-            locate,
-        )
-        .ok();
+        let bundle =
+            bundle::Draft::capture(symbols, file, helper, &sites, layout, error, names, locate)
+                .ok();
         let mut edges = early::Edges::default();
         for handler in catches {
             edges.trace(5, &reader.ops, Some(handler))?;

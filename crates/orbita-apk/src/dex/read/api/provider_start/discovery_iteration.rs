@@ -22,31 +22,31 @@ pub(crate) struct Sites {
     pub name: String,
 }
 
-type Branch = (usize, usize);
+pub(super) type Branch = (usize, usize);
 
-struct Loop {
-    iterator: u16,
-    has_next: u16,
-    next: u16,
-    register: u8,
-    start: Branch,
-    end: Branch,
-    item: u8,
-    cast: u16,
+pub(super) struct Loop {
+    pub(super) iterator: u16,
+    pub(super) has_next: u16,
+    pub(super) next: u16,
+    pub(super) register: u8,
+    pub(super) start: Branch,
+    pub(super) end: Branch,
+    pub(super) item: u8,
+    pub(super) cast: u16,
 }
 
-fn spare(register: u8, live: &[u8]) -> Result<()> {
+pub(super) fn spare(register: u8, live: &[u8]) -> Result<()> {
     (!live.contains(&register)).then_some(()).ok_or(Bad)
 }
 
 impl Cursor<'_> {
-    fn boolean(&mut self, live: &[u8]) -> Result<Branch> {
+    pub(super) fn boolean(&mut self, live: &[u8]) -> Result<Branch> {
         let result = self.local(0xa)?;
         spare(result, live)?;
         self.ops.push(Op::Result(result));
         self.branch(0x38, result)
     }
-    fn back(&mut self, (target, at): Branch) -> Result<()> {
+    pub(super) fn back(&mut self, (target, at): Branch) -> Result<()> {
         let here = self.pc;
         let offset = self.take(0x28)? as i8;
         if offset >= 0
@@ -59,15 +59,22 @@ impl Cursor<'_> {
             .push(Op::Goto(u16::try_from(target).map_err(|_| Bad)?));
         Ok(())
     }
-    fn iterator_loop(
+    pub(super) fn iterator_loop(
         &mut self,
         symbols: &mut Symbols<'_, '_>,
+        collection: &str,
         set: u8,
         live: &[u8],
         kind: &str,
     ) -> Result<Loop> {
         let iterator = self.invoke(0x72, &[set])?;
-        import(symbols, iterator, SET, "iterator", "()Ljava/util/Iterator;")?;
+        import(
+            symbols,
+            iterator,
+            collection,
+            "iterator",
+            "()Ljava/util/Iterator;",
+        )?;
         let register = self.result()?;
         spare(register, live)?;
         let start = (self.ops.len(), self.pc);
@@ -102,7 +109,11 @@ impl Cursor<'_> {
             cast,
         })
     }
-    fn class_error(&mut self, symbols: &mut Symbols<'_, '_>, error: &DexClass) -> Result<()> {
+    pub(super) fn class_error(
+        &mut self,
+        symbols: &mut Symbols<'_, '_>,
+        error: &DexClass,
+    ) -> Result<()> {
         let src = self.local(0xd)?;
         self.ops.push(Op::Startup(StartupOp::Catch(src)));
         let dst = self.local(0x22)?;
@@ -184,7 +195,7 @@ pub(super) fn read(
     import(symbols, key_set, BUNDLE, "keySet", "()Ljava/util/Set;")?;
     let keys = c.result()?;
     spare(keys, &[label, set])?;
-    let first = c.iterator_loop(symbols, keys, &[label, set], STRING)?;
+    let first = c.iterator_loop(symbols, SET, keys, &[label, set], STRING)?;
     let live = [label, set, first.register, first.item];
     let default = c.local(0x12)?;
     spare(default, &live)?;
@@ -249,7 +260,7 @@ pub(super) fn read(
     if id != layout.set || discovered == set {
         return Err(Bad);
     }
-    let second = c.iterator_loop(symbols, discovered, &[set], CLASS)?;
+    let second = c.iterator_loop(symbols, SET, discovered, &[set], CLASS)?;
     if first.iterator != second.iterator
         || first.has_next != second.has_next
         || first.next != second.next

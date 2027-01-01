@@ -4,6 +4,8 @@
 use super::*;
 #[path = "discovery_candidates.rs"]
 mod candidates;
+#[path = "discovery_initialize.rs"]
+mod initialize;
 #[path = "discovery_iteration.rs"]
 mod iteration;
 
@@ -16,6 +18,7 @@ pub(crate) struct Bundle {
     pub resource: u32,
     pub classes: Vec<candidates::Candidate>,
     pub interface: String,
+    pub initialize: Option<initialize::Initialize>,
 }
 
 pub(super) struct Draft {
@@ -23,6 +26,7 @@ pub(super) struct Draft {
     method: Method,
     handler: usize,
     owners: Vec<(String, u16, usize)>,
+    initialize: Option<initialize::Draft>,
 }
 
 impl Draft {
@@ -30,7 +34,7 @@ impl Draft {
         symbols: &mut Symbols<'_, '_>,
         file: usize,
         helper: &DexClass,
-        target: u16,
+        lookup: &lookup::Sites,
         layout: &fields::Layout,
         error: &DexClass,
         names: &[&str],
@@ -39,7 +43,7 @@ impl Draft {
         if !(1..=16).contains(&names.len()) || names.windows(2).any(|a| a[0] >= a[1]) {
             return Err(Error::Limit);
         }
-        let run = declared(helper, target, &[0, 1, 0x10, 0x11])?;
+        let run = declared(helper, lookup.target, &[0, 1, 0x10, 0x11])?;
         let (method, sites, handler) = iteration::read(symbols, helper, run, layout, error)?;
         let mut owners = Vec::new();
         let (key, resource) =
@@ -49,11 +53,17 @@ impl Draft {
             .iter()
             .map(|name| candidates::read(symbols, file, name, &interface, locate, &mut owners))
             .collect::<Result<Vec<_>>>()?;
+        let initialize = initialize::Draft::capture(
+            symbols, file, helper, layout, error, &interface, &sites, lookup, locate,
+        )
+        .ok();
         Ok(Self {
+            initialize,
             method,
             handler,
             owners,
             bundle: Bundle {
+                initialize: None,
                 sites,
                 key,
                 resource,
@@ -64,7 +74,7 @@ impl Draft {
     }
 
     pub(super) fn finish(
-        self,
+        mut self,
         trace: &mut Trace,
         file: usize,
         start: &mut ProviderStart,
@@ -89,6 +99,9 @@ impl Draft {
             return;
         }
         start.methods.push(Some(self.method));
+        if let Some(init) = self.initialize {
+            init.finish(&mut self.bundle, trace, start, lookup);
+        }
         trace.bundle = Some(self.bundle);
     }
 }

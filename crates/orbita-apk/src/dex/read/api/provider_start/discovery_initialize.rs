@@ -1,0 +1,102 @@
+//! Link the recursive application initializer and its tracing guard as
+//! separate original methods. The platform class exists on API 19/20,
+//! while its zero-argument isEnabled overload does not.
+use super::*;
+#[path = "discovery_enabled.rs"]
+mod enabled;
+#[path = "discovery_recursive.rs"]
+mod recursive;
+
+const NO_METHOD: &str = "Ljava/lang/NoSuchMethodError;";
+const NO_CLASS: &str = "Ljava/lang/NoClassDefFoundError;";
+const ILLEGAL_STATE: &str = "Ljava/lang/IllegalStateException;";
+const CONSTRUCTOR: &str = "Ljava/lang/reflect/Constructor;";
+const CLASS_ARRAY: &str = "[Ljava/lang/Class;";
+const OBJECT_ARRAY: &str = "[Ljava/lang/Object;";
+const LIST: &str = "Ljava/util/List;";
+
+pub(crate) struct Initialize {
+    pub enabled: u16,
+    pub wrapper: enabled::Guard,
+}
+pub(super) struct Draft {
+    link: Initialize,
+    body: Method,
+    probe: Method,
+    handlers: [[usize; 2]; 2],
+}
+
+impl Draft {
+    pub(super) fn capture(
+        symbols: &mut Symbols<'_, '_>,
+        file: usize,
+        helper: &DexClass,
+        layout: &fields::Layout,
+        error: &DexClass,
+        interface: &DexClass,
+        sites: &iteration::Sites,
+        trace: &lookup::Sites,
+        locate: &impl Fn(&str) -> Option<usize>,
+    ) -> Result<Self> {
+        let method = declared(helper, sites.target, &[2, 0x12])?;
+        let (body, enabled, runner) = recursive::read(
+            symbols, helper, method, layout, error, interface, sites, trace,
+        )?;
+        let (def, class) = local(symbols, symbols.d, file, &trace.trace, OBJECT, locate)?;
+        let (probe, wrapper, guards) = enabled::read(symbols, &class, def, enabled)?;
+        Ok(Self {
+            link: Initialize { enabled, wrapper },
+            body,
+            probe,
+            handlers: [runner, guards],
+        })
+    }
+    pub(super) fn finish(
+        self,
+        bundle: &mut Bundle,
+        trace: &mut Trace,
+        start: &mut ProviderStart,
+        lookup: impl Fn(&str) -> Option<(u16, u16, u32)>,
+    ) {
+        if [NO_METHOD, NO_CLASS, ILLEGAL_STATE, CONSTRUCTOR, LIST]
+            .iter()
+            .any(|s| lookup(s).is_some())
+        {
+            return;
+        }
+        for (i, body) in [&self.body, &self.probe].into_iter().enumerate() {
+            for handler in self.handlers[i] {
+                if trace.edges.trace(9 + i, &body.ops, Some(handler)).is_err() {
+                    return;
+                }
+            }
+        }
+        start.methods.extend([Some(self.body), Some(self.probe)]);
+        bundle.initialize = Some(self.link);
+    }
+}
+
+impl Cursor<'_> {
+    fn int_result(&mut self) -> Result<u8> {
+        let dst = self.local(0xa)?;
+        self.ops.push(Op::Result(dst));
+        Ok(dst)
+    }
+    fn public_call(
+        &mut self,
+        symbols: &mut Symbols<'_, '_>,
+        opcode: u8,
+        regs: &[u8],
+        class: &str,
+        name: &str,
+        sig: &str,
+    ) -> Result<u16> {
+        let method = if opcode == 0x71 && regs.is_empty() {
+            self.end_call()?
+        } else {
+            self.invoke(opcode, regs)?
+        };
+        import(symbols, method, class, name, sig)?;
+        Ok(method)
+    }
+}
