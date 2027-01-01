@@ -284,14 +284,48 @@ fn valid_class(name: &str) -> bool {
         .is_some_and(|path| path.split('/').all(valid_identifier))
 }
 
+// The two descriptor paths use exactly the same ASCII alphabet.
+// A slash separates components and is never an identifier character.
+static IDENTIFIER_BYTE: [bool; 256] = {
+    let mut table = [false; 256];
+    let mut i = 0;
+    while i < table.len() {
+        let b = i as u8;
+        table[i] = b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$' | b'-');
+        i += 1;
+    }
+    table
+};
+
 fn valid_identifier(s: &str) -> bool {
     !s.is_empty()
         && s.chars().all(|c| {
-            c.is_ascii_alphanumeric()
-                || matches!(c, '_' | '$' | '-' | '\u{a1}'..='\u{1fff}'
-            | '\u{2010}'..='\u{2027}' | '\u{2030}'..='\u{d7ff}' | '\u{e000}'..='\u{ffef}')
+            (c.is_ascii() && IDENTIFIER_BYTE[c as usize])
+                || matches!(c, '\u{a1}'..='\u{1fff}' | '\u{2010}'..='\u{2027}'
+                    | '\u{2030}'..='\u{d7ff}' | '\u{e000}'..='\u{ffef}')
         })
 }
+
+fn valid_ascii_class(bytes: &[u8]) -> bool {
+    let [b'L', path @ .., b';'] = bytes else {
+        return false;
+    };
+    let mut named = false;
+    for &byte in path {
+        if IDENTIFIER_BYTE[byte as usize] {
+            named = true;
+        } else if byte == b'/' && named {
+            named = false;
+        } else {
+            return false;
+        }
+    }
+    named
+}
+
+#[cfg(test)]
+#[path = "descriptor_tests.rs"]
+mod descriptor_tests;
 
 impl Symbols<'_, '_> {
     // DEX uses MUTF-8. For BMP characters other than NUL the bytes agree
@@ -303,15 +337,27 @@ impl Symbols<'_, '_> {
         if units > 1024 {
             return Err(Error::Limit);
         }
-        let len = self.d.0[p..]
-            .iter()
-            .take(units * 3 + 1)
-            .position(|&b| b == 0)
-            .ok_or(Bad)?;
-        let s = core::str::from_utf8(self.d.at(p, len)?).map_err(|_| Bad)?;
-        if s.chars().count() != units || !valid_class(s) {
-            return Err(Bad);
-        }
+        // Every MUTF-8 unit needs at least one byte. A zero exactly
+        // at the minimum length admits only single-byte units. Check
+        // the complete grammar, including embedded zeroes, in one pass.
+        let bytes = &self.d.0[p..];
+        let len = if bytes.get(units) == Some(&0) {
+            if !valid_ascii_class(&bytes[..units]) {
+                return Err(Bad);
+            }
+            units
+        } else {
+            let len = bytes
+                .iter()
+                .take(units * 3 + 1)
+                .position(|&b| b == 0)
+                .ok_or(Bad)?;
+            let s = core::str::from_utf8(&bytes[..len]).map_err(|_| Bad)?;
+            if s.chars().count() != units || !valid_class(s) {
+                return Err(Bad);
+            }
+            len
+        };
         *self.work = self.work.checked_sub(len + 1).ok_or(Error::Limit)?;
         Ok((p, len))
     }

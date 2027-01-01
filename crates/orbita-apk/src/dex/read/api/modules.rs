@@ -112,9 +112,13 @@ struct Span {
     len: u16,
 }
 impl Span {
-    fn get(self, text: &str) -> &str {
+    fn range(self) -> core::ops::Range<usize> {
         let start = self.at as usize;
-        &text[start..start + self.len as usize]
+        start..start + self.len as usize
+    }
+
+    fn get(self, text: &str) -> &str {
+        &text[self.range()]
     }
 }
 
@@ -271,11 +275,15 @@ impl Directory {
     }
 
     fn finish(&mut self) -> Result<()> {
-        self.rows.sort_unstable_by_key(|c| c.owner.get(&self.text));
+        // Spans were checked when inserted. UTF-8 byte order is str
+        // order, without rechecking boundaries on every comparison.
+        let text = self.text.as_bytes();
+        let owner = |class: &Class| &text[class.owner.range()];
+        self.rows.sort_unstable_by_key(owner);
         if self
             .rows
             .windows(2)
-            .any(|pair| pair[0].owner.get(&self.text) == pair[1].owner.get(&self.text))
+            .any(|pair| owner(&pair[0]) == owner(&pair[1]))
         {
             return Err(Error::Multidex);
         }

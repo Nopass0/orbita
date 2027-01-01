@@ -337,3 +337,39 @@ fn a_parent_slot_is_local_even_when_the_previous_dex_used_that_id_as_an_owner() 
     );
     assert_ne!(child.parent.at, old.at);
 }
+
+#[test]
+fn byte_sorted_directory_preserves_unicode_lookups_and_rejects_duplicate_owners() {
+    let mut directory = Directory::default();
+    fn insert(directory: &mut Directory, name: &str, file: u16) {
+        let owner = directory.add(name.as_bytes()).unwrap();
+        directory.rows.push(Class {
+            owner,
+            parent: Span::default(),
+            flags: 0,
+            file,
+            ty: 1,
+            parent_id: 0,
+        });
+    }
+    let names = ["L猫;", "La/b;", "Lя;", "La;", "Lя/A;", "La/A;"];
+    for (i, name) in names.iter().enumerate() {
+        insert(&mut directory, name, (i + 1) as u16);
+    }
+    directory.finish().unwrap();
+    let mut ordered = names;
+    ordered.sort_unstable();
+    assert!(
+        directory
+            .rows
+            .iter()
+            .map(|row| row.owner.get(&directory.text))
+            .eq(ordered)
+    );
+    for (i, name) in names.iter().enumerate() {
+        assert_eq!(directory.get(name).unwrap().file as usize, i + 1);
+    }
+    assert!(directory.get("LЯ;").is_none());
+    insert(&mut directory, "Lя;", 7);
+    assert_eq!(directory.finish(), Err(Error::Multidex));
+}
