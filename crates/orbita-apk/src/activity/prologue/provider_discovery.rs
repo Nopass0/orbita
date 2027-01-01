@@ -222,7 +222,7 @@ impl Event<'_> {
 }
 
 impl State {
-    pub(super) fn report_discovery(&self, start: &ProviderStart, out: &mut String) -> Result<()> {
+    pub(super) fn report_discovery(&self, start: &ProviderStart, out: &mut dyn core::fmt::Write) -> Result<()> {
         let Some(link) = &start.discovery else {
             return self.discovery.is_none().then_some(()).ok_or(Bad);
         };

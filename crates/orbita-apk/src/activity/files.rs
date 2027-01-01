@@ -54,7 +54,7 @@ pub(super) fn data_dir(package: &str) -> Result<String> {
 
 // The same two private roots back Context's directory names during
 // early provider initialization and regular post-attach file operations.
-#[cfg(all(feature = "stream-launch", any(test, feature = "startup-probe")))]
+#[cfg(feature = "stream-launch")]
 pub(super) fn private_root(package: &str, cache: bool) -> Result<String> {
     if !crate::valid_id(package) {
         return Err(Bad);

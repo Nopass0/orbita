@@ -38,9 +38,9 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
     let original = ordinary.native_image().unwrap();
     for _ in 0..2 {
         let selected = ordinary.installed_attach_contract().unwrap().unwrap();
-        assert!(!selected.construct_provider);
+        assert!(selected.construct_provider);
         assert!(ordinary.attach.as_ref().unwrap().contract.is_none());
-        assert!(ordinary.provider_target().unwrap().is_none());
+        assert!(ordinary.provider_target().unwrap().is_some());
         assert!(core::ptr::eq(ordinary.native_image().unwrap(), original));
         assert_eq!(ordinary.early.as_ref().unwrap().sdk, Some((45, 0)));
         assert_eq!(source.calls.load(Ordering::Relaxed), reads);
@@ -87,7 +87,8 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
             let image = plan.native_image()?;
             assert_eq!(image.code().len(), 6561);
             assert_eq!(image.starts.load(Ordering::Relaxed), 0);
-            assert_eq!(image.code(), ordinary.native_image()?.code());
+            assert!(ordinary.native_image()?.code().starts_with(image.code()));
+            assert!(ordinary.native_image()?.code().len() > image.code().len());
 
             let catalog = loader.providers.as_ref().expect("signed ProviderInfo");
             let mut out = String::new();
@@ -175,7 +176,7 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         let initial=plan.provider_target()?.expect("signed startup");
         let original=ordinary.native_image()?;
         let full=plan.native_image()?;
-        assert!(full.code().starts_with(original.code()));
+        assert_eq!(full.code(), original.code());
         assert_eq!(initial.process_methods().len(),68);
         let predicate=&initial.process_methods()[21].as_ref().unwrap().ops;
         let end=predicate.len()-3;
@@ -441,7 +442,7 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert_eq!(binding.strategy,12751);
         assert_eq!(binding.strategy_name,"getPathStrategy");
         assert_eq!(initial.create_id(),12757);
-        assert_eq!(full.code().len()-original.code().len(),19096);
+        assert_eq!(full.code().len()-6561,19096);
         assert_eq!(full.starts.load(Ordering::Relaxed),0);
         let (ids, pending)=initial.ids();
         assert_eq!(ids,[12742,12743]);
@@ -455,7 +456,7 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert_eq!(initial.kind(6732,true)?, "Ljava/io/File;");
         assert_eq!(initial.kind(6744,true)?, "Ljava/util/HashMap;");
         assert!(plan.checked_attach_contract(19).is_err());
-        assert!(ordinary.provider_target()?.is_none());
+        assert!(ordinary.provider_target()?.is_some());
         assert_eq!(original.starts.load(Ordering::Relaxed),0);
         std::println!("provider process has {} native bytes, sixty-eight complete methods appended, no host entry",full.code().len());
         Ok((0,String::new()))

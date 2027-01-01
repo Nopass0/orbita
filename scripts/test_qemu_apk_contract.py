@@ -28,8 +28,8 @@ def lines(arm, level, providers=False):
     records = ["Orbita Phone ARM64 EL1", probe["arm_fixture"].READY] if arm else ["UEFI entry reached"]
     records += [
         "APK stream Install elapsed_ms=Some(100) result=Ok(None)",
-        event(arm, 7, (8932 if arm else 6561, 88, 113)),
-        "APK stream Open elapsed_ms=Some(3) result=Ok(Some(Providers { count: 4 }))",
+        event(arm, 7, (35172 if arm else 25657, 1087, 1460)),
+        "APK stream Open elapsed_ms=Some(3) result=Ok(Some(Providers { count: 1 }))",
         "APK prologue refused File unavailable in this home",
         event(arm, 8, (35172 if arm else 25657, 1087, 1460) if providers else (8932 if arm else 6561, 88, 113)),
     ]
@@ -72,7 +72,8 @@ class Contract(unittest.TestCase):
                     result = probe["validate"](log, arm, level)
                 self.assertEqual(result["platform_sdk"], 0)
                 self.assertEqual(result["ordinary_attach_api"], 19)
-                self.assertEqual(result["ordinary_pending_providers"], 4)
+                self.assertEqual(result["ordinary_initialized_providers"], 3)
+                self.assertEqual(result["ordinary_pending_providers"], 1)
                 self.assertEqual(result["ordinary_guest_open_ms"], 3)
                 self.assertEqual(result["diagnostic_attach_api"], level)
                 self.assertEqual(result["completed_methods"], 13)
@@ -326,9 +327,11 @@ class Contract(unittest.TestCase):
                 ("text_defaults=11", "text_defaults=10"), ("ops=19", "ops=18"),
                 ("pending attachInfo=12745", "attached"), ("no entry", "started"),
                 ("calls=88", "calls=87"), ("steps=113", "steps=112"),
+                ("calls=1087", "calls=88"), ("steps=1460", "steps=113"),
+                ("Providers { count: 1 }", "Providers { count: 4 }"),
                 (probe["CERT"], "0"*64), (probe["APK"][2], "1"*64),
-                ("Providers { count: 4 }", "Providers { count: 3 }"),
-                ("Providers { count: 4 }", 'Exception { method: 779, unit: 139, message: "SDK 0" }'),
+                ("Providers { count: 1 }", "Providers { count: 3 }"),
+                ("Providers { count: 1 }", 'Exception { method: 779, unit: 139, message: "SDK 0" }'),
                 ("guard=ok" if arm else "pid=8", "guard=no" if arm else "pid=7"),
             ]:
                 self.assertIn(a, text)

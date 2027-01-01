@@ -10,7 +10,7 @@ pub(crate) struct Contract {
     minimum: u32,
     tested: u8,
     matched: u8,
-    #[cfg(all(feature = "stream-launch", any(test, feature = "startup-probe")))]
+    #[cfg(feature = "stream-launch")]
     pub(crate) construct_provider: bool,
 }
 
@@ -107,7 +107,17 @@ impl Bootstrap {
             return Ok(None);
         };
         match self.checked_attach_contract(api as u8) {
-            Ok(profile) => Ok(Some(profile)),
+            Ok(mut profile) => {
+                // Source, owner, minimum API, early calls and all declared
+                // providers were checked for this Open. A missing projection
+                // leaves the first dependency pending. A changed file fails.
+                profile.construct_provider = match self.first_provider() {
+                    Ok(_) => true,
+                    Err(Error::Framework) => false,
+                    Err(error) => return Err(error),
+                };
+                Ok(Some(profile))
+            }
             Err(Error::Framework) => Ok(None),
             Err(error) => Err(error),
         }
@@ -251,7 +261,7 @@ impl Bootstrap {
             minimum,
             tested: 0,
             matched: 0,
-            #[cfg(all(feature = "stream-launch", any(test, feature = "startup-probe")))]
+            #[cfg(feature = "stream-launch")]
             construct_provider: false,
         })
     }

@@ -398,7 +398,7 @@ enum Value {
     Provider,
     ProviderInfo,
     ProviderAuthority,
-    #[cfg(all(feature = "stream-launch", any(test, feature = "startup-probe")))]
+    #[cfg(feature = "stream-launch")]
     ProviderText(u8),
     Failure(crate::dex::ProviderFailure, Option<u16>),
     PackageLoader,

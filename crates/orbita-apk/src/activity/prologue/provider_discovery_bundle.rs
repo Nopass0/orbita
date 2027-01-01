@@ -318,7 +318,7 @@ impl Event<'_> {
 }
 
 impl Runtime {
-    pub(super) fn report_bundle(&self, link: &Discovery, out: &mut String) -> Result<()> {
+    pub(super) fn report_bundle(&self, link: &Discovery, out: &mut dyn core::fmt::Write) -> Result<()> {
         let trace = link.trace.as_ref().ok_or(Bad)?;
         let Some(bundle) = &trace.bundle else {
             return (self.calls[8] == 0 && self.helper.bound(link)?)

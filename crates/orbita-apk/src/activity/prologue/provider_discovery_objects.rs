@@ -130,7 +130,7 @@ impl Runtime {
         &self,
         link: &Discovery,
         current: usize,
-        out: &mut String,
+        out: &mut dyn core::fmt::Write,
     ) -> Result<()> {
         let init = link
             .trace

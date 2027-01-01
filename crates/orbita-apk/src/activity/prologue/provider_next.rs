@@ -217,7 +217,7 @@ impl State {
             )
     }
 
-    pub(super) fn report_following(&self, start: &ProviderStart, out: &mut String) -> Result<()> {
+    pub(super) fn report_following(&self, start: &ProviderStart, out: &mut dyn core::fmt::Write) -> Result<()> {
         let Some(link) = &start.following else {
             return (self.following.is_none() && self.calls[10..].iter().all(|v| *v == 0))
                 .then_some(())

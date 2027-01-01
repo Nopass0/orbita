@@ -7,7 +7,7 @@ impl State {
         self.attached.is_some()
     }
 
-    fn waiting(&self, out: &mut String, id: u16, name: &str, from: usize) -> Result<&'static str> {
+    fn waiting(&self, out: &mut dyn core::fmt::Write, id: u16, name: &str, from: usize) -> Result<&'static str> {
         let a = self.attachment.as_ref().ok_or(Bad)?;
         if self.initialized() || a.waiting != Some(id) || self.calls[from..].iter().any(|&c| c != 0)
         {
@@ -20,7 +20,7 @@ impl State {
     pub(in crate::activity::prologue) fn report(
         &self,
         start: &ProviderStart,
-        out: &mut String,
+        out: &mut dyn core::fmt::Write,
     ) -> Result<&'static str> {
         if self.detached == self.attachment.is_some() || self.calls[..2].contains(&0) {
             return Err(Bad);
@@ -83,7 +83,7 @@ impl State {
             if a.monitor.is_some() {
                 return Err(Bad);
             }
-            out.push_str(" monitor_held=false");
+            out.write_str(" monitor_held=false").map_err(|_| Bad)?;
             return self.waiting(out, binding.strategy, &binding.strategy_name, 4);
         };
         if self.calls[4] == 0 {

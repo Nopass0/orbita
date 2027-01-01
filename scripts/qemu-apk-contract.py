@@ -213,7 +213,8 @@ def validate(text, arm, level, providers=False):
         arm_fixture.check_native(text)
     return {"architecture": "aarch64" if arm else "x86_64", "file_sha256": APK[2],
             "certificate_sha256": CERT, "platform_sdk": 0, "ordinary_attach_api": 19,
-            "ordinary_pending_providers": len(PROVIDERS), "ordinary_guest_open_ms": timings[1],
+            "ordinary_initialized_providers": 3, "ordinary_pending_providers": len(PROVIDERS) - 3,
+            "ordinary_guest_open_ms": timings[1],
             "diagnostic_attach_api": level, "code_bytes": event[0], "calls": event[1], "steps": event[2],
             "completed_methods": len(ROUTE) + (57 if providers else 0),
             "pending_providers": len(PROVIDERS) - (3 if providers else 0),

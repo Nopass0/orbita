@@ -16,7 +16,7 @@ use core::fmt::Write;
 
 mod create;
 mod early;
-#[cfg(all(feature = "stream-launch", any(test, feature = "startup-probe")))]
+#[cfg(feature = "stream-launch")]
 mod provider;
 pub(crate) use early::Contract;
 #[cfg(all(test, feature = "stream-launch"))]
@@ -153,9 +153,9 @@ struct Event<'a> {
     context: Option<Context<'a>>,
     early: Option<early::Runtime>,
     installed_contract: Option<Contract>,
-    #[cfg(all(feature = "stream-launch", any(test, feature = "startup-probe")))]
+    #[cfg(feature = "stream-launch")]
     provider: Option<provider::State>,
-    #[cfg(all(feature = "stream-launch", any(test, feature = "startup-probe")))]
+    #[cfg(feature = "stream-launch")]
     provider_xml: Option<crate::providers::Document<'a>>,
 }
 
@@ -175,9 +175,9 @@ impl<'a> Event<'a> {
             context: None,
             early: None,
             installed_contract: None,
-            #[cfg(all(feature = "stream-launch", any(test, feature = "startup-probe")))]
+            #[cfg(feature = "stream-launch")]
             provider: None,
-            #[cfg(all(feature = "stream-launch", any(test, feature = "startup-probe")))]
+            #[cfg(feature = "stream-launch")]
             provider_xml: None,
         }
     }
@@ -656,9 +656,8 @@ impl<'a> Event<'a> {
     fn report(self) -> Result<String> {
         let completed = self.completed()?;
         if self.installed_contract.is_some() {
-            // The Phone consumes the verified boundary directly. It does
-            // not need the terminal transcript or a second XML inflation
-            // to describe providers which this event never entered.
+            // after_attach validated any provider returns with the same
+            // signed XML. Phone consumes that boundary without a transcript.
             self.checked_context()?;
             self.plan.application_class()?;
             if self.early.is_none() {
@@ -702,9 +701,9 @@ impl<'a> Event<'a> {
             }
             out.push('\n');
         }
-        #[cfg(all(feature = "stream-launch", any(test, feature = "startup-probe")))]
+        #[cfg(feature = "stream-launch")]
         let mut calls = self.provider.as_ref().map_or(0, provider::State::calls);
-        #[cfg(not(all(feature = "stream-launch", any(test, feature = "startup-probe"))))]
+        #[cfg(not(feature = "stream-launch"))]
         let mut calls = 0;
         for row in &self.entries {
             let b = &plan.bindings[row.index];
@@ -834,17 +833,14 @@ impl<'a> Event<'a> {
                         && file.installed_reference()
                         && let Some(catalog) = &plan.loader()?.providers
                     {
-                        #[cfg(any(test, feature = "startup-probe"))]
                         let loaded = self.provider_xml.as_ref();
-                        #[cfg(not(any(test, feature = "startup-probe")))]
-                        let loaded = None;
                         if let Some(xml) = loaded {
                             catalog.report_with(plan, &mut out, Some(xml))?;
                         } else {
                             catalog.report(plan, &mut out)?;
                         }
                     }
-                    #[cfg(all(feature = "stream-launch", any(test, feature = "startup-probe")))]
+                    #[cfg(feature = "stream-launch")]
                     if let Some(runtime) = &self.provider {
                         let at = runtime.report(plan.provider_target()?.ok_or(Bad)?, &mut out)?;
                         if runtime.initialized() {

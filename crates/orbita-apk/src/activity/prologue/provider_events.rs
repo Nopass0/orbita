@@ -32,7 +32,7 @@ impl Progress {
     pub(super) fn opened(&self) -> bool {
         self.next != 0
     }
-    pub(super) fn report(&self, out: &mut String) -> Result<()> {
+    pub(super) fn report(&self, out: &mut dyn core::fmt::Write) -> Result<()> {
         if !self.opened() {
             return Err(Bad);
         }

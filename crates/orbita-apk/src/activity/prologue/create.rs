@@ -16,14 +16,30 @@ impl Event<'_> {
         let attach = self.plan.attach.as_ref().ok_or(Bad)?;
         let lifecycle = attach.lifecycle.as_ref().ok_or(Bad)?;
         if !lifecycle.providers.is_empty() {
-            #[cfg(all(feature = "stream-launch", any(test, feature = "startup-probe")))]
-            if let Some(target) = self.plan.provider_target()? {
+            let count = lifecycle.providers.len();
+            #[cfg(feature = "stream-launch")]
+            let count = if self.installed_contract.or(attach.contract)
+                .is_some_and(|contract| contract.construct_provider)
+            {
+                let target = self.plan.provider_target()?.ok_or(Bad)?;
                 self.construct_provider(target)?;
-            }
+                let state = self.provider.as_ref().ok_or(Bad)?;
+                if self.installed_contract.is_some() {
+                    // Validate the same returns and XML cursor as the console
+                    // without building a transcript or inflating a second XML.
+                    let at = state.report(target, &mut provider::Validate)?;
+                    if state.initialized()
+                        && (at != "after" || !self.provider_xml.as_ref().ok_or(Bad)?.finished())
+                    {
+                        return Err(Bad);
+                    }
+                }
+                count.checked_sub(state.completed()).ok_or(Bad)?
+            } else {
+                count
+            };
             self.phase = Phase::ProvidersPending;
-            return Ok(StreamStop::Providers {
-                count: lifecycle.providers.len(),
-            });
+            return Ok(StreamStop::Providers { count });
         }
         // An attach contract alone never grants authority to enter
         // an Application callback or an Activity at that API level.

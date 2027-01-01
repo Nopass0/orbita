@@ -1,14 +1,12 @@
 //! A bounded projection of the first paths provider in the same signed
-//! class path. Only a fresh provider experiment can map the initializer
-//! and constructor. onCreate waits for the actual attachInfo override.
+//! class path. Provider code requires either a checked installed open or
+//! an explicit developer contract. The attachInfo override must return.
 use super::*;
 use core::fmt::Write;
-#[cfg(any(test, feature = "startup-probe"))]
 #[path = "provider_start/attach.rs"]
 mod attach;
 #[path = "provider_start/lower.rs"]
 mod lower;
-#[cfg(any(test, feature = "startup-probe"))]
 pub(crate) use attach::{
     Cache, Discovery, DiscoveryDraft, FollowDraft, FollowKind, Following, Override, Parser, Plain,
     PlainDraft, XmlApi,
@@ -241,17 +239,11 @@ pub(crate) struct ProviderStart {
     // DEX identities are never used as primary method slots.
     ids: [u16; 3],
     methods: Vec<Option<Method>>,
-    #[cfg(any(test, feature = "startup-probe"))]
     pub(crate) following: Option<Following>,
-    #[cfg(any(test, feature = "startup-probe"))]
     pub(crate) plain: Vec<Plain>,
-    #[cfg(any(test, feature = "startup-probe"))]
     pub(crate) discovery: Option<Discovery>,
-    #[cfg(any(test, feature = "startup-probe"))]
     pub(crate) binding: Option<Override>,
-    #[cfg(any(test, feature = "startup-probe"))]
     pub(crate) cache: Option<Cache>,
-    #[cfg(any(test, feature = "startup-probe"))]
     pub(crate) parser: Option<Parser>,
     scope: Scope,
     attach: u16,
@@ -350,9 +342,7 @@ impl ProviderStart {
         }
         // A missing or unsupported override never authorizes a call to
         // onCreate. Only an exact body can add the final two entry points.
-        #[cfg(any(test, feature = "startup-probe"))]
         let mut cache = None;
-        #[cfg(any(test, feature = "startup-probe"))]
         let binding = attach::compile(&mut symbols, &mut scope, &class, attach, def)
             .ok()
             .map(|(body, checked, lookup)| {
@@ -363,7 +353,6 @@ impl ProviderStart {
                 }
                 checked
             });
-        #[cfg(any(test, feature = "startup-probe"))]
         let parser = cache.as_ref().and_then(|lookup| {
             let (init, body, mut link, root) =
                 attach::parse(&mut symbols, &mut scope, &class, lookup, _class_ordinal).ok()?;
@@ -382,17 +371,11 @@ impl ProviderStart {
             Some(link)
         });
         Ok(Self {
-            #[cfg(any(test, feature = "startup-probe"))]
             parser,
-            #[cfg(any(test, feature = "startup-probe"))]
             following: None,
-            #[cfg(any(test, feature = "startup-probe"))]
             plain: Vec::new(),
-            #[cfg(any(test, feature = "startup-probe"))]
             discovery: None,
-            #[cfg(any(test, feature = "startup-probe"))]
             binding,
-            #[cfg(any(test, feature = "startup-probe"))]
             cache,
             file,
             ty,
@@ -479,7 +462,6 @@ impl ProviderStart {
     }
 }
 
-#[cfg(any(test, feature = "startup-probe"))]
 impl Bootstrap {
     // A cached image is immutable. A request for more code may be made
     // only on a fresh plan before any process has received it.
@@ -488,6 +470,7 @@ impl Bootstrap {
         target_os = "uefi",
         all(target_os = "none", target_arch = "aarch64")
     ))]
+    #[cfg(any(test, feature = "startup-probe"))]
     pub(crate) fn request_provider_contract(&mut self, api: u8) -> Result<()> {
         if self.image.get().is_some() {
             return Err(Error::Framework);
@@ -499,7 +482,7 @@ impl Bootstrap {
         Ok(())
     }
 
-    fn first_provider(&self) -> Result<&ProviderStart> {
+    pub(crate) fn first_provider(&self) -> Result<&ProviderStart> {
         let loader = self.loader()?;
         let attach = self.attach.as_ref().ok_or(Bad)?;
         let catalog = loader.providers.as_ref().ok_or(Error::Framework)?;
@@ -558,12 +541,12 @@ impl Bootstrap {
     }
 
     pub(crate) fn provider_target(&self) -> Result<Option<&ProviderStart>> {
-        if self
-            .attach
-            .as_ref()
-            .and_then(|a| a.contract)
-            .is_some_and(|c| c.construct_provider)
-        {
+        let contract = match self.attach.as_ref().and_then(|a| a.contract) {
+            // An explicitly attach-only command must remain attach-only.
+            Some(selection) => Some(selection),
+            None => self.installed_attach_contract()?,
+        };
+        if contract.is_some_and(|c| c.construct_provider) {
             self.first_provider().map(Some)
         } else {
             Ok(None)
@@ -571,7 +554,6 @@ impl Bootstrap {
     }
 }
 
-#[cfg(any(test, feature = "startup-probe"))]
 impl ProviderStart {
     // The interface and all system exceptions are verified across the
     // complete class path before a local cast or catch can use them.
@@ -647,7 +629,6 @@ impl ProviderStart {
     // A synchronized predicate returns after monitor-exit. Its trailing
     // catch-all is reached only on exceptions and must still rethrow the
     // same cause after releasing the same monitor.
-    #[cfg(any(test, feature = "startup-probe"))]
     pub(crate) fn valid_return(index: usize, ops: &[Op], next: usize) -> bool {
         use crate::dex::StartupOp;
         if index != 21 {

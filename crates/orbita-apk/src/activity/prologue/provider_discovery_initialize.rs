@@ -360,7 +360,7 @@ impl Event<'_> {
 }
 
 impl Runtime {
-    pub(super) fn report_initialize(&self, link: &Discovery, out: &mut String) -> Result<()> {
+    pub(super) fn report_initialize(&self, link: &Discovery, out: &mut dyn core::fmt::Write) -> Result<()> {
         let bundle = link
             .trace
             .as_ref()

@@ -383,7 +383,7 @@ impl Event<'_> {
 }
 
 impl Runtime {
-    pub(super) fn report_lookup(&self, link: &Discovery, out: &mut String) -> Result<()> {
+    pub(super) fn report_lookup(&self, link: &Discovery, out: &mut dyn core::fmt::Write) -> Result<()> {
         let Some(trace) = &link.trace else {
             return self.calls[5..]
                 .iter()

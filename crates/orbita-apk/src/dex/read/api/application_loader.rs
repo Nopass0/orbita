@@ -12,11 +12,11 @@ struct Application {
     rows: Vec<Row>,
     #[cfg(feature = "stream-launch")]
     providers: Option<crate::providers::Catalog>,
-    #[cfg(all(feature = "stream-launch", any(test, feature = "startup-probe")))]
+    #[cfg(feature = "stream-launch")]
     following: Option<bootstrap::FollowDraft>,
-    #[cfg(all(feature = "stream-launch", any(test, feature = "startup-probe")))]
+    #[cfg(feature = "stream-launch")]
     plain: Vec<bootstrap::PlainDraft>,
-    #[cfg(all(feature = "stream-launch", any(test, feature = "startup-probe")))]
+    #[cfg(feature = "stream-launch")]
     discovery: Option<bootstrap::DiscoveryDraft>,
 }
 
@@ -46,11 +46,11 @@ impl ModuleReview for Application {
             rows: Vec::new(),
             #[cfg(feature = "stream-launch")]
             providers: None,
-            #[cfg(all(feature = "stream-launch", any(test, feature = "startup-probe")))]
+            #[cfg(feature = "stream-launch")]
             following: None,
-            #[cfg(all(feature = "stream-launch", any(test, feature = "startup-probe")))]
+            #[cfg(feature = "stream-launch")]
             plain: Vec::new(),
-            #[cfg(all(feature = "stream-launch", any(test, feature = "startup-probe")))]
+            #[cfg(feature = "stream-launch")]
             discovery: None,
         })
     }
@@ -63,10 +63,10 @@ impl ModuleReview for Application {
         // still waits for uniqueness, the final page and source checks.
         self.primary =
             members.scan_application_with_primary(|file, body, capacity, _primary| {
-                #[cfg(all(feature = "stream-launch", any(test, feature = "startup-probe")))]
+                #[cfg(feature = "stream-launch")]
                 let first = self.directory.rows.len();
                 self.index(file, body, capacity)?;
-                #[cfg(all(feature = "stream-launch", any(test, feature = "startup-probe")))]
+                #[cfg(feature = "stream-launch")]
                 if let Some(draft) = &mut self.following {
                     // Capture only signed-member candidates while both buffers
                     // are borrowed. Resolving them still waits for select().
@@ -96,7 +96,7 @@ impl ModuleReview for Application {
             .index_member(file, bytes, (file == 1).then_some(&mut self.rows))?;
         // Consume only the checked rows just added for this DEX. The ZIP
         // scanner owns the original bytes, so no secondary image is kept.
-        #[cfg(all(feature = "stream-launch", any(test, feature = "startup-probe")))]
+        #[cfg(feature = "stream-launch")]
         if self.following.is_none()
             && let Some((binary, _)) = self.providers.as_ref().and_then(|p| p.next_details())
         {
@@ -111,7 +111,7 @@ impl ModuleReview for Application {
                     bootstrap::FollowDraft::capture(bytes, file, ordinal, &owner, locate).ok();
             }
         }
-        #[cfg(all(feature = "stream-launch", any(test, feature = "startup-probe")))]
+        #[cfg(feature = "stream-launch")]
         if let Some(catalog) = &self.providers {
             // Project only contiguous, active simple declarations. A
             // secondary DEX may appear before its predecessor's module.
@@ -192,7 +192,7 @@ impl ModuleReview for Application {
             // Retain the original pending provider on this path.
             catalog.initial = None;
         }
-        #[cfg(all(feature = "stream-launch", any(test, feature = "startup-probe")))]
+        #[cfg(feature = "stream-launch")]
         if let Some(start) = self.providers.as_mut().and_then(|p| p.initial.as_mut()) {
             start.finish_cache(|name| self.directory.get(name).map(|c| (c.file, c.ty, c.flags)));
         }
@@ -246,7 +246,7 @@ impl SignedClassPath {
         let primary = DexIndex::from_checked_rows(vec![Cow::Owned(app.primary)], app.rows)?;
         #[cfg(feature = "stream-launch")]
         let catalog = app.providers;
-        #[cfg(all(feature = "stream-launch", any(test, feature = "startup-probe")))]
+        #[cfg(feature = "stream-launch")]
         let catalog = {
             let mut catalog = catalog;
             if let Some(draft) = app.following

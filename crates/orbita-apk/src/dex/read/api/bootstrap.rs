@@ -18,7 +18,7 @@ mod provider_start;
 pub(crate) use early::{Cell, Early, ObjectKind, Service};
 #[cfg(feature = "stream-launch")]
 pub(crate) use provider_start::ProviderStart;
-#[cfg(all(feature = "stream-launch", any(test, feature = "startup-probe")))]
+#[cfg(feature = "stream-launch")]
 pub(crate) use provider_start::{
     Discovery, DiscoveryDraft, FollowDraft, FollowKind, Following, Initial as ProviderValue,
     Override as ProviderAttach, PlainDraft, Service as ProviderService, XmlApi as ProviderXmlApi,
@@ -111,7 +111,8 @@ pub(crate) struct Bootstrap {
     pub bindings: Vec<Binding>,
     pub methods: Vec<Option<Method>>,
     #[cfg(feature = "stream-launch")]
-    image: core::cell::OnceCell<crate::native::Image>,
+    // The second member binds the cached entry table to its provider tail.
+    image: core::cell::OnceCell<(crate::native::Image, usize)>,
 }
 
 impl Bootstrap {
@@ -127,20 +128,17 @@ impl Bootstrap {
             Ok(())
         };
         check()?;
-        if let Some(image) = self.image.get() {
-            return Ok(image);
-        }
-        #[cfg(any(test, feature = "startup-probe"))]
         let tail = self
             .provider_target()?
             .map(ProviderStart::process_methods)
             .unwrap_or_default();
-        #[cfg(not(any(test, feature = "startup-probe")))]
-        let tail = &[];
+        if let Some((image, linked)) = self.image.get() {
+            return (*linked == tail.len()).then_some(image).ok_or(Error::Changed);
+        }
         let image = crate::native::Image::compile_with(&self.methods, tail)?;
         check()?;
-        self.image.set(image).map_err(|_| Error::State)?;
-        self.image.get().ok_or(Error::State)
+        self.image.set((image, tail.len())).map_err(|_| Error::State)?;
+        self.image.get().map(|(image, _)| image).ok_or(Error::State)
     }
 
     #[cfg(any(

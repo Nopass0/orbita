@@ -6,7 +6,7 @@ impl State {
         &self,
         link: &Following,
         p: &Progress,
-        out: &mut String,
+        out: &mut dyn core::fmt::Write,
     ) -> Result<()> {
         let counter = link.counter.as_ref().ok_or(Bad)?;
         let second = &counter.layouts[1];

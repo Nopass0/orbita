@@ -94,7 +94,6 @@ impl Visitor for Paths {
 // This document accepts only a flat, text-free <paths> tree. Preserve
 // source order and Android XmlBlock.Parser's initial START_DOCUMENT event.
 // Advancing the cursor borrows the verified rules and never reopens a ZIP.
-#[cfg(any(test, feature = "startup-probe"))]
 impl Document<'_> {
     pub(crate) fn roots(&self) -> usize {
         self.paths.len()

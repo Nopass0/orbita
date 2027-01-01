@@ -47,9 +47,7 @@ pub(crate) struct Document<'a> {
     id: u32,
     name: String,
     paths: paths::Paths,
-    #[cfg(any(test, feature = "startup-probe"))]
     cursor: usize,
-    #[cfg(any(test, feature = "startup-probe"))]
     marker: Option<(u32, String)>,
 }
 
@@ -88,7 +86,6 @@ impl Catalog {
         (!row.exported && row.grants && row.paths.is_some()).then_some(row.name.as_str())
     }
 
-    #[cfg(any(test, feature = "startup-probe"))]
     pub(crate) fn first_details(&self) -> Result<(&str, bool, bool)> {
         let row = self.rows.first().ok_or(Bad)?;
         Ok((&row.authority, row.exported, row.grants))
@@ -96,7 +93,6 @@ impl Catalog {
 
     // Preserve declaration order even if the next class has no paths
     // metadata. Other protection contracts must be linked independently.
-    #[cfg(any(test, feature = "startup-probe"))]
     pub(crate) fn next_details(&self) -> Option<(&str, &str)> {
         self.first_paths_class()?;
         let row = self.rows.get(1)?;
@@ -106,7 +102,6 @@ impl Catalog {
 
     // Keep manifest order. A provider with metadata needs its own
     // verified loader, so it also blocks all later simple callbacks.
-    #[cfg(any(test, feature = "startup-probe"))]
     pub(crate) fn plain_details(&self, index: usize) -> Option<(&str, &str, bool, bool)> {
         self.next_details()?;
         let row = self.rows.get(index)?;
@@ -118,7 +113,6 @@ impl Catalog {
 
     // A private declaration with string metadata can follow the simple
     // run. Do not use a later row when this one cannot be linked.
-    #[cfg(any(test, feature = "startup-probe"))]
     pub(crate) fn discovery_details(&self, index: usize) -> Option<(&str, &str, usize)> {
         self.next_details()?;
         let row = self.rows.get(index)?;
@@ -136,7 +130,6 @@ impl Catalog {
 
     // Projection sees names only during the authenticated member scan.
     // No map reaches an application until installed_metadata succeeds.
-    #[cfg(any(test, feature = "startup-probe"))]
     pub(crate) fn discovery_keys(&self, index: usize) -> Result<Vec<&str>> {
         self.discovery_details(index).ok_or(Bad)?;
         Ok(self
@@ -151,7 +144,6 @@ impl Catalog {
 
     // The package manager can open only this installed declaration and
     // only for a request using the matching binary class and GET_META_DATA.
-    #[cfg(any(test, feature = "startup-probe"))]
     pub(crate) fn installed_metadata<'a>(
         &'a self,
         plan: &Bootstrap,
@@ -171,7 +163,6 @@ impl Catalog {
 
     // GET_META_DATA on the calling package's own active paths provider.
     // No resolver for foreign authorities or published grants is implied.
-    #[cfg(any(test, feature = "startup-probe"))]
     pub(crate) fn resolve_paths(&self, authority: &str, flags: i32) -> Result<u32> {
         let row = self.rows.first().ok_or(Bad)?;
         if flags != 0x80 || row.authority != authority || self.first_paths_class().is_none() {
@@ -206,15 +197,12 @@ impl Catalog {
             .ok_or(Error::Storage)?;
         let files = self.files.as_ref().ok_or(Error::Resources)?;
         let table = file.provider_resource(files, None)?;
-        #[cfg(any(test, feature = "startup-probe"))]
         let marker = plan
             .provider_target()?
             .and_then(|s| s.discovery.as_ref())
             .and_then(|d| d.trace.as_ref())
             .and_then(|t| t.bundle.as_ref())
             .map(|b| (b.resource, b.key.as_str()));
-        #[cfg(not(any(test, feature = "startup-probe")))]
-        let marker = None;
         let (name, _literal) = provider_values(&table, &plan.package, id, marker)?;
         drop(table);
         let bytes = file.provider_resource(files, Some(&name))?;
@@ -225,14 +213,11 @@ impl Catalog {
             id,
             name,
             paths,
-            #[cfg(any(test, feature = "startup-probe"))]
             cursor: 0,
-            #[cfg(any(test, feature = "startup-probe"))]
             marker: _literal,
         })
     }
 
-    #[cfg(any(test, feature = "startup-probe"))]
     pub(crate) fn load_xml(
         &self,
         plan: &Bootstrap,
@@ -297,10 +282,7 @@ impl Catalog {
         } else if loaded.is_some() {
             return Err(Error::Changed);
         }
-        #[cfg(any(test, feature = "startup-probe"))]
         let constructing = plan.provider_target()?.is_some();
-        #[cfg(not(any(test, feature = "startup-probe")))]
-        let constructing = false;
         if !constructing && let Some(initial) = &self.initial {
             let class = loader
                 .lookup(self.first_paths_class().ok_or(Bad)?)?
@@ -319,7 +301,6 @@ struct Manifest<'a> {
     current: Option<usize>,
 }
 
-#[cfg(any(test, feature = "startup-probe"))]
 impl Document<'_> {
     pub(crate) fn string<'a>(&'a self, plan: &Bootstrap, id: u32) -> Result<&'a str> {
         self.owner.live(plan)?;

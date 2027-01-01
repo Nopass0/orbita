@@ -175,7 +175,7 @@ impl State {
         row.steps[phase] += cost;
         Ok(done)
     }
-    pub(super) fn report_plain(&self, start: &ProviderStart, out: &mut String) -> Result<()> {
+    pub(super) fn report_plain(&self, start: &ProviderStart, out: &mut dyn core::fmt::Write) -> Result<()> {
         if self.plain.len() != start.plain.len() {
             return Err(Bad);
         }

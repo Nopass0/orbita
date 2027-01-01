@@ -240,7 +240,7 @@ impl State {
         class.initialize(op, frame)
     }
 
-    pub(super) fn report_counter(&self, link: &Following, out: &mut String) -> Result<()> {
+    pub(super) fn report_counter(&self, link: &Following, out: &mut dyn core::fmt::Write) -> Result<()> {
         let counter = link.counter.as_ref().ok_or(Bad)?;
         let progress = self
             .following

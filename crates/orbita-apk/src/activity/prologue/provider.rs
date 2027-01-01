@@ -28,6 +28,20 @@ mod root;
 use crate::dex::bootstrap::ProviderXmlApi as XmlApi;
 const MAX_OBJECTS: usize = 32;
 
+// Phone validates the same object graph as diagnostics. Skip both
+// allocation and formatting of the terminal report on the ordinary path.
+pub(super) struct Validate;
+
+impl core::fmt::Write for Validate {
+    fn write_str(&mut self, _: &str) -> core::fmt::Result {
+        Ok(())
+    }
+
+    fn write_fmt(&mut self, _: core::fmt::Arguments<'_>) -> core::fmt::Result {
+        Ok(())
+    }
+}
+
 enum Object {
     New(Service),
     Strategy(parser::Strategy),
