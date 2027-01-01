@@ -992,6 +992,11 @@ impl Machine<'_> {
             return Err(22);
         }
         self.vm.readable(v, count as usize * 16)?;
+        if !write && count != 0
+            && let Some(result) = self.events.counter_readv(&mut self.vm, n, v, count)
+        {
+            return result;
+        }
         if write && count > 1 && self.fd(n)?.user_control().is_some() {
             // Never install the first valid iovec of a malformed map.
             let mut record = Vec::new();

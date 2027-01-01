@@ -12,6 +12,7 @@ use crate::time::Duration;
 mod display_watchers;
 #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(any(feature = "tools", target_os = "orbita"))))]
 pub(in crate::runtime) mod resume;
+mod counter;
 mod delivery;
 mod identity;
 use identity::Key;
@@ -450,18 +451,7 @@ impl Events {
             Source::Changes(q) => q.borrow_mut().read(vm, p, n)?,
             Source::Timer(timer) => timer.borrow_mut().read(vm, p, n)?,
             Source::Counter { count, semaphore } => {
-                let mut count = count.borrow_mut();
-                if n < 8 {
-                    return Err(22);
-                }
-                if count.value == 0 {
-                    return Err(11);
-                }
-                let v = if *semaphore { 1 } else { count.value };
-                vm.put(p, v)?;
-                count.value -= v;
-                count.reads = count.reads.wrapping_add(1);
-                8
+                count.borrow_mut().consume(*semaphore, n, |v| vm.put(p, v))?
             }
             Source::Pipe {
                 buf,
