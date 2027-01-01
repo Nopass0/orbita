@@ -341,6 +341,11 @@ function authorizationRefusal(value,req) {
     if(/^(?:Bearer|OAuth)$/i.test(value)) return 7;
     return /^(?:Bearer|OAuth) +[a-z0-9._~+\/-]+=*$/i.test(value)?0:1;
 }
+// Only a value explicitly supplied by the script is eligible. Never
+// source identity from hardware, cookies, storage, or a previous request.
+function pageId(name) {
+    return name==="device-id" || name==="x-device-id" || name==="client-session-id";
+}
 function requestField(name,value) {
     if(!value || value.length>128 || /[^ -~]/.test(value)) return false;
     const weight=/^(?:0(?:\.[0-9]{0,3})?|1(?:\.0{0,3})?)$/;
@@ -378,6 +383,7 @@ function requestField(name,value) {
             return true;
         }
         case "pragma":return value.toLowerCase()==="no-cache";
+        case "device-id":case "x-device-id":case "client-session-id":
         case "client-id":case "client-version":case "x-api-version":
         case "x-client-id":case "x-client-version":case "x-request-id":case "x-requested-with":
             return /^[a-zA-Z0-9._-]+$/.test(value);
@@ -413,6 +419,7 @@ function requestPayload(req) {
             // Record the branch that actually denied this request. Do not
             // inspect subsequent names or re-read any value for diagnostics.
             const invalid=name==="authorization"?authorizationRefusal(value,req):
+                pageId(name) && !bodyInfo(req).secure?6:
                 requestField(name,value)?0:(name==="range" || name==="content-type"?4:1);
             const denied=invalid || (fields && fields.length>=8?2:(bytes+=name.length+value.length+4)>768?3:0);
             if(denied) throw rejectedHeader(name,TypeError("Unsupported request header"),denied);

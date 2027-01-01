@@ -1,6 +1,7 @@
 //! Additional Fetch fields are a closed set. Never accept a page-supplied
-//! name for framing, device identity, origin or routing. Explicit HTTP
-//! tokens require separate HTTPS and CORS checks in the transport.
+//! name for framing, origin or routing. Application identifiers are
+//! supplied by the page only. They and explicit HTTP tokens require
+//! separate HTTPS and CORS checks in the transport.
 use alloc::{string::String, vec::Vec};
 use zeroize::Zeroizing;
 
@@ -58,6 +59,22 @@ impl FetchHeaders {
         true
     }
 
+    /// Fields for which a cross-origin grant must name the exact key.
+    /// The browser never derives an identifier from the user's system.
+    pub fn requires_named_grant(name: &str) -> bool {
+        matches!(
+            name,
+            "authorization" | "client-session-id" | "device-id" | "x-device-id"
+        )
+    }
+
+    /// These fields require HTTPS at both ends, including same-origin calls.
+    pub fn requires_https(&self) -> bool {
+        self.fields
+            .iter()
+            .any(|&(key, _)| Self::requires_named_grant(key))
+    }
+
     /// Whether the standard header-free transport is sufficient.
     pub fn is_empty(&self) -> bool {
         self.fields.is_empty()
@@ -109,12 +126,15 @@ const NAMES: &[&str] = &[
     "authorization",
     "cache-control",
     "client-id",
+    "client-session-id",
     "client-version",
     "content-language",
+    "device-id",
     "pragma",
     "x-api-version",
     "x-client-id",
     "x-client-version",
+    "x-device-id",
     "x-request-id",
     "x-requested-with",
 ];
@@ -356,6 +376,22 @@ mod tests {
     }
 
     #[test]
+    fn ids_are_explicit_single_tokens_scoped_to_one_secure_fetch() {
+        for key in ["device-id", "x-device-id", "client-session-id"] {
+            let mut h = FetchHeaders::default();
+            assert!(!h.requires_https() && h.get(key).is_none());
+            for bad in ["", "x\r\ncookie:x", "a,b", "a b", "=", &"x".repeat(129)] {
+                assert!(!h.insert(key, bad));
+            }
+            assert!(h.insert(key, "page-id_01.2"));
+            assert!(h.requires_https());
+            assert!(!h.insert(key, "other"));
+            assert_eq!(h.preflight().collect::<Vec<_>>(), [key]);
+            assert!(!alloc::format!("{h:?}").contains("page-id"));
+        }
+    }
+
+    #[test]
     fn credentials_framing_private_names_and_malformed_values_never_cross() {
         let mut h = FetchHeaders::default();
         for key in [
@@ -374,8 +410,9 @@ mod tests {
             "sec-fetch-mode",
             "proxy-authorization",
             "x-private",
-            "x-device-id",
-            "client-session-id",
+            "x-device-uuid",
+            "session-id",
+            "x-session-id",
             "x-api-key",
             "x-auth-token",
             "client-id ",

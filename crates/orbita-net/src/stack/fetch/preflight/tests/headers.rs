@@ -130,6 +130,59 @@ fn with_token(document: &'static str, anonymous: bool, post: bool) -> BrowserReq
 }
 
 #[test]
+fn page_ids_need_https_and_an_individual_grant_without_ambient_state() {
+    for key in ["device-id", "x-device-id", "client-session-id"] {
+        let mut net = start();
+        let request = |document: &'static str, anonymous| {
+            let mut headers = fields(false);
+            assert!(headers.insert(key, "page-id_01.2"));
+            BrowserRequest::Fetch {
+                document,
+                anonymous,
+                headers,
+                body: None,
+                range: None,
+            }
+        };
+        let clear = "http://read.example.org/data";
+        for (target, document) in [(clear, clear), (TARGET, clear), (clear, TARGET)] {
+            assert!(
+                net.fetch_browser(target, client(), request(document, target != document), port())
+                    .is_err()
+            );
+        }
+        assert!(net.fetch.jobs.is_empty() && net.fetch.udp.is_empty());
+        for grant in ["*", key] {
+            net.fetch_browser(TARGET, client(), request(OWNER, true), port()).unwrap();
+            let mut job = pending(&mut net);
+            let options = core::str::from_utf8(&job.request).unwrap();
+            assert!(options.starts_with("OPTIONS ") && options.contains(key));
+            assert!(!options.contains("page-id") && !format!("{:?}", job.scope).contains("page-id"));
+            let response = format!(
+                "HTTP/1.1 204 No Content\r\n{ALLOW}{METHOD}Access-Control-Allow-Headers: {grant}\r\n\r\n"
+            );
+            if grant == "*" {
+                assert!(job.decoder.feed(response.as_bytes(), true).is_err());
+                assert_eq!(net.submit_preflighted(job).unwrap_err(), scope::DENIED);
+                assert!(net.fetch.jobs.is_empty());
+                continue;
+            }
+            assert!(job.decoder.feed(response.as_bytes(), false).unwrap());
+            net.submit_preflighted(job).unwrap();
+            let sent = pending(&mut net);
+            let wire = core::str::from_utf8(&sent.request).unwrap();
+            assert_eq!(wire.matches(&format!("\r\n{key}: page-id_01.2\r\n")).count(), 1);
+            assert!(!wire.contains("Cookie") && !wire.contains("Referer"));
+            let dest = Address::parse(TARGET).unwrap();
+            assert!(!sent.scope.allows_redirect(&dest, &dest));
+        }
+        net.fetch_browser(TARGET, client(), attempt_fields(false, false, true), port()).unwrap();
+        let next = pending(&mut net);
+        assert!(!core::str::from_utf8(&next.request).unwrap().contains("page-id"));
+    }
+}
+
+#[test]
 fn a_script_token_requires_explicit_named_cors_approval_for_each_fetch() {
     let mut net = start();
     for post in [false, true] {

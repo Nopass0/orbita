@@ -75,10 +75,11 @@ impl Permit {
                 .is_some_and(|v| names(v).any(|name| name == *method))
             || !required.iter().all(|key| {
                 grants.headers.is_some_and(|v| {
-                    // Fetch calls Authorization a CORS non-wildcard request
-                    // header. Even requests without cookies need an explicit grant.
+                    // Authorization is a non-wildcard header in Fetch. Apply
+                    // the same privacy rule to page-supplied identifiers.
                     names(v).any(|name| {
-                        name.eq_ignore_ascii_case(key) || name == "*" && *key != "authorization"
+                        name.eq_ignore_ascii_case(key)
+                            || name == "*" && !FetchHeaders::requires_named_grant(key)
                     })
                 })
             })

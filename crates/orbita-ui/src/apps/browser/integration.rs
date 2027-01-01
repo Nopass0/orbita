@@ -1623,7 +1623,7 @@ fn first_header_and_post_outcomes_follow_the_real_queue() {
         async function check() {
             const url="https://static.example.net/summary";
             const denied=[];
-            for (const key of ["Client-Session-ID","Authorization","X-Device-ID","X-Private"]) {
+            for (const key of ["X-Session-ID","Authorization","X-Device-UUID","X-Private"]) {
                 try {await fetch(url,{headers:{[key]:"private"}})} catch {denied.push(1)}
             }
             const headers=new Headers();
@@ -1660,6 +1660,48 @@ fn first_header_and_post_outcomes_follow_the_real_queue() {
     }
     assert_eq!(*sys.first_headers.borrow(), [69]);
     assert_eq!(sys.post_outcomes.borrow().last(), Some(&[3, 0, 0, 0, 1]));
+}
+
+#[test]
+fn cors_fetch_sends_only_current_page_ids_with_an_explicit_permission() {
+    let _slot = JS_SLOT.lock().unwrap();
+    let html = r#"<script>
+        async function check() {
+            const url="https://static.example.net/summary";
+            const h=new Headers({"Client-Session-ID":"visit.1", "X-Device-ID":"tab_1"});
+            h.set("Device-ID","page-1");
+            let denied=0;
+            for (const v of ["a,b", "a b", "z".repeat(129)]) {
+                try {await fetch(url,{headers:{"Device-ID":v}})} catch {denied++}
+            }
+            try {
+                const first=fetch(url,{method:"POST",body:"{}",headers:h});
+                h.set("X-Device-ID","tab_2");
+                h.delete("Client-Session-ID");
+                h.delete("Device-ID");
+                const reply=await first;
+                const last=await fetch(url,{headers:h});
+                document.title=[denied,reply.type,(await last.json()).ok].join("/");
+            } catch {document.title=denied+"/refused"}
+        }
+        check();
+    </script>"#;
+    for (external, expected) in [(true, "3/cors/1"), (false, "3/refused")] {
+        let mut tab = secure_page(html, external);
+        let mut sys = Broker::default();
+        drain(&mut tab, &mut sys);
+        assert_eq!(tab.session.fault, None);
+        assert_eq!(tab.session.errors, 0);
+        assert_eq!(tab.document.title, expected);
+        assert_eq!(sys.headers.len(), if external { 2 } else { 0 });
+        if external {
+            assert_eq!(sys.headers[0].get("client-session-id"), Some("visit.1"));
+            assert_eq!(sys.headers[0].get("device-id"), Some("page-1"));
+            assert_eq!(sys.headers[0].get("x-device-id"), Some("tab_1"));
+            assert_eq!(sys.headers[1].get("x-device-id"), Some("tab_2"));
+            assert_eq!(sys.headers[1].iter().count(), 1);
+        }
+    }
 }
 
 #[test]
@@ -1716,7 +1758,7 @@ fn cors_fetch_fields_follow_permissions_for_fetch_clone_and_xhr() {
             for(const options of [
                 {mode:"same-origin",headers}, {credentials:"include",headers},
                 ...["Origin","Cookie","Authorization","Host","Sec-Fetch-Site",
-                    "X-Device-Id","Client-Session-Id","X-Api-Key"].map(key=>({
+                    "X-Device-UUID","X-Session-Id","X-Api-Key"].map(key=>({
                         headers:{...headers,[key]:"blocked"}
                     })),
             ]) {

@@ -340,7 +340,7 @@ def check_fetch_fields(worker):
     script = r"""
         const url="https://example.test/";
         const blocked=["Authorization","Cookie","Origin","Host","X-Forwarded-For",
-            "Sec-Fetch-Mode","X-Device-ID","Client-Session-ID","X-Api-Key","X-Private"];
+            "Sec-Fetch-Mode","X-Device-UUID","X-Session-ID","X-Api-Key","X-Private"];
         let denied=0;
         for(const headers of [
             ...blocked.map(k=>({[k]:"privateValue"})),
@@ -461,9 +461,14 @@ def check_explicit_tokens(worker):
         xhr.setRequestHeader("Authorization","Bearer  local-example");
         xhr.send();
         fetch(here);
+        fetch("http://example.test/",{headers:{"Device-ID":"clear-marker"}}).catch(()=>refused++);
+        fetch(here,{headers:{"X-Device-ID":"invalid marker"}}).catch(()=>refused++);
+        fetch("https://api.example.test/",{headers:{"Client-Session-ID":"visit.4",
+            "X-Device-ID":"tab-1","Device-ID":"sample_2"}});
+        fetch(here);
     """
-    urls = [clear] + [URL]*6 + [outside, URL, URL]
-    boot = BOOT + [(0, source), (4, "[2]"), (0, "if(refused!==6)throw Error()")]
+    urls = [clear] + [URL]*6 + [outside, URL, URL, clear, URL, outside, URL]
+    boot = BOOT + [(0, source), (4, "[2]"), (0, "if(refused!==8)throw Error()")]
     data = request(1, FLUSH, boot) + REPLY + b"".join(packet(144, b"\x01"+u.encode()) for u in urls)
     out = run(worker, data)
     expected = LOOKUP + b"".join(
@@ -479,7 +484,10 @@ def check_explicit_tokens(worker):
         [2, outside, "text/plain;charset=UTF-8", "{}", True, [["authorization", "oAuTh   page-example._~+/=="]]],
         [3, URL, None, None, True, [["authorization", "Bearer  local-example"]]],
         [4, URL, None, True],
-    ], "incorrect per-request token scope")
+        [5, outside, None, None, True, [["client-session-id", "visit.4"],
+                                       ["x-device-id", "tab-1"], ["device-id", "sample_2"]]],
+        [6, URL, None, True],
+    ], "incorrect per-request token or identifier scope")
 
 
 def check_first_header(worker):
@@ -496,8 +504,8 @@ def check_first_header(worker):
         ({"Client-Id": "bad value"}, 16, 41),
         ({"Cache-Control": "no-cache, no-store, NO-STORE"}, 16, 49),
         ({"X-Requested-With": "x" * 129}, 16, 57),
-        ({"Client-Session-ID": "privateValue"}, 16, 69),
-        ({"X-Device-ID": "privateValue"}, 16, 77),
+        ({"X-Session-ID": "privateValue"}, 16, 69),
+        ({"X-Device-UUID": "privateValue"}, 16, 77),
         ({"Authorization": "privateValue"}, 16, 81),
         ({"Authorization": "undefined"}, 16, 84),
         ({"Authorization": "null"}, 16, 84),

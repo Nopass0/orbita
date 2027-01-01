@@ -244,7 +244,7 @@ impl NetworkStack {
                     return Err(DENIED);
                 }
                 let origin = checked_origin(document, anonymous)?;
-                if headers.get("authorization").is_some() {
+                if headers.requires_https() {
                     let (owner, destination) = pair(document, DENIED)?;
                     if !owner.secure() || !destination.secure() {
                         return Err(DENIED);
