@@ -135,11 +135,12 @@ impl Wire {
                 let scheme = if url.secure() { "https" } else { "http" };
                 bytes.extend_from_slice(format!("Origin: {scheme}://{}\r\n", url.authority()).as_bytes());
             }
-            let headers = format!(
-                "Content-Type: {}\r\nContent-Length: {}\r\n\r\n",
-                body.content_type(),
-                body.bytes().len(),
-            );
+            if let Some(media) = body.declared_type() {
+                bytes.extend_from_slice(b"Content-Type: ");
+                bytes.extend_from_slice(media.as_bytes());
+                bytes.extend_from_slice(b"\r\n");
+            }
+            let headers = format!("Content-Length: {}\r\n\r\n", body.bytes().len());
             bytes.reserve(headers.len() + body.bytes().len());
             bytes.extend_from_slice(headers.as_bytes());
             bytes.extend_from_slice(body.bytes());

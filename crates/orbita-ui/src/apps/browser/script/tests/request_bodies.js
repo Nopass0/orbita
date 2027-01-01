@@ -79,7 +79,7 @@
         const req=make(full);
         expect((await req.bytes()).length===12288);
         expect(fails(()=>make(full+"x"),RangeError));
-        expect(fails(()=>make(new Uint8Array(1))) && fails(()=>make(new FormData())));
+        expect(fails(()=>make(new Uint8Array(12289)),RangeError) && fails(()=>make(new FormData())));
         expect(fails(()=>new Request("/item",{body:"no"})));
     }
 })(requestCase).then(()=>{requestResult=1;},()=>{requestResult=-1;});

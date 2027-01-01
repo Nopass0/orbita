@@ -1540,6 +1540,39 @@ fn legacy_module_still_requires_utf8_and_invalid_binary_is_savable() {
 }
 
 #[test]
+fn fetch_binary_post_snapshots_a_view_before_mutation_and_delivers_blob_bytes() {
+    let _slot = JS_SLOT.lock().unwrap();
+    let html = r#"<script>
+        async function check() {
+            const url="https://static.example.net/summary";
+            const data=new Uint8Array([22,0,255,128,9]);
+            const request=new Request(url,{method:"POST",body:new DataView(data.buffer,1,3)});
+            const copy=request.clone();
+            data.fill(17);
+            const read=await copy.bytes();
+            read[1]=5;
+            const first=await fetch(request);
+            const xhr=new XMLHttpRequest();
+            xhr.open("POST",url);
+            xhr.onload=()=>document.title=[first.type,read[2],request.bodyUsed,xhr.status].join("/");
+            xhr.send(new Blob([data.subarray(1,3)],{type:"application/x-protobuf"}));
+        }
+        check().catch(()=>document.title="refused");
+    </script>"#;
+    let mut tab = secure_page(html, true);
+    let mut sys = Broker::default();
+    drain(&mut tab, &mut sys);
+    assert_eq!(tab.session.fault, None);
+    assert_eq!(tab.session.errors, 0);
+    assert_eq!(tab.document.title, "cors/128/true/200");
+    assert_eq!(sys.posts.len(), 2);
+    assert_eq!(sys.posts[0].bytes(), &[0, 255, 128]);
+    assert_eq!(sys.posts[0].declared_type(), None);
+    assert_eq!(sys.posts[1].bytes(), &[17, 17]);
+    assert_eq!(sys.posts[1].declared_type(), Some("application/x-protobuf"));
+}
+
+#[test]
 fn only_external_anonymous_post_reaches_the_preflight_port() {
     let _slot = JS_SLOT.lock().unwrap();
     let html = r#"<script>

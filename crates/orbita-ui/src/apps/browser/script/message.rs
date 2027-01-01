@@ -63,6 +63,35 @@ fn list(v: &Value, max: usize) -> Result<&[Value], Fault> {
         .ok_or(Fault::Message)
 }
 
+// A byte payload is an exact one-item tuple. Cap encoded length before
+// allocation and let Post recheck the decoded size and media type.
+fn post_body(mime: &Value, data: &Value) -> Result<orbita_web::Post, Fault> {
+    use base64ct::{Base64, Encoding};
+    use orbita_web::{POST_LIMIT, Post};
+    let post = if data.is_string() {
+        Post::new(
+            mime.as_str().ok_or(Fault::Message)?,
+            text(data, POST_LIMIT)?,
+        )
+    } else {
+        let [encoded] = list(data, 1)? else {
+            return Err(Fault::Message);
+        };
+        let encoded = encoded
+            .as_str()
+            .filter(|s| s.len() <= POST_LIMIT.div_ceil(3) * 4)
+            .ok_or(Fault::Message)?;
+        let mime = match mime {
+            Value::Null => None,
+            Value::String(value) => Some(value.as_str()),
+            _ => return Err(Fault::Message),
+        };
+        let bytes = Base64::decode_vec(encoded).map_err(|_| Fault::Message)?;
+        Post::from_bytes(mime, bytes)
+    };
+    post.ok_or(Fault::Message)
+}
+
 // Never trust a worker-provided name, case, value, or claim that no
 // preflight is needed. A malformed field invalidates the complete reply.
 fn fetch_headers(v: &Value) -> Result<Box<orbita_web::FetchHeaders>, Fault> {
@@ -574,11 +603,7 @@ impl Change {
                         }
                         _ => return Err(Fault::Message),
                     };
-                    let body = orbita_web::Post::new(
-                        mime.as_str().ok_or(Fault::Message)?,
-                        text(data, orbita_web::POST_LIMIT)?,
-                    )
-                    .ok_or(Fault::Message)?;
+                    let body = post_body(mime, data)?;
                     (id, url, Some(body), None, cors)
                 }
                 _ => return Err(Fault::Message),
@@ -899,6 +924,53 @@ mod tests {
             r#""bytes=1-",true,true"#,
             r#""text/plain",false,true"#,
             r#"[1],{},true"#,
+        ] {
+            assert!(decode(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn binary_post_requires_a_bounded_byte_tuple_and_preserves_type_and_flags() {
+        let decode = |tail: &str| {
+            Change::decode(&alloc::format!(
+                r#"[null,[],[[1,"https://static.example.net/data",{tail}]],null,false,null,null,0]"#
+            ))
+        };
+        let bytes =
+            decode(r#""application/x-protobuf",["AP+A"],true,[["client-id","sample"]]"#).unwrap();
+        assert!(matches!(
+            bytes.fetch.as_slice(),
+            [super::Fetch::Request {
+                body: Some(post), headers: Some(fields), cors: true, range: None, ..
+            }] if post.declared_type() == Some("application/x-protobuf")
+                && post.bytes() == [0, 255, 128] && fields.get("client-id") == Some("sample")
+        ));
+        for (input, expected) in [("", &[][..]), ("/w==", &[255][..]), ("AAA=", &[0, 0][..])] {
+            let change = decode(&alloc::format!(r#"null,["{input}"]"#)).unwrap();
+            assert!(matches!(
+                change.fetch.as_slice(),
+                [super::Fetch::Request { body: Some(post), cors: false, range: None, .. }]
+                    if post.declared_type().is_none() && post.bytes() == expected
+            ));
+        }
+        let max = "A".repeat(orbita_web::POST_LIMIT.div_ceil(3) * 4);
+        assert!(decode(&alloc::format!(r#"null,["{max}"]"#)).is_ok());
+        assert!(decode(&alloc::format!(r#"null,["{max}AAAA"]"#)).is_err());
+        for bad in [
+            r#"null,"AAAA""#,
+            r#"null,[]"#,
+            r#"null,["",""]"#,
+            r#"null,[123]"#,
+            r#"null,["AA"]"#,
+            r#"null,["AB=="]"#,
+            r#"null,["A A="]"#,
+            r#"null,["!%%%"]"#,
+            r#"0,[""]"#,
+            r#""text/html",[""]"#,
+            r#""application/protobuf;foo",[""]"#,
+            r#""bytes=1-",[""]"#,
+            r#"null,[""],false"#,
+            r#"null,[""],true,true"#,
         ] {
             assert!(decode(bad).is_err(), "{bad}");
         }

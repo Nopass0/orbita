@@ -185,9 +185,9 @@ class Response {
         return new Response(body,{...init,headers});
     }
 }
-// Only the admitted text/URLSearchParams payload is retained. Reading the
-// optional byte stream never replaces this snapshot with page-supplied data.
-// An ordinary fetch does not need to allocate a stream or encode the bytes.
+// Reading the optional stream never replaces the private body snapshot.
+// Text stays a string. Buffer sources are copied at Request construction,
+// before the page can reuse or detach the backing store.
 const wellFormedRequest=Function.call.bind(String.prototype.toWellFormed);
 function checkedRequestText(value) {
     // At most three UTF-8 bytes per UTF-16 code unit. For larger bodies
@@ -265,14 +265,24 @@ class Request {
         if (this.method==="GET") {
             if (body!==null) throw rejectedRequest(7,TypeError("GET has no request body"));
         } else {
+            const reused=original && replacement==null && original.text!==null;
             const encoded=body instanceof URLSearchParams && !(body instanceof FormData);
-            if (!encoded && body!==null && typeof body!=="string")
-                throw rejectedRequest(7,TypeError("Expected text or URLSearchParams"));
-            if (!this.headers.has("content-type")) this.headers.set("content-type",encoded?
-                "application/x-www-form-urlencoded;charset=UTF-8":"text/plain;charset=UTF-8");
-            // A reused private snapshot has already passed the byte limit.
-            if(!original || replacement!=null || original.text===null)
-                body=checkedRequestText(body??"");
+            const blob=blobBytes.get(body);
+            if(blob || ArrayBuffer.isView(body) || body instanceof ArrayBuffer) {
+                if(!reused) {
+                    const view=blob??webView(body);
+                    if(!(view.buffer instanceof ArrayBuffer)) throw rejectedRequest(7,TypeError("Shared buffer"));
+                    if(view.byteLength>12288) throw rejectedRequest(8,RangeError("Request body too large"));
+                    if(blob && !this.headers.has("content-type") && body.type) this.headers.set("content-type",body.type);
+                    body=new Uint8Array(view);
+                }
+            } else {
+                if(!encoded && body!==null && typeof body!=="string")
+                    throw rejectedRequest(7,TypeError("Unsupported request body"));
+                if(!this.headers.has("content-type")) this.headers.set("content-type",encoded?
+                    "application/x-www-form-urlencoded;charset=UTF-8":"text/plain;charset=UTF-8");
+                if(!reused) body=checkedRequestText(body??"");
+            }
         }
         if(original && replacement==null && copy!==copyRequestBody) transferRequestBody(original);
         const cors=this.mode==="cors" && !localOnly;
@@ -392,9 +402,13 @@ function requestPayload(req) {
         }
     }
     if(req.method==="POST") {
-        if (kind===null || kind.length>96 || !/^(text\/plain|application\/json|application\/x-www-form-urlencoded)(\s*;\s*charset\s*=\s*utf-8)?$/i.test(kind))
-            throw rejectedRequest(6,TypeError("Unsupported request media type"));
-        return [kind,bodyInfo(req).text,fields];
+        const body=bodyInfo(req).text, binary=typeof body!=="string";
+        const allowed=kind===null?binary:kind.length<=96 && (
+            /^(text\/plain|application\/json|application\/x-www-form-urlencoded)(\s*;\s*charset\s*=\s*utf-8)?$/i.test(kind) ||
+            /^application\/(octet-stream|protobuf|x-protobuf)$/i.test(kind));
+        if(!allowed) throw rejectedRequest(6,TypeError("Unsupported request media type"));
+        // The one-string tuple distinguishes bytes from literal Base64 text.
+        return [kind,binary?[body.length?codec(6,body):""]:body,fields];
     }
     if(fields) return [range,null,fields];
     const cors=bodyInfo(req).cors;

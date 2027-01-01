@@ -4,6 +4,11 @@ const PAGE: &str = "http://localhost:8080/check";
 const TEXT: &str = "выбор=7\r\nIgnored: part of the body";
 
 fn read(net: &mut NetworkStack, listener: usize, ticket: u64) -> (usize, String) {
+    let (server, data) = read_bytes(net, listener, ticket);
+    (server, String::from_utf8(data).unwrap())
+}
+
+fn read_bytes(net: &mut NetworkStack, listener: usize, ticket: u64) -> (usize, Vec<u8>) {
     net.tcp_pump();
     let server = net.tcp_accept(listener).unwrap();
     assert!(matches!(
@@ -11,7 +16,36 @@ fn read(net: &mut NetworkStack, listener: usize, ticket: u64) -> (usize, String)
         Ok(FetchProgress::Receiving { .. })
     ));
     net.tcp_pump();
-    (server, String::from_utf8(net.tcp_take_rx(server)).unwrap())
+    (server, net.tcp_take_rx(server))
+}
+
+#[test]
+fn post_binary_wire_preserves_bytes_and_absent_content_type_on_same_origin_retry() {
+    const RAW: &[u8] = b"\0\xff\x80\r\n\r\nX-Field: only-body";
+    for kind in [None, Some("application/x-protobuf"), Some("application/octet-stream")] {
+        let mut net = NetworkStack::new();
+        let listener = net.tcp_listen(8080);
+        let body = Post::from_bytes(kind, RAW.to_vec()).unwrap();
+        let ticket = net.fetch_post(PAGE, PAGE, None, body).unwrap();
+        let check = |raw: &[u8]| {
+            let end = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+            let headers = core::str::from_utf8(&raw[..end]).unwrap();
+            assert_eq!(&raw[end + 4..], RAW);
+            assert!(headers.ends_with(&format!("Content-Length: {}", RAW.len())));
+            assert_eq!(headers.matches("Content-Type:").count(), usize::from(kind.is_some()));
+            if let Some(kind) = kind {
+                assert!(headers.contains(&format!("Content-Type: {kind}\r\n")));
+            }
+            assert!(!headers.contains("X-Field"));
+        };
+        let (server, initial) = read_bytes(&mut net, listener, ticket);
+        check(&initial);
+        reroute(&mut net, server, 307, "/final");
+        assert!(matches!(net.fetch_poll(ticket), Ok(FetchProgress::Receiving { .. })));
+        let (_, second) = read_bytes(&mut net, listener, ticket);
+        check(&second);
+        net.fetch_cancel(ticket);
+    }
 }
 
 fn start(net: &mut NetworkStack, listener: usize) -> (u64, usize) {

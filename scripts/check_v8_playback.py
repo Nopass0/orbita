@@ -389,6 +389,54 @@ def check_fetch_fields(worker):
     ], "unsupported field crossed the port or approved field missing")
 
 
+def check_binary_post(worker):
+    """The wire sees just the view at construction time, including empty bodies."""
+    from check_v8_timing import URL, packet
+    target = "https://api.example.test/"
+    source = r"""
+        const here="https://example.test/";
+        let refused=0;
+        const data=new Uint8Array([99,0,255,128,42]);
+        const saved=new Request(here,{method:"POST",body:new DataView(data.buffer,1,3)});
+        data.fill(23);
+        fetch(saved);
+        const xhr=new XMLHttpRequest();
+        xhr.open("POST","https://api.example.test/");
+        xhr.send(new Blob([data.subarray(2,4)],{type:"application/x-protobuf"}));
+        fetch(here,{method:"POST",body:new ArrayBuffer(0)});
+        fetch(here,{method:"POST",body:new Uint8Array(12288),headers:{"Content-Type":"application/protobuf"}});
+        fetch(here,{method:"POST",body:new Blob(["A"]),headers:{"Content-Type":"application/json"}});
+        fetch(here,{method:"POST",body:"AP+A",headers:{"Content-Type":"application/octet-stream"}});
+        for (const body of [new Uint8Array(12289), new ArrayBuffer(12289),
+                            new Blob(["a".repeat(12289)]), new FormData(), {}, []])
+            fetch(here,{method:"POST",body}).catch(()=>refused++);
+        const guarded=new Request(here,{method:"POST",body:new Uint8Array([255])});
+        for (const kind of ["application/x-protobuf;foo", "audio/mpeg", ""])
+            fetch(guarded,{headers:{"Content-Type":kind}}).catch(()=>refused++);
+    """
+    urls = [URL, URL, target] + [URL]*14
+    boot = BOOT + [(0, source), (4, "[2]"),
+                   (0, "if(refused!==9 || !saved.bodyUsed || guarded.bodyUsed)throw Error()")]
+    data = request(1, FLUSH, boot) + REPLY + b"".join(packet(144, b"\x01"+u.encode()) for u in urls)
+    out = run(worker, data)
+    expected = LOOKUP + b"".join(
+        packet(16, struct.pack("<I", len(u))+u.encode()+URL.encode()) for u in urls)
+    require(out.startswith(expected), "unexpected binary POST lookup")
+    raw = out[len(expected):]
+    size, magic, seq, kind, errors = struct.unpack_from("<I4sIBI", raw)
+    require(size == len(raw)-4 and magic == b"OBV1" and seq == 1 and not kind and not errors,
+            "binary POST rejection or bodyUsed mismatch")
+    frame = json.loads(raw[17:])
+    require(not frame[7] and frame[2] == [
+        [1, URL, None, ["AP+A"]],
+        [2, target, "application/x-protobuf", ["Fxc="], True],
+        [3, URL, None, [""]],
+        [4, URL, "application/protobuf", ["A"*16384]],
+        [5, URL, "application/json", ["QQ=="]],
+        [6, URL, "application/octet-stream", "AP+A"],
+    ], "binary POST bytes, MIME, view offset or CORS flag changed")
+
+
 def check_explicit_tokens(worker):
     """Synthetic values only. No networking or application credentials."""
     from check_v8_timing import URL, packet
@@ -655,6 +703,7 @@ if __name__ == "__main__":
     check_request_abort(binary)
     check_anonymous_post(binary)
     check_fetch_fields(binary)
+    check_binary_post(binary)
     check_explicit_tokens(binary)
     check_first_header(binary)
     check_pointer(binary)

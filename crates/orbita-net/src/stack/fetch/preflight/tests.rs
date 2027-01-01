@@ -29,6 +29,27 @@ fn options(mime: &str) -> Decoder {
 }
 
 #[test]
+fn preflight_considers_only_a_declared_content_type_for_octets() {
+    for (mime, sent, expected) in [
+        (None, "", true),
+        (Some("application/octet-stream"), "", false),
+        (Some("application/octet-stream"), HEADERS, true),
+        (Some("application/x-protobuf"), "", false),
+        (Some("application/protobuf"), HEADERS, true),
+    ] {
+        let mut check = Decoder::with_origin(Some(origin()));
+        let post = Post::from_bytes(mime, b"\x80\xff\0".to_vec()).unwrap();
+        check.preflight = Some(Permit::new(&post.into()));
+        let response = format!("HTTP/1.1 204 No Content\r\n{ALLOW}{METHOD}{sent}\r\n");
+        let result = check.feed(response.as_bytes(), false);
+        assert_eq!(result.is_ok() && check.approved_fetch(), expected);
+        if !expected {
+            assert!(!check.approved_fetch());
+        }
+    }
+}
+
+#[test]
 fn preflight_grant_requires_a_complete_final_response_for_method_and_content_type() {
     let mut check = options("application/json");
     let response = format!(
