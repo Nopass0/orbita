@@ -96,7 +96,7 @@ fn constructor(d: &File<'_>, class: &DexClass, id: u16) -> Result<(Method, u16)>
     Ok((c.finish(1)?, parent))
 }
 
-fn callbacks(class: &DexClass, parent: &DexClass) -> Result<[u16; 7]> {
+pub(super) fn callbacks(class: &DexClass, parent: &DexClass) -> Result<[u16; 7]> {
     if !class.interfaces.is_empty()
         || class.parent.as_deref() != Some(&parent.descriptor)
         || parent.interfaces.len() != 1

@@ -52,7 +52,7 @@ def counts(arm, providers=False):
     image = base["totals"](arm, True)[0]
     calls, steps = sum(m[3] for m in ROUTE), sum(m[4] for m in ROUTE)
     if providers:
-        return image + (35152 if arm else 25565), calls + 1170, steps + 1561
+        return image + (35240 if arm else 25627), calls + 1179, steps + 1570
     return image, calls, steps
 
 
@@ -154,15 +154,15 @@ def expected(arm, level, providers=False):
             "provider interface=24730 dependencies=3/21511 calls=3 steps=3 collection=64350 size=0",
             "provider interface=24729 bridge=3/21510 calls=1 steps=1 invoking=3/21509 "
             "(Landroid/content/Context;)Landroidx/lifecycle/LifecycleOwner;",
-            "provider typed=21509 calls=8 steps=9 reused=24717 getClass=63624 membership=24719 "
+            "provider typed=21509 calls=9 steps=10 reused=24717 getClass=63624 membership=24719 "
             "calls=4 steps=4 discovered=true",
             "provider dispatcher=3/21413 Landroidx/lifecycle/LifecycleDispatcher;->init clinit=21411 "
             "calls=4 steps=5 field=10980 getAndSet=64905 previous=false calls=10 steps=12",
             "provider listener=3/2972 constructor=21407 calls=2 steps=2 parent=21359 "
-            "calls=2 steps=2 register=180 callbacks=7 delivered=0",
+            "calls=4 steps=4 register=180 callbacks=7 delivered=0",
             "provider singleton=3/2999 clinit=21526 methods=11 calls=98 steps=109 "
             "objects=15 fields=22 defaults=1 enum=5 field=11035",
-            "provider owner_init=3/21537 calls=2 steps=2 attach=21532 calls=11 steps=11 handler=11028 registry=11031",
+            "provider owner_init=3/21537 calls=3 steps=3 attach=21532 calls=13 steps=13 handler=11028 registry=11031",
             "provider enum_ref=3/10967 class=1/417 field=116 clinit=737 calls=38 steps=46 "
             "constructor=738 calls=14 steps=14 count=7 name=ON_CREATE ordinal=0",
             "provider event=3/21428 Landroidx/lifecycle/LifecycleRegistry;->handleLifecycleEvent "
@@ -179,7 +179,9 @@ def expected(arm, level, providers=False):
             "provider move=3/21432 calls=12 steps=21 state_field=10990 handling=10985 counter=10983 returned=true",
             "provider sync=3/21437 calls=8 steps=11 weak=10986 check=21429 calls=4 steps=6 size=10299 "
             "inherited=10339 calls=2 steps=2 observers=0",
-            "provider waiting=3/21521 Landroidx/lifecycle/ProcessLifecycleOwner$3;-><init>(Landroidx/lifecycle/ProcessLifecycleOwner;)V",
+            "provider owner_listener=3/2998 constructor=21521 calls=3 steps=3 captured=11025 parent=21359 "
+            "register=180 callbacks=7 delivered=0",
+            "provider waiting=3/21535 Landroidx/lifecycle/ProcessLifecycleOwner;->get()Landroidx/lifecycle/LifecycleOwner;",
             ATTACHED,
         ]
     return rows + [
@@ -226,11 +228,11 @@ def validate(text, arm, level, providers=False):
             "ordinary_initialized_providers": 3, "ordinary_pending_providers": len(PROVIDERS) - 3,
             "ordinary_guest_open_ms": timings[1],
             "diagnostic_attach_api": level, "code_bytes": event[0], "calls": event[1], "steps": event[2],
-            "completed_methods": len(ROUTE) + (74 if providers else 0),
+            "completed_methods": len(ROUTE) + (77 if providers else 0),
             "pending_providers": len(PROVIDERS) - (3 if providers else 0),
             "provider_xml": "res/xml/provider_paths.xml", "declared_roots": 4,
-            "provider_methods_compiled": 83 if providers else 3,
-            "provider_code_bytes": (35152 if arm else 25565) if providers else (568 if arm else 400),
+            "provider_methods_compiled": 84 if providers else 3,
+            "provider_code_bytes": (35240 if arm else 25627) if providers else (568 if arm else 400),
             "provider_invoked": providers, "provider_attached": providers, "provider_published": False, "provider_on_create": providers,
             "provider_super_bound": providers, "pending_provider_method": 24726 if providers else None,
             "next_provider_constructed": providers,
@@ -287,7 +289,9 @@ def validate(text, arm, level, providers=False):
             "lifecycle_sync": [3, 21437] if providers else None,
             "lifecycle_observer_size": [3, 10339] if providers else None,
             "lifecycle_observers": 0 if providers else None,
-            "pending_initializer_method": [3, 21521] if providers else None,
+            "lifecycle_owner_listener": [3, 2998] if providers else None,
+            "lifecycle_owner_callback_field": 11025 if providers else None,
+            "pending_initializer_method": [3, 21535] if providers else None,
             "provider_metadata_entries": 2 if providers else None,
             "pending_trace_section": "Startup" if providers else None,
             "pending_static_target": None,

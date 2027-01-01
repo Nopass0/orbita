@@ -89,10 +89,52 @@ pub(super) struct Hooks {
     previous: Option<bool>,
     phase: Phase,
     listener: Option<Listener>,
+    second: Option<Listener>,
     done: bool,
 }
 
 impl Hooks {
+    pub(super) fn register_second(
+        &mut self,
+        uid: u32,
+        ty: u16,
+        events: [u16; 7],
+        app: Value,
+        object: Value,
+    ) -> Result<()> {
+        let first = self.listener.as_ref().ok_or(Bad)?;
+        self.completed(uid, first.ty, first.events)?;
+        if app != Value::Application
+            || object != activation::CHILD_LISTENER
+            || first.ty == ty
+            || self.second.is_some()
+        {
+            return Err(Bad);
+        }
+        self.second = Some(Listener {
+            uid,
+            ty,
+            events,
+            object,
+        });
+        Ok(())
+    }
+    pub(super) fn verify_second(&self, uid: u32, ty: u16, events: [u16; 7]) -> Result<()> {
+        let first = self.listener.as_ref().ok_or(Bad)?;
+        self.completed(uid, first.ty, first.events)?;
+        if self.second.as_ref()
+            != Some(&Listener {
+                uid,
+                ty,
+                object: activation::CHILD_LISTENER,
+                events,
+            })
+        {
+            return Err(Bad);
+        }
+        Ok(())
+    }
+
     fn advance(&mut self, object: Value, from: Phase, to: Phase) -> Result<()> {
         if object != LISTENER || self.phase != from || self.previous != Some(false) || self.done {
             return Err(Bad);
@@ -443,5 +485,32 @@ mod tests {
         assert!(h.completed(9, 11, events).is_err());
         assert!(h.completed(9, 10, [0; 7]).is_err());
         assert!(Hooks::default().completed(9, 10, events).is_err());
+        let second = activation::CHILD_LISTENER;
+        assert!(
+            h.register_second(9, 10, events, Value::Application, second)
+                .is_err()
+        );
+        assert!(
+            h.register_second(8, 11, events, Value::Application, second)
+                .is_err()
+        );
+        assert!(
+            h.register_second(9, 11, events, Value::BaseContext, second)
+                .is_err()
+        );
+        assert!(
+            h.register_second(9, 11, events, Value::Application, LISTENER)
+                .is_err()
+        );
+        h.register_second(9, 11, events, Value::Application, second)
+            .unwrap();
+        h.verify_second(9, 11, events).unwrap();
+        h.completed(9, 10, events).unwrap();
+        assert!(h.verify_second(8, 11, events).is_err());
+        assert!(h.verify_second(9, 11, [0; 7]).is_err());
+        assert!(
+            h.register_second(9, 11, events, Value::Application, second)
+                .is_err()
+        );
     }
 }

@@ -225,7 +225,12 @@ impl Runtime {
             || heap.boolean(registry, t.handling)?
             || heap.boolean(registry, t.pending)?
             || heap.value(registry, t.state)? != self.probe.selection.selected()?
-            || self.probe.activation.listener_waiting() != Some(action.listener)
+            || self.probe.activation.listener_waiting()
+                != Some(if action.registration.is_some() {
+                    action.getter
+                } else {
+                    action.listener
+                })
         {
             return Err(Bad);
         }
@@ -238,6 +243,9 @@ impl Runtime {
             link.file,g.update,self.calls[t.slot],self.steps[t.slot],t.state,t.handling,t.counter).map_err(|_|Bad)?;
         writeln!(out,"APK prologue provider sync={}/{} calls={} steps={} weak={} check={} calls={} steps={} size={} inherited={} calls={} steps={} observers={}",
             link.file,t.sync,calls[0],steps[0],b.weak,b.check,calls[1],steps[1],b.size,b.declaration,calls[2],steps[2],n).map_err(|_|Bad)?;
+        if action.registration.is_some() {
+            return self.report_registration(link, current, out);
+        }
         writeln!(
             out,
             "APK prologue provider waiting={}/{} {}-><init>{}",

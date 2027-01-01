@@ -254,9 +254,35 @@ impl Event<'_> {
                         link.slot + action.slot,
                         &[Value::Application],
                     )?;
-                    return Ok(true);
+                    return Ok(state.discovery.as_ref().ok_or(Bad)?.waiting.is_some());
                 }
                 state.discovery.as_mut().ok_or(Bad)?.waiting = Some(hooks.next);
+                return Ok(true);
+            }
+            (
+                0,
+                Op::Invoke {
+                    target: Call::Local(id),
+                    argc: 0,
+                    ..
+                },
+            ) if binding
+                .activation
+                .as_ref()
+                .is_some_and(|a| id == a.getter as usize) =>
+            {
+                let action = binding.activation.as_ref().ok_or(Bad)?;
+                let reg = action.registration.as_ref().ok_or(Bad)?;
+                r.probe
+                    .activation
+                    .completed(action.listener_type, reg.field)?;
+                r.probe
+                    .hooks
+                    .verify_second(r.uid, action.listener_type, reg.events)?;
+                if r.probe.activation.getter.replace(action.getter).is_some() {
+                    return Err(Bad);
+                }
+                r.waiting = Some(action.getter);
                 return Ok(true);
             }
             (0, Op::Startup(StartupOp::Allocate { dst, kind }))

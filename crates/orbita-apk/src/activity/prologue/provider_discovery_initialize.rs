@@ -297,6 +297,13 @@ impl Event<'_> {
                 if entry.is_some_and(|e| inside(e.slot, 2)) {
                     return self.eager_service(state, start, slot, op, frame);
                 }
+                if action
+                    .and_then(|a| a.registration.as_ref())
+                    .is_some_and(|r| r.slot == slot)
+                    || entry.is_some_and(|e| slot == e.slot + 5 && r.probe.activation.parent_call())
+                {
+                    return self.registration_service(state, start, slot, op, frame);
+                }
                 if entry.is_some_and(|e| e.hooks.is_some() && inside(e.slot + 2, 4)) {
                     return self.hook_service(state, start, slot, op, frame);
                 }

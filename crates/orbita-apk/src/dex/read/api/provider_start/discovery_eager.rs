@@ -233,7 +233,7 @@ impl Draft {
             "(Landroid/content/Context;)V",
         )?;
         let then = accessible(&owner, caller, init, "(Landroid/content/Context;)V")?;
-        accessible(&owner, caller, get, &alloc::format!("(){}", target.result))?;
+        let getter = accessible(&owner, caller, get, &alloc::format!("(){}", target.result))?;
         if first.ty == second.ty
             || !dispatcher.interfaces.is_empty()
             || !owner.interfaces.iter().any(|s| s == &target.result)
@@ -247,7 +247,7 @@ impl Draft {
             .and_then(|_| objects::Draft::capture(symbols, &second, locate).ok());
         let activation = objects
             .as_ref()
-            .and_then(|graph| graph.activation(symbols, then, locate).ok());
+            .and_then(|graph| graph.activation(symbols, then, getter, locate).ok());
         Ok(Self {
             objects,
             hooks,

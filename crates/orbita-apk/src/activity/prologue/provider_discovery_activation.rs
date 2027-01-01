@@ -4,12 +4,18 @@
 use super::*;
 use crate::activity::looper::Queue;
 
-const CHILD_LISTENER: Value = Value::Object(usize::MAX - 720);
+#[path = "provider_discovery_registration.rs"]
+mod registration;
+use registration::Phase;
+
+pub(super) const CHILD_LISTENER: Value = Value::Object(usize::MAX - 720);
 
 struct Listener {
     ty: u16,
     owner: Value,
     constructor: Option<u16>,
+    phase: Phase,
+    outer: Option<(u16, Value)>,
 }
 
 #[derive(Default)]
@@ -24,11 +30,14 @@ pub(super) struct Active {
     dispatched: Option<u16>,
     context: Option<Value>,
     listener: Option<Listener>,
+    attached: bool,
+    finished: bool,
+    pub getter: Option<u16>,
 }
 
 impl Active {
     pub(super) fn listener_waiting(&self) -> Option<u16> {
-        self.listener.as_ref()?.constructor
+        self.getter.or(self.listener.as_ref()?.constructor)
     }
 
     fn allocate(&mut self) -> Result<Value> {
@@ -262,6 +271,8 @@ impl Event<'_> {
                     ty: kind,
                     owner: active.owner.ok_or(Bad)?,
                     constructor: None,
+                    phase: Phase::New,
+                    outer: None,
                 });
                 frame.put(dst, CHILD_LISTENER);
             }
@@ -280,8 +291,67 @@ impl Event<'_> {
                 {
                     return Err(Bad);
                 }
+                if let Some(reg) = &action.registration {
+                    let owner = listener.owner;
+                    self.provider_frame(
+                        state,
+                        start,
+                        link.slot + reg.slot,
+                        &[CHILD_LISTENER, owner],
+                    )?;
+                    return Ok(false);
+                }
                 listener.constructor = Some(action.listener);
                 r.waiting = listener.constructor;
+                return Ok(true);
+            }
+            (
+                1,
+                Op::Invoke {
+                    target: Call::Local(id),
+                    argc: 2,
+                    args,
+                },
+            ) if action
+                .registration
+                .as_ref()
+                .is_some_and(|reg| id == reg.register as usize) =>
+            {
+                let reg = action.registration.as_ref().ok_or(Bad)?;
+                let listener = active.listener.as_mut().ok_or(Bad)?;
+                let app = frame.get(args[0])?;
+                let object = frame.get(args[1])?;
+                if listener.outer != Some((reg.field, listener.owner))
+                    || listener.phase != Phase::Returned
+                    || active.context != Some(app)
+                {
+                    return Err(Bad);
+                }
+                r.probe.hooks.register_second(
+                    r.uid,
+                    action.listener_type,
+                    reg.events,
+                    app,
+                    object,
+                )?;
+                listener.advance(object, Phase::Returned, Phase::Registered)?;
+            }
+            (1, Op::Return(None))
+                if !active.attached
+                    && active
+                        .listener
+                        .as_ref()
+                        .is_some_and(|l| l.phase == Phase::Registered) =>
+            {
+                let reg = action.registration.as_ref().ok_or(Bad)?;
+                r.probe
+                    .hooks
+                    .verify_second(r.uid, action.listener_type, reg.events)?;
+                active.attached = true;
+                return Ok(true);
+            }
+            (0, Op::Return(None)) if active.attached && !active.finished => {
+                active.finished = true;
                 return Ok(true);
             }
             _ => return Err(Error::Framework),

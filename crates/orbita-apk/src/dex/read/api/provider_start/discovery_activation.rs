@@ -2,6 +2,8 @@
 //! Resolve its enum constant in the retained primary DEX by descriptor,
 //! field name and type. The two members have disjoint numeric ID spaces.
 use super::*;
+#[path = "discovery_registration.rs"]
+mod registration;
 #[path = "discovery_thread.rs"]
 mod thread;
 const HANDLER: &str = "Landroid/os/Handler;";
@@ -31,6 +33,10 @@ pub(crate) struct Binding {
     pub listener: u16,
     pub listener_name: String,
     pub listener_signature: String,
+    pub registration: Option<registration::Registration>,
+    pub getter: u16,
+    pub getter_name: String,
+    pub getter_signature: String,
     pub guard: Option<thread::Binding>,
     pub target: String,
     pub name: String,
@@ -41,6 +47,7 @@ impl Draft {
         &self,
         s: &mut Symbols<'_, '_>,
         entry: &DexMethod,
+        getter: &DexMethod,
         locate: &impl Fn(&str) -> Option<usize>,
     ) -> Result<Binding> {
         let owner = self
@@ -170,7 +177,7 @@ impl Draft {
         {
             return Err(Bad);
         }
-        c.public_call(
+        let register = c.public_call(
             s,
             0x6e,
             &[app, listener],
@@ -182,6 +189,8 @@ impl Draft {
             return Err(Bad);
         }
         c.ops.push(Op::Return(None));
+        let registration =
+            registration::capture(s, &child, def, init, self.link.owner, register, locate).ok();
         let guard = thread::capture(
             s,
             &self.classes,
@@ -216,6 +225,10 @@ impl Draft {
             listener: ctor,
             listener_name: child.descriptor.clone(),
             listener_signature: init.signature.clone(),
+            registration,
+            getter: getter.id,
+            getter_name: getter.name.clone(),
+            getter_signature: getter.signature.clone(),
             target: target.class.descriptor.clone(),
             name: call.name.clone(),
         })
@@ -301,6 +314,7 @@ impl Binding {
         primary: &DexIndex<'_>,
         edges: &mut early::Edges,
         slot: usize,
+        hooks: Option<&hooks::Binding>,
         lookup: &impl Fn(&str) -> Option<(u16, u16, u32)>,
     ) -> Option<()> {
         let event = self.resolve(primary, lookup).ok()?;
@@ -320,6 +334,19 @@ impl Binding {
                 .is_some()
         {
             self.guard = Some(guard);
+        }
+        if let Some(mut registration) = self.registration.take()
+            && let Some(first) = hooks
+            && let Some(guard) = self.guard.as_mut()
+            && let Some(sync) = guard.transition.as_ref().and_then(|t| t.observers.as_ref())
+            && guard.allowance <= 251
+            && registration
+                .finish(start, sync.slot + 3, edges, first, lookup)
+                .is_some()
+        {
+            // Three instructions for this constructor, two for the reused parent.
+            guard.allowance += 5;
+            self.registration = Some(registration);
         }
         Some(())
     }
@@ -344,7 +371,14 @@ impl Discovery {
             if let Some(mut action) = entry.activation.take()
                 && entry.objects.is_some()
                 && action
-                    .install(start, primary, &mut edges, slot, lookup)
+                    .install(
+                        start,
+                        primary,
+                        &mut edges,
+                        slot,
+                        entry.hooks.as_ref(),
+                        lookup,
+                    )
                     .is_some()
             {
                 self.extensions.push((slot, edges));
