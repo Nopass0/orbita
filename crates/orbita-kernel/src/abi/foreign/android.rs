@@ -145,6 +145,20 @@ fn begin(image: &Image) -> Result<Box<dyn Executor>, Error> {
 }
 
 impl Executor for Event {
+    fn thread_id(&self) -> Option<core::num::NonZeroU64> {
+        // owns_context requires the leader to be the sole scheduled thread.
+        // The synchronous event owns this root until its guard is dropped.
+        if smp_ap::apic_id() != BSP.load(Ordering::Acquire)
+            || cpu::read_cr3() != self.root
+            || syscall::switch_pending()
+            || !crate::scheduler::owns_context(self.root)
+            || crate::abi::live_pid() != self.pid
+        {
+            return None;
+        }
+        core::num::NonZeroU64::new(self.pid.into())
+    }
+
     fn clock_ns(&self, source: native::Clock) -> Option<u64> {
         match source {
             native::Clock::Unix => super::desktop::wall_ns()

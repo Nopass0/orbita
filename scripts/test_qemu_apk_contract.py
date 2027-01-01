@@ -28,10 +28,10 @@ def lines(arm, level, providers=False):
     records = ["Orbita Phone ARM64 EL1", probe["arm_fixture"].READY] if arm else ["UEFI entry reached"]
     records += [
         "APK stream Install elapsed_ms=Some(100) result=Ok(None)",
-        event(arm, 7, (36420 if arm else 26543, 1125, 1502)),
+        event(arm, 7, (36856 if arm else 26874, 1139, 1521)),
         "APK stream Open elapsed_ms=Some(3) result=Ok(Some(Providers { count: 1 }))",
         "APK prologue refused File unavailable in this home",
-        event(arm, 8, (36420 if arm else 26543, 1125, 1502) if providers else (8932 if arm else 6561, 88, 113)),
+        event(arm, 8, (36856 if arm else 26874, 1139, 1521) if providers else (8932 if arm else 6561, 88, 113)),
     ]
     return records + ["APK prologue " + line for line in probe["expected"](arm, level, providers)]
 
@@ -95,17 +95,17 @@ class Contract(unittest.TestCase):
                 text = "\n".join(lines(arm, level, True))
                 with redirect_stdout(StringIO()):
                     result = probe["validate"](text, arm, level, True)
-                self.assertEqual(result["completed_methods"], 75)
-                self.assertEqual(result["calls"], 1125)
-                self.assertEqual(result["steps"], 1502)
-                self.assertEqual(result["provider_code_bytes"], 27488 if arm else 19982)
+                self.assertEqual(result["completed_methods"], 78)
+                self.assertEqual(result["calls"], 1139)
+                self.assertEqual(result["steps"], 1521)
+                self.assertEqual(result["provider_code_bytes"], 27924 if arm else 20313)
                 self.assertTrue(result["provider_invoked"])
                 self.assertTrue(result["provider_attached"])
                 self.assertFalse(result["provider_published"])
                 self.assertEqual(result["pending_providers"], 1)
                 self.assertTrue(result["provider_on_create"])
                 self.assertTrue(result["provider_super_bound"])
-                self.assertEqual(result["provider_methods_compiled"], 73)
+                self.assertEqual(result["provider_methods_compiled"], 75)
                 self.assertEqual(result["pending_provider_method"], 24726)
                 self.assertTrue(result["next_provider_constructed"])
                 self.assertEqual(result["next_provider_static_target"], [1, 12747])
@@ -154,7 +154,9 @@ class Contract(unittest.TestCase):
                 self.assertEqual(result["task_executor_factory"], [3, 10271])
                 self.assertEqual(result["worker_factory"], [3, 1318])
                 self.assertEqual(result["thread_pool_size"], 4)
-                self.assertEqual(result["pending_initializer_method"], [3, 10273])
+                self.assertEqual(result["thread_predicate"], [3, 10273])
+                self.assertEqual(result["thread_delegate"], [3, 10281])
+                self.assertEqual(result["pending_initializer_method"], [3, 21391])
                 self.assertEqual(result["provider_metadata_entries"], 2)
                 self.assertEqual(result["pending_trace_section"], "Startup")
                 self.assertTrue(result["provider_path_built"])
@@ -168,7 +170,7 @@ class Contract(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     probe["validate"](text, arm, level)
                 for a, b in [
-                    ("calls=1125", "calls=673"), ("steps=1502", "steps=968"),
+                    ("calls=1139", "calls=673"), ("steps=1521", "steps=968"),
                     ("next=4/5487", "next=4/6279"), ("fields=3 uid=1000", "fields=2 uid=1000"),
                     ("inherited_attach=true", "inherited_attach=false"), ("init=29653", "init=29661"),
                     ("onCreate=29661", "onCreate=12757"), ("invoking=4/31331", "invoking=1/31331"),
@@ -261,7 +263,10 @@ class Contract(unittest.TestCase):
                     ("released=true", "released=false"), ("constructors=4 calls=26", "constructors=3 calls=24"),
                     ("fixed_pool=64837", "fixed_pool=64836"), ("limit=4 workers=0", "limit=4 workers=4"),
                     ("queued=0 factory=1318", "queued=1 factory=1318"), ("newThread=10277", "newThread=10276"),
-                    ("stem=3839 counter=0", "stem=3840 counter=1"), ("waiting=3/10273", "returned=3/10273"),
+                    ("stem=3839 counter=0", "stem=3840 counter=1"), ("thread_check=3/10273", "thread_check=3/10286"),
+                    ("delegate=3835", "delegate=3834"), ("declaration=10286", "declaration=10281"),
+                    ("implementation=10281", "implementation=10286"), ("steps=10 main=true", "steps=10 main=false"),
+                    ("waiting=3/21391", "returned=3/21391"),
                     ("discoverAndInitialize()V", "onCreate()Z"),
                     ("inherited=4/6279", "inherited=3/6279"),
                     ("init=33787", "init=29653"), ("onCreate=33791", "onCreate=29661"),
@@ -334,7 +339,7 @@ class Contract(unittest.TestCase):
                 ("text_defaults=11", "text_defaults=10"), ("ops=19", "ops=18"),
                 ("pending attachInfo=12745", "attached"), ("no entry", "started"),
                 ("calls=88", "calls=87"), ("steps=113", "steps=112"),
-                ("calls=1125", "calls=88"), ("steps=1502", "steps=113"),
+                ("calls=1139", "calls=88"), ("steps=1521", "steps=113"),
                 ("Providers { count: 1 }", "Providers { count: 4 }"),
                 (probe["CERT"], "0"*64), (probe["APK"][2], "1"*64),
                 ("Providers { count: 1 }", "Providers { count: 3 }"),

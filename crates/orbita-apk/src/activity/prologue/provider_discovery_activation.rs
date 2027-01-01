@@ -126,6 +126,7 @@ impl Event<'_> {
                 },
             ) if id == action.new_handler as usize => {
                 let handler = active.construct(frame.get(args[0])?)?;
+                r.probe.affinity.owner = self.executor.thread_id();
                 frame.put(args[0], handler);
             }
             (

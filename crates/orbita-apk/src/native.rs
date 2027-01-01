@@ -79,6 +79,13 @@ pub use crate::dex::Clock;
 /// Independent address space for one activity event. A backend must accept
 /// no other syscall ABI while these instructions own the CPU.
 pub trait Executor {
+    /// Opaque identity of the actual calling thread within this event. An
+    /// unavailable identity cannot satisfy an application's thread check.
+    /// The token stays in the backend and the trusted service layer.
+    fn thread_id(&self) -> Option<core::num::NonZeroU64> {
+        None
+    }
+
     /// Sample the requested native clock in nanoseconds. An unavailable
     /// source must fail the service, never supply a guessed timestamp.
     fn clock_ns(&self, _source: Clock) -> Option<u64> {

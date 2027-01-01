@@ -17,12 +17,15 @@ enum Phase {
     FactoryReturned,
     FactoryLoaded,
     AwaitingPredicate,
+    PredicateReturned,
+    PredicateLoaded,
     AwaitingTarget,
 }
 
 #[derive(Default)]
 pub(super) struct Check {
     phase: Phase,
+    enabled: Option<bool>,
     registry: Option<Value>,
     event: Option<Value>,
 }
@@ -125,6 +128,7 @@ impl Event<'_> {
                 }),
             ) if field == guard.flag && check.registry == Some(frame.get(receiver)?) => {
                 let enabled = r.probe.heap.boolean(frame.get(receiver)?, field)?;
+                check.enabled = Some(enabled);
                 check.phase = if enabled {
                     Phase::Enabled
                 } else {
@@ -181,8 +185,30 @@ impl Event<'_> {
             ) if id == guard.predicate as usize
                 && frame.get(args[0])? == r.probe.factory.checked()? =>
             {
+                if let Some(site) = guard.pool.as_ref().and_then(|p| p.affinity.as_ref()) {
+                    self.provider_frame(
+                        state,
+                        start,
+                        link.slot + site.slot,
+                        &[frame.get(args[0])?],
+                    )?;
+                    let probe = &mut state.discovery.as_mut().ok_or(Bad)?.probe;
+                    frame.result = Some(probe.affinity.result()?);
+                    probe.thread.phase = Phase::PredicateReturned;
+                    return Ok(false);
+                }
                 check.phase = Phase::AwaitingPredicate;
                 r.waiting = Some(guard.predicate);
+                return Ok(true);
+            }
+            (1, Phase::PredicateReturned, Op::Result(dst)) => {
+                let value = frame.result.take().ok_or(Bad)?;
+                frame.put(dst, value);
+                check.phase = Phase::PredicateLoaded;
+            }
+            (1, Phase::PredicateLoaded, Op::Return(None)) => {
+                r.probe.affinity.verify(Value::Int(1))?;
+                check.phase = Phase::Returned;
                 return Ok(true);
             }
             (
@@ -224,10 +250,7 @@ impl Runtime {
             .and_then(|b| b.activation.as_ref())
             .ok_or(Bad)?;
         let g = action.guard.as_ref().ok_or(Bad)?;
-        let enabled = matches!(
-            self.probe.thread.phase,
-            Phase::AwaitingFactory | Phase::AwaitingPredicate
-        );
+        let enabled = self.probe.thread.enabled.ok_or(Bad)?;
         let pending = self
             .probe
             .thread

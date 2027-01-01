@@ -180,6 +180,7 @@ impl Space {
 }
 
 struct Event {
+    thread: core::num::NonZeroU64,
     space: Space,
     calls: u32,
     steps: u32,
@@ -188,12 +189,26 @@ struct Event {
 fn begin(image: &Image) -> Result<Box<dyn Executor>, Error> {
     Ok(Box::new(Event {
         space: Space::new(image.code())?,
+        thread: {
+            use core::sync::atomic::{AtomicU64, Ordering};
+            // Each private EL0 space has one synchronous thread on core 0.
+            // A fresh identity cannot alias another event or leak a kernel VA.
+            static NEXT: AtomicU64 = AtomicU64::new(1);
+            let id = NEXT
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+                .map_err(|_| Error::Limit)?;
+            core::num::NonZeroU64::new(id).ok_or(BAD)?
+        },
         calls: 0,
         steps: 0,
     }))
 }
 
 impl Executor for Event {
+    fn thread_id(&self) -> Option<core::num::NonZeroU64> {
+        primary().then_some(self.thread)
+    }
+
     fn clock_ns(&self, source: native::Clock) -> Option<u64> {
         super::time::android_ns(source)
     }

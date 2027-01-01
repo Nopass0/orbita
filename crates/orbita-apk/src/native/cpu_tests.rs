@@ -308,6 +308,35 @@ fn loops_aliases_signed_and_reference_comparisons_on_x86() {
 }
 
 #[test]
+fn provider_initialization_native_thread_reference_comparison_on_x86() {
+    // The frame aliases equal object slots. A different thread receives
+    // a distinct opaque slot even though both words are reference tags.
+    let owner = 1u64 << 32;
+    let mut cases = Vec::new();
+    for (current, result, cost) in [(owner, 1, 4), (owner + 1, 0, 3)] {
+        cases.push(Case {
+            ops: vec![
+                Op::If {
+                    condition: 1,
+                    left: 0,
+                    right: Some(1),
+                    target: 3,
+                },
+                Op::Const(0, 1),
+                Op::Goto(4),
+                Op::Const(0, 0),
+                Op::Return(Some(0)),
+            ],
+            initial: [owner, current],
+            result,
+            request: 5,
+            cost,
+        });
+    }
+    cpu(cases);
+}
+
+#[test]
 fn float_comparisons_on_x86() {
     cpu(float_comparison_cases());
 }

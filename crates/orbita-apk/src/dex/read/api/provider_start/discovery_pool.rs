@@ -2,6 +2,8 @@
 //! inside the lock and a catch-all that releases the same monitor.
 use super::*;
 use crate::dex::ClassId;
+#[path = "discovery_affinity.rs"]
+mod affinity;
 
 pub(crate) struct Binding {
     methods: Vec<Method>,
@@ -11,6 +13,7 @@ pub(crate) struct Binding {
     pub field: u16,
     pub graph: super::super::super::Binding,
     pub predicate: String,
+    pub affinity: Option<affinity::Binding>,
 }
 
 fn returns(c: &mut Cursor<'_>, field: u16) -> Result<()> {
@@ -165,8 +168,13 @@ pub(super) fn capture(
             owner: k.class.descriptor.clone(),
         })
         .collect();
+    let linked = affinity::capture(s, &draft, class, predicate).ok();
     let mut methods = vec![body];
     methods.extend(draft.methods);
+    let affinity = linked.map(|(a, bodies)| {
+        methods.extend(bodies);
+        a
+    });
     Ok(Binding {
         methods,
         classes,
@@ -175,6 +183,7 @@ pub(super) fn capture(
         field,
         graph: draft.link,
         predicate: predicate.name.clone(),
+        affinity,
     })
 }
 
@@ -195,6 +204,13 @@ impl Binding {
             })
         {
             return None;
+        }
+        if self.affinity.is_some() && lookup(affinity::LOOPER).is_some() {
+            self.affinity = None;
+            self.methods.truncate(self.graph.ids.len() + 1);
+        }
+        if let Some(check) = &mut self.affinity {
+            check.slot = slot + self.graph.ids.len() + 1;
         }
         for (i, m) in self.methods.iter().enumerate() {
             edges

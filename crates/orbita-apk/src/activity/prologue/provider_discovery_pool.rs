@@ -202,6 +202,9 @@ impl Runtime {
             link.file,g.factory,self.calls[pool.slot],self.steps[pool.slot],pool.field,graph.ids.len(),calls.iter().sum::<usize>(),steps.iter().sum::<usize>()).map_err(|_|Bad)?;
         writeln!(out,"APK prologue provider fixed_pool={} limit={} workers={} queued={} factory={} newThread={} stem={} counter={}",
             site.method,limit,started,queued,site.factory,site.create,site.field,counter).map_err(|_|Bad)?;
+        if pool.affinity.is_some() {
+            return self.report_affinity(link, current, out);
+        }
         writeln!(
             out,
             "APK prologue provider waiting={}/{} {}->{}()Z",
