@@ -19,16 +19,36 @@ fn parked(mask: u32) {
         let mut regs = Registers::default();
         let p = m.vm.allocate(4096, 4096, 3).unwrap();
         let (r, alias, writer) = pair(&mut m, p, kind);
+        let reader = m.tid;
+        // The tools scheduler waits synchronously if no thread can run.
+        // Keep a writer runnable there, and exercise whole-machine parking
+        // on the kernel path where an external wakeup is possible.
+        let producer = cfg!(feature = "tools")
+            .then(|| m.thread(&regs, [0x10100, p + 4096, 0, 0, 0, 0]).unwrap());
         m.vm.put(p + 32, r | (u64::from(mask) << 32)).unwrap();
         m.vm.put(p + 64, 60).unwrap();
         assert_eq!(m.event_syscall(271, [p + 32, 1, p + 64, 0, 0, 0]), Ok(0));
         m.rotate(&mut regs, false).unwrap();
-        assert!(m.scheduler_parked);
-        m.poll_runnable(&mut regs).unwrap();
-        assert!(m.scheduler_parked);
+        if let Some(tid) = producer {
+            assert_eq!(m.tid, tid);
+            m.yield_thread();
+            m.rotate(&mut regs, false).unwrap();
+            assert_eq!(m.tid, tid);
+        } else {
+            assert!(m.scheduler_parked);
+            m.poll_runnable(&mut regs).unwrap();
+            assert!(m.scheduler_parked);
+        }
+        assert_eq!(m.vm.word(p + 32).unwrap() >> 48, 0);
         assert_eq!(m.events.write(writer, b"a", 1), Ok(1));
-        m.poll_runnable(&mut regs).unwrap();
+        if producer.is_some() {
+            m.yield_thread();
+            m.rotate(&mut regs, false).unwrap();
+        } else {
+            m.poll_runnable(&mut regs).unwrap();
+        }
         assert!(!m.scheduler_parked);
+        assert_eq!(m.tid, reader);
         assert_eq!(regs.rax, 1);
         assert_eq!(m.vm.word(p + 32).unwrap() >> 48, u64::from(mask));
         assert_eq!(m.files(0, [alias, p + 96, 1, 0, 0, 0]), Ok(1));
