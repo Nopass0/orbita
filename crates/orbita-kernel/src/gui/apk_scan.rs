@@ -21,6 +21,8 @@ struct Job {
     turns: usize,
     #[cfg(feature = "test-android-bootstrap")]
     cpu: usize,
+    #[cfg(feature = "test-android-bootstrap")]
+    admission: &'static str,
 }
 
 struct FileJob {
@@ -45,38 +47,59 @@ fn file_page() {
     );
 }
 
-impl Work {
-    fn offer(scan: PreviewScan, primary: usize) -> Self {
+impl Job {
+    fn offer(&mut self, scan: PreviewScan, primary: usize) -> Work {
         let (content, digest) = match scan.split() {
             Ok(parts) => parts,
-            Err(scan) => return Self::Single(scan),
+            Err(scan) => {
+                #[cfg(feature = "test-android-bootstrap")]
+                {
+                    self.admission = "source";
+                }
+                return Work::Single(scan);
+            }
         };
         let job = FileJob {
             digest,
             #[cfg(feature = "test-android-bootstrap")]
             turns: 0,
         };
-        // Exclude the primary worker. Queue::worker also excludes AP #0.
-        // If the spare AP is in use, restore the untouched serial check.
-        match FILE.start(primary, job, |cpu| smp_ap::submit_if_idle(cpu, file_page)) {
-            Ok(ticket) => Self::Paired(content, ticket),
+        // Only the primary AP calls this. Queue one bounded turn behind
+        // a running renderer. Neither worker waits for the other one.
+        let (result, _route) = FILE.start_helper(
+            primary,
+            job,
+            |cpu| smp_ap::submit_if_idle(cpu, file_page),
+            |cpu| smp_ap::submit_to(cpu, file_page),
+        );
+        #[cfg(feature = "test-android-bootstrap")]
+        {
+            self.admission = match _route {
+                queue::Admission::Idle => "idle",
+                queue::Admission::Queued => "queued",
+                queue::Admission::Full => "full",
+                queue::Admission::Occupied => "occupied",
+            };
+        }
+        match result {
+            Ok(ticket) => Work::Paired(content, ticket),
             Err(job) => content
                 .join(job.digest)
-                .map(Self::Single)
-                .unwrap_or(Self::Failed),
+                .map(Work::Single)
+                .unwrap_or(Work::Failed),
         }
     }
 
     fn advance(&mut self) -> bool {
-        if matches!(self, Self::Offer(..))
-            && let Self::Offer(scan, primary) = core::mem::replace(self, Self::Failed)
+        if matches!(self.work, Work::Offer(..))
+            && let Work::Offer(scan, primary) = core::mem::replace(&mut self.work, Work::Failed)
         {
-            *self = Self::offer(scan, primary);
+            self.work = self.offer(scan, primary);
         }
-        match self {
-            Self::Single(scan) => scan.advance(),
-            Self::Paired(content, _) => content.advance(),
-            Self::Offer(..) | Self::Failed => true,
+        match &mut self.work {
+            Work::Single(scan) => scan.advance(),
+            Work::Paired(content, _) => content.advance(),
+            Work::Offer(..) | Work::Failed => true,
         }
     }
 }
@@ -105,6 +128,7 @@ impl ThumbnailTicket<PreviewScan> for Ticket {
         };
         #[cfg(feature = "test-android-bootstrap")]
         {
+            orbita_std::println!("APK split primary={} status={}", job.cpu, job.admission);
             orbita_std::println!(
                 "APK v2 scan worker={} page=65536 turns={}",
                 job.cpu,
@@ -133,7 +157,7 @@ fn check() {
             {
                 job.turns += 1;
             }
-            job.work.advance()
+            job.advance()
         },
         |cpu| smp_ap::submit_to(cpu, check),
     );
@@ -158,6 +182,8 @@ pub(super) fn submit(card: &mut Preview) -> Result<ThumbnailRequest<PreviewScan>
         turns: 0,
         #[cfg(feature = "test-android-bootstrap")]
         cpu,
+        #[cfg(feature = "test-android-bootstrap")]
+        admission: "single",
     };
     match CHECK.start(workers, job, |cpu| smp_ap::submit_to(cpu, check)) {
         Ok(queue) => Ok(ThumbnailRequest::Pending(Box::new(Ticket {

@@ -388,6 +388,45 @@ class Prologue(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 scan(text.replace(old, new), arm=False, cpus=3, size=size)
 
+    def test_stream_helper_admission_must_agree_with_both_actual_results(self):
+        scan = probe["apk_foss_stream"].scan_report
+        paired = probe["apk_foss_stream"].require_parallel_hashes
+        size = probe["APK"][1]
+        begin = "APK v2 start ms=Some(20) workers=3"
+        offer = "APK split primary=2 status="
+        content = "APK v2 scan worker=2 page=65536 turns=1926"
+        digest = "APK v2 digest worker=1 page=65536 turns=1923"
+        finish = f"APK v2 finish ms=Some(152) size={size} accepted=true"
+
+        def check(*lines):
+            return scan("\n".join((begin, *lines, finish)), arm=False, cpus=4, size=size, strict=True)
+
+        for answer in ("idle", "queued"):
+            result = check(offer + answer, content, digest)
+            self.assertEqual(result["helper_admission"], [answer])
+            paired(result, size)
+        for answer in ("full", "source", "occupied"):
+            result = check(offer + answer, content)
+            self.assertEqual(result["helper_admission"], [answer])
+            with self.assertRaises(RuntimeError):
+                paired(result, size)
+            with self.assertRaises(RuntimeError):
+                check(offer + answer, content, digest)
+        partial = digest.replace("1923", "3")
+        tail = content.replace("1926", "1920")
+        delayed = offer + "queued"
+        resumed = check(delayed, content, partial, offer + "source", tail)
+        self.assertEqual(resumed["helper_admission"], ["queued", "source"])
+        with self.assertRaises(RuntimeError):
+            paired(resumed, size)
+        for rows in ((delayed, content), (delayed, delayed, content, digest),
+                     (delayed.replace("=2", "=1"), content, digest),
+                     (offer + "invalid", content), (offer + "single", content),
+                     (content, delayed, digest), (content, digest, delayed),
+                     (delayed, content, partial, tail)):
+            with self.assertRaises(RuntimeError):
+                check(*rows)
+
     def test_stream_digest_uses_the_spare_worker_and_keeps_both_resume_positions(self):
         scan = probe["apk_foss_stream"].scan_report
         size = probe["APK"][1]

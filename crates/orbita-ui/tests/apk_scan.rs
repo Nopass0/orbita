@@ -164,3 +164,59 @@ fn closing_the_parent_ticket_cancels_both_queued_turns() {
     content.step(|_| panic!("cancelled"), |_| panic!("cancelled"));
     file.step(|_| panic!("cancelled"), |_| panic!("cancelled"));
 }
+
+#[test]
+fn an_occupied_helper_accepts_one_page_behind_the_renderer() {
+    use queue::Admission;
+    let file = Queue::new();
+    let mut offers = Vec::new();
+    let (ticket, route) = file.start_helper(
+        2,
+        Box::new(0),
+        |cpu| {
+            assert_eq!(cpu, 1);
+            false
+        },
+        |cpu| {
+            offers.push(cpu);
+            true
+        },
+    );
+    assert_eq!(route, Admission::Queued);
+    assert_eq!(offers, [1]);
+    let ticket = ticket.unwrap();
+    assert!(ticket.poll().is_pending());
+    let (busy, reason) = file.start_helper(2, Box::new(42), |_| panic!(), |_| panic!());
+    assert_eq!(reason, Admission::Occupied);
+    assert_eq!(*busy.err().unwrap(), 42);
+    for _ in 0..1000 {
+        assert!(ticket.poll().is_pending());
+    }
+    file.step(
+        |pages| {
+            **pages += 1;
+            true
+        },
+        |_| panic!("only one page"),
+    );
+    assert_eq!(ticket.poll(), Poll::Ready(Box::new(1)));
+}
+
+#[test]
+fn helper_never_duplicates_an_idle_submission_or_loses_a_refused_input() {
+    use queue::Admission;
+    let file = Queue::new();
+    let source = Arc::new(());
+    let first = Arc::downgrade(&source);
+    let (refused, reason) = file.start_helper(2, source, |cpu| cpu == 0, |cpu| cpu == 0);
+    assert_eq!(reason, Admission::Full);
+    let source = refused.err().unwrap();
+    assert!(first.ptr_eq(&Arc::downgrade(&source)));
+    let (idle, reason) = file.start_helper(2, source, |cpu| cpu == 1, |_| panic!("duplicated"));
+    assert_eq!(reason, Admission::Idle);
+    drop(idle.unwrap());
+    assert!(first.upgrade().is_none());
+    file.step(|_| panic!("cancelled"), |_| panic!("cancelled"));
+    let (absent, _) = file.start_helper(1, Arc::new(()), |_| panic!("AP0"), |_| panic!("AP0"));
+    assert!(absent.is_err());
+}

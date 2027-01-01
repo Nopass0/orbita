@@ -67,9 +67,15 @@ def trace(text, arm, totals, count):
 
 def scan_report(text, *, arm, cpus, size, strict=False):
     """Validate all scan markers, including their position before the first action."""
-    rows, action = [], False
+    rows, admissions, action = [], {}, False
     for line in text.splitlines():
         action |= MARK in line
+        if "APK split " in line:
+            marker = re.fullmatch(r"APK split primary=([1-7]) status=(single|source|idle|queued|occupied|full)",
+                                  line[line.index("APK split "):].rstrip())
+            require(marker and not action and not arm and rows and len(rows) not in admissions,
+                    "invalid or repeated APK helper admission")
+            admissions[len(rows)] = (int(marker[1]), marker[2])
         if "APK v2 " in line:
             require(not action and not arm and line.count("APK v2 ") == 1,
                     "unexpected scan after confirmation or on another platform")
@@ -83,7 +89,7 @@ def scan_report(text, *, arm, cpus, size, strict=False):
     start, online = map(int, begin.groups())
     finish = int(end[1])
     require(start <= finish < 2**64 and 0 <= online < cpus <= 4, "invalid scan clocks or CPU count")
-    workers, turns, paired = set(), 0, {}
+    workers, turns, paired, routes = set(), 0, {}, []
     pages = (size + 65535) // 65536
     for index, row in enumerate(rows[1:-1]):
         digest = re.fullmatch(r"APK v2 digest worker=([1-7]) page=65536 turns=([1-9][0-9]{0,4})", row)
@@ -98,8 +104,19 @@ def scan_report(text, *, arm, cpus, size, strict=False):
             continue
         record = re.fullmatch(r"APK v2 scan worker=([1-7]) page=65536 turns=([1-9][0-9]{0,4})", row)
         require(record and int(record[1]) == online - 1, "scan on presentation CPU or invalid turn count")
+        if admissions:
+            marker = admissions.get(index + 1)
+            require(marker and marker[0] == int(record[1]), "missing or mismatched APK helper admission")
+            route = marker[1]
+            require((route == "single") == (online < 3 or size <= 8 * 1024**2)
+                    and (route in ("idle", "queued")) == rows[index + 2].startswith("APK v2 digest "),
+                    "APK helper admission disagrees with worker results")
+            routes.append(route)
         workers.add(int(record[1]))
         turns += int(record[2])
+    require(len(routes) == len(admissions), "unmatched APK helper admission")
+    if routes:
+        paired["helper_admission"] = routes
     # Resident data can need extra turns to finish signed section boundaries.
     # A full queue may leave one cursor behind. The serial worker
     # resumes both, taking at most the longer of the two remaining jobs.

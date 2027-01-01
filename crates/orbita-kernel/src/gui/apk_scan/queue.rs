@@ -5,6 +5,14 @@ use alloc::sync::{Arc, Weak};
 use core::task::Poll;
 use spin::Mutex;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Admission {
+    Idle,
+    Queued,
+    Full,
+    Occupied,
+}
+
 struct Slot<T> {
     value: Option<T>,
     ready: bool,
@@ -51,6 +59,30 @@ impl<T> Queue<T> {
         }
         *queued = None;
         false
+    }
+
+    // The secondary check is mandatory even if a renderer is already
+    // running. Offer exactly one page to the same CPU at the back of its
+    // queue. A rejected offer restores the original, untouched digest.
+    pub(super) fn start_helper(
+        &self,
+        primary: usize,
+        value: T,
+        idle: impl FnOnce(usize) -> bool,
+        enqueue: impl FnOnce(usize) -> bool,
+    ) -> (Result<Ticket<T>, T>, Admission) {
+        let mut route = Admission::Occupied;
+        let result = self.start(primary, value, |cpu| {
+            route = if idle(cpu) {
+                Admission::Idle
+            } else if enqueue(cpu) {
+                Admission::Queued
+            } else {
+                Admission::Full
+            };
+            route != Admission::Full
+        });
+        (result, route)
     }
 
     pub(super) fn start(
