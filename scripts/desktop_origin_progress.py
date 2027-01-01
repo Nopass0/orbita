@@ -10,6 +10,21 @@ def _values(text):
     return [detail.number(n, LIMIT) for n in text.split("/")]
 
 
+def _clock(raw, primary, waiting_children):
+    elapsed, main, owner, first, due, timed = map(detail.number, raw.split("/"))
+    count, leader = primary["timed"], primary["deadline"]
+    if (not count <= timed <= count + waiting_children or due > timed
+            or (not leader and main) or (not count and owner) or (not timed and first)
+            or (leader and main < owner) or (count and owner < first)
+            or (leader and count == 1 and owner != main) or (count == timed and owner != first)
+            or bool(due) != bool(timed and first == 0)
+            or owner and due > timed - count or main and due == timed):
+        raise ValueError("inconsistent startup deadlines")
+    return dict(elapsed_ms=elapsed, main_ms=main if leader else None,
+                primary_ms=owner if count else None, nearest_ms=first if timed else None,
+                due=due, timed=timed)
+
+
 def parse(value, calls):
     """The selected group can be a child. The histories always describe the original group."""
     if len(value) > 640:
@@ -23,6 +38,7 @@ def parse(value, calls):
         return dict(result, primary=None)
     body, marker, masks = fields.partition(" assets=")
     body, polled, counts_text = body.partition(" epolls=")
+    body, measured, times = body.partition(" clock=")
     waits, *rest = body.split(" ")
     state, deadline, *counts, timed = _values(waits)
     buckets = dict(zip(WAIT, counts, strict=True))
@@ -47,6 +63,8 @@ def parse(value, calls):
         if (sum(row[3] for row in rows) > primary["seen"]
                 or sum(row[3] for row in rows if row[0] == 1) > primary["leader"]):
             raise ValueError("unbound primary call")
+    if measured:
+        result["clock"] = _clock(times, primary, peers - runnable)
     if polled:
         checks, ready = map(detail.number, counts_text.split("/"))
         if not checks or ready > checks:

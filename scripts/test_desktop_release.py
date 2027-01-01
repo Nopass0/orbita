@@ -58,6 +58,24 @@ class VendorProgram(unittest.TestCase):
                     self.assertIs(report["jitless_requested"], enabled)
                     self.assertIsNone(report["window_log_ns"])
 
+    def test_startup_receipts_use_existing_capture_bounds_without_assuming_guest_speed(self):
+        sample = TRIAL["startup_observed"]
+        marks, job = [], {"startup": []}
+        sample(marks, job, [20], 15)
+        job["startup"].append(dict(turns=0))
+        sample(marks, job, [20, 41], 32)
+        sample(marks, job, [20, 41, 90], 80)
+        job["startup"].extend([dict(turns=1), dict(turns=2)])
+        sample(marks, job, [20, 41, 90, 300], 278)
+        self.assertEqual(marks, [dict(turns=0, frame=1, lower_ns=0, upper_ns=32),
+                                 dict(turns=1, frame=3, lower_ns=41, upper_ns=278),
+                                 dict(turns=2, frame=3, lower_ns=41, upper_ns=278)])
+        with self.assertRaises(ValueError):
+            sample(marks, {}, [20, 41, 90, 300], 278)
+        for invalid in (40, 301):
+            with self.assertRaises(ValueError):
+                sample([], job, [20, 41, 90, 300], invalid)
+
     def test_client_timeout_records_activity_without_certifying_a_window(self):
         trial = TRIAL["trial"]
         ns = trial.__globals__
@@ -91,6 +109,8 @@ class VendorProgram(unittest.TestCase):
                     self.assertEqual(report["result"], "no_window")
                     self.assertEqual(report["timeout_cpu"], {"kvm": True})
                     self.assertEqual(report["gui_reports"], 1)
+                    self.assertEqual(report["startup_observed"],
+                                     [dict(turns=0, frame=0, lower_ns=0, upper_ns=98)])
                     self.assertNotIn("failure", report["job"])
                     self.assertEqual(report["job"]["startup"][0]["activity"]["primary"]["main"], "ready")
                 else:

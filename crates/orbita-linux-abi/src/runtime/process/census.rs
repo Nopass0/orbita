@@ -85,6 +85,9 @@ impl Machine<'_> {
     }
 }
 
+#[cfg(all(feature = "source-key-proof", feature = "source-origin"))]
+mod clock;
+
 // Borrow only the original group, irrespective of the last scheduled
 // group or its namespace. Do not resolve a wait or read registers.
 #[cfg(all(feature = "source-key-proof", feature = "source-origin"))]
@@ -94,6 +97,7 @@ struct Startup<'a> {
     owner: Option<&'a Identity>,
     waits: [usize; 13],
     epolls: [u64; 2],
+    clock: clock::Sample,
     groups: usize,
     peers: usize,
     runnable: usize,
@@ -102,6 +106,10 @@ struct Startup<'a> {
 #[cfg(all(feature = "source-key-proof", feature = "source-origin"))]
 impl Machine<'_> {
     pub(in crate::runtime) fn startup_activity(&self) -> impl core::fmt::Display + '_ {
+        self.startup_activity_at(crate::time::Instant::now())
+    }
+
+    fn startup_activity_at(&self, now: crate::time::Instant) -> impl core::fmt::Display + '_ {
         let current = (!self.scheduler_parked).then_some(self.tid);
         let active = (&self.family.active, &self.tasks, current, &self.events);
         let queued = self.family.queue.iter().map(|b| (&b.identity, &b.tasks, None, &b.events));
@@ -111,12 +119,15 @@ impl Machine<'_> {
             owner: None,
             waits: [0; 13],
             epolls: [0; 2],
+            clock: clock::Sample::new(self.start, now),
             groups: 1 + self.family.queue.len(),
             peers: 0,
             runnable: 0,
         };
         for (identity, tasks, selected, events) in core::iter::once(active).chain(queued) {
-            let waits = tasks.startup_waits(identity.scope.local(identity.pid), selected);
+            let waits = tasks.startup_waits(identity.scope.local(identity.pid), selected, |leader, at| {
+                sample.clock.record(identity.pid == 1, leader, at);
+            });
             if identity.pid == 1 {
                 sample.owner = Some(identity);
                 sample.waits = waits;
@@ -141,6 +152,7 @@ impl core::fmt::Display for Startup<'_> {
             sep = "/";
         }
         owner.activity.startup(f, &owner.diagnostics)?;
+        write!(f, " clock={}", self.clock)?;
         let [checks, ready] = self.epolls;
         if checks != 0 {
             write!(f, " epolls={checks}/{ready}")?;
@@ -202,16 +214,16 @@ mod tests {
         assert!(text.contains("main=Epoll deadline=1 ready=0 futex=0 poll=0 epoll=1"));
         assert!(text.ends_with("timed=1"));
         #[cfg(all(feature = "source-key-proof", feature = "source-origin"))]
-        let saved = m.startup_activity().to_string();
+        let saved = m.startup_activity_at(m.start).to_string();
         #[cfg(all(feature = "source-key-proof", feature = "source-origin"))]
-        assert_eq!(saved, concat!(
+        assert!(saved.starts_with(concat!(
             " origin=1/0/0 waits=3/1/0/0/0/1/0/0/0/0/0/0/1",
-            " seen=0 leader=0 recent=- errors=- files=-"
-        ));
+            " seen=0 leader=0 recent=- errors=- files=- clock=0/"
+        )));
         m.events.write(fd as i32, &1u64.to_le_bytes(), 1).unwrap();
         assert_eq!(m.task_activity(), Some(text));
         #[cfg(all(feature = "source-key-proof", feature = "source-origin"))]
-        assert_eq!(m.startup_activity().to_string(), saved);
+        assert_eq!(m.startup_activity_at(m.start).to_string(), saved);
         assert_eq!(m.vm.word(p + 36), Ok(0));
         m.poll_runnable(&mut r).unwrap();
         assert!(!m.scheduler_parked);
@@ -276,7 +288,7 @@ mod tests {
         assert_eq!(m.files(21, [page, 0, 0, 0, 0, 0]), Err(2));
         m.record_call(21, Some(2));
         m.fork_process(&r, [NEWUSER | NEWPID | SIGCHLD, 0, 0, 0, 0, 0]).unwrap();
-        let before = m.startup_activity().to_string();
+        let before = m.startup_activity_at(m.start).to_string();
         assert!(before.starts_with(concat!(
             " origin=2/1/1 waits=0/0/1/0/0/0/0/0/0/0/0/0/0",
             " seen=1 leader=1 recent=1/21/2/1 errors=1/21/2/1 files="
@@ -285,7 +297,7 @@ mod tests {
         m.rotate(&mut r, false).unwrap();
         assert_eq!(m.family.local_pid(), 1);
         m.record_call(59, Some(13));
-        assert_eq!(m.startup_activity().to_string(), before);
+        assert_eq!(m.startup_activity_at(m.start).to_string(), before);
     }
 
     #[test]

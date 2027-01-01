@@ -140,6 +140,22 @@ def timeline(frames, *, navigation=False):
     return "\n".join(rows) + "\n"
 
 
+def startup_observed(marks, job, frames, capture_start):
+    """Bound receipt on the host, independently of the application's clock."""
+    samples = job.get("startup", ())
+    if len(samples) < len(marks):
+        raise ValueError("lost startup samples")
+    # Each serial read precedes its capture. For new rows the previous read
+    # was after the penultimate completed frame. The immediately preceding
+    # frame can itself be newer than a newly received row.
+    lower = frames[-3] if len(frames) >= 3 else 0
+    for sample in samples[len(marks):]:
+        if not lower <= capture_start <= frames[-1]:
+            raise ValueError("invalid startup observation interval")
+        marks.append(dict(turns=sample["turns"], frame=len(frames)-1,
+                          lower_ns=lower, upper_ns=capture_start))
+
+
 def status(job, samples):
     if "failure" in job and "exit" not in job:
         return "failed_before_window"
@@ -180,7 +196,7 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
     baseline = DISK["media_stats"](qmp, operations=True)
     start, released = USB["press_run"](qmp, target, serial, before, sectors=sectors)
     dialog = reuse.Dialog(arm, start, released) if arm else None
-    frames, samples = [], []
+    frames, samples, startup_marks = [], [], []
     deadline = start + (65 if offline_page else 45) * 1_000_000_000
     limit = 96 if offline_page else 60
     probe = desktop_browser_button.ButtonPage if interactive_page else desktop_browser_page.Page
@@ -215,6 +231,8 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
             if setup is None and browser is None:
                 deadline = min(deadline, start + saw_window + 4_000_000_000)
         frame, sample = record()
+        if app == release.bundle.PROFILE:
+            startup_observed(startup_marks, job, frames, sample.start - start)
         if halt:
             break
         if saw_window is not None and dialog is None:
@@ -311,6 +329,11 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
                   entry_only=not any(".files/" in key or ".tools/" in key for key in pins))
 
     if origin:
+        if startup_marks:
+            prefix = job.get("startup", ())[:len(startup_marks)]
+            if [s["turns"] for s in prefix] != [s["turns"] for s in startup_marks]:
+                raise ValueError("inconsistent startup observations")
+            report["startup_observed"] = startup_marks
         report["private_library"] = release.bundle.LIBRARY_PATH in pins
         # Count periodic reports, never their payload or guest-generated text.
         report["gui_reports"] = sum("gui stats updates_per_s=" in row and row.endswith("\n")

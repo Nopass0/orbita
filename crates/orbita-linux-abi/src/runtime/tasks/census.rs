@@ -1,6 +1,6 @@
 //! Classify only a saved wait record, without looking at any object it
 //! refers to. In particular, do not collect an event or consume an edge.
-use super::{Block, Tasks};
+use super::{Block, Instant, Tasks};
 use crate::{prelude::*, runtime::events};
 use core::fmt::Write;
 
@@ -19,28 +19,33 @@ enum State {
     Gone,
 }
 
-fn classify(wait: Option<Block>) -> (State, bool) {
+fn classify(wait: Option<Block>) -> (State, Option<Instant>) {
     match wait {
-        None => (State::Ready, false),
+        None => (State::Ready, None),
         Some(Block::Futex { timeout, .. } | Block::Pi { timeout, .. }) => {
-            (State::Futex, timeout.is_some())
+            (State::Futex, timeout)
         }
         Some(Block::Events(w)) => {
             let state = if w.ep == -1 { State::Poll } else { State::Epoll };
-            (state, w.deadline.is_some())
+            (state, w.deadline)
         }
-        Some(Block::LocalIo { mask, .. }) if mask & events::IN != 0 => (State::Read, false),
-        Some(Block::LocalIo { .. }) => (State::Write, false),
-        Some(Block::Child(_)) => (State::Child, false),
-        Some(Block::Signal { deadline, .. }) => (State::Signal, deadline.is_some()),
-        Some(Block::Sleep(_)) => (State::Sleep, true),
-        Some(Block::Audio { .. }) => (State::Other, true),
-        Some(Block::FileLock { .. }) => (State::Other, false),
+        Some(Block::LocalIo { mask, .. }) if mask & events::IN != 0 => (State::Read, None),
+        Some(Block::LocalIo { .. }) => (State::Write, None),
+        Some(Block::Child(_)) => (State::Child, None),
+        Some(Block::Signal { deadline, .. }) => (State::Signal, deadline),
+        Some(Block::Sleep(at)) => (State::Sleep, Some(at)),
+        Some(Block::Audio { retry, .. }) => (State::Other, Some(retry)),
+        Some(Block::FileLock { .. }) => (State::Other, None),
     }
 }
 
 impl Tasks {
-    fn waits(&self, leader: u64, current: Option<u64>) -> (State, bool, [usize; 10], usize) {
+    fn waits(
+        &self,
+        leader: u64,
+        current: Option<u64>,
+        mut observe: impl FnMut(bool, Instant),
+    ) -> (State, bool, [usize; 10], usize) {
         // During a parked selection even the last current TID is queued.
         // It must not be counted twice or reported as runnable.
         let rows = self.pending.iter().map(|task| (task.tid, task.wait));
@@ -51,18 +56,26 @@ impl Tasks {
         for (tid, wait) in rows.chain(current.map(|tid| (tid, self.wait))) {
             let (state, deadline) = classify(wait);
             counts[state as usize] += 1;
-            timed += usize::from(deadline);
+            if let Some(at) = deadline {
+                timed += 1;
+                observe(tid == leader, at);
+            }
             if tid == leader {
                 main = state;
-                main_timed = deadline;
+                main_timed = deadline.is_some();
             }
         }
         (main, main_timed, counts, timed)
     }
 
     #[cfg(all(feature = "source-key-proof", feature = "source-origin"))]
-    pub(in crate::runtime) fn startup_waits(&self, leader: u64, current: Option<u64>) -> [usize; 13] {
-        let (state, deadline, counts, timed) = self.waits(leader, current);
+    pub(in crate::runtime) fn startup_waits(
+        &self,
+        leader: u64,
+        current: Option<u64>,
+        observe: impl FnMut(bool, Instant),
+    ) -> [usize; 13] {
+        let (state, deadline, counts, timed) = self.waits(leader, current, observe);
         let mut row = [0; 13];
         row[0] = state as usize;
         row[1] = usize::from(deadline);
@@ -72,7 +85,7 @@ impl Tasks {
     }
 
     pub(in crate::runtime) fn append_waits(&self, text: &mut String, leader: u64, current: Option<u64>) {
-        let (main, main_timed, counts, timed) = self.waits(leader, current);
+        let (main, main_timed, counts, timed) = self.waits(leader, current, |_, _| {});
         let [ready, futex, poll, epoll, read, write, child, signal, sleep, other] = counts;
         let _ = write!(text,
             " main={main:?} deadline={} ready={ready} futex={futex} poll={poll} epoll={epoll} read={read} write={write} child={child} signal={signal} sleep={sleep} other={other} timed={timed}",

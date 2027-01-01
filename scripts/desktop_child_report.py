@@ -26,6 +26,7 @@ START_FIELDS = ("pid", "turns", "calls", "timers", "unsupported", "children",
 DETAIL_FIELDS = START_FIELDS + ("phase", "free_bytes", "free_blocks", "used_frames")
 TURN_COUNTS = (0, *(1 << i for i in range(13)))
 DETAIL_TURNS = tuple(sorted((*TURN_COUNTS, *range(288, 512, 32))))
+ORIGIN_TURNS = (*DETAIL_TURNS, 8192, 16384)
 
 
 def _loading(fields):
@@ -45,6 +46,8 @@ def startup(line, job):
         raise ValueError("invalid startup sample or owner")
     detailed = match.re is DETAIL_ROW
     keys, turns = (DETAIL_FIELDS, DETAIL_TURNS) if detailed else (START_FIELDS, TURN_COUNTS)
+    if marker:
+        turns = ORIGIN_TURNS
     fields = dict(zip(keys, map(detail.number, match.groups()), strict=True))
     prior = job.get("startup", [])
     if (fields.pop("pid") != job["pid"] or len(prior) >= len(turns)
@@ -65,7 +68,13 @@ def startup(line, job):
     if marker and not detailed or prior and bool(marker) != ("activity" in prior[-1]):
         raise ValueError("mixed startup formats")
     if marker:
-        fields["activity"] = desktop_origin_progress.parse(activity, fields["calls"])
+        current = fields["activity"] = desktop_origin_progress.parse(activity, fields["calls"])
+        if prior:
+            previous = prior[-1]["activity"]
+            if current["primary"] is not None and previous["primary"] is not None:
+                if (("clock" in current) != ("clock" in previous) or "clock" in current
+                        and current["clock"]["elapsed_ms"] < previous["clock"]["elapsed_ms"]):
+                    raise ValueError("inconsistent startup clock")
     job.setdefault("startup", []).append(fields)
 
 

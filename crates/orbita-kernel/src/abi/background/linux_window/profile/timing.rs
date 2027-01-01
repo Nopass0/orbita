@@ -145,9 +145,10 @@ impl Timing {
     // prefix is still useful if this turn never returns a buffer.
     #[cfg(feature = "desktop-usb-key-proof")]
     pub(crate) fn startup_sample(&self, owner: u32) -> Option<u64> {
+        let limit = if cfg!(feature = "desktop-usb-origin") { 16384 } else { 4096 };
         (self.state == State::Running
             && self.pid == owner
-            && self.turns <= 4096
+            && self.turns <= limit
             && (self.turns == 0 || self.turns.is_power_of_two()
                 || ((256..512).contains(&self.turns) && self.turns.is_multiple_of(32))))
         .then_some(self.turns)

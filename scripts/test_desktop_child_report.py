@@ -54,6 +54,47 @@ class ChildReport(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 report.startup(sample + " epolls=" + value, dict(pid=2, mapping_ms=0))
 
+    def test_origin_clock_tracks_primary_and_child_deadlines_until_long_idle_turns(self):
+        base = ("usb-loading: pid=2 turns={} calls=17 timers=2 unsupported=0 children=0 clients=0"
+                " protocol=0 commits=0 read=0 mapped=0 phase=1 free_bytes=32 free_blocks=2 used_frames=3"
+                " origin=2/3/1 waits=3/1/0/1/0/1/0/0/0/0/0/0/1 seen=9 leader=5"
+                " recent=2/202/0/1,1/232/0/1 errors=1/257/2/2 files=1/3/7")
+        job = dict(pid=2, mapping_ms=0)
+        for turn in report.ORIGIN_TURNS:
+            elapsed = 2 * turn
+            row = f" clock={elapsed}/{60000-elapsed}/{60000-elapsed}/0/1/2"
+            report.startup(base.format(turn) + row + " epolls=3/1 assets=1/1/128/0/0", job)
+        self.assertEqual(job["startup"][-1]["turns"], 16384)
+        activity = job["startup"][-1]["activity"]
+        self.assertEqual(activity["clock"], dict(elapsed_ms=32768, main_ms=27232,
+                         primary_ms=27232, nearest_ms=0, due=1, timed=2))
+        self.assertEqual(activity["primary"]["poll_epoll"], dict(checks=3, ready=1))
+        self.assertEqual(activity["primary"]["origin_assets"]["missing"], ["updater_addon"])
+        with self.assertRaises(ValueError):
+            report.startup(base.format(32768) + row, job)
+        for bad in ("0/2/3/1/0/2", "0/5/4/4/0/2", "0/5/5/4/0/1", "0/5/5/4/1/2",
+                    "0/5/5/0/0/2", "0/5/5/0/3/2", "0/5/5/5/0/4", "0/0/0/0/0/0",
+                    "0/0/0/0/0", "0/-1/0/0/1/1", "0/0/0/0/1/01", "0/0/0/0/1/1/1"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                report.startup(base.format(0) + " clock=" + bad, dict(pid=2, mapping_ms=0))
+        first = dict(pid=2, mapping_ms=0)
+        report.startup(base.format(0) + " clock=123/2/2/2/0/1", first)
+        for wrong in ("", " clock=122/1/1/1/0/1"):
+            with self.assertRaises(ValueError):
+                report.startup(base.format(1) + wrong, first)
+
+    def test_clock_distinguishes_an_untimed_main_thread_from_a_due_child(self):
+        base = ("usb-loading: pid=2 turns=0 calls=0 timers=0 unsupported=0 children=0 clients=0"
+                " protocol=0 commits=0 read=0 mapped=0 phase=1 free_bytes=32 free_blocks=2 used_frames=3"
+                " origin=2/1/0 waits=2/0/0/0/1/0/0/0/0/0/0/0/0 seen=0 leader=0"
+                " recent=- errors=- files=- clock=32768/0/0/0/")
+        for timed in (0, 1):
+            job = dict(pid=2, mapping_ms=0)
+            report.startup(base + f"{timed}/{timed}", job)
+            clock = job["startup"][0]["activity"]["clock"]
+            self.assertEqual(clock, dict(elapsed_ms=32768, main_ms=None, primary_ms=None,
+                             nearest_ms=0 if timed else None, due=timed, timed=timed))
+
     def test_widget_distinguishes_no_payload_from_rejected_and_verified_payloads(self):
         row = "usb-widget: pid=3 verified=1\r\n"
         self.assertIsNone(report.widget("", ROW, JOB, True))
