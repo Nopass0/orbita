@@ -130,6 +130,21 @@ impl DesktopFile {
         if span.is_empty() || prefix >= 4096 || span.len() > CHUNK - prefix {
             return Err(IO);
         }
+        // A single retained interval is already immutable and pinned for
+        // this call. Copy straight into the target leaves. A mixed leading
+        // page needs zero padding, and a seam needs both blocks in scratch.
+        #[cfg(feature = "source-tcp-reuse")]
+        if prefix == 0 && let Some(data) = self.retained() {
+            if span.end > self.len || !self.authorized() {
+                return Err(IO);
+            }
+            if let Some(hit) = data.get(&span) {
+                if !self.authorized() {
+                    return Err(IO);
+                }
+                return install(hit);
+            }
+        }
         let mut bytes = self.scratch.take();
         if bytes.is_empty() {
             bytes.try_reserve_exact(CHUNK).map_err(|_| NO_MEMORY)?;

@@ -154,3 +154,86 @@ fn a_complete_pair_uses_the_window_only_while_the_same_file_is_live() {
         Err(IO)
     );
 }
+
+#[test]
+fn one_piece_is_borrowed_only_for_exact_hits_without_a_zero_prefix() {
+    let (raw, captured, input) = attach();
+    let span = 65_536..131_072;
+    let expected = captured.get(&span).unwrap();
+    input
+        .visit(span.clone(), 0, |data| {
+            assert!(core::ptr::eq(expected, data));
+            Ok(())
+        })
+        .unwrap();
+    assert!(input.scratch.take().is_empty());
+    let mut calls = 0;
+    let rejected = input.visit::<()>(span.clone(), 0, |_| {
+        calls += 1;
+        Err(12)
+    });
+    assert_eq!(rejected, Err(12));
+    assert_eq!(calls, 1);
+    let span = 88_888..90_009;
+    input
+        .visit(span.clone(), 19, |data| {
+            assert_eq!(&data[..19], &[0; 19]);
+            assert_eq!(&data[19..], captured.get(&span).unwrap());
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(raw.totals(), (0, 0));
+    drop(captured);
+    input.visit(span.clone(), 0, |_| Ok(())).unwrap();
+    assert_eq!(raw.totals(), (1, span.len()));
+}
+
+#[test]
+fn one_piece_never_reaches_the_consumer_after_owner_or_length_change() {
+    for owner in [false, true] {
+        let (raw, _captured, input) = attach();
+        if owner {
+            TEST_ROOT.set(Some(8192));
+        } else {
+            raw.len.store(4096, Relaxed);
+        }
+        let try_visit = || input.visit::<()>(8192..8193, 0, |_| panic!("stale bytes"));
+        assert_eq!(try_visit(), Err(IO));
+        TEST_ROOT.set(Some(4096));
+        raw.len.store(2 << 20, Relaxed);
+        assert_eq!(try_visit(), Err(IO));
+        assert_eq!(raw.totals(), (0, 0));
+    }
+}
+
+#[cfg(feature = "source-tcp-cache")]
+#[test]
+fn block_seams_are_copied_once_but_contiguous_blocks_are_borrowed() {
+    let len = blocks::BLOCK + 65_536;
+    let raw = Synthetic::new(len);
+    let file: Arc<dyn FileSource> = raw.clone();
+    let mut plan = Startup::new(&file, 64..128, 144..201, usize::MAX).unwrap();
+    plan.enable_blocks(usize::MAX);
+    plan.collect(0, &alloc::vec![2; blocks::BLOCK]).unwrap();
+    plan.collect(blocks::BLOCK, &alloc::vec![7; 65_536]).unwrap();
+    let held = Arc::new(plan);
+    let mut input = DesktopFile::open(file).unwrap();
+    input.startup = Some(Arc::downgrade(&held));
+    for at in [0, blocks::BLOCK - 65_536, blocks::BLOCK] {
+        let span = at..at + 65_536;
+        input
+            .visit(span.clone(), 0, |data| {
+                assert!(core::ptr::eq(data, held.get(&span).unwrap()));
+                Ok(())
+            })
+            .unwrap();
+    }
+    assert!(input.scratch.take().is_empty());
+    input
+        .visit(blocks::BLOCK - 1..blocks::BLOCK + 2, 0, |data| {
+            assert_eq!(data, [2, 7, 7]);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(raw.totals(), (0, 0));
+}
