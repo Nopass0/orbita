@@ -34,7 +34,7 @@ pub(super) struct Capture {
     #[cfg(feature = "syscall-tail")]
     recent: recent::Recent,
     #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(any(feature = "tools", target_os = "orbita"))))]
-    pub(super) startup_messages: Option<[u32; 3]>,
+    pub(super) startup_messages: Option<[u32; 6]>,
 }
 
 impl Capture {
@@ -42,7 +42,7 @@ impl Capture {
         machine.capture = Some(Self {
             window: true,
             #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(any(feature = "tools", target_os = "orbita"))))]
-            startup_messages: machine.fs.pending.origin.as_ref().map(|_| [0; 3]),
+            startup_messages: machine.fs.pending.origin.as_ref().map(|_| [0; 6]),
             ..Self::default()
         });
         machine.fds.get_mut(&2).expect("initial stderr").channel = Some(Channel::Error);

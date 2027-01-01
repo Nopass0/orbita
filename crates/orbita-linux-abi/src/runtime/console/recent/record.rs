@@ -61,6 +61,18 @@ fn digits(s: &str) -> bool {
 }
 
 fn header(line: &str) -> Option<(&'static str, &str, &str)> {
+    parse_header(line, false)
+}
+
+#[cfg(all(feature = "source-key-proof", feature = "source-origin", not(any(feature = "tools", target_os = "orbita"))))]
+pub(super) fn startup(line: &str) -> Tag {
+    let Some((level, source, msg)) = parse_header(line, true) else {
+        return Tag::Opaque;
+    };
+    Tag::Log(level, domain(source), reason(msg))
+}
+
+fn parse_header(line: &str, allow_pid_only: bool) -> Option<(&'static str, &str, &str)> {
     if line.chars().any(|c| c.is_control() && c != '\t'
         || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')) {
         return None;
@@ -71,12 +83,17 @@ fn header(line: &str) -> Option<(&'static str, &str, &str)> {
     }
     let (first, rest) = head.split_once(':')?;
     let (level, source) = if digits(first) {
-        let (tid, rest) = rest.split_once(':')?;
-        let (when, rest) = rest.split_once(':')?;
+        let (field, rest) = rest.split_once(':')?;
+        let (when, rest) = if digits(field) {
+            rest.split_once(':')?
+        } else if allow_pid_only {
+            (field, rest)
+        } else {
+            return None;
+        };
         let (date, time) = when.split_once('/')?;
         let (seconds, fraction) = time.split_once('.')?;
-        if !digits(tid)
-            || !digits(date)
+        if !digits(date)
             || date.len() != 4
             || !digits(seconds)
             || seconds.len() != 6

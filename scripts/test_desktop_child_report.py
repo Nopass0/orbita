@@ -159,6 +159,32 @@ class ChildReport(unittest.TestCase):
         with self.assertRaises(ValueError):
             report.startup(base.format(1) + "/0/0/0", legacy)
 
+    def test_split_lines_are_separate_and_pending_local_replies_can_drain(self):
+        base = ("usb-loading: pid=2 turns={} calls=30 timers=0 unsupported=0 children=0 clients=2"
+                " protocol=0 commits=0 read=0 mapped=0 phase=2 free_bytes=32 free_blocks=2 used_frames=3"
+                " origin=1/0/0 waits=0/0/1/0/0/0/0/0/0/0/0/0/0 seen=11 leader=3"
+                " recent=1/1/0/1 errors=- files=- services=4/2/0/0/0/0/0/0/0/0/0/0/0/0/0/0")
+        job = dict(pid=2, mapping_ms=0)
+        report.startup(base.format(0) + "/2/1/4/0/0/0/2/1", job)
+        report.startup(base.format(1) + f"/3/1/4/1/{1 << 18}/0/0/2", job)
+        report.startup(base.format(2) + f"/5/2/{4+(1 << 29)}/1/{1 << 18}/1/0/0", job)
+        services = [s["activity"]["services"] for s in job["startup"]]
+        self.assertEqual(services[2]["stderr"], dict(writes=5, complete=2, topics=["syntax_error",
+                         "chromium_warning"], reassembled=1, reassembled_topics=["ipc"], clipped=1))
+        self.assertEqual([(s["wayland"]["unread_by_server"], s["wayland"]["unread_by_client"])
+                          for s in services], [(2, 1), (0, 2), (0, 0)])
+        old = f"/5/2/{4+(1 << 29)}/1/{1 << 18}/1"
+        for line in (old, old + "/0", old + "/0/0/0", old + "/3/0", old + "/0/3", "/5/2/4",
+                     old.replace("/1/262144", "/0/0") + "/0/0", old[:-1] + "0/0/0",
+                     old.replace("262144", "262148") + "/0/0"):
+            with self.subTest(line=line), self.assertRaises(ValueError):
+                report.startup(base.format(4) + line, job)
+        self.assertEqual(len(job["startup"]), 3)
+        for line in ("/1/0/0/1/0/0/0/0", "/1/0/0/0/1/0/0/0", "/1/1/0/0/0/1/0/0",
+                     "/2/0/0/1/12/0/0/0", f"/2/0/0/1/{1 << 31}/0/0/0", "/2/0/0/1/0/0/1/secret"):
+            with self.subTest(line=line), self.assertRaises(ValueError):
+                report.startup(base.format(0) + line, dict(pid=2, mapping_ms=0))
+
     def test_primary_poll_interests_omit_numbers_and_only_count_enabled_slots(self):
         base = ("usb-loading: pid=2 turns=0 calls=3 timers=0 unsupported=0 children=0 clients=0"
                 " protocol=0 commits=0 read=0 mapped=0 phase=1 free_bytes=32 free_blocks=2 used_frames=3"

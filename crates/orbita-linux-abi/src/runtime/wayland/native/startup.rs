@@ -10,7 +10,8 @@ struct Summary<T> {
     ip: [u64; 5],
     archive: [u64; 3],
     missing: [u16; 4],
-    messages: Option<[u32; 3]>,
+    messages: Option<[u32; 6]>,
+    queues: [u8; 2],
 }
 
 pub(super) fn sample<'a>(machine: &'a Machine<'_>) -> impl Display + 'a {
@@ -21,6 +22,7 @@ pub(super) fn sample<'a>(machine: &'a Machine<'_>) -> impl Display + 'a {
         archive: [0; 3],
         missing: [0; 4],
         messages: None,
+        queues: [0; 2],
     };
     if let Some(d) = &machine.display {
         summary.display[0] = d.frame.metrics.as_ref().map_or(0, |m| m.requests);
@@ -30,6 +32,9 @@ pub(super) fn sample<'a>(machine: &'a Machine<'_>) -> impl Display + 'a {
         for client in &d.clients {
             summary.display[2] += u64::from(!client.bytes.is_empty());
             summary.display[3] += u64::from(client.has_pending_output());
+            let (incoming, outgoing) = client.socket.pending_directions();
+            summary.queues[0] += u8::from(incoming);
+            summary.queues[1] += u8::from(outgoing);
         }
     }
     if let Some(stats) = &machine.metrics {
@@ -71,8 +76,9 @@ impl<T: Display> Display for Summary<T> {
             "{} services={requests}/{live}/{partial}/{pending}/{streams}/{datagrams}/{attempts}/{open_error}/{connect_error}/{opens}/{read}/{mapped}/{a}/{b}/{c}/{d}",
             self.activity
         )?;
-        if let Some([writes, complete, topics]) = self.messages {
-            write!(f, "/{writes}/{complete}/{topics}")?;
+        if let Some([writes, complete, topics, joined, more, clipped]) = self.messages {
+            let [server, client] = self.queues;
+            write!(f, "/{writes}/{complete}/{topics}/{joined}/{more}/{clipped}/{server}/{client}")?;
         }
         Ok(())
     }
@@ -116,6 +122,41 @@ mod tests {
 
     #[cfg(not(any(feature = "tools", target_os = "orbita")))]
     #[test]
+    fn two_socket_directions_are_distinct_and_partial_reads_do_not_clear_the_peer_queue() {
+        use crate::{
+            runtime::console::Capture,
+            store::desktop::file::{DesktopFile, tests::Synthetic},
+        };
+        use alloc::rc::Rc;
+        let mut fs = Store::new();
+        let mut env = environment(&mut fs);
+        let mut m = Machine::new(&mut fs, false);
+        m.fs.pending.origin = Some(Rc::new(DesktopFile::open(Synthetic::new(1 << 20)).unwrap()));
+        Capture::watch_window(&mut m);
+        m.start_display(&mut env).unwrap();
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        let address = b"\x01\0/run/user/1000/wayland-0\0";
+        m.vm.write(p, address).unwrap();
+        let fd = m.network(41, [1, 1, 0, 0, 0, 0]).unwrap();
+        m.network(42, [fd, p, address.len() as u64, 0, 0, 0]).unwrap();
+        m.service_display();
+        m.vm.put(p + 96, 1 | (12 << 48)).unwrap();
+        m.vm.put(p + 104, 2).unwrap();
+        assert_eq!(m.files(1, [fd, p + 96, 12, 0, 0, 0]), Ok(12));
+        assert!(sample(&m).to_string().ends_with("/0/0/0/0/0/0/1/0"));
+        m.service_display();
+        for _ in 0..2 {
+            assert!(sample(&m).to_string().ends_with("/0/0/0/0/0/0/0/1"));
+        }
+        assert_eq!(m.files(0, [fd, p + 128, 5, 0, 0, 0]), Ok(5));
+        assert!(sample(&m).to_string().ends_with("/0/0/0/0/0/0/0/1"));
+        assert_eq!(m.files(0, [fd, p + 133, 19, 0, 0, 0]), Ok(19));
+        assert!(sample(&m).to_string().ends_with("/0/0/0/0/0/0/0/0"));
+        assert_eq!(m.vm.word(p + 128), Ok(2 | (12 << 48)));
+    }
+
+    #[cfg(not(any(feature = "tools", target_os = "orbita")))]
+    #[test]
     fn only_an_origin_window_reports_complete_stderr_categories() {
         use crate::{
             runtime::{Registers, console::Capture},
@@ -147,7 +188,7 @@ mod tests {
             m.record_completion(1, &args, result);
             for _ in 0..2 {
                 let report = sample(&m).to_string();
-                assert_eq!(report.ends_with("/1/1/8"), origin);
+                assert_eq!(report.ends_with("/1/1/8/0/0/0/0/0"), origin);
                 assert!(!report.contains("private") && !report.contains("495742"));
             }
             assert!(m.capture.as_ref().unwrap().diagnostic()[0].contains("495742"));

@@ -1,5 +1,5 @@
 //! Fixed hints for a private source launch that never creates a first window.
-//! The input is the existing local tail of one completed primary stderr write.
+//! Complete lines may span consecutive writes by the same primary thread.
 //! Neither that text nor a second copy is retained in these counters.
 use super::{WINDOW_TAIL, record};
 
@@ -48,15 +48,29 @@ fn topics(data: &[u8]) -> u32 {
         s if s.starts_with("TypeError: ") => 9,
         s if s.starts_with("RangeError: ") => 10,
         s if flags == 0 && s.starts_with('[') => {
-            match record::classify(s.as_bytes(), false, false) {
+            match record::startup(s) {
                 record::Tag::Log("Error" | "Fatal", domain, _) => match domain {
                     "V8" => 11,
                     "Wayland" => 12,
                     "Dbus" => 13,
                     "Graphics" => 14,
                     "Sandbox" => 15,
-                    _ => return 0,
+                    "Process" => 16,
+                    "Thread" => 17,
+                    "Ipc" => 18,
+                    "Memory" => 19,
+                    "Files" => 20,
+                    "Renderer" => 21,
+                    "Network" => 22,
+                    "Base" => 23,
+                    "Browser" => 24,
+                    "Service" => 25,
+                    "Media" => 26,
+                    "Ui" => 27,
+                    _ => 28,
                 },
+                record::Tag::Log("Warning", _, _) => 29,
+                record::Tag::Log("Info", _, _) => 30,
                 _ => return 0,
             }
         }
@@ -65,13 +79,43 @@ fn topics(data: &[u8]) -> u32 {
     flags | (1 << category)
 }
 
-pub(super) fn accept(totals: &mut [u32; 3], tail: &[u8], len: usize, joined: bool) {
+pub(super) fn accept(
+    totals: &mut [u32; 6],
+    partial: &mut Option<(u64, usize)>,
+    tid: u64,
+    tail: &[u8],
+    len: usize,
+    joined: bool,
+) {
     totals[0] = totals[0].saturating_add(1);
-    if joined || len > WINDOW_TAIL || len > tail.len() || !tail.ends_with(b"\n") {
+    let previous = partial.take();
+    let size = if joined {
+        let Some((owner, prior)) = previous else {
+            return;
+        };
+        if owner != tid {
+            return;
+        }
+        prior.saturating_add(len)
+    } else {
+        len
+    };
+    if size > WINDOW_TAIL || size > tail.len() {
+        totals[5] = totals[5].saturating_add(1);
         return;
     }
-    totals[1] = totals[1].saturating_add(1);
-    totals[2] |= topics(&tail[tail.len() - len..]);
+    let record = &tail[tail.len() - size..];
+    if !record.ends_with(b"\n") {
+        // A second line may already belong to a body or a stack trace.
+        // Never search it for an apparent new header.
+        if !record.contains(&b'\n') {
+            *partial = Some((tid, size));
+        }
+        return;
+    }
+    let counter = if joined { 3 } else { 1 };
+    totals[counter] = totals[counter].saturating_add(1);
+    totals[counter + 1] |= topics(record);
 }
 
 #[cfg(test)]
@@ -96,6 +140,12 @@ mod tests {
             (13, "[ERROR:bus.cc(3)] private"),
             (14, "[ERROR:gpu_process_host.cc(3)] private"),
             (15, "[FATAL:sandbox_linux.cc(3)] private"),
+            (13, "[42:0101/042345.123456:ERROR:dbus/bus.cc:17] private"),
+            (18, "[42:9:0101/042345.123456:ERROR:ipc/channel_posix.cc(17)] private"),
+            (20, "[ERROR:file_posix.cc(77)] private"),
+            (28, "[ERROR:unrelated.cc(3)] [ERROR:bus.cc(3)] hidden"),
+            (29, "[WARNING:bus.cc(3)] SyntaxError: hidden"),
+            (30, "[INFO:gpu_init.cc(3)] private"),
         ] {
             assert_eq!(topics(text.as_bytes()), 1 << bit, "{text}");
         }
@@ -103,19 +153,79 @@ mod tests {
             "private\nError: Cannot find module 'hidden'\n",
             "private SyntaxError: hidden\n",
             "TypeError: hidden\u{202e}\n",
-            "[WARNING:bus.cc(3)] SyntaxError: hidden\n",
-            "[ERROR:unrelated.cc(3)] [ERROR:bus.cc(3)] hidden\n",
+            "[42:x:0101/042345.123456:ERROR:dbus/bus.cc:17] private\n",
+            "[42:0101/042345.:ERROR:dbus/bus.cc:17] private\n",
         ] {
             assert_eq!(topics(line.as_bytes()), 0);
         }
         assert_eq!(topics(b"SyntaxError: \xff\n"), 0);
     }
 
+    fn write(c: &mut Capture, pid: u64, tid: u64, bytes: &[u8], ok: bool) {
+        c.begin_call();
+        let result = c.write(Channel::Error, bytes);
+        c.finish_write(pid, tid, 1, if ok { result } else { Err(14) });
+    }
+
+    #[test]
+    fn a_header_can_span_multiple_calls_and_a_tail_move_without_copying_message_text() {
+        let mut c = Capture {
+            window: true,
+            startup_messages: Some([0; 6]),
+            ..Default::default()
+        };
+        let mut full = [b'a'; WINDOW_TAIL];
+        full[WINDOW_TAIL - 1] = b'\n';
+        write(&mut c, 1, 4, &full, true);
+        write(&mut c, 1, 7, b"[42:0101/042345", true);
+        write(&mut c, 1, 7, b".123456:ERROR:dbus/bus.cc:17] private", true);
+        assert_eq!(c.startup_messages, Some([3, 1, 0, 0, 0, 0]));
+        write(&mut c, 1, 7, b"\n", true);
+        assert_eq!(c.startup_messages, Some([4, 1, 0, 1, 1 << 13, 0]));
+        write(&mut c, 1, 8, b"Error: Cannot ", true);
+        write(&mut c, 1, 8, b"find module 'not in report'\n", true);
+        assert_eq!(c.startup_messages, Some([6, 1, 0, 2, (1 << 13) | 8, 0]));
+        assert_eq!(c.err.len(), WINDOW_TAIL);
+    }
+
+    #[test]
+    fn an_intervening_writer_truncation_or_partial_body_never_supplies_a_header() {
+        for change in 0..6 {
+            let mut c = Capture {
+                window: true,
+                startup_messages: Some([0; 6]),
+                ..Default::default()
+            };
+            write(&mut c, 1, 7, b"Type", true);
+            match change {
+                0 => write(&mut c, 1, 8, b"Error: hidden\n", true),
+                1 => write(&mut c, 2, 7, b"Error: hidden\n", true),
+                2 => write(&mut c, 1, 7, b"Error: hidden\n", false),
+                3 => {
+                    write(&mut c, 1, 7, &[b'x'; WINDOW_TAIL], true);
+                    write(&mut c, 1, 7, b"Error: hidden\n", true);
+                }
+                4 => {
+                    write(&mut c, 1, 7, b"ignored\nType", true);
+                    write(&mut c, 1, 7, b"Error: hidden\n", true);
+                }
+                _ => {
+                    c.begin_call();
+                    let _ = c.write(Channel::Error, b"x");
+                    write(&mut c, 1, 7, b"Error: hidden\n", true);
+                }
+            }
+            let [_, _, direct, joined, extra, clipped] = c.startup_messages.unwrap();
+            assert_eq!((direct, joined, extra), (0, 0, 0), "case {change}");
+            assert_eq!(clipped, u32::from(change == 3));
+        }
+    }
+
     #[test]
     fn siblings_fragments_and_failed_writes_cannot_create_primary_topics() {
         let mut c = Capture {
             window: true,
-            startup_messages: Some([0; 3]),
+            startup_messages: Some([0; 6]),
             ..Default::default()
         };
         let mut call = |pid, data: &[u8], fail| {
@@ -129,16 +239,16 @@ mod tests {
         call(1, b"SyntaxError: joined\n", false);
         call(1, &[b'a'; WINDOW_TAIL + 1], false);
         call(1, b"\n", false);
-        assert_eq!(c.startup_messages, Some([4, 0, 0]));
+        assert_eq!(c.startup_messages, Some([4, 0, 0, 1, 0, 1]));
         c.begin_call();
         let a = c.write(Channel::Error, b"TypeError: ").unwrap();
         let b = c.write(Channel::Error, b"one vector\n").unwrap();
         c.finish_write(1, 1, 20, Ok(a + b));
-        assert_eq!(c.startup_messages, Some([5, 1, 1 << 9]));
+        assert_eq!(c.startup_messages, Some([5, 1, 1 << 9, 1, 0, 1]));
         c.before_breakpoint();
         c.begin_call();
         let out = c.write(Channel::Error, b"RangeError: after crash\n");
         c.finish_write(1, 1, 1, out);
-        assert_eq!(c.startup_messages, Some([5, 1, 1 << 9]));
+        assert_eq!(c.startup_messages, Some([5, 1, 1 << 9, 1, 0, 1]));
     }
 }

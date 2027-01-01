@@ -56,22 +56,48 @@ TOPICS = ("electron_main", "uncaught_exception", "syntax_error", "missing_module
           "range_error", "v8", "wayland", "dbus", "graphics", "sandbox")
 
 
+MORE_TOPICS = ("process", "thread", "ipc", "memory", "files", "renderer", "network", "base",
+               "browser", "service", "media", "ui", "other_chromium", "chromium_warning", "chromium_info")
+
+
+def _topics(mask, kinds, before, delta):
+    if mask >= 1 << len(kinds):
+        raise ValueError("unknown startup stderr topic")
+    names = [name for i, name in enumerate(kinds) if mask & (1 << i)]
+    added = set(names) - set(before)
+    # One complete record has at most one category besides the two
+    # optional prologue labels. Never infer a topic from an unseen record.
+    if (delta < 0 or added and not delta or len(added.difference(TOPICS[:2])) > delta
+            or not set(before) <= set(names)):
+        raise ValueError("inconsistent startup stderr history")
+    return names
+
+
 def _messages(values, fields, old):
-    writes, complete, mask = values
+    writes, complete, mask, *fragments = values
     primary = fields["activity"]["primary"]
     seen = primary["seen"] if primary else fields["calls"]
-    if not complete <= writes <= min(seen, LIMIT) or mask >= 1 << len(TOPICS):
+    if not complete <= writes <= min(seen, LIMIT):
         raise ValueError("inconsistent startup stderr totals")
-    names = [name for i, name in enumerate(TOPICS) if mask & (1 << i)]
     previous = old.get("stderr", dict(writes=0, complete=0, topics=[]))
-    added = set(names) - set(previous["topics"])
+    if "stderr" in old and bool(fragments) != ("reassembled" in previous):
+        raise ValueError("mixed startup stderr details")
     delta = complete - previous["complete"]
-    # One completed write has at most one category in addition to the two
-    # optional prologue labels. No topic may appear without a new record.
-    if (not 0 <= delta <= writes - previous["writes"] or added and not delta
-            or len(added.difference(TOPICS[:2])) > delta or not set(previous["topics"]) <= set(names)):
+    remaining = writes - previous["writes"] - delta
+    if remaining < 0:
         raise ValueError("inconsistent startup stderr history")
-    return dict(writes=writes, complete=complete, topics=names)
+    kinds = TOPICS + MORE_TOPICS if fragments else TOPICS
+    names = _topics(mask, kinds, previous["topics"], delta)
+    result = dict(writes=writes, complete=complete, topics=names)
+    if fragments:
+        joined, combined, clipped = fragments
+        more = joined - previous.get("reassembled", 0)
+        lost = clipped - previous.get("clipped", 0)
+        if (complete + 2*joined + clipped > writes or min(more, lost) < 0 or more + lost > remaining):
+            raise ValueError("inconsistent startup fragments")
+        recovered = _topics(combined, kinds, previous.get("reassembled_topics", []), more)
+        result.update(reassembled=joined, reassembled_topics=recovered, clipped=clipped)
+    return result
 
 
 def services(value, fields, prior):
@@ -94,6 +120,13 @@ def services(value, fields, prior):
                   ip=dict(streams=streams, datagrams=datagrams, connects=connects,
                           open_error=open_error, connect_error=connect_error),
                   archive=dict(opens=opens, read=read, mapped=mapped), unsupported_numbers=missing)
+    if len(messages) == 8:
+        *messages, server, client = messages
+        if max(server, client) > live:
+            raise ValueError("invalid pending local socket directions")
+        result["wayland"].update(unread_by_server=server, unread_by_client=client)
+    elif len(messages) not in (0, 3):
+        raise ValueError("unexpected startup service record width")
     if messages:
         result["stderr"] = _messages(messages, fields, prior.get("services", {}))
     if "services" in prior:

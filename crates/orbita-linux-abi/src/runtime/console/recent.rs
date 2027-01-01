@@ -14,6 +14,9 @@ pub(super) struct Recent {
     joined: bool,
     latest: bool,
     last: Option<Writer>,
+    #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(any(feature = "tools", target_os = "orbita"))))]
+    // Only the writer and an extent in the existing bounded stderr tail.
+    partial: Option<(u64, usize)>,
 }
 
 struct Writer {
@@ -44,6 +47,10 @@ impl Capture {
         if self.window && !self.before_trap {
             // A failed or filtered call also breaks adjacency. Calls answered
             // inside a kernel entry never reach the recorded dispatch history.
+            #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(any(feature = "tools", target_os = "orbita"))))]
+            if self.recent.pending != 0 {
+                self.recent.partial = None;
+            }
             self.recent.pending = 0;
             self.recent.latest = false;
         }
@@ -61,7 +68,12 @@ impl Capture {
         }
         let r = &mut self.recent;
         let len = core::mem::take(&mut r.pending);
-        if len != 0 && matches!(nr, 1 | 20) && result == Ok(len as u64) {
+        let exact = len != 0 && matches!(nr, 1 | 20) && result == Ok(len as u64);
+        #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(any(feature = "tools", target_os = "orbita"))))]
+        if (len != 0 && (!exact || pid != 1)) || result.is_err() {
+            r.partial = None;
+        }
+        if exact {
             r.last = Some(Writer {
                 pid,
                 tid,
@@ -72,7 +84,7 @@ impl Capture {
             r.latest = true;
             #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(any(feature = "tools", target_os = "orbita"))))]
             if pid == 1 && let Some(totals) = &mut self.startup_messages {
-                startup::accept(totals, &self.err, len, r.joined);
+                startup::accept(totals, &mut r.partial, tid, &self.err, len, r.joined);
             }
         }
     }
