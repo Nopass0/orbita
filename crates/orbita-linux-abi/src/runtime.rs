@@ -503,12 +503,15 @@ impl<'a> Machine<'a> {
         #[cfg(all(feature = "demand-libraries", not(feature = "tools")))]
         let source = self.demand_mapping(fd as i32, offset, len, rights, flags, hint)?;
         #[cfg(not(all(feature = "demand-libraries", not(feature = "tools"))))]
-        let source: Option<crate::store::Bytes> = None;
+        let source: Option<(crate::store::Bytes, u64)> = None;
         let fragment = source.is_some();
-        // A fragment begins at byte zero in the temporary buffer. Shared
-        // mappings must still compare offsets in the original file.
+        // A temporary fragment starts at zero, a retained input at its
+        // original byte. Shared aliases always compare file offsets.
         let shared_offset = offset;
-        let offset = if fragment { 0 } else { offset };
+        let (source, offset) = match source {
+            Some((data, start)) => (Some(data), start),
+            None => (None, offset),
+        };
         let mut blocks = if !fragment && flags & 32 == 0 {
             self.block_file(fd as i32)
         } else {

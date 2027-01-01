@@ -51,21 +51,25 @@ fn completed_inputs_count_once_across_borrows_fork_and_reopening() {
         let addr = m.mmap([0, 12288, 1, 2, fd, 0]).unwrap();
         assert_eq!(m.vm.read(addr + 8192, 4).unwrap(), [0x6b, 0x6b, 0x6b, 0]);
         assert!(!m.vm.executable_at(addr));
+        let tail = m.mmap([0, 3, 1, 2, fd, 8192]).unwrap();
+        assert_eq!(m.vm.read(tail, 4).unwrap(), [0x6b, 0x6b, 0x6b, 0]);
+        assert_eq!(m.files(17, [fd, p, 2, 4096, 0, 0]), Ok(2));
+        assert_eq!(m.vm.read(p, 2).unwrap(), [0x6b; 2]);
         m.exit_thread(0);
         m.rotate(&mut r, false).unwrap();
         assert_eq!(m.family.pid(), 1);
     }).unwrap();
     assert_eq!(short.reads.load(Ordering::Relaxed), 4);
-    let repeat_io = if cfg!(feature = "source-resource-reuse") { 0 } else { 4099 };
-    assert_eq!(pages.reads.load(Ordering::Relaxed), 8198 + repeat_io);
+    let (repeat_io, extra_io) = if cfg!(feature = "source-resource-reuse") { (0, 0) } else { (4099, 5) };
+    assert_eq!(pages.reads.load(Ordering::Relaxed), 8198 + repeat_io + extra_io);
     assert_eq!(stats(&w), format!(concat!(
-        "opened=2 used=2 opens=3 read=2 mapped=16397 first=2 first_bytes=8199 ",
-        "repeat=1 repeat_bytes=8195 partial=1 partial_bytes=3 first_io=4099 repeat_io={}"
+        "opened=2 used=2 opens=3 read=4 mapped=16400 first=2 first_bytes=8199 ",
+        "repeat=1 repeat_bytes=8195 partial=2 partial_bytes=6 first_io=4099 repeat_io={}"
     ), repeat_io));
     let before = stats(&w);
     assert_eq!(stats(&admitted(&mut fs, false)), EMPTY);
     assert_eq!(stats(&w), before);
-    assert_eq!(pages.reads.load(Ordering::Relaxed), 8198 + repeat_io);
+    assert_eq!(pages.reads.load(Ordering::Relaxed), 8198 + repeat_io + extra_io);
 }
 
 #[test]

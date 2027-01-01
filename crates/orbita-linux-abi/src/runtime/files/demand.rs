@@ -47,11 +47,20 @@ impl Machine<'_> {
         {
             return Ok(Some(n));
         }
+        #[cfg(all(feature = "source-resource-reuse", not(target_os = "orbita")))]
+        if let Some(resources) = &self.fs.resources
+            && let Some(input) = resources.retained(
+                &self.fs, self.resource_access.as_ref(), &key, member,
+            )?
+        {
+            return input.read(start, size, |part| self.vm.write(at, part)).map(Some);
+        }
         let bytes = member.read(start, size)?;
         self.vm.write(at, &bytes)?;
         Ok(Some(bytes.len()))
     }
 
+    /// Return a read-only source and the byte where this mapping begins.
     pub(in crate::runtime) fn demand_mapping(
         &mut self,
         fd: i32,
@@ -60,7 +69,7 @@ impl Machine<'_> {
         rights: u64,
         flags: u64,
         hint: u64,
-    ) -> Result<Option<Bytes>> {
+    ) -> Result<Option<(Bytes, u64)>> {
         if flags & 32 != 0 || self.fs.pending.files.is_empty() {
             return Ok(None);
         }
@@ -91,15 +100,22 @@ impl Machine<'_> {
                 return Err(13);
             }
             #[cfg(feature = "source-resource-reuse")]
-            if offset == 0 && end >= bytes && bytes > crate::memory::PAGE {
+            {
                 let data = self.fs.resources.as_ref().ok_or(13)?;
-                return data.full_mapping(
-                    &self.fs, self.resource_access.as_ref(), path.as_ref(), file,
-                ).map(Some);
+                let access = self.resource_access.as_ref();
+                if offset == 0 && end >= bytes && bytes > crate::memory::PAGE {
+                    let input = data.full_mapping(&self.fs, access, &path, file)?;
+                    return Ok(Some((input, 0)));
+                }
+                if let Some(input) = data.retained(&self.fs, access, &path, file)? {
+                    let range = offset as usize..end.min(bytes) as usize;
+                    return Ok(Some((input.partial_mapping(range)?, offset)));
+                }
             }
             // Clip the last page to EOF. The ordinary mmap path zero-fills
             // its tail and permanently seals this mapping against execution.
-            return file.pages(offset, end.min(bytes) - offset, 1)?.map(Some).ok_or(13);
+            let part = file.pages(offset, end.min(bytes) - offset, 1)?.ok_or(13)?;
+            return Ok(Some((part, 0)));
         }
         // Exactly one immutable, unaliased LOAD. Any other request uses
         // the full, checked file and the original mapping policy. A source
@@ -111,7 +127,7 @@ impl Machine<'_> {
             && self.vm.slot() == 0
             && let Some(data) = file.pages(offset, len, rights as u32)?
         {
-            return Ok(Some(data));
+            return Ok(Some((data, 0)));
         }
         let key = path.into_owned();
         self.fs.promote(&key)?;

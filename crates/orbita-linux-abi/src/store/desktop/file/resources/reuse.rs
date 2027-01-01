@@ -5,6 +5,9 @@ use super::{Access, Arc, Bound, DENIED, IO, Member, Rc, Reader, Result, Store};
 #[cfg(feature = "source-resource-reuse")]
 use crate::store::Bytes;
 
+#[cfg(all(feature = "source-resource-reuse", not(feature = "tools")))]
+mod retained;
+
 impl Bound {
     /// Open descriptors may survive a fork or an exec. Require the same
     /// stopped owner, immutable version and reader on every request. An
@@ -17,7 +20,18 @@ impl Bound {
         member: &Member,
     ) -> Result<&super::Data> {
         let i = self.plan.files.iter().position(|item| item.guest == key).ok_or(DENIED)?;
+        self.reader_at(store, access, i, member)
+    }
+
+    fn reader_at(
+        &self,
+        store: &Store,
+        access: Option<&Access<'_>>,
+        i: usize,
+        member: &Member,
+    ) -> Result<&super::Data> {
         let item = &self.plan.files[i];
+        let key = item.guest.as_str();
         let reader = &self.readers[i];
         let original: Rc<dyn Reader> = reader.clone();
         if item.len != member.len || reader.checked_bytes().is_none()
