@@ -43,29 +43,61 @@ pub type Bytes = Rc<Content>;
 
 /// Normalize a guest path relative to its working directory, stopping at the root.
 pub fn path(base: &str, name: &str) -> Result<String> {
+    joined_path(base, name, None)
+}
+
+fn joined_path(base: &str, name: &str, suffix: Option<&str>) -> Result<String> {
     if name.is_empty() {
         return Err(2);
     }
     if name.len() > 4096 || name.contains('\0') {
         return Err(36);
     }
-    let mut parts = Vec::new();
     let base = if name.starts_with('/') { "" } else { base };
-    for s in base.split('/').chain(name.split('/')) {
-        match s {
-            "" | "." => {}
-            ".." => {
-                parts.pop();
-            }
-            _ => parts.push(s),
+    let extra = suffix.map_or(0, |s| s.len().min(4096));
+    let mut result = String::with_capacity(base.len().min(4096) + name.len() + 2 + extra);
+    append_parts(&mut result, base);
+    append_parts(&mut result, name);
+    if let Some(suffix) = suffix {
+        // The expanded link and its raw suffix are checked before any
+        // suffix components disappear. The root occupies one byte.
+        if result.len().max(1).saturating_add(suffix.len()) > 4096
+            || result.contains('\0')
+            || suffix.contains('\0')
+        {
+            return Err(36);
         }
+        append_parts(&mut result, suffix);
     }
-    let result = format!("/{}", parts.join("/"));
+    if result.is_empty() {
+        result.push('/');
+    }
     if result.len() > 4096 {
         return Err(36);
     }
+    // A long relative path may collapse to a short directory name.
+    // Avoid retaining the unused input in a descriptor or a store key.
+    if result.len() < result.capacity() / 2 {
+        result.shrink_to_fit();
+    }
     Ok(result)
 }
+
+fn append_parts(result: &mut String, text: &str) {
+    // Build the final path directly. The leading slash of each component
+    // is also the byte boundary to truncate to on "..", even in UTF-8.
+    for s in text.split('/') {
+        match s {
+            "" | "." => {}
+            ".." => result.truncate(result.rfind('/').unwrap_or(0)),
+            _ => {
+                result.push('/');
+                result.push_str(s);
+            }
+        }
+    }
+}
+
 /// Return the parent of an absolute path, keeping the root its own parent.
 pub fn parent(p: &str) -> &str {
     p.rsplit_once('/')
@@ -341,10 +373,11 @@ impl Store {
     fn follow_until(
         links: &BTreeMap<String, String>, key: &str, mounted: impl Fn(&str) -> bool,
     ) -> Result<String> {
-        let mut key = key.to_owned();
+        use alloc::borrow::Cow;
+        let mut key = Cow::Borrowed(key);
         for _ in 0..40 {
             if mounted(&key) {
-                return Ok(key);
+                return Ok(key.into_owned());
             }
             let mut next = None;
             for end in key
@@ -355,15 +388,14 @@ impl Store {
             {
                 let prefix = &key[..end];
                 if let Some(link) = links.get(prefix) {
-                    let dest = path(parent(prefix), link)?;
-                    next = Some(path("/", &format!("{}{}", dest, &key[end..]))?);
+                    next = Some(joined_path(parent(prefix), link, Some(&key[end..]))?);
                     break;
                 }
             }
             if let Some(p) = next {
-                key = p
+                key = Cow::Owned(p);
             } else {
-                return Ok(key);
+                return Ok(key.into_owned());
             }
         }
         Err(40)
@@ -873,6 +905,38 @@ mod tests {
                 .tar_tree(&tar[..], Some(("servo", "tests")))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn guest_paths_keep_the_root_and_apply_both_byte_limits() {
+        assert_eq!(path("/a", ""), Err(2));
+        assert_eq!(path("/a", "b\0c"), Err(36));
+        assert_eq!(path("/a//./b", "../../..").unwrap(), "/");
+        assert_eq!(path("/Работа/图", "../файл").unwrap(), "/Работа/файл");
+        assert_eq!(path("/ignored", "/x//y/.././z/").unwrap(), "/x/z");
+        let full = format!("/{}", "a".repeat(4095));
+        assert_eq!(path("/", &full).unwrap(), full);
+        assert_eq!(path(&full, "x/..").unwrap(), full);
+        assert_eq!(path(&full, "x"), Err(36));
+        assert_eq!(path(&full, "../x").unwrap(), "/x");
+        assert_eq!(path("/", &"é".repeat(2048)), Err(36));
+        assert_eq!(path("/", &"/".repeat(4097)), Err(36));
+    }
+
+    #[test]
+    fn links_check_the_raw_suffix_and_stop_at_the_mounted_tree() {
+        let mut s = Store::new();
+        s.links.insert("/root-link".into(), "/".into());
+        s.links.insert("/view".into(), "/home/user".into());
+        s.links.insert("/home/user/leaf".into(), "/private".into());
+        assert_eq!(s.resolve("/root-link/a/../../b").unwrap(), "/b");
+        assert_eq!(s.resolve("/view/leaf").unwrap(), "/private");
+        let name = s.resolve_until("/view/leaf", |p| p.starts_with("/home/user/"));
+        assert_eq!(name.unwrap(), "/home/user/leaf");
+        s.links.insert("/l".into(), format!("/{}", "x".repeat(4093)));
+        assert_eq!(s.resolve("/l/x").unwrap().len(), 4096);
+        assert_eq!(s.resolve("/l/./"), Err(36));
+        assert_eq!(s.resolve("/l/\0"), Err(36));
     }
 
     #[test]
