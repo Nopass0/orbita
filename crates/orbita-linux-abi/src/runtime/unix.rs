@@ -180,12 +180,10 @@ impl Local {
             return Err(22);
         }
         if how != 1 {
-            let mut q = self.inbox.borrow_mut();
-            q.read_closed = true;
-            q.bytes = 0;
-            q.offset = 0;
-            q.in_flight = 0;
-            q.packets.clear();
+            // SHUT_RD rejects future sends. Already queued bytes and
+            // rights, including a partially consumed packet, remain owned
+            // by this open description until drained or finally closed.
+            self.inbox.borrow_mut().read_closed = true;
         }
         if how != 0 {
             self.write_closed = true;
@@ -275,14 +273,11 @@ impl Local {
     fn receive(&self, output: &mut [u8], peek: bool) -> Result<Received> {
         let mut q = self.inbox.borrow_mut();
         let mut result = Received::default();
-        if q.read_closed {
-            return Ok(Received::closed());
-        }
         if self.kind == STREAM && output.is_empty() {
             return Ok(result);
         }
         if q.packets.is_empty() {
-            return if q.writer_closed || self.remote.upgrade().is_none() {
+            return if q.read_closed || q.writer_closed || self.remote.upgrade().is_none() {
                 Ok(Received::closed())
             } else {
                 Err(11)
@@ -687,9 +682,13 @@ mod tests {
     }
 
     fn setup<'a>(fs: &'a mut Store) -> (Machine<'a>, u64) {
+        setup_pair(fs, SEQPACKET)
+    }
+
+    fn setup_pair(fs: &mut Store, kind: u64) -> (Machine<'_>, u64) {
         let mut m = Machine::new(fs, false);
         let p = m.vm.allocate(4096, 4096, 3).unwrap();
-        m.network(53, [1, 5, 0, p + 256, 0, 0]).unwrap();
+        m.network(53, [1, kind, 0, p + 256, 0, 0]).unwrap();
         m.network(53, [1, 5, 0, p + 264, 0, 0]).unwrap();
         m.vm.put(p + 16, p + 128).unwrap();
         m.vm.put(p + 24, 1).unwrap();
@@ -705,6 +704,53 @@ mod tests {
     }
 
     mod control;
+
+    #[test]
+    fn shutdown_read_keeps_previously_queued_rights_until_the_last_read() {
+        for kind in [STREAM, SEQPACKET, DGRAM] {
+            for how in [0, 2] {
+                let mut fs = Store::new();
+                let (mut m, p) = setup_pair(&mut fs, kind);
+                let alias = m.files(32, [4, 0, 0, 0, 0, 0]).unwrap();
+                assert_eq!(m.message(3, p, 0, true), Ok(4));
+                m.files(3, [5, 0, 0, 0, 0, 0]).unwrap();
+                assert_eq!(m.files(32, [1, 0, 0, 0, 0, 0]), Ok(5));
+                assert_eq!(m.network(48, [alias, how, 0, 0, 0, 0]), Ok(0));
+                assert_eq!(m.events.write(3, b"more", 1), Err(32));
+                assert_eq!(m.network(45, [alias, p + 200, 4, 2, 0, 0]), Ok(4));
+                assert_eq!(&m.vm.read(p + 200, 4).unwrap(), b"test");
+
+                // The original open description survives descriptor reuse.
+                assert_eq!(m.message(4, p, MSG_CMSG_CLOEXEC, false), Ok(4));
+                let passed = m.vm.word(p + 80).unwrap();
+                assert_ne!(passed, 5);
+                assert!(m.fds[&(passed as i32)].cloexec);
+                assert_eq!(m.files(1, [passed, p + 144, 4, 0, 0, 0]), Ok(4));
+                assert_eq!(m.files(0, [6, p + 200, 4, 0, 0, 0]), Ok(4));
+                if kind != DGRAM {
+                    assert_eq!(m.files(0, [alias, p + 200, 4, 0, 0, 0]), Ok(0));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn shutdown_read_allows_drain_of_a_partial_stream_without_accepting_new_bytes() {
+        let (a, mut b) = Local::pair(STREAM).unwrap();
+        a.send(b"hello").unwrap();
+        a.send(b"!").unwrap();
+        assert_eq!(b.recv(&mut [0; 3], false), Ok(3));
+        b.shutdown(0).unwrap();
+        b.shutdown(0).unwrap();
+        assert_eq!(a.send(b"more"), Err(32));
+        let mut bytes = [0; 4];
+        assert_eq!(b.recv(&mut bytes, false), Ok(3));
+        assert_eq!(&bytes[..3], b"lo!");
+        assert_eq!(b.recv(&mut bytes, false), Ok(0));
+        assert_eq!(b.send(b"ok"), Ok(2));
+        assert_eq!(a.recv(&mut bytes, false), Ok(2));
+        assert_eq!(&bytes[..2], b"ok");
+    }
 
     #[test]
     fn receiver_obtains_a_new_socket_description_even_after_close_and_fd_reuse() {

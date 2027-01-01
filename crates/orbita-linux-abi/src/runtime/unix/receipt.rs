@@ -187,13 +187,26 @@ mod tests {
     }
 
     #[test]
-    fn shutdown_discards_packets_without_reporting_a_read_or_keeping_the_peer_alive() {
+    fn shutdown_keeps_receipts_pending_until_a_real_read() {
+        let (writer, mut reader) = Local::pair(STREAM).unwrap();
+        let mark = writer.receipt(1).unwrap();
+        writer.send(b"x").unwrap();
+        reader.shutdown(0).unwrap();
+        assert_eq!(reader.recv(&mut [0; 1], true), Ok(1));
+        assert_eq!(mark.state(), State::Sent);
+        assert_eq!(reader.recv(&mut [0; 1], false), Ok(1));
+        assert_eq!(mark.state(), State::Drained);
+        assert_eq!(reader.recv(&mut [0; 1], false), Ok(0));
+    }
+
+    #[test]
+    fn final_close_releases_unread_packets_without_reporting_a_read_or_keeping_the_peer_alive() {
         let (writer, mut reader) = Local::pair(STREAM).unwrap();
         assert!(writer.receipt(0).is_none());
         let mark = writer.receipt(1).unwrap();
         writer.send(b"x").unwrap();
         reader.shutdown(0).unwrap();
-        assert_eq!(reader.recv(&mut [0; 1], false), Ok(0));
+        assert_eq!(mark.state(), State::Sent);
         assert!(writer.receipt(1).is_none());
         drop(reader);
         assert!(writer.remote.upgrade().is_none());
