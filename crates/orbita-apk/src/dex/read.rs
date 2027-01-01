@@ -20,6 +20,7 @@ pub(super) use factory::{FACTORY, factory_import};
 mod provider;
 pub(crate) use provider::Provider;
 pub(super) use provider::{PROVIDER, provider_import};
+mod checksum;
 mod classes;
 pub(super) mod fields;
 mod inheritance;
@@ -165,7 +166,7 @@ impl<'a> File<'a> {
         }
         // These two Android file-format checks detect corruption. Publisher
         // trust is independent and is never inferred from a DEX checksum.
-        if adler2::adler32_slice(&bytes[12..]) != self.word(8)? as u32
+        if checksum::adler(&bytes[12..]) != self.word(8)? as u32
             || Sha1::digest(&bytes[32..])[..] != bytes[12..32]
         {
             return Err(Error::Integrity);

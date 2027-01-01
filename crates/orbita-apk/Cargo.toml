@@ -31,6 +31,7 @@ orbita-fs = { path = "../orbita-fs", optional = true }
 # backend on stock soft-float UEFI, ARM and every other architecture.
 [target.'cfg(all(target_arch = "x86_64", target_feature = "sse2"))'.dependencies]
 sha1 = { version = "0.10.6", default-features = false }
+simd-adler32 = { version = "0.3.10", default-features = false }
 [target.'cfg(not(all(target_arch = "x86_64", target_feature = "sse2")))'.dependencies]
 sha1 = { version = "0.10.6", default-features = false, features = ["force-soft"] }
 
