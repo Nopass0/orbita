@@ -4,7 +4,7 @@ mod information;
 mod search;
 use super::{Api, Console, Error, Memory, Reply, Result, file_pointer};
 use crate::{MAX_INPUT, Selected};
-use alloc::sync::Arc;
+use alloc::{sync::Arc, vec::Vec};
 #[cfg(feature = "storage")]
 pub(super) use search::{find_record, matches_name};
 
@@ -14,24 +14,88 @@ const NORMAL: u32 = 0x80;
 const SEQUENTIAL: u32 = 0x0800_0000;
 const RANDOM: u32 = 0x1000_0000;
 const BASE: u64 = 0x2_0000;
-const MAX_OPENS: u64 = 64;
+const MAX_OPENS: u64 = u64::BITS as u64;
+const SHARE_READ: u32 = 1;
+const SHARING_VIOLATION: u32 = 32;
 const ACCESS_DENIED: u32 = 5;
 const BAD_HANDLE: u32 = 6;
+
+// Each successful open consumes a unique bit for the life of this task.
+// The common single-reader case, including sequential reopens, needs no
+// heap allocation. Only concurrent readers need a table of offsets.
+#[derive(Default)]
+struct Readers {
+    active: u64,
+    issued: u8,
+    shared: bool,
+    single: u64,
+    positions: Vec<u64>,
+}
+
+impl Readers {
+    fn open(&mut self, share: u32) -> core::result::Result<u64, u32> {
+        // Every accepted handle has GENERIC_READ and no other access. The
+        // share check is symmetric and all concurrent readers share reads.
+        let shared = share & SHARE_READ != 0;
+        if self.active != 0 && (!self.shared || !shared) {
+            return Err(SHARING_VIOLATION);
+        }
+        let index = u64::from(self.issued);
+        if index == MAX_OPENS {
+            return Err(4); // ERROR_TOO_MANY_OPEN_FILES
+        }
+        if self.active != 0 && self.positions.is_empty() {
+            self.positions
+                .try_reserve_exact(MAX_OPENS as usize)
+                .map_err(|_| 8u32)?; // ERROR_NOT_ENOUGH_MEMORY
+            self.positions.resize(MAX_OPENS as usize, 0);
+            self.positions[self.active.trailing_zeros() as usize] = self.single;
+        }
+        // A table slot is never reused. A sole reader without a table
+        // instead reuses this inline offset after the old handle closes.
+        self.single = 0;
+        self.shared = shared;
+        self.active |= 1 << index;
+        self.issued += 1;
+        Ok(BASE + index)
+    }
+
+    fn live(&self, handle: u64) -> bool {
+        Document::token(handle) && self.active & (1 << (handle - BASE)) != 0
+    }
+
+    fn cursor(&mut self, handle: u64) -> Option<&mut u64> {
+        if !self.live(handle) {
+            return None;
+        }
+        if self.positions.is_empty() {
+            Some(&mut self.single)
+        } else {
+            self.positions.get_mut((handle - BASE) as usize)
+        }
+    }
+
+    fn close(&mut self, handle: u64) -> bool {
+        if !self.live(handle) {
+            return false;
+        }
+        self.active &= !(1 << (handle - BASE));
+        true
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Document {
     pub(super) source: Option<Arc<Selected>>,
-    handle: Option<u64>,
-    opens: u64,
+    readers: Readers,
     checked: usize,
     searches: search::Searches,
-    position: u64,
     consumed: usize,
 }
 
 impl Document {
     pub(super) fn live(&self, handle: u64) -> bool {
-        self.handle == Some(handle)
+        self.readers.live(handle)
     }
     pub(super) fn token(handle: u64) -> bool {
         (BASE..BASE + MAX_OPENS).contains(&handle)
@@ -124,24 +188,16 @@ impl Console {
         if !Document::matches(source, mem, name, wide)? {
             return self.open_error(2);
         }
-        if self.document.handle.is_some() {
-            return self.open_error(32);
+        match self.document.readers.open(share as u32) {
+            Ok(handle) => Ok(Reply::Value(handle)),
+            Err(code) => self.open_error(code),
         }
-        if self.document.opens == MAX_OPENS {
-            return self.open_error(4);
-        }
-        let handle = BASE + self.document.opens;
-        self.document.opens += 1;
-        self.document.handle = Some(handle);
-        self.document.position = 0;
-        Ok(Reply::Value(handle))
     }
 
     pub(super) fn close_document(&mut self, handle: u64) -> Result<Reply> {
-        if !self.document.live(handle) {
+        if !self.document.readers.close(handle) {
             return self.failure(BAD_HANDLE);
         }
-        self.document.handle = None;
         Ok(Reply::Value(1))
     }
 
@@ -165,7 +221,10 @@ impl Console {
                 file_pointer::seek(
                     mem,
                     args,
-                    &mut self.document.position,
+                    self.document
+                        .readers
+                        .cursor(args[0])
+                        .ok_or(Error::Service)?,
                     &mut self.last_error,
                     || Ok(size),
                 )
@@ -189,14 +248,17 @@ impl Console {
     pub(super) fn seek_document(
         &mut self,
         mem: &mut Memory,
+        handle: u64,
         distance: i64,
         out: u64,
         origin: u32,
     ) -> Result<Reply> {
+        let size = self.document.length()?;
+        let cursor = self.document.readers.cursor(handle).ok_or(Error::Service)?;
         let base = match origin {
-            0 => 0,                       // FILE_BEGIN
-            1 => self.document.position,  // FILE_CURRENT
-            2 => self.document.length()?, // FILE_END
+            0 => 0,       // FILE_BEGIN
+            1 => *cursor, // FILE_CURRENT
+            2 => size,    // FILE_END
             _ => return self.failure(87),
         };
         let Some(position) = base.checked_add_signed(distance) else {
@@ -210,7 +272,7 @@ impl Console {
         if out != 0 {
             mem.store(out, 8, position)?;
         }
-        self.document.position = position;
+        *cursor = position;
         Ok(Reply::Value(1))
     }
 
@@ -220,16 +282,16 @@ impl Console {
         [handle, output, len, read]: [u64; 4],
         sp: u64,
     ) -> Result<Reply> {
-        if !self.document.live(handle) {
+        let Some(cursor) = self.document.readers.cursor(handle) else {
             return self.failure(BAD_HANDLE);
-        }
+        };
         if read == 0 || mem.stack_arg(sp, 4)? != 0 {
             return self.failure(87);
         }
         let selected = self.document.source.as_ref().ok_or(Error::Service)?;
         // Clamp the slice index only. FILE_CURRENT still reports the full
         // 64-bit position after a zero-byte read at or beyond EOF.
-        let start = self.document.position.min(selected.data.len() as u64) as usize;
+        let start = (*cursor).min(selected.data.len() as u64) as usize;
         let rest = &selected.data[start..];
         let count = rest.len().min(len as u32 as usize);
         // Keep the existing command-line quota. A larger approved
@@ -242,7 +304,7 @@ impl Console {
             mem.write(output, &rest[..count])?;
         }
         mem.store(read, 4, count as u64)?;
-        self.document.position += count as u64;
+        *cursor += count as u64;
         self.document.consumed += count;
         Ok(Reply::Value(1))
     }
@@ -272,16 +334,103 @@ mod tests {
         }
     }
     fn open(c: &mut Console, m: &mut Memory, name: &str) -> u64 {
+        open_mode(c, m, name, SHARE_READ as u64)
+    }
+    fn open_mode(c: &mut Console, m: &mut Memory, name: &str, share: u64) -> u64 {
         path(m, name);
         m.store(SP + 40, 8, 3).unwrap();
         m.store(SP + 48, 8, NORMAL as u64).unwrap();
         m.store(SP + 56, 8, 0).unwrap();
-        let Ok(Reply::Value(h)) = c.windows(m, Api::CreateFileW, [PATH, READ as u64, 1, 0], SP)
+        let Ok(Reply::Value(h)) = c.windows(m, Api::CreateFileW, [PATH, READ as u64, share, 0], SP)
         else {
             panic!()
         };
         m.store(SP + 40, 8, 0).unwrap();
         h
+    }
+
+    #[test]
+    fn reader_sharing_is_checked_in_both_directions_before_consuming_a_number() {
+        for first in 0..=7 {
+            for second in 0..=7 {
+                let mut readers = Readers::default();
+                assert_eq!(readers.open(first), Ok(BASE));
+                *readers.cursor(BASE).unwrap() = 47;
+                let next = readers.open(second);
+                if first & second & SHARE_READ == 0 {
+                    assert_eq!(next, Err(SHARING_VIOLATION));
+                    assert_eq!(readers.issued, 1);
+                    assert!(readers.positions.is_empty());
+                } else {
+                    assert_eq!(next, Ok(BASE + 1));
+                    assert_eq!(*readers.cursor(BASE + 1).unwrap(), 0);
+                    assert!(readers.close(BASE + 1));
+                    assert_eq!(readers.open(0), Err(SHARING_VIOLATION));
+                }
+                assert_eq!(*readers.cursor(BASE).unwrap(), 47);
+                assert!(readers.close(BASE));
+                assert!(readers.open(0).is_ok());
+                assert_eq!(readers.open(SHARE_READ), Err(SHARING_VIOLATION));
+            }
+        }
+    }
+
+    #[test]
+    fn all_reader_slots_are_independent_and_closed_numbers_are_never_reused() {
+        let mut readers = Readers::default();
+        for i in 0..MAX_OPENS {
+            let h = readers.open(SHARE_READ).unwrap();
+            assert_eq!(h, BASE + i);
+            assert_eq!(*readers.cursor(h).unwrap(), 0);
+            *readers.cursor(h).unwrap() = (i << 32) + i + 1;
+        }
+        assert_eq!(readers.open(SHARE_READ), Err(4));
+        for h in [0, BASE - 1, BASE + MAX_OPENS, u64::MAX] {
+            assert!(readers.cursor(h).is_none());
+            assert!(!readers.close(h));
+        }
+        for parity in 0..2 {
+            for i in (parity..MAX_OPENS).step_by(2) {
+                let h = BASE + i;
+                assert_eq!(*readers.cursor(h).unwrap(), (i << 32) + i + 1);
+                assert!(readers.close(h));
+                assert!(!readers.close(h));
+                assert!(readers.cursor(h).is_none());
+            }
+        }
+        assert_eq!(readers.open(0), Err(4));
+        assert_eq!(readers.active, 0);
+    }
+
+    #[test]
+    fn a_late_concurrent_open_preserves_the_inline_offset_and_shared_read_quota() {
+        let (mut c, mut m) = setup();
+        let name = "Отчёт.pc";
+        for _ in 0..MAX_OPENS - 2 {
+            let file = open_mode(&mut c, &mut m, name, 0);
+            assert_eq!(c.close_document(file), Ok(Reply::Value(1)));
+        }
+        let first = open(&mut c, &mut m, name);
+        let read = |h| [h, DATA, 1, COUNT];
+        let ok = Ok(Reply::Value(1));
+        assert_eq!(c.windows(&mut m, Api::ReadFile, read(first), SP), ok);
+        assert!(c.document.readers.positions.is_empty());
+        let second = open(&mut c, &mut m, name);
+        assert_eq!(second, BASE + MAX_OPENS - 1);
+        assert_eq!(c.windows(&mut m, Api::ReadFile, read(second), SP), ok);
+        assert_eq!(m.read(DATA, 1).unwrap(), b"a");
+        assert_eq!(c.windows(&mut m, Api::ReadFile, read(first), SP), ok);
+        assert_eq!(m.read(DATA, 1).unwrap(), b"b");
+        assert_eq!(c.document.consumed, 3);
+        c.document.consumed = 4 * MAX_INPUT - 1;
+        assert_eq!(c.windows(&mut m, Api::ReadFile, read(second), SP), ok);
+        assert_eq!(c.close_document(second), ok);
+        assert_eq!(
+            c.windows(&mut m, Api::ReadFile, read(first), SP),
+            Err(Error::Limit)
+        );
+        assert_eq!(*c.document.readers.cursor(first).unwrap(), 2);
+        assert_eq!(c.document.consumed, 4 * MAX_INPUT);
     }
 
     #[test]
@@ -355,8 +504,8 @@ mod tests {
             c.windows(&mut m, Api::CreateFileA, args, SP),
             Ok(Reply::Value(BASE))
         );
-        assert_eq!(open(&mut c, &mut m, "Отчёт.pc"), u64::MAX);
-        assert_eq!(c.last_error, 32);
+        assert_eq!(open_mode(&mut c, &mut m, "Отчёт.pc", 0), u64::MAX);
+        assert_eq!(c.last_error, SHARING_VIOLATION);
         c.document.checked = 127;
         assert_eq!(
             c.windows(&mut m, Api::GetFinalPathNameByHandleA, [BASE, 0, 0, 4], SP),
@@ -435,7 +584,7 @@ mod tests {
     fn file_discovery_exposes_only_the_selected_name_and_readonly_metadata() {
         let (mut c, mut m) = setup();
         let file = open(&mut c, &mut m, "Отчёт.pc");
-        c.seek_document(&mut m, 3, 0, 0).unwrap();
+        c.seek_document(&mut m, file, 3, 0, 0).unwrap();
         path(&mut m, r"C:\Отчёт.pc");
         let args = [PATH, 0, DATA, 0];
         assert_eq!(
@@ -499,7 +648,7 @@ mod tests {
         assert_eq!(c.find_close(file), Ok(Reply::Value(0)));
         assert_eq!(c.last_error, BAD_HANDLE);
         assert!(c.document.live(file));
-        assert_eq!(c.document.position, 3);
+        assert_eq!(c.document.readers.cursor(file).as_deref(), Some(&3));
         assert_eq!(m.read(DATA, 9).unwrap(), b"untouched");
     }
 
@@ -640,8 +789,8 @@ mod tests {
             c.windows(&mut m, Api::GetFileType, [h, 0, 0, 0], SP),
             Ok(Reply::Value(1))
         );
-        assert_eq!(open(&mut c, &mut m, r"C:\Отчёт.pc"), u64::MAX);
-        assert_eq!(c.last_error, 32);
+        assert_eq!(open_mode(&mut c, &mut m, r"C:\Отчёт.pc", 0), u64::MAX);
+        assert_eq!(c.last_error, SHARING_VIOLATION);
         for (size, expected) in [(0, &b""[..]), (2, b"ab"), (12, b"cde"), (3, b"")] {
             m.write(DATA, b"------").unwrap();
             assert_eq!(
@@ -711,7 +860,7 @@ mod tests {
         assert_eq!(m.read(DATA, 1).unwrap(), b"e");
         assert_eq!(m.number(COUNT, 4), Ok(1));
         assert_eq!(c.windows(&mut m, seek, [h, 5, COUNT, 0], SP), ok(5));
-        assert_eq!(c.document.position, (1 << 32) + 5);
+        assert_eq!(*c.document.readers.cursor(h).unwrap(), (1 << 32) + 5);
         assert_eq!(
             c.windows(&mut m, Api::WriteFile, [h, DATA, 1, COUNT], SP),
             ok(0)
@@ -789,13 +938,13 @@ mod tests {
             assert_eq!(c.windows(&mut m, seek, args, SP), Ok(Reply::Value(0)));
             assert_eq!(c.last_error, error);
             assert_eq!(m.number(COUNT, 8), Ok(42));
-            assert_eq!(c.document.position, 2);
+            assert_eq!(*c.document.readers.cursor(h).unwrap(), 2);
         }
         assert_eq!(
             c.windows(&mut m, seek, [h, 1, u64::MAX, 0], SP),
             Err(Error::Address)
         );
-        assert_eq!(c.document.position, 2);
+        assert_eq!(*c.document.readers.cursor(h).unwrap(), 2);
         assert_eq!(
             c.windows(&mut m, Api::GetFileSizeEx, [h, 0, 0, 0], SP),
             Ok(Reply::Value(0))
@@ -829,9 +978,9 @@ mod tests {
         assert_eq!(c.document.consumed, pinned.len());
         assert!(Arc::ptr_eq(&pinned, &c.document.source.as_ref().unwrap().data));
         c.document.consumed = 4 * pinned.len() - 1;
-        c.document.position = 0;
+        *c.document.readers.cursor(h).unwrap() = 0;
         assert_eq!(c.windows(&mut m, Api::ReadFile, read, SP), Err(Error::Limit));
-        assert_eq!(c.document.position, 0);
+        assert_eq!(*c.document.readers.cursor(h).unwrap(), 0);
     }
 
     #[test]
@@ -858,7 +1007,7 @@ mod tests {
             c.windows(&mut m, Api::ReadFile, read, SP),
             Err(Error::Limit)
         );
-        assert_eq!(c.document.position, 0);
+        assert_eq!(*c.document.readers.cursor(h).unwrap(), 0);
     }
 
     #[test]
@@ -904,7 +1053,7 @@ mod tests {
                 Ok(Reply::Value(u64::MAX))
             );
             assert_eq!(c.last_error, ACCESS_DENIED);
-            assert!(c.document.handle.is_none());
+            assert_eq!(c.document.readers.active, 0);
         }
         assert_eq!(
             c.windows(
@@ -915,7 +1064,7 @@ mod tests {
             ),
             Err(Error::Address)
         );
-        assert_eq!(c.document.opens, 0);
+        assert_eq!(c.document.readers.issued, 0);
     }
 
     #[test]
@@ -934,19 +1083,20 @@ mod tests {
             c.windows(&mut m, Api::ReadFile, [h, u64::MAX, 5, COUNT], SP),
             Err(Error::Address)
         );
-        assert_eq!(c.document.position, 0);
+        assert_eq!(*c.document.readers.cursor(h).unwrap(), 0);
         c.document.consumed = 4 * MAX_INPUT - 1;
         assert_eq!(
             c.windows(&mut m, Api::ReadFile, args, SP),
             Err(Error::Limit)
         );
-        assert_eq!(c.document.position, 0);
+        assert_eq!(*c.document.readers.cursor(h).unwrap(), 0);
         c.close_document(h).unwrap();
         for _ in 1..MAX_OPENS {
             let h = open(&mut c, &mut m, "Отчёт.pc");
             assert!(Document::token(h));
             c.close_document(h).unwrap();
         }
+        assert!(c.document.readers.positions.is_empty());
         assert_eq!(open(&mut c, &mut m, "Отчёт.pc"), u64::MAX);
         assert_eq!(c.last_error, 4);
     }

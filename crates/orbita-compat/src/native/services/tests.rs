@@ -118,7 +118,8 @@ fn invoke_abi(
     args: &[u64],
 ) -> Action {
     let sp = LOW + 2 * PAGE;
-    assert_eq!(call.api().x86_cleanup(), 4 * args.len() as u64);
+    let words32 = args.len() + usize::from(!ia32 && call == WinCall::Seek);
+    assert_eq!(call.api().x86_cleanup(), 4 * words32 as u64);
     let mut regs = [0; 4];
     for (i, &arg) in args.iter().enumerate() {
         if ia32 {
@@ -133,6 +134,97 @@ fn invoke_abi(
         engine.call32(host, call, sp)
     } else {
         engine.call(host, call, regs, sp)
+    }
+}
+
+#[test]
+fn both_abis_keep_narrow_and_wide_readers_independent_across_seeks_and_closes() {
+    use WinCall::*;
+    let imports = [
+        OpenA,
+        Open,
+        Read,
+        SetFilePointer,
+        Seek,
+        Close,
+        LastError,
+        Information,
+    ];
+    let task = Task::new(
+        "reader.exe",
+        include_bytes!("../../../tests/examples/reader.exe").to_vec(),
+        &[],
+    )
+    .unwrap()
+    .with_input("тест.txt", b"sample".to_vec())
+    .unwrap();
+    let stack = Stack::windows(b"reader.exe\0", &imports).unwrap();
+    for ia32 in [true, false] {
+        let mut engine = Services::windows(&stack, Some(&task), &imports, None).unwrap();
+        let mut host = User::new();
+        let (path, data, out) = (LOW, LOW + PAGE, LOW + PAGE + 128);
+        let mut invoke =
+            |host: &mut User, call, args: &[u64]| invoke_abi(&mut engine, host, ia32, call, args);
+        let invalid = Action::Resume(u64::MAX);
+        let ok = Action::Resume(1);
+        assert!(host.write(path, "тест.txt\0".as_bytes()));
+        let open = [path, 0x8000_0000, 1, 0, 3, 0x80, 0];
+        let Action::Resume(a) = invoke(&mut host, OpenA, &open) else {
+            panic!()
+        };
+        assert_ne!(a, u64::MAX);
+        let read = |h, n| [h, data, n, out, 0];
+        assert_eq!(invoke(&mut host, Read, &read(a, 2)), ok);
+        assert_eq!(host.read(data, 2).unwrap(), b"sa");
+        let wide: Vec<_> = "C:\\тест.txt\0"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        assert!(host.write(path, &wide));
+        let exclusive = [path, 0x8000_0000, 6, 0, 3, 0x80, 0];
+        assert_eq!(invoke(&mut host, Open, &exclusive), invalid);
+        assert_eq!(invoke(&mut host, LastError, &[]), Action::Resume(32));
+        let Action::Resume(w) = invoke(&mut host, Open, &open) else {
+            panic!()
+        };
+        assert_ne!(w, u64::MAX);
+        assert_ne!(w, a);
+        assert_eq!(invoke(&mut host, Information, &[a, out]), ok);
+        let identity = host.read(out, 52).unwrap().to_vec();
+        assert_eq!(invoke(&mut host, Information, &[w, out]), ok);
+        assert_eq!(host.read(out, 52).unwrap(), identity);
+        assert_eq!(invoke(&mut host, Read, &read(w, 1)), ok);
+        assert_eq!(host.read(data, 1).unwrap(), b"s");
+        assert_eq!(
+            invoke(&mut host, SetFilePointer, &[w, 3, 0, 1]),
+            Action::Resume(4)
+        );
+        assert_eq!(invoke(&mut host, Read, &read(a, 2)), ok);
+        assert_eq!(host.read(data, 2).unwrap(), b"mp");
+        // SetFilePointerEx takes two words for LARGE_INTEGER on x86.
+        let far = (1u64 << 32) + 9;
+        let seek = if ia32 {
+            vec![a, 9, 1, out, 0]
+        } else {
+            vec![a, far, out, 0]
+        };
+        assert_eq!(invoke(&mut host, Seek, &seek), ok);
+        assert_eq!(host.read(out, 8).unwrap(), far.to_le_bytes());
+        assert_eq!(invoke(&mut host, Close, &[a]), ok);
+        assert_eq!(invoke(&mut host, Read, &read(a, 1)), Action::Resume(0));
+        assert_eq!(invoke(&mut host, LastError, &[]), Action::Resume(6));
+        assert_eq!(invoke(&mut host, Read, &read(w, 5)), ok);
+        assert_eq!(host.read(out, 4).unwrap(), 2u32.to_le_bytes());
+        assert_eq!(host.read(data, 2).unwrap(), b"le");
+        assert_eq!(invoke(&mut host, Close, &[w]), ok);
+        let Action::Resume(next) = invoke(&mut host, Open, &exclusive) else {
+            panic!()
+        };
+        assert!(![a, w, u64::MAX].contains(&next));
+        assert_eq!(invoke(&mut host, Open, &open), invalid);
+        assert_eq!(invoke(&mut host, LastError, &[]), Action::Resume(32));
+        assert_eq!(invoke(&mut host, Read, &read(next, 2)), ok);
+        assert_eq!(host.read(data, 2).unwrap(), b"sa");
     }
 }
 

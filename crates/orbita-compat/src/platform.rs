@@ -629,7 +629,7 @@ impl Console {
                     6 // ERROR_INVALID_HANDLE
                 })
             }
-            Api::SetFilePointerEx => self.seek_document(mem, b as i64, c, d as u32),
+            Api::SetFilePointerEx => self.seek_document(mem, a, b as i64, c, d as u32),
             Api::GetFileSizeEx => self.document_size(mem, b),
             Api::MultiByteToWideChar | Api::WideCharToMultiByte => self.convert(mem, api, args, sp),
             // The address and SIZE_T are pointer-sized. Only the two DWORD
