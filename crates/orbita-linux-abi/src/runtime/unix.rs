@@ -281,21 +281,31 @@ impl Local {
     }
 
     pub(super) fn recv(&self, output: &mut [u8], peek: bool) -> Result<usize> {
+        // A zero-length plain read never consumes ancillary data.
+        if self.kind == STREAM && output.is_empty() {
+            return Ok(0);
+        }
         self.receive(output, peek).map(|r| r.size)
     }
 
     /// Receive rights in stream order without assigning a new guest fd.
     pub(super) fn receive_service(&self, bytes: &mut [u8]) -> Result<(usize, Vec<Passed>)> {
-        let msg = self.receive(bytes, false)?;
+        // A service decodes untrusted protocol objects. Never let rights on a
+        // later request satisfy an earlier, malformed descriptor reference.
+        if self.kind == STREAM && bytes.is_empty() {
+            return Ok((0, Vec::new()));
+        }
+        let msg = self.read_packets(bytes, false, true)?;
         Ok((msg.size, msg.rights))
     }
 
     fn receive(&self, output: &mut [u8], peek: bool) -> Result<Received> {
+        self.read_packets(output, peek, false)
+    }
+
+    fn read_packets(&self, output: &mut [u8], peek: bool, service: bool) -> Result<Received> {
         let mut q = self.inbox.borrow_mut();
         let mut result = Received::default();
-        if self.kind == STREAM && output.is_empty() {
-            return Ok(result);
-        }
         if q.packets.is_empty() {
             return if q.read_closed || q.writer_closed || self.remote.upgrade().is_none() {
                 Ok(Received::closed())
@@ -306,9 +316,14 @@ impl Local {
         let mut cleared = 0;
         let mut off = q.offset;
         let passcred = q.passcred;
+        let peek_rights = peek && self.kind == STREAM && q.in_flight != 0;
         for packet in &mut q.packets {
-            if result.size != 0
-                && (!packet.rights.is_empty() || result.sender.is_some_and(|p| p != packet.sender))
+            // Linux stream reads may include the plain prefix and the first
+            // packet carrying SCM_RIGHTS. Stop *after* that packet below.
+            // Splitting before it can strand the descriptor on a single
+            // EPOLLET wake. Credentials and packet sockets keep boundaries.
+            if service && result.size != 0 && !packet.rights.is_empty()
+                || result.sender.is_some_and(|p| p != packet.sender)
             {
                 break;
             }
@@ -332,8 +347,17 @@ impl Local {
                 result.truncated = part.len() - off;
                 off = 0;
             }
-            if result.size == output.len() || self.kind != STREAM || !result.rights.is_empty() {
+            if self.kind != STREAM || !result.rights.is_empty() {
                 break;
+            }
+            if result.size == output.len() {
+                if !peek_rights {
+                    break;
+                }
+                // Linux MSG_PEEK may supply a copy of the next SCM_RIGHTS
+                // even if only prefix bytes fit. Look ahead for control
+                // only, never crossing a sender boundary or mutating q.
+                off = 0;
             }
         }
         if !peek {
@@ -724,6 +748,7 @@ mod tests {
     }
 
     mod control;
+    mod rights;
 
     #[test]
     fn shutdown_read_keeps_previously_queued_rights_until_the_last_read() {

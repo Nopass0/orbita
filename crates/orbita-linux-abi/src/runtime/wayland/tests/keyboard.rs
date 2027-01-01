@@ -45,11 +45,7 @@ fn setup(fs: &mut Store) -> (Machine<'_>, Local, Rc<(u32, u32)>, u64) {
         0,
     );
     send(&stream, &[Word(13)], 12, 1);
-    let response = output(&mut m, &stream);
-    // No ancillary data on the seat announcement, even if get_keyboard
-    // followed the bind in the same request packet.
-    let (mut r, _) = Request::read(&response).unwrap().unwrap();
-    assert_eq!((r.id, r.opcode, r.word()), (12, 0, Ok(3)));
+    read_seat(&mut m, &stream);
     let owner = Rc::new((640, 480));
     let client = &mut m.display.as_mut().unwrap().clients[0];
     let Some(Object::Surface(s)) = client.objects.get_mut(&7) else {
@@ -57,6 +53,21 @@ fn setup(fs: &mut Store) -> (Machine<'_>, Local, Rc<(u32, u32)>, u64) {
     };
     s.owner = Some(owner.clone());
     (m, stream, owner, p)
+}
+
+fn read_seat(m: &mut Machine<'_>, stream: &Local) {
+    m.service_display();
+    // Read just the seat capabilities and name. A larger ordinary read
+    // would also consume the first keyboard packet and discard its fd.
+    let mut response = [0; 32];
+    assert_eq!(stream.recv(&mut response, false), Ok(response.len()));
+    let (mut r, n) = Request::read(&response).unwrap().unwrap();
+    assert_eq!((r.id, r.opcode, r.word()), (12, 0, Ok(3)));
+    r.done().unwrap();
+    let (mut name, tail) = Request::read(&response[n..]).unwrap().unwrap();
+    assert_eq!((name.id, name.opcode, name.string()), (12, 1, Ok("orbita")));
+    name.done().unwrap();
+    assert_eq!(n + tail, response.len());
 }
 
 fn receive(m: &mut Machine<'_>, stream: &Local, id: u32) -> u64 {
@@ -410,8 +421,9 @@ fn backpressure_and_short_keymap_writes_do_not_lose_or_duplicate_rights() {
     assert_eq!(stream.recv(&mut [0; 1], false), Ok(1));
     client.flush().unwrap();
     assert_eq!(client.outgoing.len(), 1);
+    assert_eq!(stream.recv(&mut vec![0; MAX_QUEUED], true), Ok(MAX_QUEUED));
     assert_eq!(
-        stream.recv(&mut vec![0; MAX_QUEUED], false),
+        stream.recv(&mut vec![0; MAX_QUEUED - 1], false),
         Ok(MAX_QUEUED - 1)
     );
     let mut buf = [0; 128];
@@ -449,7 +461,7 @@ fn shortcuts_wake_the_second_presented_toplevel_without_new_frames_and_stop_on_u
     send(stream, &[Word(1)], 8, 4);
     send(stream, &[Word(4), Text("wl_seat"), Word(4), Word(12)], 2, 0);
     send(stream, &[Word(13)], 12, 1);
-    let _ = output(&mut m, stream);
+    read_seat(&mut m, stream);
     let _ = receive(&mut m, stream, 13);
 
     let (pool_fd, _) = shared(&mut m, p);
@@ -532,4 +544,81 @@ fn shortcuts_wake_the_second_presented_toplevel_without_new_frames_and_stop_on_u
     let display = m.display.as_mut().unwrap();
     assert!(!display.keyboard(&second, CanvasInput::Text('a')).unwrap());
     assert!(output(&mut m, stream).is_empty());
+}
+
+#[test]
+fn one_recvmsg_after_a_single_epoll_edge_delivers_seat_and_keymap() {
+    use crate::runtime::environment;
+    let mut fs = Store::new();
+    let mut env = environment(&mut fs);
+    let mut m = Machine::new(&mut fs, false);
+    m.start_display(&mut env).unwrap();
+    m.enable_display_keyboard().unwrap();
+    m.display.as_mut().unwrap().interactive = true;
+    let p = m.vm.allocate(4096, 4096, 3).unwrap();
+    let address = b"\x01\0/run/user/1000/wayland-0\0";
+    m.vm.write(p, address).unwrap();
+    let fd = m.network(41, [1, 1, 0, 0, 0, 0]).unwrap();
+    m.network(42, [fd, p, address.len() as u64, 0, 0, 0])
+        .unwrap();
+    let send = |m: &mut Machine<'_>, bytes: &[u8]| {
+        m.vm.write(p, bytes).unwrap();
+        let n = bytes.len() as u64;
+        assert_eq!(m.files(1, [fd, p, n, 0, 0, 0]), Ok(n));
+        m.service_display();
+    };
+    let mut batch = Vec::new();
+    event(&mut batch, 1, 1, &[Word(2)]).unwrap();
+    send(&mut m, &batch);
+    assert!(m.files(0, [fd, p, 4096, 0, 0, 0]).unwrap() > 0);
+    let ep = m.event_syscall(291, [0; 6]).unwrap();
+    m.vm.put(p, (1 << 31) | 1).unwrap();
+    m.vm.put(p + 4, 19).unwrap();
+    assert_eq!(m.event_syscall(233, [ep, 1, fd, p, 0, 0]), Ok(0));
+    batch.clear();
+    event(
+        &mut batch,
+        2,
+        0,
+        &[Word(4), Text("wl_seat"), Word(4), Word(12)],
+    )
+    .unwrap();
+    event(&mut batch, 12, 1, &[Word(13)]).unwrap();
+    send(&mut m, &batch);
+    let wait = [ep, p + 224, 1, 0, 0, 0];
+    assert_eq!(m.event_syscall(232, wait), Ok(1));
+    assert_eq!(m.vm.word(p + 228), Ok(19));
+    m.vm.write(p, &[0; 160]).unwrap();
+    for (off, value) in [
+        (16, p + 128),
+        (24, 1),
+        (32, p + 64),
+        (40, 24),
+        (128, p + 256),
+        (136, 512),
+    ] {
+        m.vm.put(p + off, value).unwrap();
+    }
+    assert_eq!(m.message(fd as i32, p, 0, false), Ok(64));
+    assert_eq!(m.vm.word(p + 40), Ok(24));
+    assert_eq!(m.vm.word(p + 48).unwrap() as u32, 0);
+    let map = m.vm.word(p + 80).unwrap() & 0xffff_ffff;
+    let bytes = m.vm.read(p + 256, 64).unwrap();
+    let mut rest = &bytes[..];
+    for (id, op) in [(12, 0), (12, 1), (13, 0), (13, 5)] {
+        let (mut row, length) = Request::read(rest).unwrap().unwrap();
+        assert_eq!((row.id, row.opcode), (id, op));
+        if (id, op) == (13, 0) {
+            assert_eq!(
+                (row.word(), row.word()),
+                (Ok(1), Ok(keymap::build().len() as u32))
+            );
+        }
+        rest = &rest[length..];
+    }
+    assert!(rest.is_empty());
+    assert_eq!(m.files(0, [map, p + 512, 10, 0, 0, 0]), Ok(10));
+    assert_eq!(m.vm.read(p + 512, 10).unwrap(), b"xkb_keymap");
+    assert_eq!(m.event_syscall(232, wait), Ok(0));
+    assert_eq!(m.files(0, [fd, p + 512, 1, 0, 0, 0]), Err(11));
 }
