@@ -74,8 +74,13 @@ impl Helper {
             && self.read(link.context_field)? == Value::Application
             && self.read(link.collections[0].2)? == SET
             && self.read(link.collections[1].2)? == MAP
-            && self.discovered.is_some()
-            && self.resolved.as_ref().is_some_and(BTreeMap::is_empty))
+            && self.discovered.as_ref().is_some_and(|allowed| {
+                self.resolved.as_ref().is_some_and(|map| {
+                    map.iter().all(|(key, object)| {
+                        allowed.contains(key) && matches!(object, Value::Object(_))
+                    })
+                })
+            }))
     }
 
     fn allocate_collection(&mut self, index: usize) -> Result<Value> {

@@ -177,7 +177,7 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         let original=ordinary.native_image()?;
         let full=plan.native_image()?;
         assert_eq!(full.code(), original.code());
-        assert_eq!(initial.process_methods().len(),84);
+        assert_eq!(initial.process_methods().len(),85);
         let predicate=&initial.process_methods()[21].as_ref().unwrap().ops;
         let end=predicate.len()-3;
         assert!(crate::dex::bootstrap::ProviderStart::valid_return(21,predicate,end));
@@ -358,7 +358,7 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert_eq!((guard.getter,guard.factory,guard.predicate),(21391,10271,10273));
         assert_eq!((guard.executor.slot,guard.executor.owner,guard.fields),(41,1317,[3838,3836]));
         assert_eq!(guard.executor.ids,[10266,10262,10264]);
-        assert_eq!(guard.allowance,239);
+        assert_eq!(guard.allowance,241);
         assert!(discovery.allows(64,1,2,2,0));
         assert!(discovery.allows(64,1,20,2,0));
         assert!(!discovery.allows(64,1,2,1,0));
@@ -426,6 +426,11 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert_eq!((registration.slot,registration.field,registration.parent,registration.register),(59,11025,21359,180));
         assert_eq!(registration.events,[21522,21365,21363,21523,21525,21364,21361]);
         assert_eq!(action.getter,21535);
+        assert_eq!(action.getter_slot,Some(60));
+        assert_eq!((init.launch.remove,init.launch.put),(0xfc9a,0xfc35));
+        assert!(discovery.allows(84,0,0,1,0));
+        assert!(discovery.allows(84,1,1,1,0));
+        assert!(!discovery.allows(84,0,1,2,0));
         assert!(discovery.allows(83,0,0,1,0));
         assert!(discovery.allows(83,1,1,1,0));
         assert!(!discovery.allows(83,0,2,3,0));
@@ -508,7 +513,7 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert_eq!(binding.strategy,12751);
         assert_eq!(binding.strategy_name,"getPathStrategy");
         assert_eq!(initial.create_id(),12757);
-        assert_eq!(full.code().len()-6561,25627);
+        assert_eq!(full.code().len()-6561,25670);
         assert_eq!(full.starts.load(Ordering::Relaxed),0);
         let (ids, pending)=initial.ids();
         assert_eq!(ids,[12742,12743]);
@@ -524,7 +529,7 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert!(plan.checked_attach_contract(19).is_err());
         assert!(ordinary.provider_target()?.is_some());
         assert_eq!(original.starts.load(Ordering::Relaxed),0);
-        std::println!("provider process has {} native bytes, eighty-four complete methods appended, no host entry",full.code().len());
+        std::println!("provider process has {} native bytes, eighty-five complete methods appended, no host entry",full.code().len());
         Ok((0,String::new()))
     }).unwrap();
     assert!(constructed);

@@ -15,6 +15,8 @@ pub(crate) struct Launch {
     pub empty: u16,
     pub iterator: u16,
     pub create: u16,
+    pub remove: u16,
+    pub put: u16,
 }
 
 impl Cursor<'_> {
@@ -293,9 +295,9 @@ pub(super) fn read(
         "(Landroid/content/Context;)Ljava/lang/Object;",
     )?;
     let value = c.result()?;
-    c.public_call(symbols, 0x72, &[visiting, class], SET, "remove", HAS)?;
+    let remove = c.public_call(symbols, 0x72, &[visiting, class], SET, "remove", HAS)?;
     let table = c.member_at(layout.map, &[value])?;
-    c.public_call(
+    let put = c.public_call(
         symbols,
         0x72,
         &[table, class, value],
@@ -385,6 +387,8 @@ pub(super) fn read(
             empty,
             iterator,
             create,
+            remove,
+            put,
         },
     ))
 }

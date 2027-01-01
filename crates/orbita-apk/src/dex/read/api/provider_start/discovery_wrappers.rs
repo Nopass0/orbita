@@ -7,6 +7,7 @@ pub(crate) struct Begin {
     pub api: u16,
     pub service: u16,
     pub tag: (u16, String),
+    pub end_name: String,
 }
 
 fn static_fields(
@@ -220,6 +221,7 @@ pub(super) fn read(
         first,
         c.finish(1)?,
         Begin {
+            end_name: end.name.clone(),
             sdk,
             api,
             service,

@@ -34,12 +34,25 @@ pub(crate) struct Binding {
     pub listener_name: String,
     pub listener_signature: String,
     pub registration: Option<registration::Registration>,
+    accessor: Option<Method>,
+    pub getter_slot: Option<usize>,
     pub getter: u16,
     pub getter_name: String,
     pub getter_signature: String,
     pub guard: Option<thread::Binding>,
     pub target: String,
     pub name: String,
+}
+
+// The declaration, access and implemented result interface were verified
+// at the caller. Here require the exact field published by this <clinit>.
+fn return_singleton(mut c: Cursor<'_>, field: u16) -> Result<Method> {
+    let object = c.read_shared(field)?;
+    if c.take(0x11)? != object {
+        return Err(Bad);
+    }
+    c.ops.push(Op::Return(Some(object)));
+    c.finish(0)
 }
 
 impl Draft {
@@ -226,6 +239,10 @@ impl Draft {
             listener_name: child.descriptor.clone(),
             listener_signature: init.signature.clone(),
             registration,
+            accessor: Cursor::straight(d, class, getter, 0, 0, 3)
+                .and_then(|c| return_singleton(c, self.link.singleton))
+                .ok(),
+            getter_slot: None,
             getter: getter.id,
             getter_name: getter.name.clone(),
             getter_signature: getter.signature.clone(),
@@ -346,7 +363,17 @@ impl Binding {
         {
             // Three instructions for this constructor, two for the reused parent.
             guard.allowance += 5;
+            let slot = registration.slot + 1;
             self.registration = Some(registration);
+            if let Some(body) = self.accessor.take()
+                && slot < 92
+                && guard.allowance + body.ops.len() <= 256
+                && edges.trace(slot, &body.ops, None).is_ok()
+            {
+                guard.allowance += body.ops.len();
+                self.getter_slot = Some(slot);
+                start.methods.push(Some(body));
+            }
         }
         Some(())
     }
@@ -391,6 +418,31 @@ impl Discovery {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn provider_initialization_owner_getter_returns_only_the_published_static() {
+        let verify = |words: [u16; 3]| {
+            let words = words.map(u16::to_le_bytes);
+            let cursor = Cursor {
+                words: &words,
+                pc: 0,
+                ops: Vec::new(),
+                registers: 2,
+                this: 2,
+                outs: 0,
+            };
+            return_singleton(cursor, 17).is_ok()
+        };
+        assert!(verify([0x162, 17, 0x111]));
+        for words in [
+            [0x162, 17, 0x11],
+            [0x262, 17, 0x211],
+            [0x162, 18, 0x111],
+            [0x160, 17, 0x111],
+            [0x162, 17, 0x10],
+        ] {
+            assert!(!verify(words));
+        }
+    }
     #[test]
     fn provider_initialization_foreign_enum_link_uses_signed_member_not_local_id() {
         let field = |id, name: &str, ty, access| members::Member {

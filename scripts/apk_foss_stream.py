@@ -16,7 +16,7 @@ ACTIONS = ("Install", "Open", "Open", "Remove")
 
 def installed_totals(arm):
     """Installed open runs the signed Application and verified provider chain."""
-    return (44172 if arm else 32188, 1267, 1683)
+    return (44232 if arm else 32231, 1278, 1696)
 
 
 def receipt(apk, cert, package):

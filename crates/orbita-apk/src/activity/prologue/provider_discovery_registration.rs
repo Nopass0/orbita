@@ -56,6 +56,58 @@ impl Active {
 }
 
 impl Event<'_> {
+    pub(in super::super) fn owner_result(
+        &mut self,
+        state: &mut State,
+        start: &ProviderStart,
+        op: Op,
+        frame: &mut Frame,
+    ) -> Result<bool> {
+        let link = start.discovery.as_ref().ok_or(Bad)?;
+        let r = state.discovery.as_mut().ok_or(Bad)?;
+        let current = r.probe.current(r.bundle.selected.ok_or(Bad)?);
+        let entry = link
+            .trace
+            .as_ref()
+            .and_then(|t| t.bundle.as_ref())
+            .and_then(|b| b.initialize.as_ref())
+            .and_then(|init| init.eager.iter().find(|b| b.index == current))
+            .ok_or(Bad)?;
+        let action = entry.activation.as_ref().ok_or(Bad)?;
+        let graph = entry.objects.as_ref().ok_or(Bad)?;
+        let active = &r.probe.activation;
+        let reg = action.registration.as_ref().ok_or(Bad)?;
+        if active.getter != Some(action.getter) {
+            return Err(Bad);
+        }
+        active.completed(action.listener_type, reg.field)?;
+        r.probe
+            .hooks
+            .verify_second(r.uid, action.listener_type, reg.events)?;
+        let pass = &mut r.probe.receiver.publication;
+        match op {
+            Op::Startup(StartupOp::ReadStatic {
+                dst,
+                field,
+                opcode: 0x62,
+            }) if field == graph.singleton => {
+                let id = *graph.ids.first().ok_or(Bad)?;
+                let owner = r.probe.heap.read(id, field)?;
+                if active.owner != Some(owner) {
+                    return Err(Bad);
+                }
+                pass.begin(owner)?;
+                frame.put(dst, owner);
+                Ok(false)
+            }
+            Op::Return(Some(src)) => {
+                pass.returned(frame.get(src)?, delegates::Passed::Loaded)?;
+                Ok(true)
+            }
+            _ => Err(Error::Framework),
+        }
+    }
+
     pub(in super::super) fn registration_service(
         &mut self,
         state: &mut State,
@@ -161,6 +213,34 @@ impl Runtime {
             .verify_second(self.uid, action.listener_type, reg.events)?;
         writeln!(out,"APK prologue provider owner_listener={}/{} constructor={} calls={} steps={} captured={} parent={} register={} callbacks={} delivered=0",
             link.file,action.listener_type,action.listener,self.calls[reg.slot],self.steps[reg.slot],reg.field,reg.parent,reg.register,reg.events.len()).map_err(|_|Bad)?;
+        if let Some(slot) = action.getter_slot {
+            let trace = link.trace.as_ref().ok_or(Bad)?;
+            let bundle = trace.bundle.as_ref().ok_or(Bad)?;
+            let class = bundle.classes.get(current).ok_or(Bad)?;
+            let calls = &bundle.initialize.as_ref().ok_or(Bad)?.launch;
+            let graph = entry.objects.as_ref().ok_or(Bad)?;
+            let map = self.helper.resolved.as_ref().ok_or(Bad)?;
+            let active = self.bundle.visiting.as_ref().ok_or(Bad)?;
+            let owner = self.probe.receiver.publication.confirm(map, current)?;
+            if self.probe.activation.owner != Some(owner)
+                || active.contains(&current)
+                || self.calls[slot] != 2
+                || self.steps[slot] != 2
+            {
+                return Err(Bad);
+            }
+            writeln!(out,"APK prologue provider accessor={}/{} calls={} steps={} singleton={} owner_type={} initializer={} remove={} visiting={} put={} cached={}",
+                link.file,action.getter,self.calls[slot],self.steps[slot],graph.singleton,graph.owner,class.ty,calls.remove,active.len(),calls.put,map.len()).map_err(|_|Bad)?;
+            return writeln!(
+                out,
+                "APK prologue provider waiting={}/{} {}->{}()V",
+                link.file,
+                trace.lookup.end,
+                trace.lookup.trace.escape_default(),
+                trace.begin.end_name.escape_default()
+            )
+            .map_err(|_| Bad);
+        }
         writeln!(
             out,
             "APK prologue provider waiting={}/{} {}->{}{}",

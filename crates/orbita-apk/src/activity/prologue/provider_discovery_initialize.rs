@@ -97,7 +97,9 @@ impl Probe {
             }
             next = parent.child;
         }
-        active.len() == self.parents.len() + 1 && active.contains(&next)
+        let inserted = self.receiver.inserted();
+        active.len() == self.parents.len() + usize::from(!inserted)
+            && active.contains(&next) != inserted
     }
     fn descend(&mut self, current: usize, child: usize) -> Result<()> {
         if self.parents.len() + 1 >= MAX_ACTIVE {
@@ -296,6 +298,9 @@ impl Event<'_> {
                 let inside = |base: usize, count: usize| (base..base + count).contains(&slot);
                 if entry.is_some_and(|e| inside(e.slot, 2)) {
                     return self.eager_service(state, start, slot, op, frame);
+                }
+                if action.is_some_and(|a| a.getter_slot == Some(slot)) {
+                    return self.owner_result(state, start, op, frame);
                 }
                 if action
                     .and_then(|a| a.registration.as_ref())

@@ -3,6 +3,9 @@
 //! Dispatch through the declared interface only after a checked cast.
 use super::*;
 use bundle::{VISITING, token};
+#[path = "provider_discovery_publication.rs"]
+mod publication;
+pub(super) use publication::Passed;
 
 #[derive(Default, PartialEq, Eq, Clone, Copy)]
 enum Phase {
@@ -21,6 +24,7 @@ pub(super) struct Receiver {
     owner: usize,
     phase: Phase,
     list: Option<Dependencies>,
+    pub(super) publication: publication::Publication,
 }
 
 // The only constructors of these immutable lists are emptyList() and
@@ -183,6 +187,23 @@ impl Event<'_> {
                 .as_ref()
                 .and_then(|bridges| bridges.get(current))
                 .ok_or(Bad)?;
+            match op {
+                Op::Result(dst) => {
+                    let value = frame.result.take().ok_or(Bad)?;
+                    if value != receiver.publication.value(Passed::Typed)? {
+                        return Err(Bad);
+                    }
+                    frame.put(dst, value);
+                    return Ok(false);
+                }
+                Op::Return(Some(src)) => {
+                    receiver
+                        .publication
+                        .returned(frame.get(src)?, Passed::Typed)?;
+                    return Ok(true);
+                }
+                _ => {}
+            }
             let Op::Invoke {
                 target: Call::Local(target),
                 argc: 2,
@@ -210,6 +231,11 @@ impl Event<'_> {
                     link.slot + next.slot,
                     &[object, Value::Application],
                 )?;
+                let r = state.discovery.as_ref().ok_or(Bad)?;
+                if r.waiting.is_none() {
+                    frame.result = Some(r.probe.receiver.publication.value(Passed::Typed)?);
+                    return Ok(false);
+                }
             } else {
                 r.waiting = Some(bridge.target);
             }
@@ -291,6 +317,9 @@ impl Event<'_> {
             .as_ref()
             .and_then(|b| b.get(current))
             .ok_or(Bad)?;
+        if r.probe.receiver.publishing() {
+            return r.publish_service(link, op, frame, current);
+        }
         let receiver = &mut r.probe.receiver;
         if !r.bundle.visiting.as_ref().ok_or(Bad)?.contains(&current) {
             return Err(Bad);
@@ -385,6 +414,12 @@ impl Event<'_> {
                                 link.slot + 12 + 2 * bundle.classes.len() + current,
                                 &[object, Value::Application],
                             )?;
+                            let r = state.discovery.as_ref().ok_or(Bad)?;
+                            if r.waiting.is_none() {
+                                frame.result =
+                                    Some(r.probe.receiver.publication.value(Passed::Bridge)?);
+                                return Ok(false);
+                            }
                         } else {
                             r.waiting = Some(binding.create);
                         }
@@ -427,6 +462,12 @@ impl Runtime {
         let list = receiver.list.as_ref().ok_or(Bad)?;
         if list.child != binding.child {
             return Err(Bad);
+        }
+        if receiver.inserted() {
+            receiver
+                .publication
+                .confirm(self.helper.resolved.as_ref().ok_or(Bad)?, current)?;
+            return Ok(trace.lookup.end);
         }
         if let Some(child) = list.child {
             list.selected(token(child)?)?;
@@ -482,13 +523,19 @@ impl Runtime {
         }
         let bindings = init.delegates.as_ref().ok_or(Bad)?;
         let bridges = 12 + 2 * bindings.len();
+        let resolved = self.helper.resolved.as_ref().ok_or(Bad)?;
+        if resolved.keys().any(|k| visiting.contains(k)) {
+            return Err(Bad);
+        }
         if self
             .calls
             .get(12..bridges)
             .ok_or(Bad)?
             .iter()
             .enumerate()
-            .any(|(n, &count)| visiting.contains(&(n / 2)) != (count != 0))
+            .any(|(n, &count)| {
+                (visiting.contains(&(n / 2)) || resolved.contains_key(&(n / 2))) != (count != 0)
+            })
         {
             return Err(Bad);
         }
@@ -538,7 +585,10 @@ impl Runtime {
                 let target = targets.get(current).ok_or(Bad)?;
                 let slot = bridges + current;
                 let eager = init.eager.iter().find(|b| b.index == current);
-                let action = if eager.is_some() {
+                let action = if receiver.inserted() {
+                    receiver.publication.confirm(resolved, current)?;
+                    "returned"
+                } else if eager.is_some() {
                     "invoking"
                 } else {
                     "waiting"

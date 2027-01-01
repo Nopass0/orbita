@@ -282,7 +282,26 @@ impl Event<'_> {
                 if r.probe.activation.getter.replace(action.getter).is_some() {
                     return Err(Bad);
                 }
-                r.waiting = Some(action.getter);
+                if let Some(slot) = action.getter_slot {
+                    self.provider_frame(state, start, link.slot + slot, &[])?;
+                    let r = state.discovery.as_ref().ok_or(Bad)?;
+                    frame.result = Some(
+                        r.probe
+                            .receiver
+                            .publication
+                            .value(delegates::Passed::Accessor)?,
+                    );
+                } else {
+                    r.waiting = Some(action.getter);
+                    return Ok(true);
+                }
+            }
+            (0, Op::Return(Some(src))) => {
+                e.ready(current)?;
+                r.probe
+                    .receiver
+                    .publication
+                    .returned(frame.get(src)?, delegates::Passed::Accessor)?;
                 return Ok(true);
             }
             (0, Op::Startup(StartupOp::Allocate { dst, kind }))
