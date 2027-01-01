@@ -1,6 +1,6 @@
 //! One bounded read per turn. Never hold a queue or reply lock over I/O.
-//! Only the GUI owns a strong reference to queued work. A running read
-//! owns just the value, then discards it if the GUI has left this page.
+//! The GUI owns the primary ticket. Its value may own a helper ticket.
+//! Running workers discard their value if the owner dropped the ticket.
 use alloc::sync::{Arc, Weak};
 use core::task::Poll;
 use spin::Mutex;

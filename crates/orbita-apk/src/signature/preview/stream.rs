@@ -13,6 +13,11 @@ use alloc::{string::String, sync::Weak};
 use core::sync::atomic::{AtomicU8, Ordering};
 use orbita_fs::{AccessRequest, FileAccessWatch, FsError, MemoryVolume};
 
+mod pair;
+#[cfg(test)]
+mod pair_tests;
+pub use pair::{PreviewContent, PreviewDigest};
+
 pub(crate) struct Observation {
     pub watch: FileAccessWatch,
     epoch: (usize, u64),

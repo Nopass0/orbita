@@ -47,9 +47,9 @@ pub use headers::Diagnostic;
 pub use resources::{
     MenuItem, OptionsMenu, Preference, PreferenceKind, PreferenceScreen, WindowTheme,
 };
-#[cfg(feature = "stream-launch")]
-pub use signature::PreviewScan;
 pub use signature::{Preview, Signature};
+#[cfg(feature = "stream-launch")]
+pub use signature::{PreviewContent, PreviewDigest, PreviewScan};
 pub use signature::{SignatureError, SignedReads, VerifiedSignature};
 
 use alloc::{borrow::Cow, format, string::String, sync::Arc, vec::Vec};

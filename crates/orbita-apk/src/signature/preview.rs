@@ -12,7 +12,7 @@ mod stream;
 #[cfg(feature = "stream-launch")]
 pub(crate) use stream::Observation;
 #[cfg(feature = "stream-launch")]
-pub use stream::PreviewScan;
+pub use stream::{PreviewContent, PreviewDigest, PreviewScan};
 
 // Only an owner-bound review requests a one-use module index. While
 // indexing, these are untrusted offsets. For a range source every header
@@ -57,6 +57,17 @@ impl Report {
         }
         Info::report_layout_at(size, read)
     }
+}
+
+fn resident_step(content: &mut Option<Check>, bytes: &[u8], budget: usize) -> Option<Signature> {
+    let verdict = content
+        .as_mut()?
+        .step_with(budget, |at, len| {
+            bytes.get(at..at + len).ok_or(Signature::Invalid)
+        })
+        .unwrap_or(Some(Signature::Invalid))?;
+    *content = None;
+    Some(verdict)
 }
 
 enum Input {
@@ -236,15 +247,8 @@ impl Preview {
         // version. The whole-file digest and APK v2 pass are still required.
         pending.file.update(&bytes[pending.offset..end]);
         pending.offset = end;
-        if let Some(content) = &mut pending.content
-            && let Some(result) = content
-                .step_with(budget, |at, len| {
-                    bytes.get(at..at + len).ok_or(Signature::Invalid)
-                })
-                .unwrap_or(Some(Signature::Invalid))
-        {
+        if let Some(result) = resident_step(&mut pending.content, bytes, budget) {
             self.verdict = Some(result);
-            pending.content = None;
         }
         if end == self.length && pending.content.is_none() {
             self.digest = Some(core::mem::take(&mut pending.file).finalize().into());

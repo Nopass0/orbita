@@ -386,6 +386,42 @@ class Prologue(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 scan(text.replace(old, new), arm=False, cpus=3, size=size)
 
+    def test_stream_digest_uses_the_spare_worker_and_keeps_both_resume_positions(self):
+        scan = probe["apk_foss_stream"].scan_report
+        size = probe["APK"][1]
+        begin = "APK v2 start ms=Some(20) workers=3"
+        content = "APK v2 scan worker=2 page=65536 turns=1926"
+        digest = "APK v2 digest worker=1 page=65536 turns=1923"
+        finish = f"APK v2 finish ms=Some(152) size={size} accepted=true"
+
+        def check(*lines):
+            return scan("\n".join((begin, *lines, finish)), arm=False, cpus=4, size=size, strict=True)
+
+        expected = {"elapsed_ms": 132, "online_workers": 3, "scan_workers": [1, 2],
+                    "worker_turns": 1926, "page_bytes": 65536,
+                    "content_turns": 1926, "digest_worker": 1, "digest_turns": 1923}
+        self.assertEqual(check(content, digest), expected)
+        self.assertEqual(check(content)["scan_workers"], [2])
+        partial = digest.replace("1923", "3")
+        rest = content.replace("1926", "1920")
+        self.assertEqual(check(content, partial, rest)["worker_turns"], 3846)
+        paired = probe["apk_foss_stream"].require_parallel_hashes
+        paired(check(content, digest), size)
+        for incomplete in (None, check(content), check(content, partial, rest),
+                           check(content.replace("1926", "1925"), digest)):
+            with self.assertRaises(RuntimeError):
+                paired(incomplete, size)
+        self.assertEqual(check(content.replace("1926", "6"), digest, rest)["worker_turns"], 1926)
+        for wrong in ((digest,), (digest, content), (content, digest, digest),
+                      (content, content, digest), (content, digest, content),
+                      (content, partial, content), (content, partial, rest.replace("1920", "1921")),
+                      (content, digest.replace("1923", "1924")),
+                      (content.replace("1926", "1928"), partial), (content, digest.replace("1923", "0")),
+                      (content, digest.replace("worker=1", "worker=2")),
+                      (content, digest.replace("worker=1", "worker=0"))):
+            with self.assertRaises(RuntimeError):
+                check(*wrong)
+
     def test_stream_input_accepts_both_backings_and_checks_the_fixed_six_dex_budget(self):
         report = probe["apk_foss_stream"].input_report
         size = probe["APK"][1]
@@ -418,6 +454,33 @@ class Prologue(unittest.TestCase):
             argv = ["prologue", "--out", "unused", "--check-input", "--download", *flags]
             with patch.object(sys, "argv", argv), patch.object(sys, "stderr", new_callable=StringIO), \
                     patch.object(probe["subprocess"], "run") as run:
+                with self.assertRaises(SystemExit):
+                    probe["main"]()
+                run.assert_not_called()
+
+    def test_parallel_hashes_enable_both_required_counters(self):
+        argv = ["prologue", "--out", "unused", "--stream-launch", "--cpus", "4",
+                "--check-parallel-hashes", "--apk", "unused.apk"]
+        selected = []
+        with patch.object(sys, "argv", argv), patch.dict(probe["main"].__globals__, {
+            "check": lambda args, path: selected.append((args, path))
+        }):
+            probe["main"]()
+        self.assertEqual(len(selected), 1)
+        args, path = selected[0]
+        self.assertTrue(args.check_parallel_hashes and args.check_input and args.check_scan)
+        self.assertEqual((args.cpus, path), (4, Path("unused.apk")))
+
+    def test_parallel_hashes_require_four_x86_cpus_and_actual_execution(self):
+        for flags in ([], ["--review"], ["--stream-launch", "--arm"], ["--stream-launch"],
+                      ["--stream-launch", "--cpus", "3"],
+                      ["--stream-launch", "--cpus", "4", "--verify-only"]):
+            argv = ["prologue", "--out", "unused", "--check-parallel-hashes", "--download", *flags]
+            with (
+                patch.object(sys, "argv", argv),
+                patch.object(sys, "stderr", new_callable=StringIO),
+                patch.object(probe["subprocess"], "run") as run,
+            ):
                 with self.assertRaises(SystemExit):
                     probe["main"]()
                 run.assert_not_called()

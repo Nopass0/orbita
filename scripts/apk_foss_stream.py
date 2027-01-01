@@ -79,19 +79,43 @@ def scan_report(text, *, arm, cpus, size, strict=False):
     start, online = map(int, begin.groups())
     finish = int(end[1])
     require(start <= finish < 2**64 and 0 <= online < cpus <= 4, "invalid scan clocks or CPU count")
-    workers, turns = set(), 0
-    for row in rows[1:-1]:
+    workers, turns, paired = set(), 0, {}
+    pages = (size + 65535) // 65536
+    for index, row in enumerate(rows[1:-1]):
+        digest = re.fullmatch(r"APK v2 digest worker=([1-7]) page=65536 turns=([1-9][0-9]{0,4})", row)
+        if digest:
+            # A split is only offered on the very first turn of an
+            # immutable source. The two APs report their actual cursors.
+            require(index == 1 and online >= 3 and int(digest[1]) == online - 2
+                    and size > 8 * 1024**2 and 0 < turns <= pages + 4 and int(digest[2]) <= pages,
+                    "unexpected whole-file worker or repeated resident check")
+            workers.add(int(digest[1]))
+            paired = {"content_turns": turns, "digest_worker": int(digest[1]), "digest_turns": int(digest[2])}
+            continue
         record = re.fullmatch(r"APK v2 scan worker=([1-7]) page=65536 turns=([1-9][0-9]{0,4})", row)
         require(record and int(record[1]) == online - 1, "scan on presentation CPU or invalid turn count")
         workers.add(int(record[1]))
         turns += int(record[2])
     # Resident data can need extra turns to finish signed section boundaries.
-    require(turns <= (size + 65535) // 65536 + 4, "repeated scan of the same APK")
+    # A full queue may leave one cursor behind. The serial worker
+    # resumes both, taking at most the longer of the two remaining jobs.
+    content = paired.get("content_turns", 0)
+    remaining = max(pages + 4 - content, pages - paired.get("digest_turns", 0))
+    require(turns - content <= remaining, "repeated scan of the same APK")
     if strict:
         require(online == cpus - 1 and bool(workers) == (cpus >= 3),
                 "missing online CPU or unexpected verification path")
     return {"elapsed_ms": finish - start, "online_workers": online,
-            "scan_workers": sorted(workers), "worker_turns": turns, "page_bytes": 65536}
+            "scan_workers": sorted(workers), "worker_turns": turns, "page_bytes": 65536, **paired}
+
+
+def require_parallel_hashes(scan, size):
+    """Require a full two-worker pass for the exact pinned six-DEX fixture."""
+    pages = (size + 65535) // 65536
+    require(scan and scan["online_workers"] == 3 and scan["scan_workers"] == [1, 2]
+            and scan.get("digest_worker") == 1 and scan.get("digest_turns") == pages
+            and scan.get("content_turns") == scan["worker_turns"] == pages + 3,
+            "missing complete parallel SHA-256 and APK v2 verification")
 
 
 def input_report(text, *, size, strict=False):
@@ -161,7 +185,7 @@ def same_open_button(first, again):
 
 
 def exercise(phone, read, android, apk, cert, package, totals, *, arm, cpus=2, check_scan=False,
-             check_input=False):
+             check_input=False, check_parallel_hashes=False):
     name = "/home/user/Android/" + package
     ref, copy = name + ".ref", name + ".apk"
     expected = receipt(apk, cert, package)
@@ -172,6 +196,8 @@ def exercise(phone, read, android, apk, cert, package, totals, *, arm, cpus=2, c
     text = phone.log.read_text(errors="replace")
     trace(text, arm, totals, 0)
     scan = scan_report(text, arm=arm, cpus=cpus, size=apk[1], strict=check_scan)
+    if check_parallel_hashes:
+        require_parallel_hashes(scan, apk[1])
     phone.tap(336, 944)
     wait_action(phone, arm, totals, 1)
     installed = phone.frame("linked", lambda f: delta(checked, f, sheet, 35) > 0.022
@@ -212,9 +238,12 @@ def exercise(phone, read, android, apk, cert, package, totals, *, arm, cpus=2, c
     times = trace(text, arm, totals, 4)
     require(scan == scan_report(text, arm=arm, cpus=cpus, size=apk[1], strict=check_scan),
             "scan changed during execution")
+    source = input_report(text, size=apk[1], strict=check_input)
+    if scan and "digest_turns" in scan:
+        require(source and source["backing"] == "resident", "parallel scan needs the original resident version")
     return {"architecture": "aarch64" if arm else "x86_64", "file_sha256": apk[2],
             "certificate_sha256": cert, "apk_bytes": apk[1], "reference_bytes": len(expected),
-            "guest_input": input_report(text, size=apk[1], strict=check_input),
+            "guest_input": source,
             "guest_scan": scan, "guest_install_ms": times[0], "guest_open_ms": times[1:3], "guest_unlink_ms": times[3],
             "code_bytes": totals[0], "calls": totals[1], "steps": totals[2], "dex_files": 6,
             "method": 779, "unit": 139, "exception": CAUSE, "activity": False}

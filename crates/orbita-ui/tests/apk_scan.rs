@@ -111,3 +111,56 @@ fn a_slow_read_cannot_hold_a_poll_lock_or_issue_another_read_after_cancel() {
         finished - cancelled
     );
 }
+
+#[test]
+fn four_cpus_leave_ap_zero_free_and_keep_each_cursor_on_its_own_worker() {
+    let content = Queue::new();
+    let file = Queue::new();
+    let primary = Queue::<u32>::worker(3).unwrap();
+    let first = content.start(3, 0u32, |cpu| cpu == 2).unwrap();
+    let second = file.start(primary, 0u32, |cpu| cpu == 1).unwrap();
+    for step in 1..=3 {
+        file.step(
+            |cursor| {
+                *cursor += 1;
+                false
+            },
+            |cpu| {
+                assert_eq!(cpu, 1);
+                step < 3
+            },
+        );
+    }
+    assert_eq!(second.poll(), Poll::Ready(3));
+    assert!(first.poll().is_pending());
+    content.step(
+        |cursor| {
+            *cursor += 1;
+            true
+        },
+        |_| panic!("already finished"),
+    );
+    assert_eq!(first.poll(), Poll::Ready(1));
+}
+
+#[test]
+fn closing_the_parent_ticket_cancels_both_queued_turns() {
+    let content = Queue::new();
+    let file = Queue::new();
+    let source = Arc::new(());
+    let weak = Arc::downgrade(&source);
+    let ticket = content.start(3, None, |cpu| cpu == 2).ok().unwrap();
+    content.step(
+        |child| {
+            *child = Some(file.start(2, source, |cpu| cpu == 1).unwrap());
+            false
+        },
+        |cpu| cpu == 2,
+    );
+    assert!(ticket.poll().is_pending());
+    assert!(weak.upgrade().is_some());
+    drop(ticket);
+    assert!(weak.upgrade().is_none());
+    content.step(|_| panic!("cancelled"), |_| panic!("cancelled"));
+    file.step(|_| panic!("cancelled"), |_| panic!("cancelled"));
+}

@@ -351,7 +351,8 @@ def check(args, apk):
             report = apk_foss_stream.exercise(phone, read, android, APK, CERT, PACKAGE,
                                               totals(args.arm, True), arm=args.arm,
                                               cpus=args.cpus or 2, check_scan=args.check_scan,
-                                              check_input=args.check_input)
+                                              check_input=args.check_input,
+                                              check_parallel_hashes=args.check_parallel_hashes)
             check_disk(verifier, disk)
             (phone.out / "stream.json").write_text(json.dumps(report, indent=2) + "\n")
             print("APK_STREAM_PASS", report, flush=True)
@@ -400,9 +401,15 @@ def main():
                         help="require measured APK review and signed DEX source counts on x86 or ARM64")
     parser.add_argument("--check-scan", action="store_true",
                         help="require measured x86 v2 review and the expected CPU path for --stream-launch")
+    parser.add_argument("--check-parallel-hashes", action="store_true",
+                        help="require both full hash jobs on distinct spare APs with --stream-launch --cpus 4")
     parser.add_argument("--frozen-home", action="store_true",
                         help="use a fixed read-only ARM64 home and check sector counters")
     args = release["parse"](parser)
+    if args.check_parallel_hashes:
+        if args.arm or args.cpus != 4 or not args.stream_launch or args.verify_only:
+            parser.error("--check-parallel-hashes requires x86 --stream-launch --cpus 4 in a running guest")
+        args.check_input = args.check_scan = True
     if args.check_input and not args.stream_launch:
         parser.error("--check-input requires --stream-launch")
     if args.check_scan and (args.arm or not args.stream_launch):
