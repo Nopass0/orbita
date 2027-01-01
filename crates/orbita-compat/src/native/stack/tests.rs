@@ -89,16 +89,13 @@ fn maximum_empty_argument_vectors_preserve_every_offset_and_both_terminators() {
 
 #[test]
 fn win64_zero_padding_accounts_for_surrogate_pairs_and_final_quotes() {
-    let imports = [WinCall::CommandW];
+    let imports = [WinCall::CommandA, WinCall::CommandW];
     let s = Stack::windows("/bin/t.exe\0\u{1f642} \\\0\0".as_bytes(), &imports).unwrap();
     let narrow = "t.exe \"\u{1f642} \\\\\" \"\"\0";
     let mut bytes = vec![0; 40];
     bytes.extend_from_slice(narrow.as_bytes());
     bytes.resize(bytes.len().next_multiple_of(2), 0);
-    assert_eq!(
-        s.1.as_ref().unwrap().wide.as_ref().unwrap().start,
-        bytes.len()
-    );
+    assert_eq!(s.1.as_ref().unwrap().wide.start, bytes.len());
     bytes.extend(narrow.encode_utf16().flat_map(u16::to_le_bytes));
     bytes.resize(40 + (bytes.len() - 40).next_multiple_of(16), 0);
     assert_eq!(s.data(), bytes);
@@ -113,4 +110,23 @@ fn win64_zero_padding_accounts_for_surrogate_pairs_and_final_quotes() {
     let minimal = Stack::windows(&[], &[WinCall::Exit]).unwrap();
     assert_eq!(minimal.data(), &[0; 40]);
     assert!(minimal.1.is_none());
+}
+
+#[test]
+fn windows_quotes_at_the_input_limit_do_not_require_a_second_encoding() {
+    let mut input = b"a\0 ".to_vec();
+    input.resize(32767, b'\\');
+    input.push(0);
+    let expected = alloc::format!("a \" {}\"\0", "\\".repeat(2 * (32767 - 3)));
+    for call in [WinCall::CommandA, WinCall::CommandW] {
+        let data = if call == WinCall::CommandA {
+            expected.as_bytes().to_vec()
+        } else {
+            expected.encode_utf16().flat_map(u16::to_le_bytes).collect()
+        };
+        let stack = Stack::windows(&input, &[call]).unwrap();
+        assert_eq!(&stack.data()[40..40 + data.len()], data);
+        assert_eq!(stack.data().len(), 40 + data.len().next_multiple_of(16));
+        assert!(stack.data()[40 + data.len()..].iter().all(|&b| b == 0));
+    }
 }

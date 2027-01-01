@@ -6,7 +6,9 @@ use super::{Error, Result};
 #[cfg(not(any(target_os = "uefi", target_os = "none")))]
 use super::image::Plan;
 use Error::Address as Invalid;
-use alloc::{borrow::Cow, string::String, vec::Vec};
+#[cfg(not(any(target_os = "uefi", target_os = "none")))]
+use alloc::string::String;
+use alloc::{borrow::Cow, vec::Vec};
 
 pub(super) const STACK_BASE: u64 = 0x7fff_ff00_0000;
 pub(super) const STACK_TOP: u64 = STACK_BASE + 128 * 1024;
@@ -454,36 +456,38 @@ pub(super) fn windows_line(argv: &[String]) -> String {
     // An unquoted command needs exactly its arguments and spaces.
     // Quoting and escaping below may still require more space.
     let len = argv.iter().map(String::len).sum::<usize>() + argv.len().saturating_sub(1);
-    windows_words(argv.iter().map(String::as_str), len)
+    let mut line = String::with_capacity(len);
+    windows_words(argv.iter().map(String::as_str), |part| line.push_str(part));
+    line
 }
 
-/// Quote borrowed literal words without allocating an owned string per word.
-pub(super) fn windows_words<'a>(argv: impl Iterator<Item = &'a str>, len: usize) -> String {
-    let mut out = String::with_capacity(len);
-    for s in argv {
-        if !out.is_empty() {
-            out.push(' ')
+/// Emit literal text and separators directly into a caller-selected encoding.
+pub(super) fn windows_words<'a>(argv: impl Iterator<Item = &'a str>, mut emit: impl FnMut(&str)) {
+    for (i, word) in argv.enumerate() {
+        if i != 0 {
+            emit(" ");
         }
-        if !s.is_empty() && !s.contains([' ', '"']) {
-            out.push_str(s);
+        if !word.is_empty() && !word.contains([' ', '"']) {
+            emit(word);
             continue;
         }
-        out.push('"');
-        let mut slashes = 0usize;
-        for ch in s.chars() {
-            if ch == '\\' {
-                slashes += 1;
-                continue;
+        emit("\"");
+        for (index, text) in word.split('"').enumerate() {
+            if index != 0 {
+                emit("\\\"");
             }
-            let n = if ch == '"' { slashes * 2 + 1 } else { slashes };
-            out.extend(core::iter::repeat_n('\\', n));
-            slashes = 0;
-            out.push(ch)
+            if !text.is_empty() {
+                emit(text);
+                // Each segment ends at an escaped quote or at the closing
+                // quote. Only the run of slashes touching it must double.
+                let tail = text.trim_end_matches('\\').len();
+                if tail != text.len() {
+                    emit(&text[tail..]);
+                }
+            }
         }
-        out.extend(core::iter::repeat_n('\\', slashes * 2));
-        out.push('"');
+        emit("\"");
     }
-    out
 }
 
 #[cfg(test)]

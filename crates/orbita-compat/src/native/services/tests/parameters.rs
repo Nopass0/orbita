@@ -198,3 +198,59 @@ fn module_paths_share_the_basename_without_splitting_utf8_or_utf16() {
         }
     }
 }
+
+#[test]
+fn only_imported_lines_are_present_and_a_missing_encoding_cannot_be_bound() {
+    use WinCall::{Argv, CommandA, CommandW};
+    let command = "run.exe \"путь 🪐\" \"\"";
+    let bytes = alloc::format!("{command}\0");
+    let utf16 = wide(command);
+    for (imports, has_a, has_w) in [
+        (&[CommandA][..], true, false),
+        (&[CommandW][..], false, true),
+        (&[Argv][..], false, true),
+        (&[CommandW, Argv][..], false, true),
+        (&[CommandA, Argv][..], true, true),
+        (&[CommandA, CommandW][..], true, true),
+    ] {
+        let stack = Stack::windows("/pkg/run.exe\0путь 🪐\0\0".as_bytes(), imports)
+            .unwrap()
+            .at(LOW + 4 * PAGE - STACK_SIZE);
+        let mut expected = vec![0; 40];
+        if has_a {
+            expected.extend_from_slice(bytes.as_bytes());
+        }
+        expected.resize(expected.len().next_multiple_of(2), 0);
+        let start_w = expected.len() as u64;
+        if has_w {
+            expected.extend_from_slice(&utf16);
+        }
+        expected.resize(40 + (expected.len() - 40).next_multiple_of(16), 0);
+        assert_eq!(stack.data(), expected);
+        assert_eq!(stack.pointer() % 16, 8);
+        let mut host = User::new();
+        assert!(host.write(stack.pointer(), stack.data()));
+        let mut services = Services::windows(&stack, None, imports, None).unwrap();
+        for (call, present, start) in [(CommandA, has_a, 40), (CommandW, has_w, start_w)] {
+            if imports.contains(&call) {
+                assert_eq!(
+                    services.call(&mut host, call, [0; 4], 0),
+                    Action::Resume(stack.pointer() + start)
+                );
+            }
+            if !present {
+                assert!(matches!(
+                    Services::windows(&stack, None, &[call], None),
+                    Err(Error::Arguments)
+                ));
+            }
+        }
+        if !has_w {
+            assert!(matches!(
+                Services::windows(&stack, None, &[Argv], None),
+                Err(Error::Arguments)
+            ));
+        }
+        assert_eq!(host.allocations, 0);
+    }
+}

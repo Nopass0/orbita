@@ -95,15 +95,22 @@ impl Services {
             }) {
                 return Err(Error::Changed);
             }
-            if let Some(wide) = &params.wide {
+            let (need_a, need_w) = super::win64::Parameters::encodings(imports);
+            if need_a && !params.narrow || need_w && params.wide.is_empty() {
+                return Err(Error::Arguments);
+            }
+            if need_a {
                 console.narrow = stack.pointer() + 40;
-                console.unicode = stack.pointer() + wide.start as u64;
+            }
+            if need_w {
+                console.unicode = stack.pointer() + params.wide.start as u64;
                 if imports.contains(&WinCall::Argv) {
-                    let line = stack.data().get(wide.clone()).ok_or(Error::Arguments)?;
+                    let line = stack
+                        .data()
+                        .get(params.wide.clone())
+                        .ok_or(Error::Arguments)?;
                     console.prepare_argv_with_line(params.arguments(), line.to_vec());
                 }
-            } else if super::win64::Parameters::needs_line(imports) {
-                return Err(Error::Arguments);
             }
             if imports
                 .iter()

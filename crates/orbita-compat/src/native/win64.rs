@@ -162,9 +162,10 @@ pub(super) struct Parameters {
     // Basename plus literal words, separated by NUL. No final terminator:
     // a final separator therefore stands for an explicit empty argument.
     words: String,
-    // The exact terminated UTF-16 line in the kernel-owned stack suffix.
-    // Keep padding out of the comparison made by CommandLineToArgvW.
-    pub(super) wide: Option<core::ops::Range<usize>>,
+    // UTF-8 starts directly after the frame when requested. A nonempty
+    // range is the terminated UTF-16 line, without alignment padding.
+    pub(super) narrow: bool,
+    pub(super) wide: core::ops::Range<usize>,
 }
 
 impl Parameters {
@@ -172,10 +173,12 @@ impl Parameters {
         self.words.split('\0')
     }
 
-    pub(super) fn needs_line(imports: &[WinCall]) -> bool {
-        imports
+    pub(super) fn encodings(imports: &[WinCall]) -> (bool, bool) {
+        let narrow = imports.contains(&WinCall::CommandA);
+        let wide = imports
             .iter()
-            .any(|call| matches!(call, WinCall::CommandA | WinCall::CommandW | WinCall::Argv))
+            .any(|call| matches!(call, WinCall::CommandW | WinCall::Argv));
+        (narrow, wide)
     }
 
     // Function entry after a call. The zero return address and 32 bytes
@@ -205,26 +208,51 @@ impl Parameters {
             .try_reserve_exact(literal.len())
             .map_err(|_| Error::Limit)?;
         words.push_str(literal);
-        let mut params = Self { words, wide: None };
-        if !Self::needs_line(imports) {
+        let (narrow, wide) = Self::encodings(imports);
+        let mut params = Self {
+            words,
+            narrow,
+            wide: 0..0,
+        };
+        if !narrow && !wide {
             return Ok((alloc::vec![0; START], Some(params)));
         }
-        let line = windows_words(params.arguments(), literal.len());
-        // Include both terminators and preserve the original 16-byte
-        // alignment even when UTF-8 and UTF-16 have different lengths.
-        let wide = (START + line.len() + 1).next_multiple_of(2);
-        let units = line.encode_utf16().count() + 1;
-        let len = START + (wide - START + units * 2).next_multiple_of(16);
+        // Count only the requested encodings, including their terminators.
+        // At most 32768 input bytes can contribute at most two copies of a
+        // backslash, two quotes per word and the inter-word separators.
+        let mut bytes_a = usize::from(narrow);
+        let mut units_w = usize::from(wide);
+        windows_words(params.arguments(), |part| {
+            if narrow {
+                bytes_a += part.len();
+            }
+            if wide {
+                units_w += part.encode_utf16().count();
+            }
+        });
+        let start_w = (START + bytes_a).next_multiple_of(2);
+        let end_w = start_w + units_w * 2;
+        let len = START + (end_w - START).next_multiple_of(16);
         let mut bytes = Vec::new();
         bytes.try_reserve_exact(len).map_err(|_| Error::Limit)?;
-        bytes.resize(START, 0);
-        bytes.extend_from_slice(line.as_bytes());
-        bytes.resize(wide, 0);
-        for unit in line.encode_utf16() {
-            bytes.extend_from_slice(&unit.to_le_bytes());
-        }
         bytes.resize(len, 0);
-        params.wide = Some(wide..wide + units * 2);
+        let mut at_a = START;
+        let mut at_w = start_w;
+        windows_words(params.arguments(), |part| {
+            if narrow {
+                bytes[at_a..at_a + part.len()].copy_from_slice(part.as_bytes());
+                at_a += part.len();
+            }
+            if wide {
+                for unit in part.encode_utf16() {
+                    bytes[at_w..at_w + 2].copy_from_slice(&unit.to_le_bytes());
+                    at_w += 2;
+                }
+            }
+        });
+        if wide {
+            params.wide = start_w..end_w;
+        }
         Ok((bytes, Some(params)))
     }
 }
@@ -256,7 +284,7 @@ mod tests {
 
     #[test]
     fn literal_parameters_use_utf16_and_never_expose_the_host_path() {
-        let imports = [WinCall::CommandW, WinCall::Argv];
+        let imports = [WinCall::CommandA, WinCall::CommandW, WinCall::Argv];
         let stack = Stack::windows("/pkg/tool.exe\0a b\0\0тест\0".as_bytes(), &imports).unwrap();
         let p = stack.1.as_ref().unwrap();
         assert_eq!(
@@ -269,7 +297,7 @@ mod tests {
         assert_eq!(&bytes[..40], &[0; 40]);
         assert_eq!(&bytes[40..40 + command.len()], command.as_bytes());
         let wide: Vec<_> = command.encode_utf16().flat_map(u16::to_le_bytes).collect();
-        let start = p.wide.as_ref().unwrap().start;
+        let start = p.wide.start;
         assert_eq!(start % 2, 0);
         assert_eq!(&bytes[start..start + wide.len()], wide);
         for bad in [b"".as_slice(), b"\0", b"bad", b"bad\xff\0", b"/path/\0"] {
