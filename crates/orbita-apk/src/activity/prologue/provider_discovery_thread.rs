@@ -20,6 +20,9 @@ enum Phase {
     PredicateReturned,
     PredicateLoaded,
     AwaitingTarget,
+    TargetReturned,
+    TargetLoaded,
+    AwaitingTransition,
 }
 
 #[derive(Default)]
@@ -55,11 +58,18 @@ impl Check {
         self.event = Some(event);
         Ok(())
     }
-    pub(super) fn pending(&self, factory: u16, getter: u16, predicate: u16) -> Result<u16> {
+    pub(super) fn pending(
+        &self,
+        factory: u16,
+        getter: u16,
+        predicate: u16,
+        transition: u16,
+    ) -> Result<u16> {
         match self.phase {
             Phase::AwaitingFactory => Ok(factory),
             Phase::AwaitingPredicate => Ok(predicate),
             Phase::AwaitingTarget => Ok(getter),
+            Phase::AwaitingTransition => Ok(transition),
             _ => Err(Bad),
         }
     }
@@ -220,8 +230,41 @@ impl Event<'_> {
                     args,
                 },
             ) if id == guard.getter as usize && check.event == Some(frame.get(args[0])?) => {
+                if let Some(site) = guard.selection.as_ref() {
+                    let event = frame.get(args[0])?;
+                    r.probe.selection.event = Some(event);
+                    self.provider_frame(state, start, link.slot + site.slot, &[event])?;
+                    let probe = &mut state.discovery.as_mut().ok_or(Bad)?.probe;
+                    frame.result = Some(probe.selection.result()?);
+                    probe.thread.phase = Phase::TargetReturned;
+                    return Ok(false);
+                }
                 check.phase = Phase::AwaitingTarget;
                 r.waiting = Some(guard.getter);
+                return Ok(true);
+            }
+            (0, Phase::TargetReturned, Op::Result(dst)) => {
+                let value = frame.result.take().ok_or(Bad)?;
+                if value != r.probe.selection.selected()? {
+                    return Err(Bad);
+                }
+                frame.put(dst, value);
+                check.phase = Phase::TargetLoaded;
+            }
+            (
+                0,
+                Phase::TargetLoaded,
+                Op::Invoke {
+                    target: Call::Local(id),
+                    argc: 2,
+                    args,
+                },
+            ) if id == guard.update as usize
+                && Some(frame.get(args[0])?) == check.registry
+                && frame.get(args[1])? == r.probe.selection.selected()? =>
+            {
+                check.phase = Phase::AwaitingTransition;
+                r.waiting = Some(guard.update);
                 return Ok(true);
             }
             _ => return Err(Error::Framework),
@@ -254,12 +297,15 @@ impl Runtime {
         let pending = self
             .probe
             .thread
-            .pending(g.factory, g.getter, g.predicate)?;
+            .pending(g.factory, g.getter, g.predicate, g.update)?;
         let calls = self.calls.get(g.slot..g.slot + 2).ok_or(Bad)?;
         let steps = self.steps.get(g.slot..g.slot + 2).ok_or(Bad)?;
         writeln!(out,"APK prologue provider event={}/{} {}->{} calls={} steps={} guard={} calls={} steps={} field={} enabled={}",
             link.file,action.dispatch,action.target.escape_default(),action.name.escape_default(),
             calls[0],steps[0],g.check,calls[1],steps[1],g.flag,enabled).map_err(|_|Bad)?;
+        if !enabled && g.selection.is_some() {
+            return self.report_target(link, current, out);
+        }
         if !enabled {
             return writeln!(
                 out,
@@ -316,6 +362,6 @@ mod tests {
         c.start(owner, event, &mut capacity, &mut fuel, 20).unwrap();
         assert_eq!((capacity, fuel), (STEPS, 15));
         assert!(c.start(owner, event, &mut capacity, &mut fuel, 20).is_err());
-        assert!(c.pending(10, 11, 12).is_err());
+        assert!(c.pending(10, 11, 12, 13).is_err());
     }
 }

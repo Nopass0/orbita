@@ -211,6 +211,9 @@ impl Runtime {
         }
         writeln!(out,"APK prologue provider thread_check={}/{} calls={} steps={} delegate={} declaration={} implementation={} calls={} steps={} main={}",
             link.file,g.predicate,calls[0],steps[0],site.field,site.declaration,site.implementation,calls[1],steps[1],identity.current == identity.owner).map_err(|_|Bad)?;
+        if g.selection.is_some() {
+            return self.report_target(link, current, out);
+        }
         writeln!(
             out,
             "APK prologue provider waiting={}/{} {}->{}{}",

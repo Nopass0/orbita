@@ -21,6 +21,10 @@ mod objects;
 mod pool;
 #[path = "provider_discovery_reflection.rs"]
 mod reflection;
+#[path = "provider_discovery_switch.rs"]
+mod switch;
+#[path = "provider_discovery_target.rs"]
+mod target;
 #[path = "provider_discovery_thread.rs"]
 mod thread;
 
@@ -55,6 +59,7 @@ pub(super) struct Probe {
     thread: thread::Check,
     factory: pool::Singleton,
     affinity: affinity::Affinity,
+    selection: target::Selection,
     raised: Option<Fault>,
     caught: Option<Fault>,
 }
@@ -385,6 +390,18 @@ impl Event<'_> {
                 }) =>
             {
                 return self.affinity_service(state, start, slot, op, frame);
+            }
+            (12..=91, _)
+                if init.eager.iter().any(|b| {
+                    b.index == current
+                        && b.activation
+                            .as_ref()
+                            .and_then(|a| a.guard.as_ref())
+                            .and_then(|g| g.selection.as_ref())
+                            .is_some_and(|s| (s.slot..s.slot + 4).contains(&slot))
+                }) =>
+            {
+                return self.target_service(state, start, slot, op, frame);
             }
             (12..=59, _) if init.delegates.is_some() => {
                 return self.delegate_body(state, start, slot, op, frame);

@@ -177,7 +177,7 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         let original=ordinary.native_image()?;
         let full=plan.native_image()?;
         assert_eq!(full.code(), original.code());
-        assert_eq!(initial.process_methods().len(),75);
+        assert_eq!(initial.process_methods().len(),79);
         let predicate=&initial.process_methods()[21].as_ref().unwrap().ops;
         let end=predicate.len()-3;
         assert!(crate::dex::bootstrap::ProviderStart::valid_return(21,predicate,end));
@@ -358,7 +358,7 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert_eq!((guard.getter,guard.factory,guard.predicate),(21391,10271,10273));
         assert_eq!((guard.executor.slot,guard.executor.owner,guard.fields),(41,1317,[3838,3836]));
         assert_eq!(guard.executor.ids,[10266,10262,10264]);
-        assert_eq!(guard.allowance,96);
+        assert_eq!(guard.allowance,234);
         assert!(discovery.allows(64,1,2,2,0));
         assert!(discovery.allows(64,1,20,2,0));
         assert!(!discovery.allows(64,1,2,1,0));
@@ -385,6 +385,19 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert!(discovery.allows(74,6,10,3,1));
         assert!(!discovery.allows(74,6,10,2,1));
         assert!(!discovery.allows(74,6,10,4,2));
+        let selection=guard.selection.as_ref().expect("cross-dex enum map and packed-switch");
+        assert_eq!((selection.slot,selection.getter,selection.selector,selection.ordinal),(51,741,112,742));
+        assert_eq!(selection.cases,[122,122,125,125,124,123]);
+        assert_eq!((selection.clinit,selection.tables[0].field,selection.tables[1].field),(21388,10964,10965));
+        assert_eq!((selection.values[0].entry,selection.values[1].entry),(746,21402));
+        assert_eq!((selection.values[0].ty,selection.values[1].ty),(417,2970));
+        assert_eq!((selection.tables[0].reads.len(),selection.tables[1].reads.len()),(7,5));
+        assert_eq!((selection.tables[0].reads[0].reference,selection.tables[0].reads[0].field),(10967,116));
+        assert_eq!(guard.update,21432);
+        assert!(discovery.allows(75,4,26,2,0));
+        assert!(discovery.allows(75,4,26,3,0));
+        assert!(!discovery.allows(75,4,26,4,0));
+        assert!(!discovery.allows(75,4,26,2,1));
         assert_eq!(bundle.classes.len(),2);
         assert_eq!((bundle.classes[0].constructor,bundle.classes[1].constructor),(Some(18881),Some(21508)));
         for (index,(ty,name,fields)) in [(2662,"androidx.emoji2.text.EmojiCompatInitializer",2),(2994,"androidx.lifecycle.ProcessLifecycleInitializer",0)].iter().enumerate(){
@@ -464,7 +477,7 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert_eq!(binding.strategy,12751);
         assert_eq!(binding.strategy_name,"getPathStrategy");
         assert_eq!(initial.create_id(),12757);
-        assert_eq!(full.code().len()-6561,20313);
+        assert_eq!(full.code().len()-6561,23036);
         assert_eq!(full.starts.load(Ordering::Relaxed),0);
         let (ids, pending)=initial.ids();
         assert_eq!(ids,[12742,12743]);
@@ -480,7 +493,7 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert!(plan.checked_attach_contract(19).is_err());
         assert!(ordinary.provider_target()?.is_some());
         assert_eq!(original.starts.load(Ordering::Relaxed),0);
-        std::println!("provider process has {} native bytes, seventy-five complete methods appended, no host entry",full.code().len());
+        std::println!("provider process has {} native bytes, seventy-nine complete methods appended, no host entry",full.code().len());
         Ok((0,String::new()))
     }).unwrap();
     assert!(constructed);

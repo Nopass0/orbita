@@ -271,6 +271,24 @@ impl Heap {
         Ok(object)
     }
 
+    pub(super) fn clone_constants(&self, array: Value, ty: u16) -> Result<Vec<Value>> {
+        let Body::Array { length, items } = &self.get(array)?.body else {
+            return Err(Bad);
+        };
+        if *length != items.len() || !(1..=7).contains(length) {
+            return Err(Bad);
+        }
+        for (index, &item) in items.iter().enumerate() {
+            let object = self.get(item)?;
+            if object.ty != ty
+                || !matches!(object.body,Body::Constant{ordinal,..} if ordinal==index)
+            {
+                return Err(Bad);
+            }
+        }
+        Ok(items.clone())
+    }
+
     pub(super) fn append(&mut self, array: Value, index: Value, value: Value) -> Result<()> {
         let Body::Constant { ordinal, .. } = self.get(value)?.body else {
             return Err(Bad);

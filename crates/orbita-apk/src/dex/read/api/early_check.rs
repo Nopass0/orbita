@@ -838,6 +838,7 @@ fn scalar(op: Op) -> bool {
             | Op::Const(..)
             | Op::Goto(_)
             | Op::If { .. }
+            | Op::Case { .. }
             | Op::Literal {
                 operation: 0,
                 right: 1,

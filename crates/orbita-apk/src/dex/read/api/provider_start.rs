@@ -433,6 +433,7 @@ impl ProviderStart {
                                 Op::Const(..)
                                     | Op::Long(crate::dex::Long::Const(..))
                                     | Op::If { .. }
+                                    | Op::Case { .. }
                                     | Op::Move(..)
                                     | Op::Literal {
                                         operation: 0,

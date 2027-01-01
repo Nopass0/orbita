@@ -441,7 +441,12 @@ impl Runtime {
                     if let Some(action) = &next.activation {
                         let target = self.probe.activation.pending(action.dispatch)?;
                         if let Some(g) = action.guard.as_ref() {
-                            return self.probe.thread.pending(g.factory, g.getter, g.predicate);
+                            return self.probe.thread.pending(
+                                g.factory,
+                                g.getter,
+                                g.predicate,
+                                g.update,
+                            );
                         }
                         return Ok(target);
                     }
@@ -457,7 +462,11 @@ impl Runtime {
         }
     }
 
-    pub(super) fn report_delegates(&self, link: &Discovery, out: &mut dyn core::fmt::Write) -> Result<()> {
+    pub(super) fn report_delegates(
+        &self,
+        link: &Discovery,
+        out: &mut dyn core::fmt::Write,
+    ) -> Result<()> {
         let bundle = link
             .trace
             .as_ref()

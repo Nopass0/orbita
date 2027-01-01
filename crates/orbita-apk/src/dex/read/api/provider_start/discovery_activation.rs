@@ -268,6 +268,9 @@ impl Binding {
         graph.draft.methods.extend([body, init]);
         graph.draft.depth(0, 0, &mut 16)?;
         self.event_field = field;
+        if let Some(guard) = &mut self.guard {
+            guard.resolve_target(&mut s, &class);
+        }
         Ok(graph.draft)
     }
 

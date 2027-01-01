@@ -49,7 +49,7 @@ impl Class {
         Ok(m)
     }
 
-    fn fields(&mut self, s: &mut Symbols<'_, '_>, def: usize) -> Result<()> {
+    pub(super) fn fields(&mut self, s: &mut Symbols<'_, '_>, def: usize) -> Result<()> {
         let d = s.d;
         let mut p = d.word(def + 24)?;
         let mut at = d.word(def + 28)?;

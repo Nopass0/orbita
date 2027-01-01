@@ -5,6 +5,8 @@ use super::*;
 mod executor;
 #[path = "discovery_pool.rs"]
 mod pool;
+#[path = "discovery_target.rs"]
+mod target;
 const BUILDER: &str = "Ljava/lang/StringBuilder;";
 const APPEND: &str = "(Ljava/lang/String;)Ljava/lang/StringBuilder;";
 
@@ -21,6 +23,10 @@ pub(crate) struct Binding {
     pub factory: u16,
     pub predicate: u16,
     pub getter: u16,
+    pub update: u16,
+    pub update_name: String,
+    pub update_signature: String,
+    pub selection: Option<target::Binding>,
     pub executor: super::super::Binding,
     pub pool: Option<pool::Binding>,
     pub fields: [u16; 2],
@@ -152,6 +158,10 @@ pub(super) fn capture(
     let dispatch = c.finish(2)?;
     let (guard, flag, factory, predicate) = guard(s, owner, checker)?;
     let draft = executor::capture(s, &owner.class, factory, predicate, locate)?;
+    let selection = classes
+        .iter()
+        .find(|k| k.class.descriptor == state)
+        .and_then(|state| target::capture(s, state, event, locate).ok());
     let mut methods = vec![dispatch, guard];
     methods.extend(draft.methods);
     Ok(Binding {
@@ -167,6 +177,10 @@ pub(super) fn capture(
         factory,
         predicate,
         getter,
+        update,
+        update_name: transition.name.clone(),
+        update_signature: transition.signature.clone(),
+        selection,
         executor: draft.link,
         pool: draft.pool,
         fields: draft.fields,
@@ -176,6 +190,16 @@ pub(super) fn capture(
 }
 
 impl Binding {
+    pub(super) fn resolve_target(&mut self, s: &mut Symbols<'_, '_>, event: &Class) {
+        if let Some(mut binding) = self.selection.take()
+            && binding
+                .primary(s, event, &self.getter_name, &self.getter_signature)
+                .is_ok()
+        {
+            self.selection = Some(binding);
+        }
+    }
+
     pub(super) fn finish(
         &mut self,
         start: &mut ProviderStart,
@@ -215,6 +239,13 @@ impl Binding {
         {
             self.allowance += extra;
             self.pool = Some(pool);
+        }
+        if let Some(mut binding) = self.selection.take()
+            && let Some(site) = self.pool.as_ref().and_then(|p| p.affinity.as_ref())
+            && let Some(extra) = binding.finish(start, site.slot + 2, edges, lookup)
+        {
+            self.allowance += extra;
+            self.selection = Some(binding);
         }
         Some(())
     }
