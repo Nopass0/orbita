@@ -217,7 +217,8 @@ def launch(qmp, serial, out, key, capture, target, counters, *, online, previous
     return row
 
 
-def exercise(qmp, out, root, verifier, *, online, efi, counters, sample=None, paged=False, cpus=1, scsi=False):
+def exercise(qmp, out, root, verifier, *, online, efi, counters, sample=None, paged=False, cpus=1,
+             scsi=False, archive=None):
     serial = root / "serial.log"
     key, _, capture, _ = actions(qmp, out, root, verifier, "desktop")
     before, target = USB["select"](qmp, serial, key, capture)
@@ -251,7 +252,8 @@ def exercise(qmp, out, root, verifier, *, online, efi, counters, sample=None, pa
     if trace is not None:
         if not online or cpus != 2 or paged or sample is None:
             raise ValueError("unexpected TCP command profile")
-        first["scsi"] = desktop_tcp_reads.collect(trace.snapshot(), report["common_fat"], first["read_bytes"])
+        first["scsi"] = desktop_tcp_reads.collect(trace.snapshot(), report["common_fat"],
+                                                  first["read_bytes"], archive=archive)
     (out / "results.json").write_text(json.dumps(report, indent=2) + "\n")
     print("DESKTOP_FILES_TCP_PASS", json.dumps(report), flush=True)
 

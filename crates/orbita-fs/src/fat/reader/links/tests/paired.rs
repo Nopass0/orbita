@@ -2,12 +2,12 @@
 use super::*;
 use crate::fat::frozen::{PairedReadPartition, PairedReads};
 
-struct Disk {
+struct Disk<const QUADS: bool = false> {
     image: Image,
     fail_pair: Fault,
 }
 
-impl ReadPartition for Disk {
+impl<const QUADS: bool> ReadPartition for Disk<QUADS> {
     fn current(&self) -> Option<&Arc<MediaEpoch>> {
         self.image.current()
     }
@@ -21,7 +21,10 @@ impl ReadPartition for Disk {
     }
 }
 
-impl PairedReadPartition for Disk {
+impl<const QUADS: bool> PairedReadPartition for Disk<QUADS> {
+    #[cfg(feature = "protected-read-quad")]
+    const ARCHIVE_QUADS: bool = QUADS;
+
     fn read_pair_with_work(
         &mut self,
         lba: u32,
@@ -30,14 +33,15 @@ impl PairedReadPartition for Disk {
         live: &dyn Fn(&Arc<MediaEpoch>) -> bool,
     ) -> bool {
         let count = (out.len() / SECTOR) as u32;
-        assert!(lba >= FILE && (129..=256).contains(&count) && lba + count <= SECTORS);
+        let limit = if QUADS { 512 } else { 256 };
+        assert!(lba >= FILE && (129..=limit).contains(&count) && lba + count <= SECTORS);
         assert!(live(&self.image.epoch));
         self.image.reads.lock().push((lba, count));
         for (n, sector) in out.as_chunks_mut::<SECTOR>().0.iter_mut().enumerate() {
             if n == 128 {
                 work();
                 // The fourth command has already crossed the first link window.
-                if lba == FILE + 3 * 256 {
+                if lba == FILE + 3 * limit {
                     match self.fail_pair {
                         Fault::Io => return false,
                         Fault::Swap => self.image.epoch = MediaEpoch::new(SECTORS),
@@ -116,8 +120,8 @@ fn four_policies_deliver_identical_payload_and_keep_metadata_separate() {
     }
 }
 
-fn combined(
-    mount: &FatReadMount<Disk>,
+fn combined<const QUADS: bool>(
+    mount: &FatReadMount<Disk<QUADS>>,
     entry: &FatDirEntry,
 ) -> Result<(Vec<u8>, PairedReads), FsError> {
     let mut seen = Vec::new();
@@ -130,6 +134,39 @@ fn combined(
         assert!(body == seen);
         Ok(body)
     })
+}
+
+#[cfg(feature = "protected-read-quad")]
+#[test]
+fn grouped_archive_uses_four_stages_and_checks_the_tail_after_batched_links() {
+    for fault in [Fault::None, Fault::Io, Fault::Swap] {
+        let image = Image::new(51_363_840);
+        let entry = image.entry.clone();
+        let log = image.reads.clone();
+        let fails = !matches!(fault, Fault::None);
+        let mount = FatReadMount::new(Disk::<true> { image, fail_pair: fault }).unwrap();
+        let result = combined(&mount, &entry);
+        let issued = payload(&log);
+        assert_eq!(table(&log), [(FAT, 1), (FAT + 1, 98)]);
+        if fails {
+            assert_eq!(result.unwrap_err(), FsError::Device(BlockDeviceError::IoError));
+            assert_eq!(issued.len(), 4);
+            assert!(!mount.is_live());
+            assert_eq!(combined(&mount, &entry).unwrap_err(), FsError::InvalidHandle);
+            assert_eq!(payload(&log), issued);
+            continue;
+        }
+        let (bytes, n) = result.unwrap();
+        assert_eq!((n.commands, n.quads, n.pairs, n.sectors), (196, 196, 0, 100_320));
+        assert_eq!(bytes.len(), entry.size as usize);
+        assert_eq!(issued.len(), 196);
+        for (i, command) in issued.iter().enumerate() {
+            assert_eq!(*command, (FILE + i as u32 * 512, if i == 195 { 480 } else { 512 }));
+        }
+        for (i, sector) in bytes.chunks_exact(SECTOR).enumerate() {
+            assert_eq!(sector, &[((FILE + i as u32) % 251) as u8; SECTOR]);
+        }
+    }
 }
 
 #[test]

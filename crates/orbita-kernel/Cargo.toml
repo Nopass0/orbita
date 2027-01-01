@@ -171,6 +171,9 @@ desktop-tcp-work = ["desktop-tcp-pair", "orbita-linux-abi/source-tcp-work"]
 desktop-tcp-reuse = ["desktop-tcp-pair", "orbita-linux-abi/source-tcp-reuse"]
 # Coalesce read-only verification updates at the configured shell cadence.
 desktop-tcp-progress = ["desktop-tcp-cache"]
+# Read the system volume in groups of up to four transfers and batch
+# FAT links. The original, separately verified program keeps its width.
+desktop-tcp-archive = ["desktop-tcp-cache", "desktop-usb-quad", "desktop-usb-links"]
 # One offline reopen from touched immutable blocks of an accepted first frame.
 desktop-tcp-reopen = ["desktop-tcp-cache", "orbita-linux-abi/source-tcp-reopen"]
 desktop-tcp-cache = ["desktop-tcp-quad", "desktop-tcp-reuse", "orbita-linux-abi/source-tcp-cache"]

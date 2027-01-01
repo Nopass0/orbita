@@ -29,9 +29,10 @@ QUAD_CPU = ("quad", "quadcpu")
 CACHE = ("quad", "cache")
 WIDE = ("cache", "wide")
 BALANCE = ("cache", "balance")
+ARCHIVE = ("cache", "archive")
 REOPEN = ("cache", "reopen")
 PROGRESS = ("cache", "progress")
-SCSI = (QUAD_SMP, QUAD_CPU, CACHE, WIDE, BALANCE, PROGRESS, REOPEN)
+SCSI = (QUAD_SMP, QUAD_CPU, CACHE, WIDE, BALANCE, PROGRESS, REOPEN, ARCHIVE)
 SMP = (CPU_SMP, *SCSI)
 RETAIN = ("pages", "retain")
 DISPATCH = ("pages", "dispatch")
@@ -67,7 +68,14 @@ def images(paths, policies=POLICIES):
     return result
 
 
-def boot(options, efi, expected, sample, online, *, paged=False, cpus=1, scsi=False):
+def archive_plan(policies, policy):
+    """Return the authenticated byte count and maximum command in sectors."""
+    if policies == ARCHIVE:
+        return CLIENT["SYSTEM"][0], 512 if policy == "archive" else 128
+    return None
+
+
+def boot(options, efi, expected, sample, online, *, paged=False, cpus=1, scsi=False, archive=None):
     """Bind a single verified image to one sample in a new output directory."""
     cases.topology(cpus)
     loaded = {}
@@ -86,7 +94,8 @@ def boot(options, efi, expected, sample, online, *, paged=False, cpus=1, scsi=Fa
         if not loaded:
             raise ValueError("unverified disk")
         tcp.exercise(qmp, out, root, verifier, online=online, efi=expected, counters=counters,
-                     sample=sample, paged=paged, cpus=cpus, **({"scsi": True} if scsi else {}))
+                     sample=sample, paged=paged, cpus=cpus, **({"scsi": True} if scsi else {}),
+                     **({"archive": archive} if archive else {}))
 
     args = Namespace(**(vars(options) | dict(efi=efi, pkg=disk, out=options.out / sample)))
     tcp.run(args, exercise, cpus=cpus, memory_mib=3072, network=False, usb_boot=True, usb_tcp=True,
@@ -203,15 +212,16 @@ def summary(root, hashes, policies=POLICIES, *, scsi=False):
             raise ValueError("unexpected or missing cold command profile")
         if scsi and online:
             values.update(reads.checked(first["scsi"], first["read_bytes"],
-                                        allow_quad=policy != "pair", allow_wide=policy == "wide"))
-            if policies in (QUAD_CPU, CACHE, BALANCE, PROGRESS, REOPEN) and not values["scsi_program_256k"]:
+                                        allow_quad=policy != "pair", allow_wide=policy == "wide",
+                                        archive=archive_plan(policies, policy)))
+            if policies in (QUAD_CPU, CACHE, BALANCE, PROGRESS, REOPEN, ARCHIVE) and not values["scsi_program_256k"]:
                 raise ValueError("missing 256 KiB control or candidate reads")
             if policies == WIDE:
                 if policy == "cache" and not values["scsi_program_256k"]:
                     raise ValueError("missing 256 KiB control reads")
                 if policy == "wide" and not values["scsi_program_512k"]:
                     raise ValueError("missing 512 KiB candidate reads")
-            if policies in (CACHE, WIDE, BALANCE, PROGRESS, REOPEN):
+            if policies in (CACHE, WIDE, BALANCE, PROGRESS, REOPEN, ARCHIVE):
                 # A reduction in device bytes is meaningful only after a
                 # complete check of the file, on the same physical extent.
                 extra = values["scsi_program_bytes"] - CLIENT["PROGRAM"][0]
@@ -262,6 +272,8 @@ def summary(root, hashes, policies=POLICIES, *, scsi=False):
 def main():
     parser = tcp.arguments(__doc__)
     variant = parser.add_mutually_exclusive_group(required=True)
+    variant.add_argument("--archive-efi", type=Path,
+                         help="Compare system volume reads on the same 256 KiB program profile")
     variant.add_argument("--reopen-efi", type=Path,
                          help="Compare one offline reopen from touched verified file blocks")
     variant.add_argument("--progress-efi", type=Path,
@@ -289,7 +301,9 @@ def main():
     args = parser.parse_args()
     if args.cpu_accelerator != "kvm" or args.program.name != "Telegram":
         parser.error("requires KVM and the original Telegram")
-    if args.reopen_efi is not None:
+    if args.archive_efi is not None:
+        policies, paths = ARCHIVE, dict(cache=args.efi, archive=args.archive_efi)
+    elif args.reopen_efi is not None:
         policies, paths = REOPEN, dict(cache=args.efi, reopen=args.reopen_efi)
     elif args.progress_efi is not None:
         policies, paths = PROGRESS, dict(cache=args.efi, progress=args.progress_efi)
@@ -329,7 +343,7 @@ def main():
     scsi = policies in SCSI
     for sample, policy, online in schedule(policies):
         boot(args, paths[policy], digests[policy], sample, online, paged=policy in PAGED, cpus=cpus,
-             scsi=scsi and online)
+             scsi=scsi and online, archive=archive_plan(policies, policy) if online else None)
     stats = summary(args.out, digests, policies, scsi=scsi)
     dest = args.out / "summary"
     dest.mkdir()

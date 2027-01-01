@@ -20,6 +20,38 @@ class Requests(unittest.TestCase):
     start = 3872+(12547-2)*8
     end = 3872+(80720-2)*8
 
+    def test_archive_plan_checks_every_lba_and_exact_tail_without_widening_other_reads(self):
+        allocation = dict(self.allocation, archive=[7, 12546])
+        begin = 3872 + (7-2)*8
+        sectors = self.start - begin
+        self.assertEqual(sectors, 100320)
+        host = read(2048, 8) + read(self.start, 512)
+        for width, count in ((128, 784), (512, 196)):
+            plan = sectors*512, width
+            rows = [read(begin+i, min(width, sectors-i)) for i in range(0, sectors, width)]
+            trace = rows[0] + host + b"".join(rows[1:])
+            total = (sectors+520)*512
+            values = requests.collect(trace, allocation, total, archive=plan)
+            self.assertEqual(values["archive_commands"], count)
+            self.assertEqual(values["program_commands"], 1)
+            self.assertEqual(values["archive_bytes"], sectors*512)
+            self.assertEqual(values["commands"], count+2)
+            checked = requests.checked(values, total, allow_quad=True, archive=plan)
+            self.assertEqual(checked["scsi_archive_commands"], count)
+            for wrong in (None, (sectors*512, 640-width)):
+                with self.assertRaises(ValueError):
+                    requests.checked(values, total, allow_quad=True, archive=wrong)
+            for bad in (rows[1] + rows[0] + b"".join(rows[2:]), rows[0] + b"".join(rows),
+                        read(begin-8, 16) + b"".join(rows), b"".join(rows[:-1]),
+                        b"".join(rows[:-1]) + read(begin + width*(count-1), width),
+                        read(2048, 512) + b"".join(rows)):
+                with self.assertRaisesRegex(ValueError, "archive|large request"):
+                    requests.collect(bad + host, allocation, total, archive=plan)
+            with self.assertRaises(ValueError):
+                requests.collect(trace, dict(allocation, archive=[7, 12547]), total, archive=plan)
+            with self.assertRaises(ValueError):
+                requests.checked(values | dict(commands=count), total, allow_quad=True, archive=plan)
+
     def test_counts_scsi_not_backend_requests_and_omits_addresses(self):
         data = (read(2048, 16) + read(self.start, 512) + read(self.start+512, 256)
                 + read(self.end-128, 128) + read(self.start, 8) + read(self.start-8, 16))

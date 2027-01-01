@@ -265,6 +265,38 @@ class Pairs(unittest.TestCase):
     def test_worker_comparison_requires_full_identity_and_256k_on_both_images(self):
         self.check_cache_control(series.BALANCE)
 
+    def test_archive_comparison_keeps_both_program_scans_and_requires_both_archive_widths(self):
+        self.check_full_smp(series.ARCHIVE)
+        paths = {}
+        for sample, policy, online in series.schedule(series.ARCHIVE):
+            if not online:
+                continue
+            path = paths[policy] = self.root / sample / "results.json"
+            report = json.loads(path.read_text())
+            count = 784 if policy == "cache" else 196
+            report["runs"][0]["scsi"] = dict(
+                commands=2408 + count, archive_commands=count, archive_bytes=CLIENT["SYSTEM"][0],
+                program_64k=0, program_128k=0, program_256k=1408, program_512k=0,
+                program_commands=1408, program_bytes=1408 << 18)
+            path.write_text(json.dumps(report))
+
+        def compare():
+            return series.summary(self.root, self.hashes, series.ARCHIVE, scsi=True)
+
+        median = compare()["paired_median"]
+        self.assertEqual(median["scsi_archive_commands"], -588)
+        self.assertEqual(median["scsi_program_256k"], 0)
+        for path in paths.values():
+            saved = path.read_text()
+            for change in (dict(archive_bytes=0), dict(archive_commands=392),
+                           dict(commands=3816, program_commands=2816, program_256k=0, program_128k=2816)):
+                report = json.loads(saved)
+                report["runs"][0]["scsi"].update(change)
+                path.write_text(json.dumps(report))
+                with self.assertRaises(ValueError):
+                    compare()
+            path.write_text(saved)
+
     def check_cache_control(self, policies):
         self.check_full_smp(policies)
         paths = {}
