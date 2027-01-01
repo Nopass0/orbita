@@ -169,3 +169,74 @@ fn parked_primary_ppoll_records_only_checked_interests_at_entry() {
     assert_eq!(m.event_syscall(7, [0, 0, 60000, 0, 0, 0]), Ok(0));
     assert!(m.startup_activity().to_string().contains(" interests=0/0/0/0 "));
 }
+
+fn endpoints(m: &mut Machine<'_>, p: u64) -> (u64, u64, i32, i32) {
+    assert_eq!(m.event_syscall(22, [p, 0, 0, 0, 0, 0]), Ok(0));
+    let pipe = m.vm.word(p).unwrap();
+    let (read, write) = (pipe & 0xffff_ffff, pipe >> 32);
+    let r = m.files(32, [read, 0, 0, 0, 0, 0]).unwrap() as i32;
+    let w = m.files(32, [write, 0, 0, 0, 0, 0]).unwrap() as i32;
+    (read, write, r, w)
+}
+
+fn deliver(m: &mut Machine<'_>, p: u64, ep: u64, flags: u32) {
+    probe(m, p, ep, IN, IN);
+    assert_eq!(m.event_syscall(232, [ep, p + 40, 1, 0, 0, 0]), Ok(1));
+    assert_eq!(m.vm.word(p + 40).unwrap() as u32, flags);
+    probe(m, p, ep, IN, 0);
+}
+
+#[test]
+fn pipe_writes_wake_an_edge_even_before_draining_but_preserve_one_shot() {
+    for mode in [EDGE, EDGE | ONESHOT] {
+        let mut store = Store::new();
+        let mut m = Machine::new(&mut store, false);
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        let (read, _, r, w) = endpoints(&mut m, p);
+        let ep = queue(&mut m, p, read, mode);
+        assert_eq!(m.events.write(w, b"a", 1), Ok(1));
+        deliver(&mut m, p, ep, IN);
+        assert_eq!(m.events.write(w, b"", 1), Ok(0));
+        probe(&mut m, p, ep, IN, 0);
+        assert_eq!(m.events.write(w, b"b", 1), Ok(1));
+        if mode & ONESHOT != 0 {
+            probe(&mut m, p, ep, IN, 0);
+            assert_eq!(m.event_syscall(233, [ep, 3, read, p, 0, 0]), Ok(0));
+        }
+        deliver(&mut m, p, ep, IN);
+        assert_eq!(m.events.read(&mut m.vm, r, p + 96, 2), Ok(2));
+        assert_eq!(m.vm.word(p + 96), Ok(u16::from_le_bytes(*b"ab").into()));
+        assert_eq!(m.events.write(w, b"c", 1), Ok(1));
+        probe(&mut m, p, ep, IN, if mode == EDGE { IN } else { 0 });
+    }
+}
+
+#[test]
+fn pipe_reader_and_writer_observe_normal_data_bits_and_new_space_after_a_full_buffer() {
+    let mut store = Store::new();
+    let mut m = Machine::new(&mut store, false);
+    let p = m.vm.allocate(8192, 4096, 3).unwrap();
+    let (read, write, r, w) = endpoints(&mut m, p);
+    let ep = queue(&mut m, p, read, EDGE | RDNORM);
+    let out = queue(&mut m, p, write, EDGE | OUT | WRNORM);
+    probe(&mut m, p, write, WRNORM, WRNORM);
+    deliver(&mut m, p, out, OUT | WRNORM);
+    assert_eq!(m.events.write(w, b"x", 1), Ok(1));
+    probe(&mut m, p, read, READ, READ);
+    deliver(&mut m, p, ep, READ);
+    assert_eq!(m.events.read(&mut m.vm, r, p + 96, 1), Ok(1));
+    probe(&mut m, p, out, IN, 0);
+    let full = alloc::vec![42; PIPE_SIZE];
+    assert_eq!(m.events.write(w, &full, 1), Ok(PIPE_SIZE as u64));
+    deliver(&mut m, p, ep, READ);
+    assert_eq!(m.events.write(w, b"x", 1), Err(11));
+    deliver(&mut m, p, ep, READ);
+    assert_eq!(m.events.read(&mut m.vm, r, u64::MAX, 1), Err(14));
+    probe(&mut m, p, out, IN, 0);
+    assert_eq!(m.events.read(&mut m.vm, r, p + 96, 1), Ok(1));
+    probe(&mut m, p, out, IN, 0);
+    assert_eq!(m.events.write(w, b"x", 1), Err(11));
+    deliver(&mut m, p, ep, READ);
+    assert_eq!(m.events.read(&mut m.vm, r, p + 4096, 4095), Ok(4095));
+    deliver(&mut m, p, out, OUT | WRNORM);
+}

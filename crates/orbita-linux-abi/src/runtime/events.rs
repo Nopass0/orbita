@@ -3,12 +3,14 @@
 use crate::prelude::*;
 use super::{Instant, Machine, Memory, Result, files::Descriptor, process::pids::Actor};
 use core::cell::RefCell;
-use alloc::collections::{BTreeMap, VecDeque};
+use alloc::collections::BTreeMap;
 use alloc::rc::{Rc, Weak};
 use crate::time::Duration;
 
 pub(super) mod inotify;
+mod pipe;
 mod timer;
+use pipe::Pipe;
 #[cfg(test)]
 mod poll_queue;
 
@@ -36,8 +38,8 @@ impl Watch {
     // latch an edge or disarm a one-shot watch.
     fn probe(&self, source: &Source) -> (u32, u32, (u64, u64)) {
         let generation = source.generation();
-        let fresh = u32::from(generation.0 != self.generation.0) * IN
-            | u32::from(generation.1 != self.generation.1) * OUT;
+        let fresh = u32::from(generation.0 != self.generation.0) * (IN | RDNORM)
+            | u32::from(generation.1 != self.generation.1) * (OUT | WRNORM);
         let current = source.ready();
         (current, current & self.mask & (!self.last | fresh), generation)
     }
@@ -59,7 +61,7 @@ enum Source {
         semaphore: bool,
     },
     Pipe {
-        buf: Rc<RefCell<VecDeque<u8>>>,
+        buf: Rc<RefCell<Pipe>>,
         output: bool,
         _end: Rc<()>,
         peer: Weak<()>,
@@ -226,6 +228,8 @@ impl Source {
         } else if let Self::Counter { count, .. } = self {
             let count = count.borrow();
             (count.writes, count.reads)
+        } else if let Self::Pipe { buf, .. } = self {
+            buf.borrow().generation()
         } else if let Self::Socket(s) = self {
             s.borrow().stalled
         } else {
@@ -243,11 +247,11 @@ impl Source {
                 buf, output, peer, ..
             } => {
                 let gone = peer.strong_count() == 0;
-                let n = buf.borrow().len();
+                let pipe = buf.borrow();
                 if *output {
-                    u32::from(n < PIPE_SIZE) * OUT | u32::from(gone) * ERR
+                    u32::from(pipe.writable()) * (OUT | WRNORM) | u32::from(gone) * ERR
                 } else {
-                    u32::from(n != 0) * IN | u32::from(gone) * HUP
+                    u32::from(pipe.readable()) * (IN | RDNORM) | u32::from(gone) * HUP
                 }
             }
             // A poll table asks its own Events for queue readiness. Do not
@@ -363,14 +367,11 @@ impl Events {
                 peer,
                 ..
             } => {
-                let mut data = buf.borrow_mut();
-                if data.is_empty() && peer.strong_count() != 0 && n > 0 {
+                let mut pipe = buf.borrow_mut();
+                if !pipe.readable() && peer.strong_count() != 0 && n > 0 {
                     return Err(11);
                 }
-                let len = n.min(data.len());
-                vm.write(p, &data.make_contiguous()[..len])?;
-                data.drain(..len);
-                len
+                pipe.read(n, |bytes| vm.write(p, bytes))?
             }
             _ => return Err(9),
         };
@@ -408,13 +409,7 @@ impl Events {
                 if peer.strong_count() == 0 {
                     return Err(32);
                 }
-                let mut data = buf.borrow_mut();
-                let n = (PIPE_SIZE - data.len()).min(bytes.len());
-                if n == 0 && !bytes.is_empty() {
-                    return Err(11);
-                }
-                data.extend(&bytes[..n]);
-                n
+                buf.borrow_mut().write(bytes)?
             }
             _ => return Err(9),
         };
@@ -641,7 +636,7 @@ impl Machine<'_> {
             return Err(22);
         }
         self.vm.writable(p, 8)?;
-        let buf = Rc::new(RefCell::new(VecDeque::new()));
+        let buf = Rc::new(RefCell::new(Pipe::default()));
         let reader = Rc::new(());
         let writer = Rc::new(());
         let other = Rc::downgrade(&reader);
