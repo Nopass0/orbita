@@ -95,6 +95,30 @@ class ChildReport(unittest.TestCase):
             self.assertEqual(clock, dict(elapsed_ms=32768, main_ms=None, primary_ms=None,
                              nearest_ms=0 if timed else None, due=timed, timed=timed))
 
+    def test_primary_poll_interests_omit_numbers_and_only_count_enabled_slots(self):
+        base = ("usb-loading: pid=2 turns=0 calls=3 timers=0 unsupported=0 children=0 clients=0"
+                " protocol=0 commits=0 read=0 mapped=0 phase=1 free_bytes=32 free_blocks=2 used_frames=3"
+                " origin=1/0/0 waits=2/1/0/0/1/0/0/0/0/0/0/0/1 seen=1 leader=1"
+                " recent=1/271/0/1 errors=- files=- clock=29/650/650/650/0/1 interests=")
+
+        def parse(line):
+            job = dict(pid=2, mapping_ms=0)
+            report.startup(line, job)
+            return job["startup"][0]["activity"]["primary"]["poll_interests"]
+
+        self.assertEqual(parse(base + "5/151/147/2 epolls=13/0 assets=1/1/0/0/0"),
+                         dict(slots=5, sources=["eventfd", "pipe_read", "pipe_write", "timerfd", "epoll"],
+                              read=["eventfd", "pipe_read", "timerfd", "epoll"], write=["pipe_read"]))
+        self.assertEqual(parse(base + "0/0/0/0"), dict(slots=0, sources=[], read=[], write=[]))
+        self.assertEqual(parse(base + "2/8/8/0")["read"], ["socket"])
+        self.assertEqual(parse(base + "2/1536/1536/0")["read"], ["unix_named", "socketpair"])
+        for bad in ("2/1/3/0", "1/3/0/0", "2/8/8/16", "1/0/0/0", "0/1/0/0", "1/2048/0/0",
+                    "0/0/-1/0", "0/0/0", "0/0/0/0/0", "2/1/0/0 interests=2/1/0/0"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                parse(base + bad)
+        with self.assertRaises(ValueError):
+            parse(base.replace("waits=2/1/0/0/1/0", "waits=3/1/0/0/0/1") + "1/8/8/0")
+
     def test_widget_distinguishes_no_payload_from_rejected_and_verified_payloads(self):
         row = "usb-widget: pid=3 verified=1\r\n"
         self.assertIsNone(report.widget("", ROW, JOB, True))

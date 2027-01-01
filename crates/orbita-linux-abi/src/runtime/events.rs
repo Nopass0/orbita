@@ -107,6 +107,9 @@ pub(super) struct Events(
     // Poll table checks and readable results, including scheduler rechecks.
     #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(feature = "tools")))]
     pub(in crate::runtime) [u64; 2],
+    // Main poll at entry: nonnegative slots, all, read and write classes.
+    #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(feature = "tools")))]
+    pub(in crate::runtime) Option<[u32; 4]>,
 );
 
 impl Clone for Events {
@@ -132,6 +135,8 @@ impl Clone for Events {
                 .collect(),
             #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(feature = "tools")))]
             [0; 2],
+            #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(feature = "tools")))]
+            None,
         )
     }
 }
@@ -177,6 +182,38 @@ pub(super) struct Waiting {
     pub(super) count: usize,
     pub(super) deadline: Option<Instant>,
 }
+// Only classify rows already validated and looked up by collect. The
+// scheduler never copies, re-reads or queries a descriptor for the report.
+#[cfg(all(feature = "source-key-proof", feature = "source-origin", not(feature = "tools")))]
+fn poll_class(row: &mut [u32; 4], source: Option<&Source>, interest: u32) {
+    let bit = match source {
+        Some(Source::Counter { .. }) => 1,
+        Some(Source::Pipe { output: false, .. }) => 2,
+        Some(Source::Pipe { output: true, .. }) => 4,
+        Some(Source::Socket(socket)) => {
+            let socket = socket.borrow();
+            match socket.pair() {
+                None => 8,
+                Some(_) if socket.is_private_stream() => 512,
+                Some(_) => 1024,
+            }
+        }
+        Some(Source::Timer(_)) => 16,
+        Some(Source::Changes(_)) => 32,
+        Some(Source::Process(_)) => 64,
+        Some(Source::Queue(_)) => 128,
+        None => 256,
+    };
+    row[0] = row[0].saturating_add(1);
+    row[1] |= bit;
+    if interest & (IN | RDNORM) != 0 {
+        row[2] |= bit;
+    }
+    if interest & (OUT | WRNORM) != 0 {
+        row[3] |= bit;
+    }
+}
+
 impl Source {
     // EPOLLET observes wakeups. Event loops such as mio can write again
     // without first draining an eventfd. Keep generations on the shared
@@ -433,6 +470,21 @@ impl Events {
         fds: &BTreeMap<i32, Descriptor>,
         wait: Waiting,
     ) -> Result<u64> {
+        self.collect_at_entry(
+            vm, fds, wait,
+            #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(feature = "tools")))]
+            None,
+        )
+    }
+
+    fn collect_at_entry(
+        &mut self,
+        vm: &mut Memory,
+        fds: &BTreeMap<i32, Descriptor>,
+        wait: Waiting,
+        #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(feature = "tools")))]
+        mut classes: Option<&mut [u32; 4]>,
+    ) -> Result<u64> {
         if wait.ep == -1 {
             let mut count = 0;
             // Repeated slots and aliases of the last poll set need only
@@ -460,8 +512,16 @@ impl Events {
                     let flags = if fd < 0 {
                         0
                     } else if let Some(source) = self.0.get(&fd) {
+                        #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(feature = "tools")))]
+                        if let Some(row) = classes.as_deref_mut() {
+                            poll_class(row, Some(source), interest);
+                        }
                         queues.flags(&self.0, source, interest)
                     } else {
+                        #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(feature = "tools")))]
+                        if let Some(row) = classes.as_deref_mut() {
+                            poll_class(row, None, interest);
+                        }
                         fds.get(&fd).map_or(NVAL, Descriptor::poll_file)
                     } & (interest | HUP | ERR | NVAL);
                     // Never write back the input fields. Unchanged revents
@@ -645,7 +705,14 @@ impl Machine<'_> {
         if let Some(duration) = duration.filter(|_| !probe) {
             request.deadline = Some(Instant::now().checked_add(duration).ok_or(22)?);
         }
-        let ready = self.events.collect(&mut self.vm, &self.fds, request)?;
+        #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(feature = "tools")))]
+        let mut classes = (!probe && ep == -1 && self.family.pid() == 1
+            && self.tid == self.family.local_pid()).then_some([0; 4]);
+        let ready = self.events.collect_at_entry(
+            &mut self.vm, &self.fds, request,
+            #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(feature = "tools")))]
+            classes.as_mut(),
+        )?;
         if ready == 0 {
             // A zero-time epoll query returns after checking the ready
             // list. ppoll still tests for pending signals in this case.
@@ -659,6 +726,10 @@ impl Machine<'_> {
             if probe {
                 self.local.finish_poll();
             } else {
+                #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(feature = "tools")))]
+                if classes.is_some() {
+                    self.events.2 = classes;
+                }
                 self.wait_events(request);
             }
         }

@@ -125,3 +125,47 @@ fn repeated_poll_slots_preserve_requested_masks_across_batch_boundaries() {
     assert_eq!(m.event_syscall(232, [ep, p + 40, 1, 0, 0, 0]), Ok(1));
     assert_eq!(m.event_syscall(7, [table, 33, 0, 0, 0, 0]), Ok(0));
 }
+
+#[cfg(all(feature = "source-key-proof", feature = "source-origin", not(feature = "tools")))]
+#[test]
+fn parked_primary_ppoll_records_only_checked_interests_at_entry() {
+    use crate::runtime::Registers;
+    use alloc::string::ToString;
+    let mut store = Store::new();
+    let mut m = Machine::new(&mut store, false);
+    let mut regs = Registers::default();
+    let p = m.vm.allocate(4096, 4096, 3).unwrap();
+    let counter = m.event_syscall(290, [0; 6]).unwrap();
+    let timer = m.event_syscall(283, [1, 0, 0, 0, 0, 0]).unwrap();
+    let ep = m.event_syscall(291, [0; 6]).unwrap();
+    m.event_syscall(22, [p, 0, 0, 0, 0, 0]).unwrap();
+    let pipe = m.vm.word(p).unwrap();
+    let (read, write) = (pipe & 0xffff_ffff, pipe >> 32);
+    m.network(53, [1, 1, 0, p + 128, 0, 0]).unwrap();
+    let pair = m.vm.word(p + 128).unwrap() & 0xffff_ffff;
+    let slots = [
+        (counter, IN), (read, IN | OUT), (write, 0), (timer, IN), (ep, RDNORM), (pair, IN),
+        (0xffff_ffff, IN | OUT),
+    ];
+    for (i, (fd, mask)) in slots.into_iter().enumerate() {
+        m.vm.put(p + 8 * i as u64, fd | (u64::from(mask) << 32)).unwrap();
+    }
+    m.vm.put(p + 96, 60).unwrap();
+    let args = [p, slots.len() as u64, p + 96, 0, 0, 0];
+    assert_eq!(m.event_syscall(271, args), Ok(0));
+    m.rotate(&mut regs, false).unwrap();
+    assert!(m.scheduler_parked);
+    assert_eq!(m.events.clone().2, None);
+    let observed = " interests=6/1175/1171/2 ";
+    assert!(m.startup_activity().to_string().contains(observed));
+    m.vm.put(p, u64::MAX).unwrap();
+    m.poll_runnable(&mut regs).unwrap();
+    assert!(m.scheduler_parked);
+    assert!(m.startup_activity().to_string().contains(observed));
+    assert_eq!(m.events.write(write as i32, b"x", 1), Ok(1));
+    m.poll_runnable(&mut regs).unwrap();
+    assert_eq!(regs.rax, 1);
+    assert!(!m.startup_activity().to_string().contains(" interests="));
+    assert_eq!(m.event_syscall(7, [0, 0, 60000, 0, 0, 0]), Ok(0));
+    assert!(m.startup_activity().to_string().contains(" interests=0/0/0/0 "));
+}

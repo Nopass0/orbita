@@ -3,11 +3,26 @@ import desktop_failure as detail
 
 WAIT = ("ready", "futex", "poll", "epoll", "read", "write", "child", "signal", "sleep", "other")
 STATES = (*WAIT, "gone")
+POLL_SOURCES = ("eventfd", "pipe_read", "pipe_write", "socket", "timerfd",
+                "inotify", "pidfd", "epoll", "file", "unix_named", "socketpair")
 LIMIT = (1 << 32) - 1
 
 
 def _values(text):
     return [detail.number(n, LIMIT) for n in text.split("/")]
+
+
+def _interests(raw, primary):
+    slots, sources, reads, writes = _values(raw)
+    if (primary["main"] != "poll" or sources >= 1 << len(POLL_SOURCES)
+            or bool(slots) != bool(sources) or sources.bit_count() > slots
+            or (reads | writes) & ~sources):
+        raise ValueError("inconsistent poll interests")
+
+    def names(mask):
+        return [name for i, name in enumerate(POLL_SOURCES) if mask & (1 << i)]
+
+    return dict(slots=slots, sources=names(sources), read=names(reads), write=names(writes))
 
 
 def _clock(raw, primary, waiting_children):
@@ -38,6 +53,7 @@ def parse(value, calls):
         return dict(result, primary=None)
     body, marker, masks = fields.partition(" assets=")
     body, polled, counts_text = body.partition(" epolls=")
+    body, tracked, interests = body.partition(" interests=")
     body, measured, times = body.partition(" clock=")
     waits, *rest = body.split(" ")
     state, deadline, *counts, timed = _values(waits)
@@ -65,6 +81,8 @@ def parse(value, calls):
             raise ValueError("unbound primary call")
     if measured:
         result["clock"] = _clock(times, primary, peers - runnable)
+    if tracked:
+        primary["poll_interests"] = _interests(interests, primary)
     if polled:
         checks, ready = map(detail.number, counts_text.split("/"))
         if not checks or ready > checks:

@@ -74,14 +74,14 @@ impl Tasks {
         leader: u64,
         current: Option<u64>,
         observe: impl FnMut(bool, Instant),
-    ) -> [usize; 13] {
+    ) -> ([usize; 13], bool) {
         let (state, deadline, counts, timed) = self.waits(leader, current, observe);
         let mut row = [0; 13];
         row[0] = state as usize;
         row[1] = usize::from(deadline);
         row[2..12].copy_from_slice(&counts);
         row[12] = timed;
-        row
+        (row, matches!(state, State::Poll))
     }
 
     pub(in crate::runtime) fn append_waits(&self, text: &mut String, leader: u64, current: Option<u64>) {

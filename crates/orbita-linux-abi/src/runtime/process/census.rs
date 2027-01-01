@@ -97,6 +97,7 @@ struct Startup<'a> {
     owner: Option<&'a Identity>,
     waits: [usize; 13],
     epolls: [u64; 2],
+    poll: Option<[u32; 4]>,
     clock: clock::Sample,
     groups: usize,
     peers: usize,
@@ -119,19 +120,23 @@ impl Machine<'_> {
             owner: None,
             waits: [0; 13],
             epolls: [0; 2],
+            poll: None,
             clock: clock::Sample::new(self.start, now),
             groups: 1 + self.family.queue.len(),
             peers: 0,
             runnable: 0,
         };
         for (identity, tasks, selected, events) in core::iter::once(active).chain(queued) {
-            let waits = tasks.startup_waits(identity.scope.local(identity.pid), selected, |leader, at| {
+            let (waits, polling) = tasks.startup_waits(identity.scope.local(identity.pid), selected, |leader, at| {
                 sample.clock.record(identity.pid == 1, leader, at);
             });
             if identity.pid == 1 {
                 sample.owner = Some(identity);
                 sample.waits = waits;
                 sample.epolls = events.1;
+                if polling {
+                    sample.poll = events.2;
+                }
             } else {
                 sample.peers += waits[2..12].iter().sum::<usize>();
                 sample.runnable += waits[2];
@@ -153,6 +158,9 @@ impl core::fmt::Display for Startup<'_> {
         }
         owner.activity.startup(f, &owner.diagnostics)?;
         write!(f, " clock={}", self.clock)?;
+        if let Some([slots, all, reads, writes]) = self.poll {
+            write!(f, " interests={slots}/{all}/{reads}/{writes}")?;
+        }
         let [checks, ready] = self.epolls;
         if checks != 0 {
             write!(f, " epolls={checks}/{ready}")?;
