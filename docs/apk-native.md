@@ -2554,8 +2554,16 @@ Telegram FOSS вызывается `LifecycleDispatcher.init(Context)`.
 заполнил его конструктор. При включённой проверке запускается
 [инициализатор класса исполнителей](../crates/orbita-apk/src/dex/read/api/provider_start/discovery_executor.rs).
 Оба объекта `Executor` попадают в свои статические поля после возврата
-подписанных конструкторов. Следующим ожидается
-`ArchTaskExecutor.getInstance()`. Проверка потока ещё не завершена.
+подписанных конструкторов.
+
+В [фабрике исполнителя](../crates/orbita-apk/src/dex/read/api/provider_start/discovery_pool.rs)
+проверяются обе ветви чтения `volatile`, монитор класса и обработчик
+освобождения при ошибке. После вызова конструкторов исполнитель
+[публикуется](../crates/orbita-apk/src/activity/prologue/provider_discovery_pool.rs)
+атомарно. Созданный пул хранит фабрику потоков, очередь и предел
+в четыре работника. При создании пул пуст. Задания пока не поступали,
+вызовов `ThreadFactory.newThread` не было.
+Следующая граница — `ArchTaskExecutor.isMainThread()`.
 Четвёртый `onCreate` ещё не вернул результат. До его завершения
 `Application.onCreate` и Activity не вызываются.
 

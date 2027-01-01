@@ -133,7 +133,7 @@ impl Cursor<'_> {
         })
     }
 
-    fn read_shared(&mut self, field: u16) -> Result<u8> {
+    pub(super) fn read_shared(&mut self, field: u16) -> Result<u8> {
         let dst = self.local(0x62)?;
         if self.next()? != field {
             return Err(Bad);

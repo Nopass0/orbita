@@ -30,7 +30,13 @@ impl Event<'_> {
             .activation
             .as_ref()
             .and_then(|a| a.guard.as_ref())
-            .map(|g| &g.executor)
+            .map(|g| {
+                g.pool
+                    .as_ref()
+                    .map(|p| &p.graph)
+                    .filter(|g| (g.slot..g.slot + g.ids.len()).contains(&slot))
+                    .unwrap_or(&g.executor)
+            })
             .filter(|b| (b.slot..b.slot + b.ids.len()).contains(&slot));
         let (binding, heap) = match (primary, executors) {
             (Some(e), None) => (e, &mut r.probe.primary),
@@ -44,7 +50,18 @@ impl Event<'_> {
             .ok_or(Bad)?;
         let receiver = heap.current(method)?;
         match op {
-            Op::Startup(StartupOp::Allocate { dst, kind }) => frame.put(dst, heap.allocate(kind)?),
+            Op::Startup(StartupOp::Allocate { dst, kind }) => {
+                if let Some(site) = &binding.pool
+                    && kind == site.factory
+                {
+                    heap.set_stem(kind, site.field, site.label, &site.name)?;
+                }
+                frame.put(dst, heap.allocate(kind)?);
+            }
+            Op::Result(dst) if binding.pool.is_some() => {
+                let value = frame.result.take().ok_or(Bad)?;
+                frame.put(dst, value);
+            }
             Op::Label(dst, id)
                 if receiver.is_none() && binding.labels.iter().any(|&(n, _)| n == id) =>
             {
@@ -64,6 +81,8 @@ impl Event<'_> {
                 if let Some(offset) = binding.ids.iter().position(|&n| n == target) {
                     heap.enter(target, Some(*params.first().ok_or(Bad)?))?;
                     self.provider_frame(state, start, link.slot + binding.slot + offset, params)?;
+                } else if let Some(site) = binding.pool.as_ref().filter(|p| p.method == target) {
+                    frame.result = Some(heap.create_pool(site.service, site.factory, params)?);
                 } else {
                     let (_, ty, name) = binding
                         .imports

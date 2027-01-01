@@ -14,6 +14,9 @@ enum Phase {
     Disabled,
     Returned,
     AwaitingFactory,
+    FactoryReturned,
+    FactoryLoaded,
+    AwaitingPredicate,
     AwaitingTarget,
 }
 
@@ -49,9 +52,10 @@ impl Check {
         self.event = Some(event);
         Ok(())
     }
-    pub(super) fn pending(&self, factory: u16, getter: u16) -> Result<u16> {
+    pub(super) fn pending(&self, factory: u16, getter: u16, predicate: u16) -> Result<u16> {
         match self.phase {
             Phase::AwaitingFactory => Ok(factory),
+            Phase::AwaitingPredicate => Ok(predicate),
             Phase::AwaitingTarget => Ok(getter),
             _ => Err(Bad),
         }
@@ -147,8 +151,38 @@ impl Event<'_> {
                 self.provider_frame(state, start, link.slot + graph.slot, &[])?;
                 let r = state.discovery.as_mut().ok_or(Bad)?;
                 r.probe.executors.wrappers(clinit, guard.fields)?;
+                if let Some(pool) = &guard.pool {
+                    self.provider_frame(state, start, link.slot + pool.slot, &[])?;
+                    let probe = &mut state.discovery.as_mut().ok_or(Bad)?.probe;
+                    frame.result = Some(probe.factory.result()?);
+                    probe.thread.phase = Phase::FactoryReturned;
+                    return Ok(false);
+                }
                 r.probe.thread.phase = Phase::AwaitingFactory;
                 r.waiting = Some(guard.factory);
+                return Ok(true);
+            }
+            (1, Phase::FactoryReturned, Op::Result(dst)) => {
+                let value = frame.result.take().ok_or(Bad)?;
+                if value != r.probe.factory.checked()? {
+                    return Err(Bad);
+                }
+                frame.put(dst, value);
+                check.phase = Phase::FactoryLoaded;
+            }
+            (
+                1,
+                Phase::FactoryLoaded,
+                Op::Invoke {
+                    target: Call::Local(id),
+                    argc: 1,
+                    args,
+                },
+            ) if id == guard.predicate as usize
+                && frame.get(args[0])? == r.probe.factory.checked()? =>
+            {
+                check.phase = Phase::AwaitingPredicate;
+                r.waiting = Some(guard.predicate);
                 return Ok(true);
             }
             (
@@ -190,8 +224,14 @@ impl Runtime {
             .and_then(|b| b.activation.as_ref())
             .ok_or(Bad)?;
         let g = action.guard.as_ref().ok_or(Bad)?;
-        let enabled = self.probe.thread.phase == Phase::AwaitingFactory;
-        let pending = self.probe.thread.pending(g.factory, g.getter)?;
+        let enabled = matches!(
+            self.probe.thread.phase,
+            Phase::AwaitingFactory | Phase::AwaitingPredicate
+        );
+        let pending = self
+            .probe
+            .thread
+            .pending(g.factory, g.getter, g.predicate)?;
         let calls = self.calls.get(g.slot..g.slot + 2).ok_or(Bad)?;
         let steps = self.steps.get(g.slot..g.slot + 2).ok_or(Bad)?;
         writeln!(out,"APK prologue provider event={}/{} {}->{} calls={} steps={} guard={} calls={} steps={} field={} enabled={}",
@@ -219,6 +259,9 @@ impl Runtime {
             return Err(Bad);
         }
         writeln!(out,"APK prologue provider executors={}/{} clinit={} calls={} steps={} fields={},{} predicate={}",link.file,graph.owner,clinit,exec.iter().sum::<usize>(),cost.iter().sum::<usize>(),g.fields[0],g.fields[1],g.predicate).map_err(|_|Bad)?;
+        if g.pool.is_some() {
+            return self.report_pool(link, current, out);
+        }
         writeln!(
             out,
             "APK prologue provider waiting={}/{} {}->{}(){}",
@@ -250,6 +293,6 @@ mod tests {
         c.start(owner, event, &mut capacity, &mut fuel, 20).unwrap();
         assert_eq!((capacity, fuel), (STEPS, 15));
         assert!(c.start(owner, event, &mut capacity, &mut fuel, 20).is_err());
-        assert!(c.pending(10, 11).is_err());
+        assert!(c.pending(10, 11, 12).is_err());
     }
 }

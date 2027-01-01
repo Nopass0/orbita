@@ -247,6 +247,7 @@ impl Binding {
             jobs: Vec::new(),
             locate: &locate,
             file: 1,
+            pool: false,
         };
         let class = graph.class(&mut s, &self.event_class, &self.target)?;
         if class.ty != ty {

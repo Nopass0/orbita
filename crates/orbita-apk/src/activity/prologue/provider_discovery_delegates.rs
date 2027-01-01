@@ -441,7 +441,7 @@ impl Runtime {
                     if let Some(action) = &next.activation {
                         let target = self.probe.activation.pending(action.dispatch)?;
                         if let Some(g) = action.guard.as_ref() {
-                            return self.probe.thread.pending(g.factory, g.getter);
+                            return self.probe.thread.pending(g.factory, g.getter, g.predicate);
                         }
                         return Ok(target);
                     }

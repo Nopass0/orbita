@@ -1,7 +1,9 @@
 //! An event owns every allocation. Field values and weak references are
 //! non-owning handles. Dropping the event also releases cyclic object graphs.
 use super::*;
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
+#[path = "provider_discovery_fixed.rs"]
+mod fixed;
 const FIRST: usize = usize::MAX - 256;
 
 #[derive(Default)]
@@ -14,6 +16,8 @@ enum Body {
         ordinal: usize,
     },
     Reference(AtomicUsize),
+    Integer(AtomicI32),
+    Pool(fixed::Pool),
     Weak(Value),
     List(Vec<Value>),
     Map(Vec<(Value, Value)>),
@@ -34,6 +38,7 @@ struct Object {
 pub(super) struct Heap {
     items: Vec<Object>,
     partition: usize,
+    stem: Option<(u16, u16, Value, String)>,
     statics: Vec<(u16, u16, Value)>,
     active: Vec<(u16, Option<Value>)>,
     initialized: Vec<u16>,
@@ -211,7 +216,10 @@ impl Heap {
             return Err(Bad);
         }
         let body = match (name, own, params) {
-            ("Ljava/lang/Object;", true, []) => Body::Instance,
+            ("Ljava/lang/Object;", _, []) => Body::Instance,
+            ("Ljava/util/concurrent/atomic/AtomicInteger;", false, [Value::Int(n)]) => {
+                Body::Integer(AtomicI32::new(*n))
+            }
             ("Ljava/lang/Enum;", true, [Value::String(label), Value::Int(n)]) => Body::Constant {
                 label: *label,
                 ordinal: usize::try_from(*n).map_err(|_| Bad)?,

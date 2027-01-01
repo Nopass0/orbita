@@ -9,6 +9,7 @@ pub(super) struct ExecutorDraft {
     pub fields: [u16; 2],
     pub target: String,
     pub name: String,
+    pub pool: Option<pool::Binding>,
 }
 
 fn wrappers(
@@ -88,6 +89,7 @@ pub(super) fn capture(
         jobs: Vec::new(),
         locate,
         file: caller.file,
+        pool: false,
     };
     let class = graph.class(s, &target, &caller.descriptor)?;
     let owner = &class.class;
@@ -137,6 +139,7 @@ pub(super) fn capture(
     }
     let draft = graph.draft;
     draft.depth(0, 0, &mut 8)?;
+    let pool = pool::capture(s, &draft, &class, entry, predicate, locate).ok();
     let locals = draft
         .classes
         .iter()
@@ -148,6 +151,7 @@ pub(super) fn capture(
         })
         .collect();
     Ok(ExecutorDraft {
+        pool,
         methods: draft.methods,
         locals,
         link: draft.link,

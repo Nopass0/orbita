@@ -72,6 +72,8 @@ impl Graph<'_> {
         if let Some(&platform) = PLATFORM.iter().find(|&&s| s == name) {
             let signature = match (platform, super_call) {
                 (OBJECT, true) | (ATOMIC | ARRAY_LIST | MAP | WEAK_MAP, false) => "()V",
+                (OBJECT, false) if self.pool => "()V",
+                (ATOMIC_INT, false) if self.pool => "(I)V",
                 (WEAK, false) => "(Ljava/lang/Object;)V",
                 (ENUM, true) => "(Ljava/lang/String;I)V",
                 _ => return Err(Error::Framework),
@@ -141,7 +143,10 @@ impl Graph<'_> {
             let opcode = word as u8;
             let pair = (word >> 8) as u8;
             let reg = pair & 15;
-            if fresh.is_some() && opcode != 0x70 {
+            if fresh.is_some()
+                && opcode != 0x70
+                && !(self.pool && opcode == 0x12 && fresh != Some(reg))
+            {
                 return Err(Bad);
             }
             match opcode {
@@ -156,6 +161,9 @@ impl Graph<'_> {
                     fresh = Some(pair);
                     c.ops
                         .push(Op::Startup(StartupOp::Allocate { dst: pair, kind }));
+                }
+                0x71 if base && self.pool => {
+                    self.thread_pool(s, &mut c, &mut regs, word)?;
                 }
                 0x70 => {
                     let id = c.next()?;
@@ -241,5 +249,76 @@ mod tests {
             assert_eq!(literal(n, "Z"), n == 0 || n == 1);
             assert!(!literal(n, OBJECT));
         }
+    }
+}
+
+impl Graph<'_> {
+    fn thread_pool(
+        &mut self,
+        s: &mut Symbols<'_, '_>,
+        c: &mut Cursor<'_>,
+        regs: &mut [Register; 16],
+        word: u16,
+    ) -> Result<()> {
+        let method = c.next()?;
+        let args = lower::arguments(word, c.next()?, 2, c.outs, c.registers)?;
+        if self.draft.link.pool.is_some()
+            || !matches!(regs[args[0] as usize], Register::Literal(1..=7))
+        {
+            return Err(Bad);
+        }
+        let Register::Typed(factory) = regs[args[1] as usize] else {
+            return Err(Bad);
+        };
+        let holder = self
+            .draft
+            .classes
+            .iter()
+            .find(|c| c.ty == factory)
+            .ok_or(Bad)?;
+        let class = &holder.class;
+        let create = class
+            .method("newThread", "(Ljava/lang/Runnable;)Ljava/lang/Thread;")
+            .ok_or(Bad)?;
+        if class.interfaces.len() != 1
+            || class.interfaces[0] != THREAD_FACTORY
+            || create.direct
+            || !matches!(create.access, 1 | 0x11)
+            || create.code_offset.is_none()
+        {
+            return Err(Error::Framework);
+        }
+        let (field, label, name) = holder.text.clone().ok_or(Bad)?;
+        import(
+            s,
+            method,
+            EXECUTORS,
+            "newFixedThreadPool",
+            "(ILjava/util/concurrent/ThreadFactory;)Ljava/util/concurrent/ExecutorService;",
+        )?;
+        let row = s.methods.at(method as usize)?;
+        let proto = s.protos.at(s.d.u16(row + 2)?)?;
+        let service = u16::try_from(s.d.word(proto + 4)?).map_err(|_| Bad)?;
+        self.draft.link.pool = Some(PoolSite {
+            method,
+            service,
+            factory,
+            create: create.id,
+            field,
+            label,
+            name,
+        });
+        self.draft
+            .link
+            .imports
+            .push((method, s.d.u16(row)? as u16, EXECUTORS));
+        c.ops.push(Op::Invoke {
+            target: Call::Local(method as usize),
+            argc: 2,
+            args,
+        });
+        let dst = c.result()?;
+        regs[dst as usize] = Register::Typed(service);
+        Ok(())
     }
 }

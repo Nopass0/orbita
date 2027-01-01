@@ -15,6 +15,8 @@ mod hooks;
 mod launch;
 #[path = "provider_discovery_objects.rs"]
 mod objects;
+#[path = "provider_discovery_pool.rs"]
+mod pool;
 #[path = "provider_discovery_reflection.rs"]
 mod reflection;
 #[path = "provider_discovery_thread.rs"]
@@ -49,6 +51,7 @@ pub(super) struct Probe {
     activation: activation::Active,
     executors: heap::Heap,
     thread: thread::Check,
+    factory: pool::Singleton,
     raised: Option<Fault>,
     caught: Option<Fault>,
 }
@@ -340,6 +343,32 @@ impl Event<'_> {
                 }) =>
             {
                 return self.thread_service(state, start, slot, op, frame);
+            }
+            (12..=91, _)
+                if init.eager.iter().any(|b| {
+                    b.index == current
+                        && b.activation
+                            .as_ref()
+                            .and_then(|a| a.guard.as_ref())
+                            .and_then(|g| g.pool.as_ref())
+                            .is_some_and(|p| p.slot == slot)
+                }) =>
+            {
+                return self.pool_service(state, start, op, frame);
+            }
+            (12..=91, _)
+                if init.eager.iter().any(|b| {
+                    b.index == current
+                        && b.activation
+                            .as_ref()
+                            .and_then(|a| a.guard.as_ref())
+                            .and_then(|g| g.pool.as_ref())
+                            .is_some_and(|p| {
+                                (p.graph.slot..p.graph.slot + p.graph.ids.len()).contains(&slot)
+                            })
+                }) =>
+            {
+                return self.object_service(state, start, slot, op, frame);
             }
             (12..=59, _) if init.delegates.is_some() => {
                 return self.delegate_body(state, start, slot, op, frame);

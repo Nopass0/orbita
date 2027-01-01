@@ -17,12 +17,32 @@ const ENUM: &str = "Ljava/lang/Enum;";
 const RUNNABLE: &str = "Ljava/lang/Runnable;";
 const ITERABLE: &str = "Ljava/lang/Iterable;";
 const EXECUTOR: &str = "Ljava/util/concurrent/Executor;";
+const THREAD_FACTORY: &str = "Ljava/util/concurrent/ThreadFactory;";
+const THREAD: &str = "Ljava/lang/Thread;";
+const EXECUTORS: &str = "Ljava/util/concurrent/Executors;";
+const EXECUTOR_SERVICE: &str = "Ljava/util/concurrent/ExecutorService;";
+const ATOMIC_INT: &str = "Ljava/util/concurrent/atomic/AtomicInteger;";
 const WEAK: &str = "Ljava/lang/ref/WeakReference;";
 const ATOMIC: &str = "Ljava/util/concurrent/atomic/AtomicReference;";
 const ARRAY_LIST: &str = "Ljava/util/ArrayList;";
 const WEAK_MAP: &str = "Ljava/util/WeakHashMap;";
-const PLATFORM: [&str; 11] = [
-    OBJECT, ENUM, RUNNABLE, ITERABLE, EXECUTOR, STRING, WEAK, ATOMIC, ARRAY_LIST, MAP, WEAK_MAP,
+const PLATFORM: [&str; 16] = [
+    OBJECT,
+    ENUM,
+    RUNNABLE,
+    ITERABLE,
+    EXECUTOR,
+    STRING,
+    WEAK,
+    ATOMIC,
+    ARRAY_LIST,
+    MAP,
+    WEAK_MAP,
+    THREAD_FACTORY,
+    THREAD,
+    EXECUTORS,
+    EXECUTOR_SERVICE,
+    ATOMIC_INT,
 ];
 
 #[derive(Default)]
@@ -36,6 +56,17 @@ pub(crate) struct Binding {
     pub labels: Vec<(u16, String)>,
     // Static enum field and the initializer that must run before a read.
     pub readers: Vec<(u16, u16)>,
+    pub pool: Option<PoolSite>,
+}
+
+pub(crate) struct PoolSite {
+    pub method: u16,
+    pub service: u16,
+    pub factory: u16,
+    pub create: u16,
+    pub field: u16,
+    pub label: u16,
+    pub name: String,
 }
 
 pub(super) struct Draft {
@@ -51,6 +82,7 @@ struct Graph<'a> {
     jobs: Vec<Rc<Class>>,
     locate: &'a dyn Fn(&str) -> Option<usize>,
     file: usize,
+    pool: bool,
 }
 
 impl Graph<'_> {
@@ -130,6 +162,7 @@ impl Draft {
             jobs: Vec::new(),
             locate,
             file: entry.file,
+            pool: false,
         };
         let class = graph.class(symbols, &entry.owner, &entry.owner)?;
         if class.ty != entry.ty || class.class.access != entry.access {

@@ -14,6 +14,7 @@ pub(super) struct Class {
     pub ty: u16,
     pub fields: Vec<Member>,
     pub constants: Vec<(u16, i64)>,
+    pub text: Option<(u16, u16, String)>,
 }
 
 pub(super) fn accessible_to(flags: usize, owner: &str, caller: &str) -> bool {
@@ -90,11 +91,26 @@ impl Class {
                     return Err(Bad);
                 }
                 if shared && i < n {
-                    if !matches!(access, 0x18..=0x1a) || s.ty(usize::from(ty))? != "J" {
-                        return Err(Error::Framework);
+                    match s.ty(usize::from(ty))?.as_str() {
+                        "J" if matches!(access, 0x18..=0x1a) => self
+                            .constants
+                            .push((id, candidates::signed_long(d, &mut at)?)),
+                        STRING
+                            if access == 0x1a
+                                && self.class.interfaces.len() == 1
+                                && self.class.interfaces[0] == THREAD_FACTORY
+                                && self.text.is_none() =>
+                        {
+                            let label = u16::try_from(Scope::encoded_string(d, &mut at)?)
+                                .map_err(|_| Bad)?;
+                            let value = s.symbol(label as usize)?;
+                            if value.len() > 256 {
+                                return Err(Error::Limit);
+                            }
+                            self.text = Some((id, label, value));
+                        }
+                        _ => return Err(Error::Framework),
                     }
-                    self.constants
-                        .push((id, candidates::signed_long(d, &mut at)?));
                 }
                 self.fields.push(Member {
                     id,
@@ -193,11 +209,18 @@ impl Graph<'_> {
             if initializers != 1 {
                 return Err(Bad);
             }
-        } else if class.static_fields != 0 || initializers != 0 {
+        } else if initializers != 0
+            || class.static_fields != 0
+                && !(self.pool
+                    && class.static_fields == 1
+                    && class.interfaces.len() == 1
+                    && class.interfaces[0] == THREAD_FACTORY)
+        {
             return Err(Bad);
         }
         for interface in &class.interfaces {
             if !matches!(interface.as_str(), RUNNABLE | ITERABLE | EXECUTOR)
+                && !(self.pool && interface == THREAD_FACTORY)
                 && self.load(s, interface, name, true)?.class.access & 0x200 == 0
             {
                 return Err(Error::Framework);
@@ -208,6 +231,7 @@ impl Graph<'_> {
             ty,
             fields: Vec::new(),
             constants: Vec::new(),
+            text: None,
         };
         item.fields(s, def)?;
         let item = Rc::new(item);

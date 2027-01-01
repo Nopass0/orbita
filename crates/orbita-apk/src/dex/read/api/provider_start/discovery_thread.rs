@@ -3,6 +3,8 @@
 use super::*;
 #[path = "discovery_executor.rs"]
 mod executor;
+#[path = "discovery_pool.rs"]
+mod pool;
 const BUILDER: &str = "Ljava/lang/StringBuilder;";
 const APPEND: &str = "(Ljava/lang/String;)Ljava/lang/StringBuilder;";
 
@@ -20,6 +22,7 @@ pub(crate) struct Binding {
     pub predicate: u16,
     pub getter: u16,
     pub executor: super::super::Binding,
+    pub pool: Option<pool::Binding>,
     pub fields: [u16; 2],
     pub target: String,
     pub name: String,
@@ -165,6 +168,7 @@ pub(super) fn capture(
         predicate,
         getter,
         executor: draft.link,
+        pool: draft.pool,
         fields: draft.fields,
         target: draft.target,
         name: draft.name,
@@ -204,7 +208,14 @@ impl Binding {
         self.slot = slot;
         self.executor.slot = slot + 2;
         self.allowance = self.methods.iter().map(|m| m.ops.len()).sum();
+        let after = slot + self.methods.len();
         start.methods.extend(self.methods.drain(..).map(Some));
+        if let Some(mut pool) = self.pool.take()
+            && let Some(extra) = pool.finish(start, after, edges, lookup)
+        {
+            self.allowance += extra;
+            self.pool = Some(pool);
+        }
         Some(())
     }
 }
