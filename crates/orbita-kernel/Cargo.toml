@@ -29,8 +29,12 @@ desktop-usb-files = [
 desktop-usb-fast = [
     "desktop-usb-files", "desktop-owner-gdtr", "desktop-private-fork", "desktop-media-gdtr",
 ]
-# Ordinary USB. Same verified files, no traces, preparation or speculative launch.
-desktop-usb-release = [
+# Ordinary USB. A larger request is allowed only for a consented,
+# contiguous program check, with the same immutable source and digest.
+desktop-usb-release = ["desktop-usb-tcp128", "desktop-tcp-quad"]
+# Freeze the 128 KiB control for same-revision comparisons, including
+# page and overlap experiments. Do not inherit newer release policies.
+desktop-usb-tcp128 = [
     "desktop-usb-fast", "desktop-r128-seq", "desktop-worker-series", "desktop-tcp-pair",
     "desktop-usb-pair-port",
 ]

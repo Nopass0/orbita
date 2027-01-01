@@ -434,7 +434,9 @@ class Pairs(unittest.TestCase):
         kernel = tomllib.loads((root / "crates/orbita-kernel/Cargo.toml").read_text())["features"]
         abi = tomllib.loads((root / "crates/orbita-linux-abi/Cargo.toml").read_text())["features"]
         flag = "desktop-tcp-pair"
-        self.assertIn(flag, kernel["desktop-usb-release"])
+        reference = "desktop-usb-tcp128"
+        self.assertEqual(kernel["desktop-usb-release"], [reference, "desktop-tcp-quad"])
+        self.assertIn(flag, kernel[reference])
         self.assertEqual(kernel[flag], ["desktop-r128", "orbita-linux-abi/source-tcp-pair"])
         self.assertEqual(abi["source-tcp-pair"], ["source-desktop-disk", "orbita-fs/protected-file-pair"])
         flow = (root / ".github/workflows/source-desktop.yml").read_text().split("      - name: ")
@@ -450,42 +452,43 @@ class Pairs(unittest.TestCase):
         self.assertNotIn("desktop-tcp-pages", kernel["desktop-usb-release"])
         self.assertEqual(kernel["desktop-tcp-pages"], [flag, "orbita-linux-abi/source-tcp-pages"])
         self.assertIn("orbita-compat/source-verified-pair", abi["source-tcp-pages"])
-        self.assertIn("cargo desktop-usb --features desktop-tcp-pages", build)
+        self.assertIn("cargo desktop-usb-tcp128 --features desktop-tcp-pages", build)
         self.assertIn("scripts/desktop_client_pages.py target/Telegram", build)
         self.assertIn("--efi target/desktop-files-tcp-pair.efi --pages-efi target/desktop-files-tcp-pages.efi", trial)
         self.assertIn("policies=(pair pages)", trial)
         self.assertNotIn("desktop-tcp-reuse", kernel["desktop-usb-release"])
         self.assertEqual(kernel["desktop-tcp-reuse"], [flag, "orbita-linux-abi/source-tcp-reuse"])
         self.assertEqual(abi["source-tcp-reuse"], ["source-tcp-pair"])
-        self.assertIn("cargo desktop-usb --features desktop-tcp-reuse", build)
+        self.assertIn("cargo desktop-usb-tcp128 --features desktop-tcp-reuse", build)
         self.assertIn("--efi target/desktop-files-tcp-pair.efi --reuse-efi target/desktop-files-tcp-reuse.efi", trial)
         self.assertIn("policies=(pair reuse)", trial)
         self.assertNotIn("desktop-usb-hold", kernel["desktop-usb-release"])
         self.assertEqual(kernel["desktop-usb-hold"], ["desktop-usb-files"])
-        self.assertIn("cargo desktop-usb --features desktop-usb-hold", build)
+        self.assertIn("cargo desktop-usb-tcp128 --features desktop-usb-hold", build)
         self.assertIn("--efi target/desktop-files-tcp-pair.efi --hold-efi target/desktop-files-tcp-hold.efi", trial)
         self.assertIn("policies=(pair hold)", trial)
         self.assertNotIn("desktop-tcp-work", kernel["desktop-usb-release"])
         self.assertEqual(kernel["desktop-tcp-work"], [flag, "orbita-linux-abi/source-tcp-work"])
         self.assertEqual(abi["source-tcp-work"], ["source-tcp-pair", "orbita-fs/protected-file-work"])
-        self.assertIn("cargo desktop-usb --features desktop-tcp-work", build)
+        self.assertIn("cargo desktop-usb-tcp128 --features desktop-tcp-work", build)
         aliases = tomllib.loads((root / ".cargo/config.toml").read_text())["alias"]
         common = aliases["desktop-usb"].split()[-1].split(",")
         self.assertEqual(common.pop(), "desktop-usb-release")
-        expected = common + [f for f in kernel["desktop-usb-release"] if f != flag]
+        self.assertEqual(aliases[reference], aliases["desktop-usb"].replace("desktop-usb-release", reference))
+        expected = common + [f for f in kernel[reference] if f != flag]
         self.assertIn('if [[ "$RELEASE_PAIR" == files-tcp-pair ]]; then', build)
         self.assertIn("control=" + ",".join(expected) + "\n", build)
         self.assertIn('cargo kernel --locked --no-default-features --features "$control"', build)
-        self.assertRegex(build, r"cargo desktop-usb\n +cp target/x86_64-orbita-uefi/release/"
+        self.assertRegex(build, r"cargo desktop-usb-tcp128\n +cp target/x86_64-orbita-uefi/release/"
                          r"orbita-kernel\.efi target/desktop-files-tcp-pair\.efi\n")
         self.assertEqual([s for s in flow if "inputs.release_pair == 'files-tcp-retain'" in s],
                          [build, trial, convert, failed, save])
-        self.assertIn("cargo desktop-usb --features desktop-tcp-meter,desktop-tcp-retain", build)
-        self.assertIn("cargo desktop-usb --features desktop-tcp-meter\n", build)
+        self.assertIn("cargo desktop-usb-tcp128 --features desktop-tcp-meter,desktop-tcp-retain", build)
+        self.assertIn("cargo desktop-usb-tcp128 --features desktop-tcp-meter\n", build)
         self.assertEqual(kernel["desktop-tcp-retain"], ["desktop-tcp-pages"])
         self.assertEqual([s for s in flow if "inputs.release_pair == 'files-tcp-dispatch'" in s],
                          [build, trial, convert, failed, save])
-        self.assertIn("cargo desktop-usb --features desktop-tcp-dispatch", build)
+        self.assertIn("cargo desktop-usb-tcp128 --features desktop-tcp-dispatch", build)
         self.assertEqual(kernel["desktop-tcp-dispatch"],
                          ["desktop-tcp-meter", "orbita-arch-x86_64/sha256-admission"])
         self.assertIn("--efi target/desktop-files-tcp-pages.efi --dispatch-efi target/desktop-files-tcp-dispatch.efi", trial)
@@ -495,14 +498,14 @@ class Pairs(unittest.TestCase):
         self.assertEqual(kernel["desktop-tcp-verified"],
                          ["desktop-tcp-pages", "orbita-arch-x86_64/sha256-admission"])
         self.assertNotIn("desktop-tcp-verified", kernel["desktop-usb-release"])
-        self.assertIn("cargo desktop-usb --features desktop-tcp-verified", build)
+        self.assertIn("cargo desktop-usb-tcp128 --features desktop-tcp-verified", build)
         self.assertIn("--efi target/desktop-files-tcp-pair.efi --verified-efi target/desktop-files-tcp-verified.efi", trial)
         self.assertIn("policies=(pair verified)", trial)
         self.assertEqual([s for s in flow if "inputs.release_pair == 'files-tcp-cpu-smp'" in s],
                          [build, trial, convert, failed, save])
         self.assertEqual(kernel["desktop-sha-admission"], ["orbita-arch-x86_64/sha256-admission"])
         self.assertNotIn("desktop-sha-admission", kernel["desktop-usb-release"])
-        self.assertIn("cargo desktop-usb --features desktop-sha-admission", build)
+        self.assertIn("cargo desktop-usb-tcp128 --features desktop-sha-admission", build)
         self.assertIn("--efi target/desktop-files-tcp-pair.efi --cpu-efi target/desktop-files-tcp-cpu.efi", trial)
         self.assertIn("policies=(pair cpu)", trial)
         self.assertEqual([s for s in flow if "inputs.release_pair == 'files-tcp-quad-smp'" in s],
@@ -510,8 +513,10 @@ class Pairs(unittest.TestCase):
         self.assertEqual(kernel["desktop-tcp-quad"], [
             "desktop-tcp-pair", "orbita-hw/protected-read-quad", "orbita-fs/protected-file-quad",
             "orbita-linux-abi/source-tcp-quad"])
-        self.assertNotIn("desktop-tcp-quad", kernel["desktop-usb-release"])
-        self.assertIn("cargo desktop-usb --features desktop-tcp-quad", build)
+        self.assertNotIn("desktop-tcp-quad", kernel[reference])
+        self.assertRegex(build, r"cargo desktop-usb\n +cp target/x86_64-orbita-uefi/release/"
+                         r"orbita-kernel\.efi target/desktop-files-tcp-quad\.efi\n")
+        self.assertNotIn("cargo desktop-usb --features desktop-tcp-", build)
         self.assertIn("feature=quad", build)
         self.assertIn("--efi target/desktop-files-tcp-pair.efi --quad-efi target/desktop-files-tcp-quad.efi", trial)
         self.assertIn("policies=(pair quad)", trial)
