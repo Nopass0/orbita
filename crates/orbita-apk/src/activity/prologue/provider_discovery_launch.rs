@@ -18,6 +18,9 @@ pub(super) struct Launch {
 }
 
 impl Launch {
+    pub(super) fn label(&self) -> Result<&str> {
+        self.label.as_deref().ok_or(Bad)
+    }
     fn simple_name(&mut self, binary: &str) -> Result<Value> {
         let name = binary.rsplit('.').next().ok_or(Bad)?;
         if name.is_empty() || name.contains('$') || self.label.is_some() {
@@ -180,7 +183,11 @@ impl Event<'_> {
 }
 
 impl Runtime {
-    pub(super) fn report_launch(&self, link: &Discovery, out: &mut dyn core::fmt::Write) -> Result<()> {
+    pub(super) fn report_launch(
+        &self,
+        link: &Discovery,
+        out: &mut dyn core::fmt::Write,
+    ) -> Result<()> {
         let bundle = link
             .trace
             .as_ref()
@@ -193,7 +200,7 @@ impl Runtime {
             || probe.tag.is_none()
             || probe.returns.is_some()
             || probe.tag != probe.reflected.long
-            || probe.parents.len() >= MAX_ACTIVE
+            || probe.records() > MAX_ACTIVE
         {
             return Err(Bad);
         }
@@ -201,14 +208,14 @@ impl Runtime {
         writeln!(out,"APK prologue provider reflection={} calls={} steps={} tag_field={} tag={} invoke={} enabled={}",
             init.wrapper.fallback,self.calls[11],self.steps[11],binding.tag,probe.tag.ok_or(Bad)?,binding.invoke,enabled).map_err(|_|Bad)?;
         let root = self.bundle.selected.ok_or(Bad)?;
-        for depth in 0..=probe.parents.len() {
+        for depth in 0..probe.records() {
             let (index, _, launch) = probe.activation(root, depth)?;
             if launch.pending.is_none()
                 || launch.pending != bundle.classes.get(index).ok_or(Bad)?.constructor
             {
                 return Err(Bad);
             }
-            if let Some((name, step)) = self.trace.child(depth) {
+            if let Some((name, step)) = self.trace.recorded(depth) {
                 if !enabled || launch.label.as_deref() != Some(name) {
                     return Err(Bad);
                 }
@@ -223,7 +230,7 @@ impl Runtime {
                 return Err(Bad);
             }
         }
-        if self.trace.child(probe.parents.len() + 1).is_some() {
+        if self.trace.recorded(probe.records()).is_some() {
             return Err(Bad);
         }
         if init.delegates.is_some() {

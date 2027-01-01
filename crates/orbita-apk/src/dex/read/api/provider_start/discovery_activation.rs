@@ -412,6 +412,16 @@ impl Discovery {
                 entry.activation = Some(action);
             }
         }
+        let slot = start.methods.len() - self.slot;
+        if init.eager.iter().any(|e| {
+            e.activation
+                .as_ref()
+                .is_some_and(|a| a.getter_slot.is_some())
+        }) && let Some(closing) = trace.begin.closing.as_mut()
+            && let Some(edges) = closing.install(start, slot)
+        {
+            self.extensions.push((slot, edges));
+        }
     }
 }
 

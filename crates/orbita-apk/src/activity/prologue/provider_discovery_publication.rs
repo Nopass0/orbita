@@ -150,15 +150,6 @@ impl Runtime {
                     frame.get(args[2])?,
                 )?;
             }
-            Op::Invoke {
-                target: Call::Local(id),
-                argc: 0,
-                ..
-            } if id == usize::from(trace.lookup.end) && !visiting.contains(&current) => {
-                result.confirm(self.helper.resolved.as_ref().ok_or(Bad)?, current)?;
-                self.waiting = Some(trace.lookup.end);
-                return Ok(true);
-            }
             _ => return Err(Error::Framework),
         }
         Ok(false)

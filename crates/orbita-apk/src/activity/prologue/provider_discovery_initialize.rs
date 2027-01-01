@@ -45,8 +45,16 @@ struct Parent {
     receiver: delegates::Receiver,
     launch: launch::Launch,
 }
+struct Completed {
+    index: usize,
+    depth: usize,
+    receiver: delegates::Receiver,
+    launch: launch::Launch,
+    value: Value,
+}
 #[derive(Default)]
 pub(super) struct Probe {
+    completed: Vec<Completed>,
     parents: Vec<Parent>,
     cached: Option<Value>,
     tag: Option<i64>,
@@ -86,8 +94,49 @@ impl Probe {
         } else if depth == self.parents.len() {
             Ok((self.current(root), &self.receiver, &self.launch))
         } else {
-            Err(Bad)
+            let done = self
+                .completed
+                .iter()
+                .find(|entry| entry.depth == depth)
+                .ok_or(Bad)?;
+            Ok((done.index, &done.receiver, &done.launch))
         }
+    }
+    fn records(&self) -> usize {
+        self.parents.len() + 1 + self.completed.len()
+    }
+    fn receiver_at(&self, root: usize, current: usize) -> Result<&delegates::Receiver> {
+        if self.current(root) == current {
+            return Ok(&self.receiver);
+        }
+        self.completed
+            .iter()
+            .find(|d| d.index == current)
+            .map(|d| &d.receiver)
+            .ok_or(Bad)
+    }
+    fn resume(&mut self, current: usize, value: Value) -> Result<()> {
+        if self.raised.is_some()
+            || self.returns.is_some()
+            || self
+                .completed
+                .iter()
+                .any(|d| d.index == current || d.depth == self.parents.len())
+            || !self.receiver.inserted()
+            || self.parents.last().is_none_or(|p| p.child != current)
+        {
+            return Err(Bad);
+        }
+        let depth = self.parents.len();
+        let caller = self.parents.pop().ok_or(Bad)?;
+        self.completed.push(Completed {
+            index: current,
+            depth,
+            value,
+            receiver: core::mem::replace(&mut self.receiver, caller.receiver),
+            launch: core::mem::replace(&mut self.launch, caller.launch),
+        });
+        Ok(())
     }
     pub(super) fn visiting(&self, root: usize, active: &BTreeSet<usize>) -> bool {
         let mut next = root;
@@ -102,7 +151,7 @@ impl Probe {
             && active.contains(&next) != inserted
     }
     fn descend(&mut self, current: usize, child: usize) -> Result<()> {
-        if self.parents.len() + 1 >= MAX_ACTIVE {
+        if self.records() >= MAX_ACTIVE {
             return Err(Error::Limit);
         }
         if self.raised.is_some()
@@ -197,6 +246,15 @@ impl Event<'_> {
                 .is_some_and(|d| d.contains(&current))
         {
             return Err(Bad);
+        }
+        if let Some(at) = link
+            .trace
+            .as_ref()
+            .and_then(|t| t.begin.closing.as_ref())
+            .and_then(|c| c.slot)
+            && (at..at + 2).contains(&slot)
+        {
+            return self.close_service(state, start, slot, op, frame);
         }
         match (slot, op) {
             (

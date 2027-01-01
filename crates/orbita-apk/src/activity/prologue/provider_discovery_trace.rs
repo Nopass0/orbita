@@ -11,6 +11,9 @@ const COMPONENT: Value = Value::Object(usize::MAX - 21);
 const INFO: Value = Value::Object(usize::MAX - 22);
 pub(super) const BUNDLE: Value = Value::Object(usize::MAX - 23);
 
+#[path = "provider_discovery_close.rs"]
+mod close;
+use close::{Closing, Interval};
 struct Section {
     name: String,
     started: usize,
@@ -21,6 +24,8 @@ pub(super) struct Lookup {
     tag: Option<(u16, String)>,
     section: Option<Section>,
     children: Vec<Section>,
+    closed: Vec<Interval>,
+    closing: Closing,
     pending: Option<String>,
     reading: bool,
     label: bool,
@@ -44,6 +49,7 @@ impl Lookup {
     }
     pub(super) fn request_child(&mut self, name: &str) -> Result<()> {
         if self.pending.is_some()
+            || self.closing != Closing::Idle
             || self.children.len() >= MAX_ACTIVE
             || self.section.is_none()
             || name.is_empty()
@@ -383,7 +389,11 @@ impl Event<'_> {
 }
 
 impl Runtime {
-    pub(super) fn report_lookup(&self, link: &Discovery, out: &mut dyn core::fmt::Write) -> Result<()> {
+    pub(super) fn report_lookup(
+        &self,
+        link: &Discovery,
+        out: &mut dyn core::fmt::Write,
+    ) -> Result<()> {
         let Some(trace) = &link.trace else {
             return self.calls[5..]
                 .iter()

@@ -8,6 +8,34 @@ pub(crate) struct Begin {
     pub service: u16,
     pub tag: (u16, String),
     pub end_name: String,
+    pub closing: Option<End>,
+}
+
+pub(crate) struct End {
+    methods: Option<[Method; 2]>,
+    pub slot: Option<usize>,
+    pub api: u16,
+    pub service: u16,
+}
+
+impl End {
+    pub(in super::super) fn install(
+        &mut self,
+        start: &mut ProviderStart,
+        slot: usize,
+    ) -> Option<early::Edges> {
+        if slot + 2 > 92 || self.slot.is_some() {
+            return None;
+        }
+        let methods = self.methods.take()?;
+        let mut edges = early::Edges::default();
+        for (n, m) in methods.iter().enumerate() {
+            edges.trace(slot + n, &m.ops, None).ok()?;
+        }
+        self.slot = Some(slot);
+        start.methods.extend(methods.map(Some));
+        Some(edges)
+    }
 }
 
 fn static_fields(
@@ -105,7 +133,7 @@ fn bridge_class(
 }
 
 impl Cursor<'_> {
-    fn begin_if_supported(&mut self) -> Result<(u16, u16)> {
+    fn if_supported(&mut self, opening: bool) -> Result<(u16, u16)> {
         let dst = self.local(0x60)?;
         let field = self.next()?;
         self.ops.push(Op::Startup(StartupOp::ReadStatic {
@@ -134,7 +162,11 @@ impl Cursor<'_> {
             right: Some(level),
             target: 0,
         });
-        let api = self.invoke(0x71, &[self.this])?;
+        let api = if opening {
+            self.invoke(0x71, &[self.this])?
+        } else {
+            self.end_call()?
+        };
         self.target(branch)?;
         if self.next()? != 0xe {
             return Err(Bad);
@@ -142,6 +174,58 @@ impl Cursor<'_> {
         self.ops.push(Op::Return(None));
         Ok((field, api))
     }
+}
+
+// Both wrappers must read the same SDK field and must select the
+// previously linked API helper. An unresolved tail keeps the call pending.
+fn closing(
+    symbols: &mut Symbols<'_, '_>,
+    outer: &DexClass,
+    method: &DexMethod,
+    helper: &DexClass,
+    sdk: u16,
+) -> Result<End> {
+    let d = symbols.d;
+    if method.signature != "()V" {
+        return Err(Bad);
+    }
+    let mut c = Cursor::straight(d, outer, method, 0, 0, 10)?;
+    let (field, api) = c.if_supported(false)?;
+    if field != sdk || body::owner(symbols, api)? != helper.descriptor {
+        return Err(Bad);
+    }
+    let first = c.finish(0)?;
+    let inner = declared(helper, api, &[9, 0x19])?;
+    let at = inner.code_offset.ok_or(Bad)?;
+    if !inner.direct
+        || inner.signature != "()V"
+        || inner.code_units != 4
+        || d.at(at, 8)? != [0; 8]
+        || d.word(at + 12)? != 4
+    {
+        return Err(Bad);
+    }
+    isolated(helper, inner, at + 24)?;
+    let mut c = Cursor {
+        words: d.at(at + 16, 8)?.as_chunks::<2>().0,
+        pc: 0,
+        ops: Vec::new(),
+        registers: 0,
+        outs: 0,
+        this: 0,
+    };
+    let service = c.end_call()?;
+    import(symbols, service, TRACE, "endSection", "()V")?;
+    if c.next()? != 0xe {
+        return Err(Bad);
+    }
+    c.ops.push(Op::Return(None));
+    Ok(End {
+        methods: Some([first, c.finish(0)?]),
+        slot: None,
+        api,
+        service,
+    })
 }
 
 pub(super) fn read(
@@ -159,7 +243,7 @@ pub(super) fn read(
         return Err(Bad);
     }
     let mut c = Cursor::straight(d, &class, outer, 1, 1, 16)?;
-    let (sdk, api) = c.begin_if_supported()?;
+    let (sdk, api) = c.if_supported(true)?;
     let first = c.finish(1)?;
     let row = Table::read(d, 80, 8)?.at(usize::from(sdk))?;
     if symbols.ty(d.u16(row)?)? != VERSION
@@ -222,6 +306,7 @@ pub(super) fn read(
         c.finish(1)?,
         Begin {
             end_name: end.name.clone(),
+            closing: closing(symbols, &class, end, &helper, sdk).ok(),
             sdk,
             api,
             service,

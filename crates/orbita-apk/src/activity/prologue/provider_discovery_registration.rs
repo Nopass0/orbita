@@ -221,7 +221,11 @@ impl Runtime {
             let graph = entry.objects.as_ref().ok_or(Bad)?;
             let map = self.helper.resolved.as_ref().ok_or(Bad)?;
             let active = self.bundle.visiting.as_ref().ok_or(Bad)?;
-            let owner = self.probe.receiver.publication.confirm(map, current)?;
+            let owner = self
+                .probe
+                .receiver_at(self.bundle.selected.ok_or(Bad)?, current)?
+                .publication
+                .confirm(map, current)?;
             if self.probe.activation.owner != Some(owner)
                 || active.contains(&current)
                 || self.calls[slot] != 2
@@ -231,6 +235,29 @@ impl Runtime {
             }
             writeln!(out,"APK prologue provider accessor={}/{} calls={} steps={} singleton={} owner_type={} initializer={} remove={} visiting={} put={} cached={}",
                 link.file,action.getter,self.calls[slot],self.steps[slot],graph.singleton,graph.owner,class.ty,calls.remove,active.len(),calls.put,map.len()).map_err(|_|Bad)?;
+            if let Some(end) = trace.begin.closing.as_ref()
+                && let Some(slot) = end.slot
+            {
+                let done = self
+                    .probe
+                    .completed
+                    .iter()
+                    .find(|d| d.index == current)
+                    .ok_or(Bad)?;
+                let name = done.launch.label()?;
+                let step = self.trace.closed_at(done.depth + 1, name)?;
+                if done.value != owner
+                    || self
+                        .calls
+                        .get(slot..slot + 2)
+                        .is_none_or(|v| v.contains(&0))
+                {
+                    return Err(Bad);
+                }
+                return writeln!(out,"APK prologue provider end={}/{} calls={} steps={} bridge={} calls={} steps={} service={} section={} ended_step={} returned={}/{}",
+                    link.file,trace.lookup.end,self.calls[slot],self.steps[slot],end.api,self.calls[slot+1],self.steps[slot+1],
+                    end.service,name.escape_default(),step,link.file,bundle.sites.target).map_err(|_|Bad);
+            }
             return writeln!(
                 out,
                 "APK prologue provider waiting={}/{} {}->{}()V",

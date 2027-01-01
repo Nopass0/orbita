@@ -36,6 +36,7 @@ struct Dependencies {
     open: bool,
     read: bool,
     checked: bool,
+    exhausted: bool,
 }
 impl Dependencies {
     fn new(owner: usize, child: Option<usize>, argument: Option<Value>) -> Result<Self> {
@@ -49,6 +50,7 @@ impl Dependencies {
             open: false,
             read: false,
             checked: false,
+            exhausted: false,
         })
     }
     fn is_empty(&self, object: Value) -> Result<bool> {
@@ -63,11 +65,12 @@ impl Dependencies {
         self.open = true;
         Ok(self.iterator)
     }
-    fn has_next(&self, object: Value) -> Result<bool> {
+    fn has_next(&mut self, object: Value) -> Result<bool> {
         if self.iterator != object || !self.open {
             return Err(Bad);
         }
-        Ok(!self.read && self.child.is_some())
+        self.exhausted = self.read || self.child.is_none();
+        Ok(!self.exhausted)
     }
     fn next(&mut self, object: Value) -> Result<Value> {
         if !self.has_next(object)? {
@@ -82,6 +85,10 @@ impl Dependencies {
         }
         self.checked = true;
         Ok(())
+    }
+    fn ready(&self, map: &BTreeMap<usize, Value>) -> bool {
+        self.child
+            .is_none_or(|child| self.checked && self.exhausted && map.contains_key(&child))
     }
     fn selected(&self, class: Value) -> Result<usize> {
         let child = self.child.ok_or(Bad)?;
@@ -217,7 +224,9 @@ impl Event<'_> {
                 || target != usize::from(bridge.target)
                 || frame.get(args[0])? != receiver.object()
                 || frame.get(args[1])? != Value::Application
-                || receiver.returned(current)?.child.is_some()
+                || !receiver
+                    .returned(current)?
+                    .ready(r.helper.resolved.as_ref().ok_or(Bad)?)
                 || r.calls[slot] != 1
             {
                 return Err(Bad);
@@ -317,6 +326,38 @@ impl Event<'_> {
             .as_ref()
             .and_then(|b| b.get(current))
             .ok_or(Bad)?;
+        if r.probe.receiver.inserted() {
+            let trace = link.trace.as_ref().ok_or(Bad)?;
+            let object = r
+                .probe
+                .receiver
+                .publication
+                .confirm(r.helper.resolved.as_ref().ok_or(Bad)?, current)?;
+            let depth = r.probe.parents.len() + 1;
+            let label = r.probe.launch.label()?;
+            return match op {
+                Op::Invoke {
+                    target: Call::Local(id),
+                    argc: 0,
+                    ..
+                } if id == usize::from(trace.lookup.end) => {
+                    if let Some(at) = trace.begin.closing.as_ref().and_then(|c| c.slot) {
+                        r.trace.request_end(depth, label)?;
+                        self.provider_frame(state, start, link.slot + at, &[])?;
+                        Ok(false)
+                    } else {
+                        r.waiting = Some(trace.lookup.end);
+                        Ok(true)
+                    }
+                }
+                Op::Return(Some(src)) if frame.get(src)? == object => {
+                    r.trace.closed_at(depth, label)?;
+                    r.probe.resume(current, object)?;
+                    Ok(true)
+                }
+                _ => Err(Bad),
+            };
+        }
         if r.probe.receiver.publishing() {
             return r.publish_service(link, op, frame, current);
         }
@@ -400,12 +441,25 @@ impl Event<'_> {
                             link.slot + 9,
                             &[HELPER, token(child)?, VISITING],
                         )?;
-                        return Ok(true);
+                        let r = state.discovery.as_ref().ok_or(Bad)?;
+                        if r.waiting.is_some() {
+                            return Ok(true);
+                        }
+                        let done = r.probe.completed.last().ok_or(Bad)?;
+                        if r.probe.current(r.bundle.selected.ok_or(Bad)?) != current
+                            || done.index != child
+                            || r.helper.resolved.as_ref().ok_or(Bad)?.get(&child)
+                                != Some(&done.value)
+                        {
+                            return Err(Bad);
+                        }
+                        // This invoke has no move-result in its caller.
+                        return Ok(false);
                     }
                     2 if id == sites.create
                         && object == instance
                         && frame.get(args[1])? == Value::Application
-                        && list.child.is_none() =>
+                        && list.ready(r.helper.resolved.as_ref().ok_or(Bad)?) =>
                     {
                         if init.bridges.is_some() {
                             self.provider_frame(
@@ -434,6 +488,33 @@ impl Event<'_> {
         Ok(false)
     }
 }
+// The bridge executes one service at entry. A completed bridge has
+// also transferred the result and returned the same reference.
+fn bridge_counts(
+    calls: &[usize],
+    steps: &[usize],
+    resolved: &BTreeMap<usize, Value>,
+    active: Option<usize>,
+) -> Result<()> {
+    if calls.len() != steps.len()
+        || resolved.keys().any(|&index| index >= calls.len())
+        || active.is_some_and(|index| index >= calls.len() || resolved.contains_key(&index))
+    {
+        return Err(Bad);
+    }
+    for (index, (&calls, &steps)) in calls.iter().zip(steps.iter()).enumerate() {
+        let expected = if resolved.contains_key(&index) {
+            3
+        } else {
+            usize::from(active == Some(index))
+        };
+        if calls != expected || steps != expected {
+            return Err(Bad);
+        }
+    }
+    Ok(())
+}
+
 impl Runtime {
     pub(in super::super) fn pending_method(&self, link: &Discovery) -> Result<u16> {
         let Some(trace) = link.trace.as_ref() else {
@@ -471,8 +552,11 @@ impl Runtime {
         }
         if let Some(child) = list.child {
             list.selected(token(child)?)?;
-            Ok(bundle.sites.target)
-        } else if let Some(bridges) = &init.bridges {
+            if !list.ready(self.helper.resolved.as_ref().ok_or(Bad)?) {
+                return Ok(bundle.sites.target);
+            }
+        }
+        if let Some(bridges) = &init.bridges {
             if let Some(next) = init.eager.iter().find(|b| b.index == current) {
                 self.probe.eager.ready(current)?;
                 if let Some(hooks) = &next.hooks {
@@ -539,7 +623,20 @@ impl Runtime {
         {
             return Err(Bad);
         }
-        for depth in 0..=self.probe.parents.len() {
+        if let Some(targets) = &init.bridges {
+            let receiver = &self.probe.receiver;
+            let pending = (!receiver.inserted()
+                && receiver.list.as_ref().is_some_and(|l| l.ready(resolved)))
+            .then(|| self.probe.current(first));
+            let slots = bridges..bridges + targets.len();
+            bridge_counts(
+                self.calls.get(slots.clone()).ok_or(Bad)?,
+                self.steps.get(slots).ok_or(Bad)?,
+                resolved,
+                pending,
+            )?;
+        }
+        for depth in 0..self.probe.records() {
             let (current, receiver, _) = self.probe.activation(first, depth)?;
             let binding = bindings.get(current).ok_or(Bad)?;
             let constructor = bundle
@@ -560,7 +657,12 @@ impl Runtime {
             if let Some(index) = binding.child {
                 list.selected(token(index)?)?;
                 let class = bundle.classes.get(index).ok_or(Bad)?;
-                let action = if depth < self.probe.parents.len() {
+                let action = if list.ready(resolved) {
+                    if self.probe.activation(first, depth + 1)?.0 != index {
+                        return Err(Bad);
+                    }
+                    "returned"
+                } else if depth < self.probe.parents.len() {
                     if self.probe.parents.get(depth).ok_or(Bad)?.child != index {
                         return Err(Bad);
                     }
@@ -570,18 +672,15 @@ impl Runtime {
                 };
                 writeln!(out,"APK prologue provider dependency={}/{} {} {action}={}/{} {}(Ljava/lang/Class;Ljava/util/Set;)Ljava/lang/Object;",
                     link.file,class.ty,class.name.escape_default(),link.file,bundle.sites.target,bundle.sites.name.escape_default()).map_err(|_|Bad)?;
-            } else if let Some(targets) = &init.bridges {
-                if depth != self.probe.parents.len()
-                    || self
-                        .calls
-                        .get(bridges..bridges + targets.len())
-                        .ok_or(Bad)?
-                        .iter()
-                        .enumerate()
-                        .any(|(n, &count)| count != usize::from(n == current))
-                {
-                    return Err(Bad);
-                }
+            }
+        }
+        for depth in (0..self.probe.records()).rev() {
+            let (current, receiver, _) = self.probe.activation(first, depth)?;
+            let binding = bindings.get(current).ok_or(Bad)?;
+            if !receiver.list.as_ref().ok_or(Bad)?.ready(resolved) {
+                continue;
+            }
+            if let Some(targets) = &init.bridges {
                 let target = targets.get(current).ok_or(Bad)?;
                 let slot = bridges + current;
                 let eager = init.eager.iter().find(|b| b.index == current);
@@ -604,7 +703,8 @@ impl Runtime {
                     writeln!(out,"APK prologue provider typed={} calls={} steps={} reused={} getClass={} membership={} calls={} steps={} discovered=true",
                         target.target,self.calls[slot],self.steps[slot],next.factory,next.class_of,next.check,self.calls[slot+1],self.steps[slot+1]).map_err(|_|Bad)?;
                     if next.hooks.is_some() {
-                        return self.report_hooks(link, current, out);
+                        self.report_hooks(link, current, out)?;
+                        continue;
                     }
                     writeln!(
                         out,
@@ -628,6 +728,37 @@ impl Runtime {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn provider_initialization_report_counts_all_bridge_returns_and_the_resumed_caller() {
+        let mut map = BTreeMap::new();
+        assert_eq!(bridge_counts(&[0, 1], &[0, 1], &map, Some(1)), Ok(()));
+        assert!(bridge_counts(&[0, 3], &[0, 3], &map, Some(1)).is_err());
+        map.insert(1, Value::Object(8));
+        assert_eq!(bridge_counts(&[0, 3], &[0, 3], &map, None), Ok(()));
+        assert_eq!(bridge_counts(&[1, 3], &[1, 3], &map, Some(0)), Ok(()));
+        for calls in [[0, 1], [1, 1], [0, 3], [3, 1], [1, 2], [1, 4]] {
+            assert!(bridge_counts(&calls, &[1, 3], &map, Some(0)).is_err());
+            assert!(bridge_counts(&[1, 3], &calls, &map, Some(0)).is_err());
+        }
+        assert!(bridge_counts(&[0, 3], &[0, 3], &map, Some(1)).is_err());
+        assert!(bridge_counts(&[1], &[1], &map, Some(0)).is_err());
+    }
+
+    #[test]
+    fn provider_initialization_completed_dependency_needs_cast_cache_and_iterator_end() {
+        let key = token(1).unwrap();
+        let map = BTreeMap::from([(1, Value::Object(14))]);
+        let mut list = Dependencies::new(0, Some(1), Some(key)).unwrap();
+        let iter = list.iterator(list.list).unwrap();
+        assert_eq!(list.next(iter), Ok(key));
+        assert!(!list.ready(&map));
+        list.cast(key).unwrap();
+        assert!(!list.ready(&map));
+        assert_eq!(list.has_next(iter), Ok(false));
+        assert!(!list.ready(&BTreeMap::new()));
+        assert!(list.ready(&map));
+    }
+
     #[test]
     fn provider_initialization_publishes_after_the_selected_constructor_returns() {
         let mut receiver = Receiver::default();
