@@ -52,6 +52,52 @@ mod tests {
         assert_eq!(vm.peak_resident_kib(), peak * KIB);
     }
 
+    #[cfg(not(feature = "tools"))]
+    #[test]
+    fn dontneed_failure_before_the_first_chunk_keeps_one_reservation() {
+        use crate::context::RELEASE;
+        let mut vm = Memory::default();
+        vm.map_as(AT, 4 * PAGE, 3, true).unwrap();
+        vm.put(AT + PAGE, 37).unwrap();
+        vm.protect(AT, 4 * PAGE, 0).unwrap();
+        vm.page_probe = Some(|op, _, _, _| op != RELEASE);
+        assert_eq!(vm.advise(AT + PAGE, 2 * PAGE, 4), Err(ENOMEM));
+        vm.page_probe = None;
+        assert_eq!(vm.areas.len(), 1);
+        check(&vm, 4, 4);
+        vm.protect(AT, 4 * PAGE, 3).unwrap();
+        assert_eq!(vm.word(AT + PAGE), Ok(37));
+    }
+
+    #[cfg(not(feature = "tools"))]
+    #[test]
+    fn dontneed_failure_in_a_later_chunk_preserves_a_sparse_reservation() {
+        use crate::context::{MAP_CHUNK, RELEASE};
+        const CUT: u64 = AT + PAGE;
+        const STOP: u64 = CUT + MAP_CHUNK;
+        const LEN: u64 = MAP_CHUNK + 4 * PAGE;
+        let mut vm = Memory::default();
+        vm.map_as(AT, LEN, 3, true).unwrap();
+        for (p, value) in [(AT, 11), (CUT, 23), (STOP, 37), (AT + LEN - PAGE, 41)] {
+            vm.put(p, value).unwrap();
+        }
+        vm.protect(AT, LEN, 0).unwrap();
+        vm.page_probe = Some(|op, at, _, _| op != RELEASE || at != STOP);
+        assert_eq!(vm.advise(CUT, MAP_CHUNK + 2 * PAGE, 4), Err(ENOMEM));
+        vm.page_probe = None;
+        check(&vm, 4, LEN / PAGE);
+        assert_eq!(vm.areas.len(), 3);
+        assert!(!vm.areas[1].backed);
+        assert_eq!((vm.areas[1].lo, vm.areas[1].hi), (CUT, STOP));
+        assert!(vm.areas.iter().all(|a| a.anonymous && a.prot == 0));
+        vm.protect(AT, LEN, 3).unwrap();
+        check(&vm, LEN / PAGE, LEN / PAGE);
+        assert_eq!(vm.word(AT), Ok(11));
+        assert_eq!(vm.word(CUT), Ok(0));
+        assert_eq!(vm.word(STOP), Ok(37));
+        assert_eq!(vm.word(AT + LEN - PAGE), Ok(41));
+    }
+
     #[test]
     fn unmap_uses_only_the_slots_needed_for_surviving_edges() {
         let mut vm = Memory::default();

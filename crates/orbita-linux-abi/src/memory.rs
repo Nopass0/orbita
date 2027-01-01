@@ -826,21 +826,16 @@ impl Memory {
             && area.lo < end
         {
             if area.backed {
-                let mut cursor = at.max(area.lo);
-                let limit = end.min(area.hi);
-                while cursor < limit {
-                    // Only one chunk is atomic. Never describe already
-                    // returned frames as accessible after a later failure.
-                    let next = limit.min(cursor + MAP_CHUNK);
-                    if let Err(e) = self.change(RELEASE, cursor, next, 0) {
-                        if released != 0 {
-                            self.finish_release(first, last, at, cursor, released);
-                        }
-                        return Err(e);
+                let lo = at.max(area.lo);
+                let hi = end.min(area.hi);
+                if let Err((cursor, e)) = self.release_pages(lo, hi) {
+                    released += cursor - lo;
+                    if released != 0 {
+                        self.finish_release(first, last, at, cursor, released);
                     }
-                    released += next - cursor;
-                    cursor = next;
+                    return Err(e);
                 }
+                released += hi - lo;
             }
             if area.hi > end {
                 break;
@@ -848,6 +843,17 @@ impl Memory {
             last += 1;
         }
         self.finish_release(first, last, at, end, released);
+        Ok(())
+    }
+
+    // One chunk is atomic. On failure report the first page still
+    // backed, so both munmap and MADV_DONTNEED can publish the prefix.
+    fn release_pages(&mut self, mut lo: u64, hi: u64) -> core::result::Result<(), (u64, i32)> {
+        while lo < hi {
+            let next = hi.min(lo + MAP_CHUNK);
+            self.change(RELEASE, lo, next, 0).map_err(|e| (lo, e))?;
+            lo = next;
+        }
         Ok(())
     }
 
@@ -994,11 +1000,15 @@ impl Memory {
         let start = self.first_for_copy(at);
         let mut stop = start;
         let mut releasing = false;
+        let mut may_split = false;
         for area in self.areas[start..].iter().take_while(|a| a.lo < end) {
             if !area.anonymous || area.prot != 0 && area.prot & 2 == 0 {
                 return Err(EINVAL);
             }
-            releasing |= area.backed && area.prot == 0;
+            if area.backed && area.prot == 0 {
+                releasing = true;
+                may_split |= area.hi.min(end) - area.lo.max(at) > MAP_CHUNK;
+            }
             stop += 1;
         }
         let (first, last) = if releasing {
@@ -1006,13 +1016,28 @@ impl Memory {
         } else {
             (start, stop)
         };
+        // At most one partial failure. Reserve its boundary before
+        // changing any backing or clearing live writable bytes.
+        if may_split && self.areas.try_reserve(1).is_err() {
+            self.merge(first, last);
+            return Err(ENOMEM);
+        }
         for i in first..last {
             let a = self.areas[i];
             if !a.backed {
                 continue;
             }
             if a.prot == 0 {
-                self.change(RELEASE, a.lo, a.hi, 0)?;
+                if let Err((cursor, e)) = self.release_pages(a.lo, a.hi) {
+                    if cursor != a.lo {
+                        self.areas[i].hi = cursor;
+                        self.areas[i].backed = false;
+                        self.areas.insert(i + 1, Area { lo: cursor, ..a });
+                        self.resident.remove(cursor - a.lo);
+                    }
+                    self.merge(first, last + usize::from(cursor != a.lo));
+                    return Err(e);
+                }
                 self.areas[i].backed = false;
                 self.resident.remove(a.hi - a.lo);
                 continue;
@@ -1020,7 +1045,12 @@ impl Memory {
             let lo = a.lo.max(at);
             let hi = a.hi.min(end);
             #[cfg(target_os = "uefi")]
-            if !context::clear(lo, (hi - lo) as usize) { return Err(EFAULT); }
+            if !context::clear(lo, (hi - lo) as usize) {
+                if releasing {
+                    self.merge(first, last);
+                }
+                return Err(EFAULT);
+            }
             #[cfg(target_os = "orbita")]
             // SAFETY: the range is a committed, writable, private guest
             // mapping. All of its guest threads are stopped during this call.
