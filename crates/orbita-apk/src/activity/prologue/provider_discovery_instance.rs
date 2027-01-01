@@ -4,6 +4,8 @@
 use super::*;
 #[path = "provider_discovery_arrays.rs"]
 mod arrays;
+#[path = "provider_discovery_compat.rs"]
+mod helper;
 
 #[derive(Default)]
 pub(super) struct Construction {
@@ -16,6 +18,8 @@ pub(super) struct Construction {
     initialized: Option<Value>,
     level: Option<i32>,
     helper: Option<Value>,
+    progress: helper::Progress,
+    pub(super) finished: Option<Value>,
 }
 
 impl Construction {
@@ -160,6 +164,10 @@ impl Event<'_> {
                     h.put(object, field, value)?;
                 } else if field == i.handler_field && Some(value) == result.handler {
                     h.set_handler(object, field, value)?;
+                } else if i.internal.as_ref().is_some_and(|x| field == x.field)
+                    && Some(value) == result.progress.built
+                {
+                    h.put(object, field, value)?;
                 } else if field == i.callbacks && Some(value) == result.initialized {
                     h.put(object, field, value)?;
                 } else {
@@ -286,8 +294,57 @@ impl Event<'_> {
                 && Some(frame.get(args[0])?) == result.helper
                 && frame.get(args[1])? == object =>
             {
-                h.suspend(f.constructor, object)?;
-                r.waiting = Some(i.helper_ctor);
+                if let Some(x) = i.internal.as_ref() {
+                    h.enter(i.helper_ctor, result.helper)?;
+                    self.provider_frame(
+                        state,
+                        start,
+                        link.slot + x.slot,
+                        &[frame.get(args[0])?, object],
+                    )?;
+                } else {
+                    h.suspend(f.constructor, object)?;
+                    r.waiting = Some(i.helper_ctor);
+                    return Ok(true);
+                }
+            }
+            Op::Invoke {
+                target: Call::Local(id),
+                argc: 1,
+                args,
+            } if i
+                .internal
+                .as_ref()
+                .is_some_and(|x| id == usize::from(x.load))
+                && frame.get(args[0])? == object =>
+            {
+                let x = i.internal.as_ref().ok_or(Bad)?;
+                if let Some(a) = &x.access {
+                    let lock = result.lock.ok_or(Bad)?;
+                    let outcome = self.provider_frame(state, start, link.slot + a.slot, &[object]);
+                    let d = &mut state.discovery.as_mut().ok_or(Bad)?.probe.deferred;
+                    if let Err(error) = outcome {
+                        d.construction.progress.release(&mut d.heap, lock, thread)?;
+                        return Err(error);
+                    }
+                    d.heap.unlocked(lock)?;
+                } else {
+                    h.suspend(f.constructor, object)?;
+                    r.waiting = Some(x.load);
+                    return Ok(true);
+                }
+            }
+            Op::Return(None)
+                if result.progress.done == Some(object) && result.finished.is_none() =>
+            {
+                result.verified(
+                    h,
+                    config,
+                    &i.pairs,
+                    [i.lock_field, i.state, i.handler_field],
+                )?;
+                h.finish(f.constructor)?;
+                result.finished = Some(object);
                 return Ok(true);
             }
             _ => return Err(Error::Framework),

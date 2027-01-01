@@ -31,6 +31,8 @@ pub(crate) struct Binding {
     pub setup: Option<glyph::Setup>,
     pub factory: Option<singleton::Factory>,
     pub instance: Option<instance::Instance>,
+    pub delay_owner: String,
+    pub delay_name: String,
 }
 
 fn allocation(c: &mut Cursor<'_>) -> Result<(u8, u16)> {
@@ -227,8 +229,19 @@ impl Binding {
             singleton::Factory::capture(s, &service, def, initialize, object_init, &base).ok()
         });
         let instance = setup.as_ref().zip(factory.as_ref()).and_then(|(g, f)| {
-            instance::Instance::capture(s, &service, def, &base, g, f, sdk, object_init, locate)
-                .ok()
+            instance::Instance::capture(
+                s,
+                &service,
+                def,
+                &base,
+                g,
+                f,
+                delay.id,
+                sdk,
+                object_init,
+                locate,
+            )
+            .ok()
         });
         let bodies = [body, c.finish(2)?, loader_body];
         let mut classes = vec![local];
@@ -259,6 +272,8 @@ impl Binding {
             setup,
             factory,
             instance,
+            delay_owner: caller.descriptor.clone(),
+            delay_name: delay.name.clone(),
         })
     }
 

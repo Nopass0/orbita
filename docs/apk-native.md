@@ -2711,9 +2711,14 @@ Telegram FOSS вызывается `LifecycleDispatcher.init(Context)`.
 из самого приложения. [Статический инициализатор](../crates/orbita-apk/src/activity/prologue/provider_discovery_arrays.rs)
 создаёт два массива длины ноль разных типов. Конструктор
 `ArraySet()` передаёт нулевую ёмкость в `ArraySet(int)`.
-После проверки исходной коллекции и повторного чтения SDK
-следующим ожидается вызов `CompatInternal19.<init>`.
-При выходе монитор освобождается без публикации экземпляра.
+После повторного чтения SDK два [конструктора](../crates/orbita-apk/src/dex/read/api/provider_start/discovery_helper.rs)
+сохраняют взаимные ссылки. [Проверка стратегии](../crates/orbita-apk/src/dex/read/api/provider_start/discovery_locks.rs)
+связывает обращение к блокировке записи и последующее чтение
+состояния на том же объекте, включая обработчики исключений.
+При ручной загрузке `getLoadState` возвращает 3. Конструктор завершается.
+[Фабрика](../crates/orbita-apk/src/activity/prologue/provider_discovery_singleton.rs)
+публикует именно этот экземпляр и освобождает монитор. Следующая
+операция инициализатора — `delayUntilFirstResume`.
 Загрузка шрифтов и проверка отдельных глифов здесь не запускались.
 Четвёртый `onCreate` ещё не вернул результат. До его завершения
 `Application.onCreate` и Activity не вызываются.

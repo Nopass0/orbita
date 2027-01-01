@@ -52,7 +52,7 @@ def counts(arm, providers=False):
     image = base["totals"](arm, True)[0]
     calls, steps = sum(m[3] for m in ROUTE), sum(m[4] for m in ROUTE)
     if providers:
-        return image + (39888 if arm else 29016), calls + 1298, steps + 1714
+        return image + (41204 if arm else 29942), calls + 1332, steps + 1753
     return image, calls, steps
 
 
@@ -187,19 +187,21 @@ def expected(arm, level, providers=False):
             "section=ProcessLifecycleInitializer ended_step=1701 returned=3/24716",
             "provider interface=24729 bridge=3/18883 calls=1 steps=1 invoking=3/18882 "
             "(Landroid/content/Context;)Ljava/lang/Boolean;",
-            f"provider deferred=3/18882 calls=4 steps=6 sdk={level} config=2657 constructor=18868 calls=5 steps=6",
+            f"provider deferred=3/18882 calls=5 steps=7 sdk={level} config=2657 constructor=18868 calls=5 steps=6",
             "provider loader=3/2660 constructor=18875 calls=5 steps=5 getApplicationContext=590 field=9247 returned=true",
             "provider configuration_base=3/18804 calls=10 steps=12 checker=2641 field=9197 loader_field=9200",
             "provider glyph_clinit=3/18780 calls=4 steps=4 thread_local=9188 constructor=18781 calls=6 steps=7 "
             "paint=9187 size_bits=0x41200000",
             "provider require=3/15374 calls=1 steps=2 reference=18869 setter=18810 calls=2 steps=2 strategy=9199 value=1",
             "provider static_factory=3/2655 clinit=18829 calls=7 steps=7 locks=9213,9206 invoke=18843 "
-            "calls=6 steps=9 volatile=9238 monitor_released=true published=false",
-            "provider instance=3/18830 calls=33 steps=37 lock=9230 state=9231 value=3 copied=8 handler=9232 queue=2",
+            "calls=9 steps=14 volatile=9238 monitor_released=true published=true",
+            "provider instance=3/18830 calls=36 steps=40 lock=9230 state=9231 value=3 copied=8 handler=9232 queue=2",
             "provider collection=3/1416 clinit=10779 calls=5 steps=6 arrays=5701,5702 ctor=10780 calls=2 steps=3 "
             f"sized=10781 calls=7 steps=10 size=0 callbacks=9229 sdk={level}",
-            "provider waiting=3/18787 Landroidx/emoji2/text/EmojiCompat$CompatInternal19;->"
-            "<init>(Landroidx/emoji2/text/EmojiCompat;)V",
+            "provider compat=3/2644 ctor=18787 calls=2 steps=2 parent=18796 calls=3 steps=3 backref=9193 helper=9228",
+            "provider metadata=3/18848 calls=12 steps=15 strategy=1 getter=18836 calls=10 steps=10 state=3 released=true",
+            "provider waiting=3/18884 Landroidx/emoji2/text/EmojiCompatInitializer;->"
+            "delayUntilFirstResume(Landroid/content/Context;)V",
             ATTACHED,
         ]
     return rows + [
@@ -246,11 +248,11 @@ def validate(text, arm, level, providers=False):
             "ordinary_initialized_providers": 3, "ordinary_pending_providers": len(PROVIDERS) - 3,
             "ordinary_guest_open_ms": timings[1],
             "diagnostic_attach_api": level, "code_bytes": event[0], "calls": event[1], "steps": event[2],
-            "completed_methods": len(ROUTE) + (94 if providers else 0),
+            "completed_methods": len(ROUTE) + (100 if providers else 0),
             "pending_providers": len(PROVIDERS) - (3 if providers else 0),
             "provider_xml": "res/xml/provider_paths.xml", "declared_roots": 4,
-            "provider_methods_compiled": 101 if providers else 3,
-            "provider_code_bytes": (39888 if arm else 29016) if providers else (568 if arm else 400),
+            "provider_methods_compiled": 105 if providers else 3,
+            "provider_code_bytes": (41204 if arm else 29942) if providers else (568 if arm else 400),
             "provider_invoked": providers, "provider_attached": providers, "provider_published": False, "provider_on_create": providers,
             "provider_super_bound": providers, "pending_provider_method": 24726 if providers else None,
             "next_provider_constructed": providers,
@@ -326,7 +328,7 @@ def validate(text, arm, level, providers=False):
             "emoji_instance_lock": 9213 if providers else None,
             "emoji_configuration_lock": 9206 if providers else None,
             "emoji_instance_field": 9238 if providers else None,
-            "emoji_published": False if providers else None,
+            "emoji_published": True if providers else None,
             "emoji_constructor": [3, 18830] if providers else None,
             "emoji_load_state": 3 if providers else None,
             "emoji_copied_fields": 8 if providers else None,
@@ -335,7 +337,11 @@ def validate(text, arm, level, providers=False):
             "emoji_array_constructor": [3, 10780] if providers else None,
             "emoji_sized_constructor": [3, 10781] if providers else None,
             "emoji_callback_count": 0 if providers else None,
-            "pending_initializer_method": [3, 18787] if providers else None,
+            "emoji_helper_constructor": [3, 18787] if providers else None,
+            "emoji_helper_parent": [3, 18796] if providers else None,
+            "emoji_load_method": [3, 18848] if providers else None,
+            "emoji_get_state": [3, 18836] if providers else None,
+            "pending_initializer_method": [3, 18884] if providers else None,
             "provider_metadata_entries": 2 if providers else None,
             "pending_trace_section": "Startup" if providers else None,
             "pending_static_target": None,

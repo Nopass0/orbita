@@ -4,6 +4,8 @@
 use super::*;
 #[path = "discovery_arrays.rs"]
 mod arrays;
+#[path = "discovery_helper.rs"]
+mod internal;
 const LOCK: &str = "Ljava/util/concurrent/locks/ReentrantReadWriteLock;";
 const API: &str = "Ljava/util/concurrent/locks/ReadWriteLock;";
 const HANDLER: &str = "Landroid/os/Handler;";
@@ -34,6 +36,8 @@ pub(crate) struct Instance {
     pub helper_ctor: u16,
     pub helper_name: String,
     pub helper_signature: String,
+    pub internal: Option<internal::Helper>,
+    pub delay: u16,
 }
 
 struct Fields(Vec<(u16, usize, u16)>);
@@ -149,10 +153,10 @@ fn helper(
     s: &mut Symbols<'_, '_>,
     class: &DexClass,
     locate: &impl Fn(&str) -> Option<usize>,
-) -> Result<(u8, Local, DexClass, u16)> {
+) -> Result<(u8, Local, DexClass, u16, usize)> {
     let (dst, ty) = allocation(c)?;
     let id = c.invoke(0x70, &[dst, c.this])?;
-    let (_, local, child) = open(s, class, id, false, locate)?;
+    let (def, local, child) = open(s, class, id, false, locate)?;
     let m = declared(&child, id, &[0x10000, 0x10001, 0x10004])?;
     if local.ty != ty
         || !child.interfaces.is_empty()
@@ -162,11 +166,23 @@ fn helper(
     {
         return Err(Bad);
     }
-    Ok((dst, local, child, id))
+    Ok((dst, local, child, id, def))
 }
 
 impl Instance {
+    pub(crate) fn publishes(&self) -> bool {
+        self.internal
+            .as_ref()
+            .is_some_and(|helper| helper.access.is_some())
+    }
     pub(crate) fn pending(&self) -> u16 {
+        if let Some(helper) = self.internal.as_ref() {
+            return if self.publishes() {
+                self.delay
+            } else {
+                helper.load
+            };
+        }
         if self.arrays.is_some() {
             self.helper_ctor
         } else {
@@ -180,6 +196,7 @@ impl Instance {
         base: &Class,
         g: &glyph::Setup,
         f: &singleton::Factory,
+        delay: u16,
         sdk: u16,
         object_init: u16,
         locate: &impl Fn(&str) -> Option<usize>,
@@ -281,10 +298,10 @@ impl Instance {
         if sdk != version {
             return Err(Bad);
         }
-        let (dst, plain, older, _) = helper(&mut c, s, class, locate)?;
+        let (dst, plain, older, parent, parent_def) = helper(&mut c, s, class, locate)?;
         let merge = c.short_jump()?;
         c.target(jump)?;
-        let (other, newer, child, helper_ctor) = helper(&mut c, s, class, locate)?;
+        let (other, newer, child, helper_ctor, child_def) = helper(&mut c, s, class, locate)?;
         if older.parent.as_deref() != Some(OBJECT)
             || older.access & 0x10 != 0
             || child.parent.as_ref() != Some(&older.descriptor)
@@ -293,7 +310,7 @@ impl Instance {
             return Err(Bad);
         }
         c.target(merge)?;
-        fields.take(s, glyph::store(&mut c, 0x5b, dst)?, 0x12, &older.descriptor)?;
+        let field = fields.take(s, glyph::store(&mut c, 0x5b, dst)?, 0x12, &older.descriptor)?;
         let load = c.invoke(0x70, &[c.this])?;
         let method = declared(class, load, &[2])?;
         if !fields.0.is_empty()
@@ -307,7 +324,24 @@ impl Instance {
         c.ops.push(Op::Return(None));
         let arrays =
             arrays::Arrays::capture(s, &callbacks_class, collection_def, ctor, object_init).ok();
+        let internal = arrays.as_ref().and_then(|_| {
+            internal::Helper::capture(
+                s,
+                class,
+                (&older, parent, parent_def),
+                (&child, helper_ctor, child_def),
+                field,
+                method,
+                object_init,
+                lock_field,
+                state,
+                pairs[6].1,
+            )
+            .ok()
+        });
         Ok(Self {
+            internal,
+            delay,
             arrays,
             callbacks: callbacks_field,
             source,
@@ -362,6 +396,13 @@ impl Instance {
         {
             allowance += extra;
             self.arrays = Some(arrays);
+        }
+        if let Some(mut internal) = self.internal.take()
+            && let Some(arrays) = self.arrays.as_ref()
+            && let Some(extra) = internal.install(start, arrays.slot + 3, edges)
+        {
+            allowance += extra;
+            self.internal = Some(internal);
         }
         Some(allowance)
     }

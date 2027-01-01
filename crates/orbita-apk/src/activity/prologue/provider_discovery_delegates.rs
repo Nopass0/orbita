@@ -111,7 +111,7 @@ impl Receiver {
         self.phase = Phase::Allocated;
         Ok(self.object())
     }
-    fn object(&self) -> Value {
+    pub(super) fn object(&self) -> Value {
         Value::Object(usize::MAX - 96 - self.owner)
     }
     fn check(&self, owner: usize, phase: Phase) -> Result<()> {
@@ -609,6 +609,7 @@ impl Runtime {
                                 b.context,
                                 f.constructor,
                                 b.instance.as_ref().map(|i| i.pending()),
+                                b.instance.as_ref().is_some_and(|i| i.publishes()),
                             );
                         }
                         return self

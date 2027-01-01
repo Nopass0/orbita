@@ -185,6 +185,9 @@ impl Runtime {
         }
         writeln!(out,"APK prologue provider collection={}/{} clinit={} calls={} steps={} arrays={},{} ctor={} calls={} steps={} sized={} calls={} steps={} size={} callbacks={} sdk={}",
                  link.file,i.collection,i.clinit,calls[0],steps[0],a.arrays[0],a.arrays[1],a.init,calls[1],steps[1],a.sized,calls[2],steps[2],size,i.callbacks,level).map_err(|_|Bad)?;
+        if i.internal.is_some() {
+            return self.report_helper(link, current, out);
+        }
         writeln!(
             out,
             "APK prologue provider waiting={}/{} {}-><init>{}",

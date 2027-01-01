@@ -363,6 +363,19 @@ impl Event<'_> {
                     .and_then(|v| v.get(current))
                     .and_then(|b| b.deferred.as_ref())
                     .and_then(|b| b.instance.as_ref())
+                    .and_then(|i| i.internal.as_ref())
+                    .is_some_and(|x| {
+                        inside(x.slot, 2) || x.access.as_ref().is_some_and(|a| inside(a.slot, 2))
+                    })
+                {
+                    return self.compat_service(state, start, slot, op, frame);
+                }
+                if init
+                    .bridges
+                    .as_ref()
+                    .and_then(|v| v.get(current))
+                    .and_then(|b| b.deferred.as_ref())
+                    .and_then(|b| b.instance.as_ref())
                     .and_then(|i| i.arrays.as_ref())
                     .is_some_and(|a| inside(a.slot, 3))
                 {

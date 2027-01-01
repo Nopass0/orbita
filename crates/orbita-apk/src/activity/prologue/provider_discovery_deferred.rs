@@ -116,8 +116,33 @@ impl Event<'_> {
             .and_then(|v| v.deferred.as_ref())
             .ok_or(Bad)?;
         let d = &mut r.probe.deferred;
-        if d.index != Some(current) || d.glyph.requested.is_some() {
+        if d.index != Some(current) {
             return Err(Bad);
+        }
+        if d.glyph.requested.is_some() {
+            let i = b.instance.as_ref().ok_or(Bad)?;
+            let f = b.factory.as_ref().ok_or(Bad)?;
+            let Op::Invoke {
+                target: Call::Local(id),
+                argc: 2,
+                args,
+            } = op
+            else {
+                return Err(Bad);
+            };
+            if !i.publishes()
+                || slot != b.slot
+                || id != usize::from(i.delay)
+                || frame.get(args[0])? != r.probe.receiver.object()
+                || frame.get(args[1])? != Value::Application
+                || r.waiting.is_some()
+            {
+                return Err(Bad);
+            }
+            d.gate
+                .completed(f.constructor, d.construction.finished.ok_or(Bad)?)?;
+            r.waiting = Some(i.delay);
+            return Ok(true);
         }
         match (slot.checked_sub(b.slot).ok_or(Bad)?, op) {
             (
@@ -335,6 +360,15 @@ impl Event<'_> {
                     let outcome =
                         self.provider_frame(state, start, link.slot + f.slot + 1, &[actor]);
                     let r = state.discovery.as_mut().ok_or(Bad)?;
+                    if outcome.is_ok()
+                        && r.waiting.is_none()
+                        && b.instance.as_ref().is_some_and(|i| i.publishes())
+                    {
+                        let d = &r.probe.deferred;
+                        d.gate
+                            .completed(f.constructor, d.construction.finished.ok_or(Bad)?)?;
+                        return Ok(false);
+                    }
                     let released = r.probe.deferred.gate.leave_pending(thread);
                     outcome?;
                     released?;

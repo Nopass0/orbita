@@ -17,6 +17,10 @@ enum Phase {
     Checked,
     Allocated,
     Calling,
+    Built,
+    Published,
+    Released,
+    Returned,
     Suspended,
 }
 #[derive(Default)]
@@ -37,7 +41,7 @@ impl Gate {
         fuel: &mut usize,
     ) -> Result<()> {
         if self.phase != Phase::Cold
-            || !(1..=128).contains(&allowance)
+            || !(1..=160).contains(&allowance)
             || *capacity > STEPS
             || *fuel > *capacity
         {
@@ -119,6 +123,61 @@ impl Gate {
             && self.owner.load(Ordering::Acquire) == thread.get()
             && self.instance.load(Ordering::Acquire) == 0
     }
+    fn built(&mut self, thread: NonZeroU64, id: u16, object: Value) -> Result<()> {
+        if !self.invoking(thread, object, id) {
+            return Err(Bad);
+        }
+        self.phase = Phase::Built;
+        Ok(())
+    }
+    fn publish(&mut self, thread: NonZeroU64, object: Value) -> Result<()> {
+        let Value::Object(handle) = object else {
+            return Err(Bad);
+        };
+        if self.phase != Phase::Built
+            || handle == 0
+            || self.allocated != Some(object)
+            || self.owner.load(Ordering::Acquire) != thread.get()
+        {
+            return Err(Bad);
+        }
+        self.instance
+            .compare_exchange(0, handle, Ordering::Release, Ordering::Relaxed)
+            .map_err(|_| Bad)?;
+        self.phase = Phase::Published;
+        Ok(())
+    }
+    fn release(&mut self, thread: NonZeroU64, lock: Value) -> Result<()> {
+        if self.phase != Phase::Published || self.lock != Some(lock) {
+            return Err(Bad);
+        }
+        self.owner
+            .compare_exchange(thread.get(), 0, Ordering::AcqRel, Ordering::Acquire)
+            .map_err(|_| Bad)?;
+        self.phase = Phase::Released;
+        Ok(())
+    }
+    fn returned(&mut self, object: Value) -> Result<()> {
+        if self.phase != Phase::Released
+            || self.allocated != Some(object)
+            || Value::Object(self.instance.load(Ordering::Acquire)) != object
+        {
+            return Err(Bad);
+        }
+        self.phase = Phase::Returned;
+        Ok(())
+    }
+    pub(super) fn completed(&self, id: u16, object: Value) -> Result<()> {
+        if self.phase != Phase::Returned
+            || self.owner.load(Ordering::Acquire) != 0
+            || self.target != Some(id)
+            || self.allocated != Some(object)
+            || Value::Object(self.instance.load(Ordering::Acquire)) != object
+        {
+            return Err(Bad);
+        }
+        Ok(())
+    }
     pub(super) fn leave_pending(&mut self, thread: NonZeroU64) -> Result<()> {
         self.owner
             .compare_exchange(thread.get(), 0, Ordering::AcqRel, Ordering::Acquire)
@@ -150,9 +209,15 @@ impl Deferred {
         context: u16,
         target: u16,
         nested: Option<u16>,
+        published: bool,
     ) -> Result<u16> {
         self.configured(current, id, context)?;
-        self.gate.pending(target)?;
+        if published {
+            self.gate
+                .completed(target, self.construction.actor.ok_or(Bad)?)?;
+        } else {
+            self.gate.pending(target)?;
+        }
         if self.construction.actor.is_some() != nested.is_some()
             || nested.is_some() && self.construction.actor != self.gate.allocated
         {
@@ -272,12 +337,47 @@ impl Event<'_> {
                     }
                     h.enter(f.constructor, Some(actor))?;
                     self.provider_frame(state, start, link.slot + i.slot, &[actor, config])?;
-                    if state.discovery.as_ref().ok_or(Bad)?.waiting != Some(i.pending()) {
+                    let r = state.discovery.as_mut().ok_or(Bad)?;
+                    if i.publishes() {
+                        let d = &mut r.probe.deferred;
+                        if r.waiting.is_some() || d.construction.finished != Some(actor) {
+                            return Err(Bad);
+                        }
+                        d.gate.built(thread, f.constructor, actor)?;
+                        return Ok(false);
+                    }
+                    if r.waiting != Some(i.pending()) {
                         return Err(Bad);
                     }
                 } else {
                     r.waiting = Some(f.constructor);
                 }
+                return Ok(true);
+            }
+            (
+                1,
+                Op::Startup(StartupOp::Store {
+                    field,
+                    src,
+                    opcode: 0x69,
+                }),
+            ) if field == f.instance => {
+                let object = frame.get(src)?;
+                if d.construction.finished != Some(object) {
+                    return Err(Bad);
+                }
+                h.wrappers(f.clinit, f.locks)?;
+                gate.publish(thread, object)?;
+            }
+            (
+                1,
+                Op::Monitor {
+                    register,
+                    enter: false,
+                },
+            ) => gate.release(thread, frame.get(register)?)?,
+            (1, Op::Return(Some(src))) => {
+                gate.returned(frame.get(src)?)?;
                 return Ok(true);
             }
             _ => return Err(Error::Framework),
@@ -305,7 +405,12 @@ impl Runtime {
         let g = b.setup.as_ref().ok_or(Bad)?;
         let f = b.factory.as_ref().ok_or(Bad)?;
         let d = &self.probe.deferred;
-        d.gate.pending(f.constructor)?;
+        if b.instance.as_ref().is_some_and(|i| i.publishes()) {
+            d.gate
+                .completed(f.constructor, d.construction.finished.ok_or(Bad)?)?;
+        } else {
+            d.gate.pending(f.constructor)?;
+        }
         d.heap.wrappers(f.clinit, f.locks)?;
         let calls = self.calls.get(f.slot..f.slot + 2).ok_or(Bad)?;
         let steps = self.steps.get(f.slot..f.slot + 2).ok_or(Bad)?;
@@ -332,6 +437,40 @@ impl Runtime {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn provider_initialization_volatile_publication_is_after_construction_before_monitor_exit() {
+        let mut gate = Gate::default();
+        let mut heap = heap::Heap::for_configuration();
+        let owner = NonZeroU64::new(8).unwrap();
+        let other = NonZeroU64::new(9).unwrap();
+        let lock = Value::Object(23);
+        let wrong = Value::Object(24);
+        gate.begin(139, &mut 700, &mut 50).unwrap();
+        gate.ready(lock, wrong).unwrap();
+        gate.read(owner).unwrap();
+        gate.select(lock).unwrap();
+        gate.enter(owner, lock).unwrap();
+        gate.read(owner).unwrap();
+        let object = gate.allocate(owner, &mut heap, 5).unwrap();
+        gate.invoke(owner, object, 32).unwrap();
+        assert!(gate.publish(owner, object).is_err());
+        assert!(gate.built(other, 32, object).is_err());
+        gate.built(owner, 32, object).unwrap();
+        assert!(gate.publish(other, object).is_err());
+        assert!(gate.publish(owner, wrong).is_err());
+        assert!(gate.release(owner, lock).is_err());
+        gate.publish(owner, object).unwrap();
+        assert!(gate.publish(owner, object).is_err());
+        assert!(gate.returned(object).is_err());
+        assert!(gate.release(other, lock).is_err());
+        assert!(gate.release(owner, wrong).is_err());
+        gate.release(owner, lock).unwrap();
+        assert!(gate.returned(wrong).is_err());
+        gate.returned(object).unwrap();
+        gate.completed(32, object).unwrap();
+        assert!(gate.pending(32).is_err());
+        assert!(gate.completed(33, object).is_err());
+    }
     #[test]
     fn provider_initialization_volatile_factory_requires_checked_thread_and_releases_on_suspend() {
         let mut gate = Gate::default();

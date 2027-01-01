@@ -4,6 +4,8 @@ use super::*;
 use core::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 #[path = "provider_discovery_fixed.rs"]
 mod fixed;
+#[path = "provider_discovery_lock_state.rs"]
+mod lock_state;
 const FIRST: usize = usize::MAX - 256;
 
 #[derive(Default)]
@@ -17,9 +19,10 @@ enum Body {
     },
     Reference(AtomicUsize),
     Integer(AtomicI32),
-    ReadWrite {
-        owner: core::sync::atomic::AtomicU64,
-        readers: AtomicUsize,
+    ReadWrite(lock_state::State),
+    View {
+        object: Value,
+        write: bool,
     },
     ThreadLocal(BTreeMap<core::num::NonZeroU64, Value>),
     TextPaint {
@@ -102,11 +105,7 @@ impl Heap {
     }
     pub(super) fn unlocked(&self, object: Value) -> Result<()> {
         match &self.get(object)?.body {
-            Body::ReadWrite { owner, readers }
-                if owner.load(Ordering::Acquire) == 0 && readers.load(Ordering::Acquire) == 0 =>
-            {
-                Ok(())
-            }
+            Body::ReadWrite(state) if state.unlocked() => Ok(()),
             _ => Err(Bad),
         }
     }
@@ -334,10 +333,9 @@ impl Heap {
         }
         let body = match (name, own, params) {
             ("Ljava/lang/Object;", _, []) => Body::Instance,
-            ("Ljava/util/concurrent/locks/ReentrantReadWriteLock;", false, []) => Body::ReadWrite {
-                owner: core::sync::atomic::AtomicU64::new(0),
-                readers: AtomicUsize::new(0),
-            },
+            ("Ljava/util/concurrent/locks/ReentrantReadWriteLock;", false, []) => {
+                Body::ReadWrite(Default::default())
+            }
             ("Ljava/lang/ThreadLocal;", false, []) => Body::ThreadLocal(BTreeMap::new()),
             ("Landroid/text/TextPaint;", false, []) => Body::TextPaint { pixels: None },
             ("Ljava/util/concurrent/atomic/AtomicInteger;", false, [Value::Int(n)]) => {
