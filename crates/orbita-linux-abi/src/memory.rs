@@ -527,14 +527,18 @@ impl Memory {
         Ok(0)
     }
 
+    fn cut(&mut self, i: usize, at: u64) {
+        let area = self.areas[i];
+        debug_assert!(area.lo < at && at < area.hi);
+        self.areas[i].hi = at;
+        self.areas.insert(i + 1, Area { lo: at, ..area });
+    }
+
     fn split(&mut self, at: u64) -> usize {
         let i = self.first(at);
-        if let Some(&area) = self.areas.get(i) {
-            if area.lo < at {
-                self.areas[i].hi = at;
-                self.areas.insert(i + 1, Area { lo: at, ..area });
-                return i + 1;
-            }
+        if self.areas.get(i).is_some_and(|a| a.lo < at) {
+            self.cut(i, at);
+            return i + 1;
         }
         i
     }
@@ -542,14 +546,38 @@ impl Memory {
     // Reserve both cuts before changing either boundary. A complete VMA
     // can still be released with a full metadata vector and no spare RAM.
     fn split_range(&mut self, lo: u64, hi: u64) -> Result<(usize, usize)> {
-        if self.areas.capacity() - self.areas.len() < 2 {
-            let cuts = [lo, hi]
-                .into_iter()
-                .filter(|&p| self.areas.get(self.first(p)).is_some_and(|a| a.lo < p))
-                .count();
-            self.areas.try_reserve(cuts).map_err(|_| ENOMEM)?;
+        debug_assert!(lo <= hi);
+        let first = self.first(lo);
+        let Some(&start) = self.areas.get(first) else {
+            return Ok((first, first));
+        };
+        let last = if hi <= start.hi {
+            first + usize::from(hi == start.hi)
+        } else {
+            self.first(hi)
+        };
+        let left = start.lo < lo;
+        let right = lo != hi && self.areas.get(last).is_some_and(|a| a.lo < hi);
+        let cuts = usize::from(left) + usize::from(right);
+        self.areas.try_reserve(cuts).map_err(|_| ENOMEM)?;
+        if left && right {
+            // Move the untouched tail once, then the intervening areas.
+            // If both cuts are in one area the second move is empty.
+            let end = self.areas[last];
+            let n = self.areas.len();
+            self.areas.extend([start, end]);
+            self.areas.copy_within(last + 1..n, last + 3);
+            self.areas.copy_within(first + 1..last + 1, first + 2);
+            self.areas[first].hi = lo;
+            self.areas[first + 1] = Area { lo, ..start };
+            self.areas[last + 1].hi = hi;
+            self.areas[last + 2] = Area { lo: hi, ..end };
+        } else if left {
+            self.cut(first, lo);
+        } else if right {
+            self.cut(last, hi);
         }
-        Ok((self.split(lo), self.split(hi)))
+        Ok((first + usize::from(left), last + cuts))
     }
 
     // Only the modified interval and its two boundaries can have become

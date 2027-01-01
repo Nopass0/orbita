@@ -3,6 +3,32 @@ use super::*;
 const P: u64 = MAP_BASE + PAGE;
 
 #[test]
+fn range_cuts_match_individual_splits_across_gaps_flags_and_both_edges() {
+    let mut base = Memory::default();
+    for (lo, len, anonymous) in [(1, 4, true), (5, 2, false), (9, 3, true), (14, 1, false)] {
+        base.map_as(P + lo * PAGE, len * PAGE, 0, anonymous).unwrap();
+    }
+    base.areas[0].dont_fork = true;
+    base.areas[1].noexec = true;
+    base.areas[2].wipe_on_fork = true;
+    let shape = |a: &Area| {
+        (a.lo, a.hi, a.anonymous, a.noexec, a.dont_fork, a.wipe_on_fork)
+    };
+    for lo in 0..=16 {
+        for hi in lo..=16 {
+            let (a, b) = (P + lo * PAGE, P + hi * PAGE);
+            let mut single = Memory::default();
+            single.areas.clone_from(&base.areas);
+            let expected = (single.split(a), single.split(b));
+            let mut combined = Memory::default();
+            combined.areas.clone_from(&base.areas);
+            assert_eq!(combined.split_range(a, b), Ok(expected), "{lo}..{hi}");
+            assert!(combined.areas.iter().map(shape).eq(single.areas.iter().map(shape)));
+        }
+    }
+}
+
+#[test]
 fn adjacent_unbacked_reservations_need_no_temporary_area_or_frames() {
     let mut m = Memory::default();
     m.map_as(P, PAGE, 0, true).unwrap();
