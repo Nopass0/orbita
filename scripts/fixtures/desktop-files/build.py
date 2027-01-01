@@ -31,8 +31,8 @@ def main():
                         help="create and remove entries shared with both Linux commands, requires --win-info")
     parser.add_argument("--win-args", choices=("files", "narrow", "wide", "argv", "both", "tabs"),
                         help="test a Win64 command line import with --win-paths, or leave the PE unchanged with files")
-    parser.add_argument("--win-find", action="store_true",
-                        help="exercise UTF-8 directory search on the --win-paths disk")
+    parser.add_argument("--win-find", nargs="?", const="utf8", choices=("utf8", "mixed"),
+                        help="search the --win-paths disk, optionally switching A/W on each cursor")
     parser.add_argument("--win-module", action="store_true",
                         help="test both module name encodings before and after --win-paths changes directory")
     parser.add_argument("--win-paths", action="store_true",
@@ -114,6 +114,8 @@ def main():
             flags.append(f"-DWIN_ARGUMENT_PROBE={route}")
         if args.win_find:
             flags.append("-DWIN_FIND_PROBE")
+        if args.win_find == "mixed":
+            flags.append("-DWIN_FIND_MIXED")
         if args.win_module:
             flags.append("-DWIN_MODULE_PROBE")
         if args.win_offsets:

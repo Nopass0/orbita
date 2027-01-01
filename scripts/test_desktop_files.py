@@ -180,6 +180,25 @@ class DesktopFilesTest(unittest.TestCase):
                     check(candidate, seed, seed, data, module=module, find=enabled, **flags)
                 self.assertNotIn("utf8_search_names", candidate["Windows"])
 
+    def test_directory_cursors_switch_encoding_and_exhaust_in_the_original_one(self):
+        check = probe["path_results"]
+        seed = b"0123456789abcdef"
+        flags = dict(timestamps=False, resize=False, tree=False, offsets=False)
+        one = b"windows saved UTF-8 cwd find A 2"
+        both = one + b" cursor A W"
+        rows = dict(Windows=dict(direct=True, calls=56))
+        check(rows, seed, seed, both, find="mixed", **flags)
+        self.assertEqual(rows["Windows"]["find_cursor_order"], ["A-W-A", "W-A-W"])
+        self.assertEqual(rows["Windows"]["find_record_bytes"], 320)
+        self.assertEqual(rows["Windows"]["find_wide_record_bytes"], 592)
+        for mode, calls, line in [("mixed", 55, both), ("mixed", 56, one),
+                                  ("utf8", 56, both), ("mixed", 56, both + b" cursor A W"),
+                                  ("mixed", 56, both.replace(b" find A 2", b""))]:
+            candidate = dict(Windows=dict(direct=True, calls=calls))
+            with self.assertRaises(AssertionError):
+                check(candidate, seed, seed, line, find=mode, **flags)
+            self.assertNotIn("find_cursor_order", candidate["Windows"])
+
     def test_shared_path_needs_both_encodings_the_live_seed_and_the_full_calls(self):
         check = probe["path_results"]
         seed = b"0123456789abcdef"

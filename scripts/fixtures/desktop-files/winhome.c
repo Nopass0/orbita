@@ -174,6 +174,9 @@ static DWORD save(void) {
 #ifdef WIN_FIND_PROBE
         " find A 2"
 #endif
+#ifdef WIN_FIND_MIXED
+        " cursor A W"
+#endif
 #ifdef WIN_OFFSET_PROBE
         " offsets 4294967297"
 #endif

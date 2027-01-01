@@ -171,6 +171,7 @@ OFFSET_REPORT = b" offsets 4294967297"
 PATH_REPORT = b" UTF-8 cwd"
 MODULE_REPORT = b" module A W"
 FIND_REPORT = b" find A 2"
+MIXED_REPORT = b" cursor A W"
 PATH_FILE = "тест/файл.txt"
 ARGUMENTS = {
     "files": (b"", []),
@@ -194,7 +195,8 @@ def argument_command(program, seed, route=None):
 def path_marker(route, module, find):
     arguments = ARGUMENTS[route][0] if route else b""
     marker = PATH_REPORT + arguments + (MODULE_REPORT if module else b"")
-    return marker + (FIND_REPORT if find else b"")
+    marker += FIND_REPORT if find else b""
+    return marker + (MIXED_REPORT if find == "mixed" else b"")
 
 
 def file_call_minimum(timestamps, resize, info, tree):
@@ -219,9 +221,13 @@ def path_results(results, seed, saved, report, *, timestamps, resize, tree, offs
     # two-name search, four for the filtered search and three for ReadFile.
     if find:
         minimum += 16
+    if find == "mixed":
+        # Start, get the other entry, exhaust, query the error and close.
+        minimum += 2 * 5
     if (not win.get("direct") or win["calls"] < minimum or report.count(PATH_REPORT) != 1
             or path_marker(args, module, find) not in report
-            or report.count(FIND_REPORT) != int(find)
+            or report.count(FIND_REPORT) != int(bool(find))
+            or report.count(MIXED_REPORT) != int(find == "mixed")
             or report.count(MODULE_REPORT) != int(module)
             or any(report.count(mark) != int(mode == args)
                    for mode, (mark, _) in ARGUMENTS.items() if mark)
@@ -232,6 +238,8 @@ def path_results(results, seed, saved, report, *, timestamps, resize, tree, offs
         win.update(module_file=r"C:\winhome.exe", module_imports=["GetModuleFileNameA", "GetModuleFileNameW"])
     if find:
         win.update(utf8_search_names=["файл.txt", "файл2.txt"], find_record_bytes=320)
+    if find == "mixed":
+        win.update(find_wide_record_bytes=592, find_cursor_order=["A-W-A", "W-A-W"])
     if args:
         words = [seed.decode("ascii"), "two words"]
         if args == "tabs":
@@ -504,8 +512,8 @@ if __name__ == "__main__":
                         help="verify Win64 directory creation and cleanup from Linux, requires --win-info")
     parser.add_argument("--win-args", choices=tuple(ARGUMENTS),
                         help="pass fresh, quoted and empty arguments on a matching --win-paths disk")
-    parser.add_argument("--win-find", action="store_true",
-                        help="verify two UTF-8 file names in the --win-paths directory")
+    parser.add_argument("--win-find", nargs="?", const="utf8", choices=("utf8", "mixed"),
+                        help="verify two names and optionally switch A/W on the same search cursor")
     parser.add_argument("--win-module", action="store_true",
                         help="check both module name imports with --win-paths")
     parser.add_argument("--win-paths", action="store_true",
