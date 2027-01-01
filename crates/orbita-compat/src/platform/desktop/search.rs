@@ -1,7 +1,7 @@
 //! A live Win64 search owns a directory handle and a lexical cursor. It
 //! borrows the native volume for each call, including a retry after EFAULT.
 use super::*;
-use crate::platform::document::matches_name;
+use crate::platform::document::{find_record, matches_name};
 use orbita_fs::DesktopHandle;
 
 pub(super) struct Search {
@@ -46,6 +46,7 @@ impl Search {
         mem: &mut Memory,
         home: &DesktopFiles<'_>,
         out: u64,
+        wide: bool,
     ) -> Result<()> {
         if self.exhausted {
             return Err(18);
@@ -66,17 +67,14 @@ impl Search {
             self.exhausted = true;
             return Err(if after.is_none() { 2 } else { 18 });
         };
-        // WIN32_FIND_DATAW. Native names have at most 255 UTF-8 bytes.
-        // Access and modification times share the handle format. No short alias or reparse tag.
+        // The caller chooses the encoding on each step, even on a retry.
+        // The cursor itself always contains an unmodified OrbitaFS name.
         let mut record = [0; 592];
         write_attributes(&mut record, &meta, 28);
-        for (slot, unit) in record[44..564].chunks_exact_mut(2).zip(name.encode_utf16()) {
-            slot.copy_from_slice(&unit.to_le_bytes());
-        }
         self.after
             .try_reserve(name.len().saturating_sub(self.after.len()))
             .map_err(|_| 8u32)?;
-        store(mem, out, &record)?;
+        store(mem, out, find_record(&mut record, name, wide))?;
         self.after.clear();
         self.after.push_str(name);
         Ok(())
@@ -92,7 +90,9 @@ impl Files {
         [name, b, c, d]: [u64; 4],
         sp: u64,
     ) -> Result<u64> {
-        let (out, exact_case, directories) = if api == Api::FindFirstFileExW {
+        let wide = matches!(api, Api::FindFirstFileW | Api::FindFirstFileExW);
+        let extended = matches!(api, Api::FindFirstFileExA | Api::FindFirstFileExW);
+        let (out, exact_case, directories) = if extended {
             // Standard / Basic. A large fetch is a hint, not a change of ABI.
             let flags = parameter(mem, sp, 5)? as u32;
             if b as u32 > 1 || d as u32 > 1 || parameter(mem, sp, 4)? != 0 || flags & !3 != 0 {
@@ -105,7 +105,7 @@ impl Files {
         if name == 0 || out == 0 {
             return Err(INVALID);
         }
-        let input = text(mem, name, true)?;
+        let input = text(mem, name, wide)?;
         let start = input.rfind(['\\', '/']).map_or(0, |i| i + 1);
         let (parent, leaf) = input.split_at(start);
         // A terminal *. asks for names without an extension. Literal
@@ -119,7 +119,7 @@ impl Files {
             return Err(123);
         }
         let units = leaf.encode_utf16().count();
-        if units >= 260 {
+        if units >= 260 || (!wide && leaf.len() >= 260) {
             return Err(206);
         }
         if self.limit_reached() {
@@ -153,7 +153,7 @@ impl Files {
             directories,
             exhausted: false,
         };
-        search.next(mem, home, out)?;
+        search.next(mem, home, out, wide)?;
         self.searches.push(search);
         self.next += 1;
         Ok(token)

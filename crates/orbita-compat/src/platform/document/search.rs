@@ -49,8 +49,27 @@ fn matches_mask(name: &str, mask: &[u16]) -> bool {
     matches_name(name, mask, core::convert::identity)
 }
 
-// Only the bounded basename matcher is shared. A reviewed document never
-// resolves a directory or opens a search against the live desktop.
+// Both profiles supply a zero-filled record with the metadata in place.
+// WIN32_FIND_DATAA includes two trailing alignment bytes after the alias.
+// A desktop leaf fits in 255 UTF-8 bytes, a selected input in 128.
+pub(in crate::platform) fn find_record<'a>(
+    record: &'a mut [u8; 592],
+    name: &str,
+    wide: bool,
+) -> &'a [u8] {
+    if wide {
+        for (slot, unit) in record[44..564].chunks_exact_mut(2).zip(name.encode_utf16()) {
+            slot.copy_from_slice(&unit.to_le_bytes());
+        }
+        record
+    } else {
+        record[44..44 + name.len()].copy_from_slice(name.as_bytes());
+        &record[..320]
+    }
+}
+
+// A reviewed document never resolves a directory or opens a search
+// against the live desktop.
 pub(in crate::platform) fn matches_name(
     name: &str,
     mut mask: &[u16],
@@ -139,6 +158,7 @@ impl Console {
         name: u64,
         out: u64,
         extended: Option<(u32, u32, u64)>,
+        wide: bool,
     ) -> Result<Reply> {
         if self.document.source.is_none() {
             return self.open_error(ACCESS_DENIED);
@@ -160,13 +180,27 @@ impl Console {
         self.document.check_name()?;
         let mut mask = [0u16; MAX_PATH];
         let mut len = 0;
-        for unit in &mut mask {
-            let at = name.checked_add(len as u64 * 2).ok_or(Error::Address)?;
-            *unit = mem.number(at, 2)? as u16;
-            if *unit == 0 {
-                break;
+        if wide {
+            for unit in &mut mask {
+                let at = name.checked_add(len as u64 * 2).ok_or(Error::Address)?;
+                *unit = mem.number(at, 2)? as u16;
+                if *unit == 0 {
+                    break;
+                }
+                len += 1;
             }
-            len += 1;
+        } else {
+            let bytes = match mem.text(name, MAX_PATH, false) {
+                Err(Error::Limit) => return self.open_error(206),
+                data => data?,
+            };
+            let Ok(input) = core::str::from_utf8(bytes) else {
+                return self.open_error(1113);
+            };
+            for (slot, unit) in mask.iter_mut().zip(input.encode_utf16()) {
+                *slot = unit;
+                len += 1;
+            }
         }
         if len == MAX_PATH {
             return self.open_error(206); // ERROR_FILENAME_EXCED_RANGE
@@ -181,14 +215,7 @@ impl Console {
         }
         let mut result = [0u8; 592];
         result[..36].copy_from_slice(&metadata(source));
-        // Task::with_input limits the basename to 128 UTF-8 bytes.
-        for (slot, unit) in result[44..564]
-            .chunks_exact_mut(2)
-            .zip(source.name.encode_utf16())
-        {
-            slot.copy_from_slice(&unit.to_le_bytes());
-        }
-        mem.write(out, &result)?;
+        mem.write(out, find_record(&mut result, &source.name, wide))?;
         self.document.searches.live |= 1 << index;
         self.document.searches.issued += 1;
         Ok(Reply::Value(SEARCH_BASE + u64::from(index)))

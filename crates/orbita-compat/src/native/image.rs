@@ -501,6 +501,13 @@ mod tests {
         check_windows_import("GetModuleFileNameA", WinCall::ModuleA, 103, 12);
     }
 
+    #[test]
+    fn narrow_file_search_preserves_wide_ids_and_argument_counts() {
+        check_windows_import("FindFirstFileA", WinCall::FindFirstA, 104, 8);
+        check_windows_import("FindFirstFileExA", WinCall::FindFirstExA, 105, 24);
+        check_windows_import("FindNextFileA", WinCall::FindNextA, 106, 8);
+    }
+
     fn check_windows_import(symbol: &str, call: WinCall, id: u8, cleanup: u16) {
         let win32 = include_bytes!("../../tests/examples/hello32.exe").as_slice();
         for (source, lookup, iat) in [(win32, 0x5c, 0x6c), (WIN64, 0x60, 0x80)] {

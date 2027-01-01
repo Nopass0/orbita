@@ -275,3 +275,78 @@ fn live_tokens_share_a_bounded_table_and_failures_do_not_consume_slots() {
         assert_eq!(t.end(handle), 1);
     }
 }
+
+#[test]
+fn utf8_search_and_wide_search_share_the_live_cursor_and_can_open_the_result() {
+    let mut t = Command::new();
+    for (name, bytes) in [
+        ("файл1.pc", "one"),
+        ("файл2.pc", "two"),
+        ("файл3.pc", "three"),
+    ] {
+        let path = alloc::format!("/home/user/docs/{name}");
+        t.fs.create_file_path(&path, bytes.as_bytes()).unwrap();
+    }
+    assert!(t.mem.write(128, "ФАЙЛ?.PC\0".as_bytes()));
+    assert!(t.mem.write(OUT, &[0x5a; 592]));
+    let search = t.invoke(WinCall::FindFirstA, [128, OUT, 0, 0], 0);
+    assert_ne!(search, BAD_SEARCH);
+    let mut expected = [0u8; 320];
+    expected[0] = 0x80;
+    expected[32] = 3;
+    let name = "файл1.pc".as_bytes();
+    expected[44..44 + name.len()].copy_from_slice(name);
+    assert_eq!(t.mem.read(OUT, 320).unwrap(), expected);
+    assert_eq!(t.mem.read(OUT + 320, 272).unwrap(), &[0x5a; 272]);
+    let file = t.invoke(WinCall::OpenA, [OUT + 44, 0x80000000, 7, 0], 3);
+    assert_ne!(file, BAD_SEARCH);
+    assert_eq!(t.invoke(WinCall::Read, [file, 80, 16, 68], 0), 1);
+    assert_eq!(t.mem.read(80, 3).unwrap(), b"one");
+    assert_eq!(t.invoke(WinCall::Close, [file, 0, 0, 0], 0), 1);
+
+    // The failed copy leaves the next match available, even to the W API.
+    assert_eq!(t.invoke(WinCall::FindNextA, [search, 705, 0, 0], 0), 0);
+    assert_eq!(t.error(), 998);
+    assert_eq!(t.next(search), 1);
+    t.record("файл2.pc", 3, 0x80);
+    assert_eq!(t.invoke(WinCall::FindNextA, [search, 704, 0, 0], 0), 1);
+    let last = "файл3.pc\0".as_bytes();
+    assert_eq!(t.mem.read(748, last.len()).unwrap(), last);
+    assert_eq!(t.mem.read(704 + 304, 16).unwrap(), &[0; 16]);
+    assert_eq!(t.invoke(WinCall::FindNextA, [search, OUT, 0, 0], 0), 0);
+    assert_eq!(t.error(), 18);
+    assert_eq!(t.end(search), 1);
+    assert_eq!(t.invoke(WinCall::FindNextA, [search, OUT, 0, 0], 0), 0);
+    assert_eq!(t.error(), 6);
+}
+
+#[test]
+fn utf8_extended_search_keeps_directory_flags_and_reports_encoding_failures() {
+    let mut t = Command::new();
+    t.fs.create_dir_all("/home/user/docs/Папка").unwrap();
+    t.fs.create_file_path("/home/user/docs/Папка.txt", b"content")
+        .unwrap();
+    let args = [128, 1, OUT, 1];
+    assert!(t.mem.write(128, "папка*\0".as_bytes()));
+    assert!(t.mem.write(48, &1u64.to_le_bytes()));
+    assert_eq!(t.invoke(WinCall::FindFirstExA, args, 0), BAD_SEARCH);
+    assert_eq!(t.error(), 2);
+    assert!(t.mem.write(48, &2u64.to_le_bytes()));
+    let search = t.invoke(WinCall::FindFirstExA, args, 0);
+    assert_ne!(search, BAD_SEARCH);
+    let expected = "Папка\0".as_bytes();
+    assert_eq!(t.mem.read(OUT, 4).unwrap(), 16u32.to_le_bytes());
+    assert_eq!(t.mem.read(OUT + 44, expected.len()).unwrap(), expected);
+    assert_eq!(t.next(search), 0);
+    assert_eq!(t.error(), 18);
+    assert_eq!(t.end(search), 1);
+    assert_eq!(t.invoke(WinCall::FindFirstExA, args, 1), BAD_SEARCH);
+    assert_eq!(t.error(), 87);
+    assert!(t.mem.write(128, b"\xff*\0"));
+    assert_eq!(t.invoke(WinCall::FindFirstExA, args, 0), BAD_SEARCH);
+    assert_eq!(t.error(), 1113);
+    assert!(t.mem.write(128, "Я".repeat(130).as_bytes()));
+    assert!(t.mem.write(128 + 260, &[0]));
+    assert_eq!(t.invoke(WinCall::FindFirstExA, args, 0), BAD_SEARCH);
+    assert_eq!(t.error(), 206);
+}

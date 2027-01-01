@@ -138,6 +138,9 @@ table! {
     FullPathA => Process(ProcessCall::FullPathA),
     SetCurrentA => Process(ProcessCall::SetCurrentA),
     ModuleA => GetModuleFileNameA,
+    FindFirstA => FindFirstFileA,
+    FindFirstExA => FindFirstFileExA,
+    FindNextA => FindNextFileA,
 }
 
 impl WinCall {

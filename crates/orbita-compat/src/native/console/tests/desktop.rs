@@ -60,6 +60,9 @@ fn parameters() -> (Console, Stack) {
         WinCall::DirectoryA,
         WinCall::FullPathA,
         WinCall::SetCurrentA,
+        WinCall::FindFirstA,
+        WinCall::FindFirstExA,
+        WinCall::FindNextA,
     ];
     let stack = Stack::windows(b"hello.exe\0", &c.imports).unwrap();
     (c, stack)

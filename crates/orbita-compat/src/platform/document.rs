@@ -2,11 +2,11 @@
 //! Every invocation starts closed and may open only this private snapshot.
 mod information;
 mod search;
-#[cfg(feature = "storage")]
-pub(super) use search::matches_name;
 use super::{Api, Console, Error, Memory, Reply, Result, file_pointer};
 use crate::{MAX_INPUT, Selected};
 use alloc::sync::Arc;
+#[cfg(feature = "storage")]
+pub(super) use search::{find_record, matches_name};
 
 const READ: u32 = 0x8000_0000;
 const OPEN_EXISTING: u32 = 3;

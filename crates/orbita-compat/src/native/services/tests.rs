@@ -539,3 +539,67 @@ fn msvcrt_streams_and_argument_vectors_use_the_callers_word_size() {
         assert_eq!(engine.finish(0).unwrap().stdout, "Привет");
     }
 }
+
+#[test]
+fn utf8_input_search_writes_exactly_320_bytes_on_both_windows_abis() {
+    use WinCall::{FindClose, FindFirstA, FindFirstExA, FindNextA, LastError};
+    let imports = [FindFirstA, FindFirstExA, FindNextA, FindClose, LastError];
+    let task = Task::new(
+        "reader.exe",
+        include_bytes!("../../../tests/examples/reader.exe").to_vec(),
+        &[],
+    )
+    .unwrap()
+    .with_input("тест🪐.pc", b"sample".to_vec())
+    .unwrap();
+    let stack = Stack::windows(b"reader.exe\0", &imports).unwrap();
+    for ia32 in [true, false] {
+        let mut engine = Services::windows(&stack, Some(&task), &imports, None).unwrap();
+        let mut host = User::new();
+        let path = LOW + PAGE - 3;
+        let out = LOW + 4 * PAGE - 320;
+        let mut invoke =
+            |host: &mut User, call, args: &[u64]| invoke_abi(&mut engine, host, ia32, call, args);
+        let invalid = Action::Resume(u64::MAX);
+        assert!(host.write(out, &[0xcc; 320]));
+        for (input, error) in [
+            (b"*.x\0".as_slice(), 2),
+            (b"\xff*\0", 1113),
+            (&[b'x'; 260], 206),
+        ] {
+            assert!(host.write(path, input));
+            assert_eq!(invoke(&mut host, FindFirstA, &[path, out]), invalid);
+            assert_eq!(invoke(&mut host, LastError, &[]), Action::Resume(error));
+            assert_eq!(host.read(out, 320).unwrap(), &[0xcc; 320]);
+        }
+        assert!(host.write(path, "C:\\тест??.pc\0".as_bytes()));
+        assert_eq!(
+            invoke(&mut host, FindFirstExA, &[path, 1, out, 0, 0, 8]),
+            invalid
+        );
+        assert_eq!(invoke(&mut host, LastError, &[]), Action::Resume(87));
+        let mut expected = [0u8; 320];
+        expected[0] = 1;
+        expected[32] = 6;
+        let name = "тест🪐.pc".as_bytes();
+        expected[44..44 + name.len()].copy_from_slice(name);
+        for (call, args) in [
+            (FindFirstA, &[path, out][..]),
+            (FindFirstExA, &[path, 1, out, 0, 0, 2][..]),
+        ] {
+            let Action::Resume(handle) = invoke(&mut host, call, args) else {
+                panic!()
+            };
+            assert_ne!(handle, u64::MAX);
+            assert_eq!(host.read(out, 320).unwrap(), expected);
+            assert_eq!(
+                invoke(&mut host, FindNextA, &[handle, out]),
+                Action::Resume(0)
+            );
+            assert_eq!(invoke(&mut host, LastError, &[]), Action::Resume(18));
+            assert_eq!(invoke(&mut host, FindClose, &[handle]), Action::Resume(1));
+        }
+        assert_eq!(host.allocations, 0);
+        assert!(engine.finish(0).is_ok());
+    }
+}

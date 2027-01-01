@@ -211,7 +211,9 @@ impl Files {
 
     pub(crate) fn handles(api: Api, token: u64) -> bool {
         match api {
-            Api::FindFirstFileW
+            Api::FindFirstFileA
+            | Api::FindFirstFileExA
+            | Api::FindFirstFileW
             | Api::FindFirstFileExW
             | Api::CreateFileW
             | Api::CreateFileA
@@ -237,7 +239,8 @@ impl Files {
             | Api::GetFileAttributesW
             | Api::GetFileAttributesExA
             | Api::GetFileAttributesExW => true,
-            Api::FindNextFileW
+            Api::FindNextFileA
+            | Api::FindNextFileW
             | Api::ReadFile
             | Api::WriteFile
             | Api::GetFileType
@@ -463,12 +466,21 @@ impl Files {
     ) -> Result<u64> {
         let [a, b, c, d] = args;
         match api {
-            Api::FindFirstFileW | Api::FindFirstFileExW => {
+            Api::FindFirstFileA
+            | Api::FindFirstFileExA
+            | Api::FindFirstFileW
+            | Api::FindFirstFileExW => {
                 return self.find_first(mem, home, api, args, sp);
             }
-            Api::FindNextFileW => {
-                let search = self.searches.iter_mut().find(|s| s.token == a).ok_or(BAD_HANDLE)?;
-                return search.next(mem, home, b).map(|()| 1);
+            Api::FindNextFileA | Api::FindNextFileW => {
+                let search = self
+                    .searches
+                    .iter_mut()
+                    .find(|s| s.token == a)
+                    .ok_or(BAD_HANDLE)?;
+                return search
+                    .next(mem, home, b, api == Api::FindNextFileW)
+                    .map(|()| 1);
             }
             Api::DirectoryA | Api::DirectoryW => {
                 let cwd = self.cwd.as_deref().ok_or(DENIED)?;
@@ -696,10 +708,16 @@ impl Files {
             Err(code) => {
                 console.last_error = code;
                 Ok(Reply::Value(match api {
-                    Api::CreateFileA | Api::CreateFileW
-                    | Api::FindFirstFileW | Api::FindFirstFileExW => u64::MAX,
-                    Api::GetFileAttributesA | Api::GetFileAttributesW
-                    | Api::GetFileSize | Api::SetFilePointer => u64::from(u32::MAX),
+                    Api::CreateFileA
+                    | Api::CreateFileW
+                    | Api::FindFirstFileA
+                    | Api::FindFirstFileExA
+                    | Api::FindFirstFileW
+                    | Api::FindFirstFileExW => u64::MAX,
+                    Api::GetFileAttributesA
+                    | Api::GetFileAttributesW
+                    | Api::GetFileSize
+                    | Api::SetFilePointer => u64::from(u32::MAX),
                     _ => 0,
                 }))
             }

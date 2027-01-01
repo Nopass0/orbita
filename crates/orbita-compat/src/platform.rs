@@ -59,6 +59,9 @@ pub(super) enum Api {
     GetModuleFileNameA,
     GetModuleFileNameW,
     GetEnvironmentVariableW,
+    FindFirstFileA,
+    FindFirstFileExA,
+    FindNextFileA,
     FindFirstFileW,
     FindFirstFileExW,
     GetFileAttributesW,
@@ -108,7 +111,9 @@ impl Api {
             | Self::GetFileAttributesA
             | Self::GetStdHandle
             | Self::ExitProcess => 1,
-            Self::FindFirstFileW
+            Self::FindFirstFileA
+            | Self::FindNextFileA
+            | Self::FindFirstFileW
             | Self::FindNextFileW
             | Self::GetFileSize
             | Self::GetFileSizeEx
@@ -143,7 +148,7 @@ impl Api {
             | Self::WriteConsoleA
             | Self::WriteConsoleW
             | Self::SetFilePointerEx => 5,
-            Self::MultiByteToWideChar | Self::FindFirstFileExW => 6,
+            Self::MultiByteToWideChar | Self::FindFirstFileExA | Self::FindFirstFileExW => 6,
             Self::CreateFileW | Self::CreateFileA => 7,
             Self::WideCharToMultiByte => 8,
             Self::Window(w) => match w {
@@ -274,6 +279,9 @@ impl Api {
             b"GetModuleFileNameA" => Self::GetModuleFileNameA,
             b"GetModuleFileNameW" => Self::GetModuleFileNameW,
             b"GetEnvironmentVariableW" => Self::GetEnvironmentVariableW,
+            b"FindFirstFileA" => Self::FindFirstFileA,
+            b"FindFirstFileExA" => Self::FindFirstFileExA,
+            b"FindNextFileA" => Self::FindNextFileA,
             b"FindFirstFileW" => Self::FindFirstFileW,
             b"FindFirstFileExW" => Self::FindFirstFileExW,
             b"GetFileAttributesW" => Self::GetFileAttributesW,
@@ -336,6 +344,9 @@ impl Api {
             Self::GetModuleFileNameA => "GetModuleFileNameA",
             Self::GetModuleFileNameW => "GetModuleFileNameW",
             Self::GetEnvironmentVariableW => "GetEnvironmentVariableW",
+            Self::FindFirstFileA => "FindFirstFileA",
+            Self::FindFirstFileExA => "FindFirstFileExA",
+            Self::FindNextFileA => "FindNextFileA",
             Self::FindFirstFileW => "FindFirstFileW",
             Self::FindFirstFileExW => "FindFirstFileExW",
             Self::GetFileAttributesW => "GetFileAttributesW",
@@ -548,9 +559,17 @@ impl Console {
                 self.module_name(mem, a, b, c as u32, api == Api::GetModuleFileNameW)
             }
             Api::GetEnvironmentVariableW => self.environment_get(mem, a, b, c as u32),
-            Api::FindFirstFileW => self.find_first(mem, a, b, None),
-            Api::FindFirstFileExW => self.find_first(mem, a, c, Some((b as u32, d as u32, sp))),
-            Api::FindNextFileW => self.find_next(a),
+            Api::FindFirstFileA | Api::FindFirstFileW => {
+                self.find_first(mem, a, b, None, api == Api::FindFirstFileW)
+            }
+            Api::FindFirstFileExA | Api::FindFirstFileExW => self.find_first(
+                mem,
+                a,
+                c,
+                Some((b as u32, d as u32, sp)),
+                api == Api::FindFirstFileExW,
+            ),
+            Api::FindNextFileA | Api::FindNextFileW => self.find_next(a),
             Api::FindClose => self.find_close(a),
             Api::GetFileAttributesW | Api::GetFileAttributesA => {
                 self.attributes(mem, a, None, api == Api::GetFileAttributesW)
@@ -731,6 +750,9 @@ mod tests {
             b"SetConsoleMode",
             b"GetCurrentDirectoryA",
             b"GetModuleFileNameA",
+            b"FindFirstFileA",
+            b"FindFirstFileExA",
+            b"FindNextFileA",
             b"GetFullPathNameA",
             b"SetCurrentDirectoryA",
             b"GetLastError",

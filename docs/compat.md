@@ -893,7 +893,7 @@ Windows GUI. Импорт функций возможен только по им
 |---|---|
 | `KERNEL32.dll` | `GetStdHandle`, `ReadFile` только из виртуального stdin или явно выбранной копии, `WriteFile` только синхронно в стандартные потоки, `WriteConsoleA/W`, `GetCommandLineA/W`, `ExitProcess`, `VirtualAlloc` для приватной памяти данных, `GetCurrentDirectoryA/W`, `GetConsoleMode`, `SetConsoleMode` и `GetFileType` |
 | `KERNEL32.dll`, состояние задачи | `GetModuleFileNameA/W`, `CloseHandle`, `GetEnvironmentVariableW` для локального окружения |
-| `KERNEL32.dll`, выбранный снимок | `FindFirstFileW`, `FindFirstFileExW`, `FindNextFileW`, `FindClose`, `GetFileAttributesA/W` и `GetFileAttributesExA/W` |
+| `KERNEL32.dll`, выбранный снимок | `FindFirstFileA/W`, `FindFirstFileExA/W`, `FindNextFileA/W`, `FindClose`, `GetFileAttributesA/W` и `GetFileAttributesExA/W` |
 | `KERNEL32.dll`, кодировки | `MultiByteToWideChar` и `WideCharToMultiByte` для UTF-8 и UTF-16LE |
 | `KERNEL32.dll`, файлы | `CreateFileA/W` только для чтения выбранной копии, `GetFileSize`, `GetFileSizeEx`, `SetFilePointer`, `SetFilePointerEx`, `GetFileInformationByHandle` и `GetFinalPathNameByHandleA/W` для её открытого дескриптора |
 | `KERNEL32.dll`, [время](#время-в-программах-windows) | `QueryPerformanceCounter`, `QueryPerformanceFrequency`, `GetTickCount`, `GetTickCount64`, `GetSystemTimeAsFileTime` |
@@ -1031,14 +1031,16 @@ Windows к нему не подключается. `GetConsoleMode` и `SetConso
 для чтения. В `WIN32_FILE_ATTRIBUTE_DATA` записывается её размер.
 Метки времени, которых нет у снимка, равны нулю.
 
-`FindFirstFileW` и `FindFirstFileExW` принимают маску длиной до 259
-единиц UTF-16 в виртуальном корне. Регистр учитывается. Звёздочка
+`FindFirstFileA/W` и `FindFirstFileExA/W` принимают маску длиной
+до 259 байт UTF-8 для A или 259 единиц UTF-16 для W в виртуальном
+корне. Регистр учитывается. Звёздочка
 совпадает с любой последовательностью, вопросительный знак с одной
 единицей UTF-16. Маска `*.*` находит и имена без расширения.
 Расширенный вызов поддерживает стандартные и базовые сведения,
 `FindExSearchNameMatch`, пустой фильтр и флаги `CASE_SENSITIVE` и
 `LARGE_FETCH`. Успешный поиск записывает имя и сведения о копии в
-`WIN32_FIND_DATAW`. Для одного снимка `FindNextFileW` всегда сообщает
+[`WIN32_FIND_DATAA` или `WIN32_FIND_DATAW`](desktop-files.md#поиск-имён-через-win32).
+Для одного снимка `FindNextFileA/W` всегда сообщает
 `ERROR_NO_MORE_FILES`. Дескриптор закрывается через `FindClose`.
 За запуск выдаётся до 64 таких дескрипторов. Поиск, открытие и запрос
 атрибутов вместе расходуют лимит в 128 проверок имени.
