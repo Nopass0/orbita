@@ -16,6 +16,9 @@ struct Signals {
     body: AtomicUsize,
     #[cfg(any(feature = "protected-file-pair", feature = "protected-read-quad"))]
     swap: bool,
+    // Zero selects the small default fixture. Large program transfers
+    // exercise an independently sized root entry and matching FAT chain.
+    test_len: Option<usize>,
     headers: AtomicUsize,
     change: AtomicUsize,
     offline: AtomicBool,
@@ -70,6 +73,7 @@ impl ReadPartition for Partition {
             return self.events.fail.load(Ordering::SeqCst) != n;
         }
         self.events.headers.fetch_add(1, Ordering::SeqCst);
+        let length = self.events.test_len.unwrap_or(LEN);
         dst.fill(0);
         match lba {
             0 => {
@@ -86,7 +90,7 @@ impl ReadPartition for Partition {
                 dst[..11].copy_from_slice(b"MYFILE  BIN");
                 dst[11] = 32;
                 dst[26] = 2;
-                dst[28..32].copy_from_slice(&(LEN as u32).to_le_bytes());
+                dst[28..32].copy_from_slice(&(length as u32).to_le_bytes());
             }
             1..ROOT => {
                 // Whole-file streaming reads FAT sectors individually.
@@ -95,8 +99,9 @@ impl ReadPartition for Partition {
                 let first = (lba - 1) as usize * (SECTOR / 2);
                 for (i, field) in dst.as_chunks_mut::<2>().0.iter_mut().enumerate() {
                     let cluster = first + i;
-                    if (2..=COUNT as usize + 1).contains(&cluster) {
-                        let next = if cluster == COUNT as usize + 1 { 0xffff } else { cluster as u16 + 1 };
+                    let last = length.div_ceil(SECTOR) + 1;
+                    if (2..=last).contains(&cluster) {
+                        let next = if cluster == last { 0xffff } else { cluster as u16 + 1 };
                         #[cfg(any(feature = "protected-file-pair", feature = "protected-read-quad"))]
                         let next = if self.events.swap {
                             // Swap two physical clusters in a valid chain.

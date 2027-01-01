@@ -22,6 +22,14 @@ impl<D: PairedReadPartition> FatReadFile<D> {
         self.quad = D::PROGRAM_QUADS;
         self.with_program_pairs()
     }
+
+    /// Opt only this handle into 1024-sector commands when the driver
+    /// supports them. The ordinary paired and quad paths remain available.
+    #[cfg(feature = "protected-file-512k")]
+    pub fn with_program_512k(mut self) -> Self {
+        self.program_512k = D::PROGRAM_512K;
+        self.with_program_quads()
+    }
 }
 
 impl<D: ReadPartition> FatReadFile<D> {
@@ -46,6 +54,10 @@ impl<D: ReadPartition> FatReadFile<D> {
         let Some(read) = self.pair else { return Ok(None) };
         #[cfg(feature = "protected-file-quad")]
         if SECTORS == 512 && !self.quad {
+            return Ok(None);
+        }
+        #[cfg(feature = "protected-file-512k")]
+        if SECTORS == 1024 && !self.program_512k {
             return Ok(None);
         }
         let (map, mut counts, lba) = {
@@ -85,6 +97,10 @@ impl<D: ReadPartition> FatReadFile<D> {
             #[cfg(feature = "protected-file-quad")]
             if SECTORS == 512 {
                 counts.quads = counts.quads.saturating_add(1);
+            }
+            #[cfg(feature = "protected-file-512k")]
+            if SECTORS == 1024 {
+                counts.reads_512k = counts.reads_512k.saturating_add(1);
             }
             Ok(out.len())
         });

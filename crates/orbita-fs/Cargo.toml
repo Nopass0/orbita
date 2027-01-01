@@ -20,6 +20,8 @@ protected-read-quad = ["protected-read-pair"]
 protected-file-pair = ["protected-read-pair"]
 # One explicit 256 KiB program read under the same media generation.
 protected-file-quad = ["protected-file-pair", "protected-read-quad"]
+# Allow a 1024-sector request on a separately enabled program handle only.
+protected-file-512k = ["protected-file-quad"]
 # Permit a bounded callback on prior data during a paired program read.
 protected-file-work = ["protected-file-pair"]
 

@@ -73,6 +73,13 @@ pub trait FileSource: Send + Sync {
         Ok(None)
     }
 
+    /// Read exactly 512 KiB from a validated run on the original version.
+    /// Only a refusal before any I/O permits retrying with a smaller command.
+    #[cfg(feature = "protected-file-512k")]
+    fn try_read_512k_at(&self, _offset: usize, _out: &mut [u8]) -> Result<Option<usize>, FsError> {
+        Ok(None)
+    }
+
     /// Like [Self::try_read_pair_at], with optional work on an earlier,
     /// disjoint buffer. Work may run once even on error, never on None.
     /// It must not allocate, perform I/O or publish any result. A source
@@ -134,6 +141,16 @@ impl FileSource for CheckedSource {
                 return Ok(None);
             }
             source.try_read_quad_at(at, dst)
+        })
+    }
+
+    #[cfg(feature = "protected-file-512k")]
+    fn try_read_512k_at(&self, offset: usize, out: &mut [u8]) -> Result<Option<usize>, FsError> {
+        self.checked_transfer(offset, out, |source, at, dst| {
+            if dst.len() != 512 << 10 || !at.is_multiple_of(512) {
+                return Ok(None);
+            }
+            source.try_read_512k_at(at, dst)
         })
     }
 

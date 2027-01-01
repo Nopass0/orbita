@@ -2,6 +2,8 @@ use super::*;
 
 #[cfg(feature = "protected-file-quad")]
 mod program;
+#[cfg(feature = "protected-file-512k")]
+mod program_512k;
 
 struct Wide(Overlap);
 
@@ -23,13 +25,16 @@ impl PairedReadPartition for Wide {
     const ARCHIVE_QUADS: bool = true;
     #[cfg(feature = "protected-file-quad")]
     const PROGRAM_QUADS: bool = true;
+    #[cfg(feature = "protected-file-512k")]
+    const PROGRAM_512K: bool = true;
 
     fn read_pair_with_work(
         &mut self, lba: u32, dst: &mut [u8], work: &mut dyn FnMut(),
         live: &dyn Fn(&Arc<MediaEpoch>) -> bool,
     ) -> bool {
         assert!(lba >= DATA);
-        assert!((129..=512).contains(&(dst.len() / SECTOR)));
+        assert!((129..=512).contains(&(dst.len() / SECTOR))
+            || (cfg!(feature = "protected-file-512k") && dst.len() == 1024 * SECTOR));
         for (i, part) in dst.chunks_mut(128 * SECTOR).enumerate() {
             if !self.current().is_some_and(live) || !self.read(lba + 128 * i as u32, part) {
                 return false;

@@ -16,7 +16,12 @@ pub trait PairedReadPartition: ReadPartition {
     #[cfg(feature = "protected-file-quad")]
     const PROGRAM_QUADS: bool = false;
 
-    /// Exactly 129–256 sectors (up to 512 with the respective grant)
+    /// Permit one exact 1024-sector program command without widening
+    /// archive requests or smaller commands on any other handle.
+    #[cfg(feature = "protected-file-512k")]
+    const PROGRAM_512K: bool = false;
+
+    /// Exactly 129–256 sectors (up to 512 or exactly 1024 with the respective grant)
     /// under a single read-only command. Verify the
     /// original connection and pass its current epoch to `live` between
     /// stages and before returning.
@@ -59,6 +64,8 @@ pub(super) fn program<D: PairedReadPartition>(
         256 => expected.pairs = 1,
         #[cfg(feature = "protected-file-quad")]
         512 if D::PROGRAM_QUADS => expected.quads = 1,
+        #[cfg(feature = "protected-file-512k")]
+        1024 if D::PROGRAM_512K => {}
         _ => return false,
     }
     expected.sectors = (dst.len() / SECTOR) as u64;
@@ -137,7 +144,10 @@ impl<D: PairedReadPartition, const PROGRAM: bool> SectorDevice for Paired<'_, '_
             }
         } else {
             let epoch = self.inner.epoch;
-            if count > self.preferred_read_sectors() || !out.len().is_multiple_of(SECTOR)
+            let allowed = count <= self.preferred_read_sectors();
+            #[cfg(feature = "protected-file-512k")]
+            let allowed = allowed || (PROGRAM && D::PROGRAM_512K && count == 1024);
+            if !allowed || !out.len().is_multiple_of(SECTOR)
                 || lba.checked_add(count as u32).is_none_or(|end| end > epoch.sectors)
                 || !self.inner.current()
             {
@@ -156,7 +166,7 @@ impl<D: PairedReadPartition, const PROGRAM: bool> SectorDevice for Paired<'_, '_
                 self.reads.pairs += 1;
             }
             #[cfg(feature = "protected-read-quad")]
-            if count > 256 {
+            if (257..=512).contains(&count) {
                 self.reads.quads += 1;
             }
         }
