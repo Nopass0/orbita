@@ -268,7 +268,7 @@ jobs:
       - name: Build the production USB kernel for isolated TCP checks
         if: inputs.release_pair == 'files-tcp' || (inputs.release_pair == 'files-tcp-pair' || inputs.release_pair == 'files-tcp-work' || inputs.release_pair == 'files-tcp-hold' || inputs.release_pair == 'files-tcp-reuse' || inputs.release_pair == 'files-tcp-pages' || inputs.release_pair == 'files-tcp-retain' || inputs.release_pair == 'files-tcp-dispatch' || inputs.release_pair == 'files-tcp-verified' || inputs.release_pair == 'files-tcp-cpu-smp' || inputs.release_pair == 'files-tcp-quad-smp')
         run: |
-          PYTHONPATH=scripts python3 -B -m unittest test_desktop_files_tcp test_elf_ready.DesktopLink test_desktop_tcp_pairs test_desktop_client_pages
+          PYTHONPATH=scripts python3 -B -m unittest test_desktop_files_tcp test_elf_ready.DesktopLink test_desktop_tcp_pairs test_desktop_tcp_reads test_desktop_client_pages
           cargo test --locked -p orbita-ui --lib --no-default-features --features source-desktop-disk -- \
             apps::explorer::folder:: system::source_window::
           cargo test --locked -p orbita-linux-abi --lib --features desktop-profile,source-desktop-volume,source-system,private-fork,source-r128-seq,worker-series -- \

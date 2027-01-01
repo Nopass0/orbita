@@ -141,10 +141,13 @@ def run(args, exercise, *, seed=None, devices=(), network=False, graphics=None, 
         displays=0, reboot=None, portrait=False, offline_reboot=False, tls_peer_port=None,
         desktop_mode=None, pass_fds=(), memory_mib=768, private_medium=False, usb_boot=False,
         record_usb=False, usb_tcp=False, telegram_internet=False, usb_read_proof=False,
-        tool_internet=False):
+        tool_internet=False, usb_tcp_reads=False):
     if type(tool_internet) is not bool or type(telegram_internet) is not bool or (tool_internet and telegram_internet):
         raise ValueError("choose at most one explicit USB internet exercise")
     public = tool_internet or telegram_internet
+    if usb_tcp_reads and (usb_tcp_reads is not True or usb_tcp is not True or usb_read_proof or public
+                          or cpus != 2 or args.cpu_accelerator != "kvm"):
+        raise ValueError("TCP read trace requires the local two-CPU USB comparison")
     if usb_read_proof and (usb_read_proof is not True or not usb_boot or usb_tcp or public or record_usb):
         raise ValueError("read proof requires one isolated offline USB boot")
     if public and (not usb_boot or record_usb or usb_tcp or os.name != "posix" or args.cpu_accelerator != "kvm"):
@@ -259,7 +262,7 @@ def run(args, exercise, *, seed=None, devices=(), network=False, graphics=None, 
             *devices, "-no-reboot",
             "-monitor", "none", "-qmp", "stdio", "-serial", "file:serial.log",
         ]
-        if usb_read_proof:
+        if usb_read_proof or usb_tcp_reads:
             # Numeric SCSI read commands on the single private test device.
             # This file stays in root and is never copied to the public output.
             tail += ["-trace", "enable=scsi_disk_dma_command_READ,file=usb-reads.trace"]

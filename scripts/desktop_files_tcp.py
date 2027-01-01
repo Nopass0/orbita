@@ -13,7 +13,9 @@ import re
 import runpy
 import time
 
+import desktop_tcp_reads
 import desktop_usb
+import desktop_usb_reads
 import desktop_usb_index as layout
 import desktop_usb_pairs as cases
 import elf_telegram as tg
@@ -127,7 +129,7 @@ def stable(capture, out, name, detect, current, origin):
     raise TimeoutError("no verified Telegram " + name)
 
 
-def launch(qmp, serial, out, key, capture, target, counters, *, online, previous=None, paged=False):
+def launch(qmp, serial, out, key, capture, target, counters, *, online, previous=None, paged=False, trace=None):
     baseline = counters.copy()
     if previous is None:
         quiet(counters, dict.fromkeys(TRAFFIC, 0))
@@ -140,6 +142,8 @@ def launch(qmp, serial, out, key, capture, target, counters, *, online, previous
     else:
         check_boot(before, previous)
     quiet(counters, baseline)
+    if trace is not None:
+        trace.begin = trace.position()
     media, commands = CLIENT["media_stats"](qmp, operations=True)
     start = time.monotonic_ns()
     if online:
@@ -178,6 +182,8 @@ def launch(qmp, serial, out, key, capture, target, counters, *, online, previous
     finished = current()
     pid = owner(before, finished, previous)
     after, count = CLIENT["media_stats"](qmp, operations=True)
+    if trace is not None:
+        trace.finish()
     reads, operations = after - media, count - commands
     if (not 0 < operations <= reads // 512 or reads % 512
             or online and reads < (CLIENT["SYSTEM"][0] + 4096 if paged else CLIENT["PROGRAM"][0])):
@@ -199,11 +205,13 @@ def launch(qmp, serial, out, key, capture, target, counters, *, online, previous
     return row
 
 
-def exercise(qmp, out, root, verifier, *, online, efi, counters, sample=None, paged=False, cpus=1):
+def exercise(qmp, out, root, verifier, *, online, efi, counters, sample=None, paged=False, cpus=1, scsi=False):
     serial = root / "serial.log"
     key, _, capture, _ = actions(qmp, out, root, verifier, "desktop")
     before, target = USB["select"](qmp, serial, key, capture)
-    first = launch(qmp, serial, out, key, capture, target, counters, online=online, paged=paged)
+    trace = desktop_usb_reads.Trace(root) if scsi else None
+    first = launch(qmp, serial, out, key, capture, target, counters, online=online, paged=paged,
+                   **({"trace": trace} if trace is not None else {}))
     runs = [first]
     if online:
         key("alt", "f4")
@@ -228,6 +236,10 @@ def exercise(qmp, out, root, verifier, *, online, efi, counters, sample=None, pa
     if sample is not None:
         report.update(sample=sample, topology=cases.confirm(before, serial.read_text(errors="replace"), cpus),
                       common_fat=layout.allocation(root / "packages.img", CLIENT))
+    if trace is not None:
+        if not online or cpus != 2 or paged or sample is None:
+            raise ValueError("unexpected TCP command profile")
+        first["scsi"] = desktop_tcp_reads.collect(trace.snapshot(), report["common_fat"], first["read_bytes"])
     (out / "results.json").write_text(json.dumps(report, indent=2) + "\n")
     print("DESKTOP_FILES_TCP_PASS", json.dumps(report), flush=True)
 

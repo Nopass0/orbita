@@ -1,0 +1,95 @@
+"""Whole-device reads and source-level commands can have different counts."""
+import argparse
+import json
+from pathlib import Path
+import unittest
+from unittest.mock import Mock, patch
+
+import desktop_tcp_pairs as series
+import desktop_tcp_reads as requests
+import gui_fixture
+import test_desktop_tcp_pairs as fixtures
+
+
+def read(lba, count):
+    return f"scsi_disk_dma_command_READ Read (sector {lba}, count {count})\n".encode()
+
+
+class Requests(unittest.TestCase):
+    allocation = dict(first_data_lba=3872, sectors_per_cluster=8, program=[12547, 80719])
+    start = 3872+(12547-2)*8
+    end = 3872+(80720-2)*8
+
+    def test_counts_scsi_not_backend_requests_and_omits_addresses(self):
+        data = (read(2048, 16) + read(self.start, 512) + read(self.start+512, 256)
+                + read(self.end-128, 128) + read(self.start, 8) + read(self.start-8, 16))
+        total = 936*512
+        values = requests.collect(data, self.allocation, total)
+        self.assertEqual(values, dict(commands=6, program_commands=4, program_bytes=904*512,
+                                      program_256k=1, program_128k=1, program_64k=1))
+        checked = requests.checked(values, total, allow_quad=True)
+        self.assertEqual(checked["scsi_program_bytes"], 904*512)
+        for change in (dict(commands=True), dict(program_bytes=1), dict(program_bytes=total),
+                       dict(program_128k=2), dict(program_commands=7), dict(lba=1000), dict(program_64k=-1)):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                requests.checked(values | change, total, allow_quad=True)
+        with self.assertRaises(ValueError):
+            requests.checked(values, total, allow_quad=False)
+        with self.assertRaises(ValueError):
+            requests.collect(data, self.allocation, total - 512)
+
+    def test_truncation_invalid_sizes_and_extent_violations(self):
+        for data, sectors in ((b"", 0), (read(self.start, 512)[:-1], 512), (read(self.start, 511), 511),
+                              (read(self.start-1, 512), 512), (read(self.end-511, 512), 512),
+                              (read(2047, 1), 1), (read(2048+448*2048, 1), 1), (read(self.start, 0), 0),
+                              (read(self.start, 8) + b"bad\n", 8)):
+            with self.subTest(data=data[:64]), self.assertRaises(ValueError):
+                requests.collect(data, self.allocation, sectors*512)
+        with patch.object(requests.trace, "MAX_COMMANDS", 1), self.assertRaises(ValueError):
+            requests.collect(read(self.start, 1)*2, self.allocation, 1024)
+
+    def test_trace_is_only_enabled_for_the_local_smp_fixture(self):
+        ok = dict(usb_tcp=True, usb_boot=True, cpus=2, usb_tcp_reads=True)
+        args = argparse.Namespace(cpu_accelerator="kvm", pkg=Mock())
+        for change in (dict(usb_tcp=False), dict(usb_boot=False), dict(cpus=1), dict(usb_tcp_reads=1),
+                       dict(record_usb=True), dict(tool_internet=True), dict(telegram_internet=True),
+                       dict(network=True), dict(usb_read_proof=True)):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                gui_fixture.run(args, Mock(), **(ok | change))
+        args.cpu_accelerator = "tcg"
+        with self.assertRaises(ValueError):
+            gui_fixture.run(args, Mock(), **ok)
+        options = argparse.Namespace(out=Path("cold"))
+        with patch.object(series.tcp, "run") as run:
+            series.boot(options, "efi", "a"*64, "first-quad", True, cpus=2, scsi=True)
+            self.assertIs(run.call_args.kwargs["usb_tcp_reads"], True)
+
+    def test_all_three_pairs_include_separate_complete_command_records(self):
+        case = fixtures.Pairs()
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        case.check_full_smp(series.QUAD_SMP)
+
+        def compare():
+            return series.summary(case.root, case.hashes, series.QUAD_SMP, scsi=True)
+
+        with self.assertRaises(ValueError):
+            compare()
+        for name, policy, online in series.schedule(series.QUAD_SMP):
+            if not online:
+                continue
+            path = case.root / name / "results.json"
+            report = json.loads(path.read_text())
+            quad = policy == "quad"
+            count = 1024 if quad else 2048
+            report["runs"][0]["scsi"] = dict(
+                commands=count+1552, program_commands=count, program_bytes=256 << 20,
+                program_64k=0, program_128k=0 if quad else count, program_256k=count if quad else 0)
+            path.write_text(json.dumps(report))
+        result = compare()
+        self.assertEqual(result["paired_median"]["scsi_commands"], -1024)
+        self.assertEqual(result["paired_median"]["read_operations"], 0)
+        report["runs"][1]["scsi"] = report["runs"][0]["scsi"]
+        path.write_text(json.dumps(report))
+        with self.assertRaises(ValueError):
+            compare()

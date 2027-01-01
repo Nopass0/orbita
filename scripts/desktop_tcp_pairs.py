@@ -11,6 +11,7 @@ from pathlib import Path
 from statistics import median
 
 import desktop_files_tcp as tcp
+import desktop_tcp_reads as reads
 import desktop_usb_index as layout
 import desktop_usb_pairs as cases
 import frame_timing
@@ -58,7 +59,7 @@ def images(paths, policies=POLICIES):
     return result
 
 
-def boot(options, efi, expected, sample, online, *, paged=False, cpus=1):
+def boot(options, efi, expected, sample, online, *, paged=False, cpus=1, scsi=False):
     """Bind a single verified image to one sample in a new output directory."""
     cases.topology(cpus)
     loaded = {}
@@ -77,10 +78,11 @@ def boot(options, efi, expected, sample, online, *, paged=False, cpus=1):
         if not loaded:
             raise ValueError("unverified disk")
         tcp.exercise(qmp, out, root, verifier, online=online, efi=expected, counters=counters,
-                     sample=sample, paged=paged, cpus=cpus)
+                     sample=sample, paged=paged, cpus=cpus, **({"scsi": True} if scsi else {}))
 
     args = Namespace(**(vars(options) | dict(efi=efi, pkg=disk, out=options.out / sample)))
-    tcp.run(args, exercise, cpus=cpus, memory_mib=3072, network=False, usb_boot=True, usb_tcp=True)
+    tcp.run(args, exercise, cpus=cpus, memory_mib=3072, network=False, usb_boot=True, usb_tcp=True,
+            **({"usb_tcp_reads": True} if scsi else {}))
 
 
 def positive(value):
@@ -156,7 +158,9 @@ def retained_counters(row, policy, previous):
     return {"held_" + k: held[k] for k in tcp.HELD_FIELDS} | {"held_resident": remaining}
 
 
-def summary(root, hashes, policies=POLICIES):
+def summary(root, hashes, policies=POLICIES, *, scsi=False):
+    if scsi and policies != QUAD_SMP:
+        raise ValueError("unexpected command comparison")
     if len(set(hashes.values())) != 2 or set(hashes) != set(policies):
         raise ValueError("missing distinct kernel pair")
     cpus = processor_count(policies)
@@ -166,6 +170,10 @@ def summary(root, hashes, policies=POLICIES):
         report = json.loads((root / sample / "results.json").read_text())
         actual, values = checked(report, hashes[policy], sample, online, paged=policy in PAGED, cpus=cpus)
         first = report["runs"][0]
+        if ("scsi" in first) != (scsi and online) or any("scsi" in row for row in report["runs"][1:]):
+            raise ValueError("unexpected or missing cold command profile")
+        if scsi and online:
+            values.update(reads.checked(first["scsi"], first["read_bytes"], allow_quad=policy == "quad"))
         if policies in METERED:
             cold = page_counters(first, cold=True)
             # Old runs predate these counters. Do not combine measurements
@@ -250,9 +258,11 @@ def main():
     CLIENT["validate"](args.program, CLIENT["PROGRAM"])
     CLIENT["validate"](args.system, CLIENT["SYSTEM"])
     args.out.mkdir(parents=True)
+    scsi = policies == QUAD_SMP
     for sample, policy, online in schedule(policies):
-        boot(args, paths[policy], digests[policy], sample, online, paged=policy in PAGED, cpus=cpus)
-    stats = summary(args.out, digests, policies)
+        boot(args, paths[policy], digests[policy], sample, online, paged=policy in PAGED, cpus=cpus,
+             scsi=scsi and online)
+    stats = summary(args.out, digests, policies, scsi=scsi)
     dest = args.out / "summary"
     dest.mkdir()
     (dest / "results.json").write_text(json.dumps(stats, indent=2) + "\n")
