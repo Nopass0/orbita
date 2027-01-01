@@ -17,6 +17,16 @@ fn mapping(pages: u64, bytes: u64) -> (Memory, Bytes) {
 }
 
 #[test]
+fn fixed_replacement_cannot_retain_the_old_dump_exclusion() {
+    let (mut m, file) = mapping(1, PAGE);
+    m.advise(BASE, PAGE, 16).unwrap();
+    assert_eq!(m.remap_file(BASE, PAGE, 1, &file, 0), Ok(false));
+    assert!(m.areas[m.first(BASE)].dont_dump);
+    m.advise(BASE, PAGE, 17).unwrap();
+    assert_eq!(m.remap_file(BASE, PAGE, 1, &file, 0), Ok(true));
+}
+
+#[test]
 fn both_sides_detach_only_the_affected_pages_before_writes_or_prot_none() {
     let (mut m, _file) = mapping(3, 3 * PAGE);
     let old = [BASE, BASE + PAGE, BASE + 2 * PAGE].map(|p| Rc::downgrade(&m.pages[&p]));

@@ -125,6 +125,7 @@ impl Memory {
             area.name = source.name;
             area.dont_fork = source.dont_fork;
             area.wipe_on_fork = source.wipe_on_fork;
+            area.dont_dump = source.dont_dump;
             area.noexec = source.noexec;
         }
         self.merge(first, last);

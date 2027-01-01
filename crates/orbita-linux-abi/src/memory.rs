@@ -57,6 +57,8 @@ mod resident;
 mod remap;
 mod resize;
 #[cfg(test)]
+mod dump_policy;
+#[cfg(test)]
 mod reservations;
 mod shared;
 
@@ -85,6 +87,7 @@ struct Area {
     name: u16,
     dont_fork: bool,
     wipe_on_fork: bool,
+    dont_dump: bool,
     noexec: bool,
     immutable: bool,
     file: FileSnapshot,
@@ -153,6 +156,7 @@ impl Area {
             && self.name == next.name
             && self.dont_fork == next.dont_fork
             && self.wipe_on_fork == next.wipe_on_fork
+            && self.dont_dump == next.dont_dump
             && self.noexec == next.noexec
             && self.immutable == next.immutable
             && self.file == next.file
@@ -723,6 +727,7 @@ impl Memory {
             name: 0,
             dont_fork: false,
             wipe_on_fork: false,
+            dont_dump: false,
             noexec: false,
             immutable: false,
             file: FileSnapshot::None,
@@ -921,7 +926,7 @@ impl Memory {
     pub(super) fn advise(&mut self, at: u64, len: u64, advice: u32) -> Result<u64> {
         if self.parked != 0
             || at % PAGE != 0
-            || !matches!(advice, 0..=4 | 8 | 10 | 11 | 14..=16 | 18 | 19 | 22 | 23)
+            || !matches!(advice, 0..=4 | 8 | 10 | 11 | 14..=19 | 22 | 23)
             || matches!(advice, 18 | 19)
                 && cfg!(any(target_os = "orbita", all(target_os = "uefi", feature = "tools")))
         {
@@ -946,6 +951,22 @@ impl Memory {
                     .any(|a| !a.anonymous)
                 {
                     return Err(EINVAL);
+                }
+            }
+            16 | 17 => {
+                // DONTDUMP belongs to each mapping. DODUMP only clears
+                // that flag. Neither call exports data or grants access.
+                let excluded = advice == 16;
+                if self.areas[self.first(at)..]
+                    .iter()
+                    .take_while(|a| a.lo < end)
+                    .any(|a| a.dont_dump != excluded)
+                {
+                    let (first, last) = self.split_range(at, end)?;
+                    for area in &mut self.areas[first..last] {
+                        area.dont_dump = excluded;
+                    }
+                    self.merge(first, last);
                 }
             }
             10 | 11 | 18 | 19 => {
@@ -1747,7 +1768,7 @@ mod lending_tests {
     fn only_backed_private_writable_anonymous_mappings_can_be_lent() {
         let a = Area {
             lo: MAP_BASE, hi: MAP_BASE + PAGE, prot: 3, backed: true, anonymous: true,
-            name:0, dont_fork:false, wipe_on_fork:false, noexec:false, immutable:false,
+            name:0, dont_fork:false, wipe_on_fork:false, dont_dump:false, noexec:false, immutable:false,
             file:FileSnapshot::None,shared:None,
             #[cfg(all(feature = "stack-pages", not(any(feature = "tools", target_os = "orbita"))))]
             stack:None,

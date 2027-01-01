@@ -49,7 +49,7 @@ fn advice_rejects_bad_hints_alignment_overflow_holes_and_shared_free() {
     let p = m.mmap([0, PAGE, 3, 0x22, 0, 0]).unwrap();
     let shared = m.mmap([0, PAGE, 3, 0x21, 0, 0]).unwrap();
     m.vm.put(p, 42).unwrap();
-    for advice in [0, 1, 2, 3, 8, 10, 11, 14, 15, 16, 18, 19, 22, 23] {
+    for advice in [0, 1, 2, 3, 8, 10, 11, 14, 15, 16, 17, 18, 19, 22, 23] {
         assert_eq!(call(&mut m, 28, 0, 0, advice), Ok(0));
         assert_eq!(call(&mut m, 28, p + 1, 0, advice), Err(22));
         assert_eq!(call(&mut m, 28, 0, PAGE, advice), Err(12));
