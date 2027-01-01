@@ -1334,6 +1334,9 @@ impl Machine<'_> {
                 let key = self.resolve_proc(&key)?;
                 #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
                 self.family.probe_access(&key, requested, &self.fs);
+                #[cfg(all(feature = "source-origin", feature = "source-outcome",
+                          not(any(feature = "tools", target_os = "orbita"))))]
+                self.tail.origin.resolved(&key);
                 if lookup::directory_suffix(&raw) && !self.is_directory(&key) {
                     return Err(self.directory_error(&key));
                 }

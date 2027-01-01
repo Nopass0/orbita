@@ -32,6 +32,20 @@ class PrimaryProtection(unittest.TestCase):
 
 
 class OriginAssets(unittest.TestCase):
+    def test_access_masks_cover_only_successful_probes_without_inventing_opens(self):
+        row = ROW.replace("1/257/2/3", "1/10/13/1") + DETAILS
+        for base in (row, row + " mp=1"):
+            fields = failure.parse(base + " assets=0/0/136/0/0/1", {"pid": 2})["origin_assets"]
+            self.assertEqual(fields, dict(stat=[], open=[], missing=["build_info", "updater_addon"],
+                                          denied=[], other_error=[], access=["app_archive"]))
+        self.assertEqual(failure.origin_assets("0/0/0/0/0/128", 1)["access"], ["updater_addon"])
+        for suffix in ("0", "01", "4096", "1/2", "private", "-1"):
+            with self.subTest(value=suffix), self.assertRaises(ValueError):
+                failure.parse(row + " assets=1/1/0/0/0/" + suffix, {"pid": 2})
+        with self.assertRaises(ValueError):
+            failure.origin_assets("0/1/0/0/0/1", 1)
+
+
     def test_masks_require_a_complete_same_job_receipt_and_disclose_only_categories(self):
         row = ROW.replace("1/257/2/3", "1/10/13/1") + DETAILS
         field = " assets=1/1/128/16/512"
@@ -474,5 +488,5 @@ class LaunchStop(unittest.TestCase):
         for key, maximum in dict(error=1, opened=32, used=32, terminal=4).items():
             longest = longest.replace(f" {key}={failure.MASK}", f" {key}={maximum}")
         longest = longest.replace(failure.PREFIX, "usb-window-stop: ")
-        longest += " mp=1 assets=4095/4095/4095/4095/4095"
+        longest += " mp=1 assets=4095/4095/4095/4095/4095/4095"
         self.assertLessEqual(len(longest), 896)

@@ -22,6 +22,14 @@ class ChildReport(unittest.TestCase):
         self.assertEqual(main["waits"]["futex"], 1)
         self.assertEqual(main["origin_assets"]["missing"], ["updater_addon"])
         self.assertEqual(main["recent"][0], [2, 202, 0, 1])
+        self.assertNotIn("access", main["origin_assets"])
+        probe = dict(pid=2, mapping_ms=0)
+        report.startup(base + suffix + "/8", probe)
+        assets = probe["startup"][0]["activity"]["primary"]["origin_assets"]
+        self.assertEqual(assets["access"], ["build_info"])
+        self.assertEqual(assets["open"], ["app_archive"])
+        with self.assertRaises(ValueError):
+            report.startup(base + suffix + "/0", dict(pid=2, mapping_ms=0))
         second = base.replace("turns=0", "turns=1")
         with self.assertRaises(ValueError):
             report.startup(second, job)

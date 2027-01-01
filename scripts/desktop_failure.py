@@ -409,7 +409,13 @@ ASSETS = ("app_archive", "fallback_archive", "loose_package", "build_info",
 def origin_assets(value, calls):
     masks = value.split("/")
     result = {}
-    for key, text in zip(("stat", "open", "missing", "denied", "other_error"), masks, strict=True):
+    keys = ("stat", "open", "missing", "denied", "other_error")
+    # A sixth mask is present only after the first successful access probe.
+    if len(masks) == 6:
+        if masks[-1] == "0":
+            raise ValueError("empty origin access mask")
+        keys += ("access",)
+    for key, text in zip(keys, masks, strict=True):
         bits = number(text, (1 << len(ASSETS)) - 1)
         result[key] = [name for i, name in enumerate(ASSETS) if bits & 1 << i]
     if not 0 < sum(map(len, result.values())) <= calls:

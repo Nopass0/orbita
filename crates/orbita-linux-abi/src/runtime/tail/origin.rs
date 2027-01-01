@@ -4,40 +4,65 @@ use core::fmt;
 
 #[derive(Default)]
 pub(in crate::runtime) struct Assets {
-    masks: [u16; 5],
-    pending: Option<bool>,
-    selected: u16,
+    masks: [u16; 6],
+    pending: Option<Request>,
+    selected: Option<Asset>,
 }
 
-fn asset(path: &str) -> u16 {
-    let Some(relative) = path.strip_prefix("/opt/Discord/") else {
-        return 0;
-    };
+enum Request {
+    Stat,
+    Open,
+    Access,
+}
+
+// Bit order shared with scripts/desktop_failure.py. The two enum options
+// occupy one byte each, even with the extra mask for permission probes.
+enum Asset {
+    AppArchive,
+    FallbackArchive,
+    LoosePackage,
+    BuildInfo,
+    CrashReporter,
+    SandboxHelper,
+    Graphics,
+    UpdaterAddon,
+    UpdaterLauncher,
+    OtherAddon,
+    UnpackedData,
+    OtherArchive,
+}
+
+fn asset(path: &str) -> Option<Asset> {
+    let relative = path.strip_prefix("/opt/Discord/")?;
     let leaf = relative.rsplit('/').next().unwrap_or_default();
-    let index = match relative {
-        "resources/app.asar" => 0,
-        "resources/default_app.asar" => 1,
-        "resources/app" | "resources/app/package.json" => 2,
-        "resources/build_info.json" => 3,
-        "chrome_crashpad_handler" => 4,
-        "chrome-sandbox" => 5,
-        "libEGL.so" | "libGLESv2.so" | "libvk_swiftshader.so" | "libvulkan.so.1" => 6,
-        _ if leaf == "updater.node" => 7,
-        _ if leaf == "updater_launcher" => 8,
-        _ if leaf.ends_with(".node") => 9,
-        _ if relative.starts_with("resources/app.asar.unpacked/") => 10,
-        _ if leaf.ends_with(".asar") => 11,
-        _ => return 0,
-    };
-    1 << index
+    Some(match relative {
+        "resources/app.asar" => Asset::AppArchive,
+        "resources/default_app.asar" => Asset::FallbackArchive,
+        "resources/app" | "resources/app/package.json" => Asset::LoosePackage,
+        "resources/build_info.json" => Asset::BuildInfo,
+        "chrome_crashpad_handler" => Asset::CrashReporter,
+        "chrome-sandbox" => Asset::SandboxHelper,
+        "libEGL.so" | "libGLESv2.so" | "libvk_swiftshader.so" | "libvulkan.so.1" => Asset::Graphics,
+        _ if leaf == "updater.node" => Asset::UpdaterAddon,
+        _ if leaf == "updater_launcher" => Asset::UpdaterLauncher,
+        _ if leaf.ends_with(".node") => Asset::OtherAddon,
+        _ if relative.starts_with("resources/app.asar.unpacked/") => Asset::UnpackedData,
+        _ if leaf.ends_with(".asar") => Asset::OtherArchive,
+        _ => return None,
+    })
 }
 
 impl Assets {
     // Dispatch starts this record only after the syscall filter accepted
     // the primary process. No child or unbound program can add a class.
     pub(in crate::runtime) fn begin(&mut self, number: u64) {
-        self.pending = Some(matches!(number, 2 | 257));
-        self.selected = 0;
+        self.pending = match number {
+            2 | 257 => Some(Request::Open),
+            4 | 6 | 262 | 332 => Some(Request::Stat),
+            21 | 269 | 439 => Some(Request::Access),
+            _ => None,
+        };
+        self.selected = None;
     }
 
     pub(in crate::runtime) fn resolved(&mut self, path: &str) {
@@ -47,22 +72,29 @@ impl Assets {
     }
 
     pub(in crate::runtime) fn complete(&mut self, error: Option<i32>) {
-        let Some(open) = self.pending.take() else {
+        let (Some(request), Some(resource)) = (self.pending.take(), self.selected.take()) else {
             return;
         };
         let index = match error {
-            None => usize::from(open),
+            None => match request {
+                Request::Stat => 0,
+                Request::Open => 1,
+                Request::Access => 5,
+            },
             Some(2) => 2,
             Some(1 | 13) => 3,
             Some(_) => 4,
         };
-        self.masks[index] |= core::mem::take(&mut self.selected);
+        self.masks[index] |= 1 << resource as u8;
     }
 
     pub(in crate::runtime) fn write(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.masks != [0; 5] {
-            let [stat, open, absent, denied, error] = self.masks;
+        if self.masks != [0; 6] {
+            let [stat, open, absent, denied, error, access] = self.masks;
             write!(f, " assets={stat}/{open}/{absent}/{denied}/{error}")?;
+            if access != 0 {
+                write!(f, "/{access}")?;
+            }
         }
         Ok(())
     }
@@ -87,7 +119,7 @@ mod tests {
         a.complete(None);
         a.begin(4);
         a.complete(Some(2));
-        assert_eq!(a.masks, [0; 5]);
+        assert_eq!(a.masks, [0; 6]);
         for (op, path, errno) in [
             (4, "/opt/Discord/resources/app.asar", None),
             (257, "/opt/Discord/resources/app.asar", None),
@@ -106,7 +138,7 @@ mod tests {
             a.complete(errno);
             a.complete(Some(1));
         }
-        assert_eq!(a.masks, [1, 1, 128, 16, 512]);
+        assert_eq!(a.masks, [1, 1, 128, 16, 512, 0]);
         assert!(core::mem::size_of::<Assets>() <= 14);
     }
 
@@ -128,7 +160,7 @@ mod tests {
         };
         m.vm.write(p, b"/opt/Discord/resources/app.asar\0").unwrap();
         assert_eq!(call(&mut m, 4, [p, p + 128, 0, 0, 0, 0]), Ok(0));
-        assert_eq!(m.tail.origin.masks, [0; 5]);
+        assert_eq!(m.tail.origin.masks, [0; 6]);
         m.fs.pending.origin = Some(Rc::new(DesktopFile::open(Synthetic::new(1 << 20)).unwrap()));
         assert_eq!(call(&mut m, 4, [p, p + 128, 0, 0, 0, 0]), Ok(0));
         call(&mut m, 2, [p, 0, 0, 0, 0, 0]).unwrap();
@@ -139,5 +171,44 @@ mod tests {
         let report = m.tail.outcome(m.family.current_lookups()).to_string();
         assert!(report.ends_with(" assets=1/1/128/0/0"), "{report}");
         assert!(!report.contains("1234") && !report.contains("Discord"));
+    }
+
+    #[test]
+    fn access_probes_are_distinct_from_stat_and_open_even_for_nofollow() {
+        let mut fs = Store::new();
+        fs.insert("/opt/Discord/resources/app.asar", vec![0x41; 24]);
+        let mut m = Machine::new(&mut fs, false);
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        let cwd = (-100i64) as u64;
+        let call = |m: &mut Machine<'_>, n, args| {
+            m.dispatch(
+                &mut Registers {
+                    rax: n,
+                    ..Default::default()
+                },
+                args,
+            )
+            .unwrap()
+        };
+        m.vm.write(p, b"/opt/Discord/resources/app.asar\0").unwrap();
+        assert_eq!(call(&mut m, 21, [p, 4, 0, 0, 0, 0]), Ok(0));
+        assert_eq!(m.tail.origin.masks, [0; 6]);
+        m.fs.pending.origin = Some(Rc::new(DesktopFile::open(Synthetic::new(1 << 20)).unwrap()));
+        assert_eq!(call(&mut m, 21, [p, 4, 0, 0, 0, 0]), Ok(0));
+        assert_eq!(call(&mut m, 439, [cwd, p, 0, 0x100, 0, 0]), Ok(0));
+        assert_eq!(m.tail.origin.masks, [0, 0, 0, 0, 0, 1]);
+        m.vm.write(p, b"/opt/Discord/updater.node\0").unwrap();
+        assert_eq!(call(&mut m, 269, [cwd, p, 0, 0, 0, 0]), Err(2));
+        m.vm.write(p, b"/opt/Discord/resources/build_info.json\0")
+            .unwrap();
+        assert_eq!(call(&mut m, 439, [cwd, p, 0, 0x100, 0, 0]), Err(2));
+        m.vm.write(p, b"/opt/Discord/chrome-sandbox\0").unwrap();
+        assert_eq!(call(&mut m, 21, [p, 8, 0, 0, 0, 0]), Err(22));
+        assert_eq!(call(&mut m, 439, [cwd, 0, 0, 0, 0, 0]), Err(14));
+        m.vm.write(p, b"/home/user/local-private.node\0").unwrap();
+        assert_eq!(call(&mut m, 21, [p, 0, 0, 0, 0, 0]), Err(2));
+        let report = m.tail.outcome(m.family.current_lookups()).to_string();
+        assert!(report.ends_with(" assets=0/0/136/0/0/1"), "{report}");
+        assert!(!report.contains("private") && !report.contains("Discord"));
     }
 }

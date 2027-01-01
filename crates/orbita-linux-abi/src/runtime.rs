@@ -980,7 +980,7 @@ impl<'a> Machine<'a> {
             .then(|| self.vm.policy_range(args[0], args[1]));
         #[cfg(all(feature = "source-origin", feature = "source-outcome",
                   not(any(feature = "tools", target_os = "orbita"))))]
-        if matches!(n, 2 | 4 | 6 | 257 | 262 | 332)
+        if matches!(n, 2 | 4 | 6 | 21 | 257 | 262 | 269 | 332 | 439)
             && self.family.pid() == 1 && self.fs.pending.origin.is_some()
         {
             self.tail.origin.begin(n);
