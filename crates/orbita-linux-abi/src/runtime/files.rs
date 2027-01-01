@@ -420,9 +420,42 @@ impl Machine<'_> {
         self.fs.file(&key)
     }
     fn free_fd(&self, min: i32) -> Result<i32> {
-        (min.max(0)..self.limits[7].0 as i32)
-            .find(|n| !self.fds.contains_key(n))
-            .ok_or(24)
+        let limit = self.limits[7].0 as i32;
+        let mut next = min.max(0);
+        if next >= limit {
+            return Err(24);
+        }
+        let Some((&first, _)) = self.fds.first_key_value() else {
+            return Ok(next);
+        };
+        if first > next {
+            return Ok(next);
+        }
+        // Keys are distinct. Endpoints 0 and count - 1 prove that every
+        // lower number is in use, including after a reduced soft limit.
+        let count = self.fds.len();
+        if first == 0
+            && self
+                .fds
+                .last_key_value()
+                .is_some_and(|(&last, _)| last as usize + 1 == count)
+        {
+            return (count < limit as usize)
+                .then(|| next.max(count as i32))
+                .ok_or(24);
+        }
+        // The first gap is the lowest available descriptor. Walk the
+        // occupied prefix once instead of doing a tree search per number.
+        for (&fd, _) in self.fds.range(next..) {
+            if fd != next {
+                break;
+            }
+            next += 1;
+            if next == limit {
+                return Err(24);
+            }
+        }
+        Ok(next)
     }
     pub(super) fn add(&mut self, desc: Descriptor, min: i32) -> Result<u64> {
         let n = self.free_fd(min)?;
@@ -1787,6 +1820,33 @@ impl Machine<'_> {
 mod tests {
     use super::*;
     use crate::store::Store;
+
+    #[test]
+    fn descriptor_search_respects_sparse_dup_targets_and_a_reduced_soft_limit() {
+        let mut fs = Store::new();
+        let mut m = Machine::new(&mut fs, false);
+        m.limits[7].0 = 128;
+        for expected in 3..64 {
+            assert_eq!(m.files(32, [1, 0, 0, 0, 0, 0]), Ok(expected));
+        }
+        assert_eq!(m.files(72, [1, 1030, 96, 0, 0, 0]), Ok(96));
+        assert_eq!(m.free_fd(0), Ok(64));
+        m.limits[7].0 = 64;
+        assert_eq!(m.files(32, [1, 0, 0, 0, 0, 0]), Err(24));
+        for fd in [0, 13, 63] {
+            assert_eq!(m.files(3, [fd, 0, 0, 0, 0, 0]), Ok(0));
+        }
+        assert_eq!(m.files(72, [1, 0, 14, 0, 0, 0]), Ok(63));
+        assert_eq!(m.files(72, [1, 1030, 3, 0, 0, 0]), Ok(13));
+        assert_eq!(m.files(32, [1, 0, 0, 0, 0, 0]), Ok(0));
+        assert_eq!(m.files(72, [1, 0, 64, 0, 0, 0]), Err(22));
+        assert_eq!(m.files(32, [1, 0, 0, 0, 0, 0]), Err(24));
+        assert!(m.fds[&96].cloexec);
+        m.fds.clear();
+        assert_eq!(m.free_fd(-1), Ok(0));
+        m.limits[7].0 = 0;
+        assert_eq!(m.free_fd(0), Err(24));
+    }
 
     #[test]
     fn procfs_rejects_creation_through_aliases_and_directory_descriptors() {
