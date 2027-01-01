@@ -9,6 +9,8 @@ use crate::time::Duration;
 
 pub(super) mod inotify;
 mod timer;
+#[cfg(test)]
+mod poll_queue;
 
 pub(super) const IN: u32 = 1;
 pub(super) const OUT: u32 = 4;
@@ -27,6 +29,18 @@ struct Watch {
     data: u64,
     last: u32,
     generation: (u64, u64),
+}
+impl Watch {
+    // Peek at exactly what epoll_wait could return, including a fresh
+    // generation on an edge-triggered descriptor. Only delivery may
+    // latch an edge or disarm a one-shot watch.
+    fn probe(&self, source: &Source) -> (u32, u32, (u64, u64)) {
+        let generation = source.generation();
+        let fresh = u32::from(generation.0 != self.generation.0) * IN
+            | u32::from(generation.1 != self.generation.1) * OUT;
+        let current = source.ready();
+        (current, current & self.mask & (!self.last | fresh), generation)
+    }
 }
 #[derive(Default)]
 struct Counter {
@@ -50,10 +64,50 @@ enum Source {
         _end: Rc<()>,
         peer: Weak<()>,
     },
-    Queue(Rc<RefCell<BTreeMap<i32, Watch>>>),
+    Queue(EpollSet),
 }
+
+type EpollSet = Rc<RefCell<BTreeMap<i32, Watch>>>;
+
 #[derive(Default)]
-pub(super) struct Events(BTreeMap<i32, Source>);
+struct QueueScan<'a> {
+    last: Option<(&'a EpollSet, u32)>,
+    #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(feature = "tools")))]
+    counts: [u64; 2],
+}
+
+impl<'a> QueueScan<'a> {
+    fn flags(&mut self, sources: &BTreeMap<i32, Source>, source: &'a Source, interest: u32) -> u32 {
+        let Source::Queue(queue) = source else { return source.ready() };
+        if interest & (IN | RDNORM) == 0 {
+            return 0;
+        }
+        if let Some((prior, ready)) = self.last && Rc::ptr_eq(prior, queue) {
+            return ready;
+        }
+        // A readable epoll descriptor exposes neither the flags nor the
+        // user data of the inner descriptor. Only epoll_wait delivers it.
+        let pending = queue.borrow().iter().any(|(fd, watch)| {
+            watch.mask != 0 && sources.get(fd).is_some_and(|s| watch.probe(s).1 != 0)
+        });
+        let ready = if pending { IN | RDNORM } else { 0 };
+        self.last = Some((queue, ready));
+        #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(feature = "tools")))]
+        {
+            self.counts[0] += 1;
+            self.counts[1] += u64::from(pending);
+        }
+        ready
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Events(
+    BTreeMap<i32, Source>,
+    // Poll table checks and readable results, including scheduler rechecks.
+    #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(feature = "tools")))]
+    pub(in crate::runtime) [u64; 2],
+);
 
 impl Clone for Events {
     fn clone(&self) -> Self {
@@ -76,6 +130,8 @@ impl Clone for Events {
                     (fd, copy)
                 })
                 .collect(),
+            #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(feature = "tools")))]
+            [0; 2],
         )
     }
 }
@@ -157,6 +213,8 @@ impl Source {
                     u32::from(n != 0) * IN | u32::from(gone) * HUP
                 }
             }
+            // A poll table asks its own Events for queue readiness. Do not
+            // recurse through queue graphs or inspect another process's fds.
             Self::Queue(_) => 0,
             Self::Timer(timer) => timer.borrow().ready(),
             Self::Changes(q) => q.borrow().ready(),
@@ -377,6 +435,9 @@ impl Events {
     ) -> Result<u64> {
         if wait.ep == -1 {
             let mut count = 0;
+            // Repeated slots and aliases of the last poll set need only
+            // one scan. No cache survives this copy of the pollfd array.
+            let mut queues = QueueScan::default();
             let size = wait.count.checked_mul(8).ok_or(22)?;
             let mut rows = [0; 32 * 8];
             // A single batch checks the entire table while copying it.
@@ -399,7 +460,7 @@ impl Events {
                     let flags = if fd < 0 {
                         0
                     } else if let Some(source) = self.0.get(&fd) {
-                        source.ready()
+                        queues.flags(&self.0, source, interest)
                     } else {
                         fds.get(&fd).map_or(NVAL, Descriptor::poll_file)
                     } & (interest | HUP | ERR | NVAL);
@@ -414,6 +475,10 @@ impl Events {
                 }
                 offset += batch;
             }
+            #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(feature = "tools")))]
+            for (total, delta) in self.1.iter_mut().zip(queues.counts) {
+                *total = total.saturating_add(delta);
+            }
             return Ok(count);
         }
         let Source::Queue(watches) = self.0.get(&wait.ep).ok_or(9)? else {
@@ -424,14 +489,10 @@ impl Events {
             let Some(source) = self.0.get(&n) else {
                 continue;
             };
-            let generation = source.generation();
-            let fresh = u32::from(generation.0 != w.generation.0) * IN
-                | u32::from(generation.1 != w.generation.1) * OUT;
-            let current = source.ready();
+            let (current, mask, generation) = w.probe(source);
             // The peer or a duplicate descriptor can drain the endpoint
             // without passing through this descriptor's reset_edge.
             w.last &= current;
-            let mask = current & w.mask & (!w.last | fresh);
             if mask == 0 {
                 continue;
             }

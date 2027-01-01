@@ -22,6 +22,7 @@ def parse(value, calls):
     if fields == "-":
         return dict(result, primary=None)
     body, marker, masks = fields.partition(" assets=")
+    body, polled, counts_text = body.partition(" epolls=")
     waits, *rest = body.split(" ")
     state, deadline, *counts, timed = _values(waits)
     buckets = dict(zip(WAIT, counts, strict=True))
@@ -46,6 +47,11 @@ def parse(value, calls):
         if (sum(row[3] for row in rows) > primary["seen"]
                 or sum(row[3] for row in rows if row[0] == 1) > primary["leader"]):
             raise ValueError("unbound primary call")
+    if polled:
+        checks, ready = map(detail.number, counts_text.split("/"))
+        if not checks or ready > checks:
+            raise ValueError("inconsistent epoll readiness")
+        primary["poll_epoll"] = dict(checks=checks, ready=ready)
     if marker:
         primary["origin_assets"] = detail.origin_assets(masks, calls)
     return dict(result, primary=primary)

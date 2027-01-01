@@ -38,6 +38,22 @@ class ChildReport(unittest.TestCase):
         with self.assertRaises(ValueError):
             report.startup(base.split(" phase=")[0] + suffix, dict(pid=2, mapping_ms=0))
 
+    def test_poll_of_epoll_counts_only_scans_and_never_identifies_descriptors(self):
+        sample = ("usb-loading: pid=2 turns=0 calls=1 timers=0 unsupported=0 children=0 clients=0"
+                  " protocol=0 commits=0 read=0 mapped=0 phase=1 free_bytes=32 free_blocks=2 used_frames=3"
+                  " origin=1/0/0 waits=2/1/0/0/1/0/0/0/0/0/0/0/1 seen=1 leader=1"
+                  " recent=1/7/0/1 errors=- files=-")
+        for suffix in ("", " assets=1/0/0/0/0"):
+            job = dict(pid=2, mapping_ms=0)
+            report.startup(sample + " epolls=12/1" + suffix, job)
+            primary = job["startup"][0]["activity"]["primary"]
+            self.assertEqual(primary["poll_epoll"], {"checks": 12, "ready": 1})
+            self.assertEqual("origin_assets" in primary, bool(suffix))
+        for value in ("0/0", "1/2", "4", "4/03", "2/2/0", "1/private", "1/1 epolls=1/1",
+                      "18446744073709551616/1"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                report.startup(sample + " epolls=" + value, dict(pid=2, mapping_ms=0))
+
     def test_widget_distinguishes_no_payload_from_rejected_and_verified_payloads(self):
         row = "usb-widget: pid=3 verified=1\r\n"
         self.assertIsNone(report.widget("", ROW, JOB, True))

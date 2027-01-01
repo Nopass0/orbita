@@ -1,0 +1,127 @@
+//! Linux poll(2) and ppoll(2) of an epoll descriptor must observe a
+//! readable queue without taking an edge or disarming a one-shot watch.
+use super::*;
+use crate::store::Store;
+
+const READ: u32 = IN | RDNORM;
+const COOKIE: u64 = 0x1234567890abcdef;
+
+fn queue(m: &mut Machine<'_>, page: u64, fd: u64, mode: u32) -> u64 {
+    let ep = m.event_syscall(291, [0; 6]).unwrap();
+    m.vm.put(page, u64::from(IN | mode)).unwrap();
+    m.vm.put(page + 4, COOKIE).unwrap();
+    assert_eq!(m.event_syscall(233, [ep, 1, fd, page, 0, 0]), Ok(0));
+    ep
+}
+
+fn probe(m: &mut Machine<'_>, page: u64, ep: u64, mask: u32, expected: u32) {
+    let slot = ep | (u64::from(mask) << 32);
+    for (call, timeout) in [(7, 0), (271, page + 64)] {
+        m.vm.put(page + 24, slot | (0xffff << 48)).unwrap();
+        assert_eq!(m.event_syscall(call, [page + 24, 1, timeout, 0, 0, 0]), Ok(u64::from(expected != 0)));
+        assert_eq!(m.vm.word(page + 24), Ok(slot | (u64::from(expected) << 48)));
+    }
+}
+
+#[test]
+fn queue_polling_preserves_edge_rewrites_level_and_oneshot() {
+    for mode in [0, EDGE, ONESHOT, EDGE | ONESHOT] {
+        let mut store = Store::new();
+        let mut m = Machine::new(&mut store, false);
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        let fd = m.event_syscall(290, [0; 6]).unwrap();
+        let ep = queue(&mut m, p, fd, mode);
+        let dup = m.files(32, [ep, 0, 0, 0, 0, 0]).unwrap();
+        probe(&mut m, p, ep, READ | OUT, 0);
+        m.events.write(fd as i32, &1u64.to_le_bytes(), 1).unwrap();
+        probe(&mut m, p, ep, READ | OUT, READ);
+        probe(&mut m, p, dup, RDNORM, RDNORM);
+        probe(&mut m, p, ep, OUT, 0);
+        assert_eq!(m.event_syscall(232, [dup, p + 40, 1, 0, 0, 0]), Ok(1));
+        assert_eq!(m.vm.word(p + 44), Ok(COOKIE));
+        probe(&mut m, p, ep, READ, if mode == 0 { READ } else { 0 });
+        m.events.write(fd as i32, &1u64.to_le_bytes(), 1).unwrap();
+        probe(&mut m, p, ep, IN, if mode & ONESHOT == 0 { IN } else { 0 });
+        assert_eq!(m.event_syscall(233, [ep, 3, fd, p, 0, 0]), Ok(0));
+        probe(&mut m, p, dup, READ, READ);
+        m.events.read(&mut m.vm, fd as i32, p + 96, 8).unwrap();
+        assert_eq!(m.vm.word(p + 96), Ok(2));
+        probe(&mut m, p, ep, IN, 0);
+        assert_eq!(m.event_syscall(232, [ep, p + 40, 1, 0, 0, 0]), Ok(0));
+    }
+}
+
+#[test]
+fn queue_poll_reports_readability_for_inner_hangup_and_stops_on_delete() {
+    let mut store = Store::new();
+    let mut m = Machine::new(&mut store, false);
+    let p = m.vm.allocate(4096, 4096, 3).unwrap();
+    assert_eq!(m.event_syscall(22, [p, 0, 0, 0, 0, 0]), Ok(0));
+    let pipe = m.vm.word(p).unwrap();
+    let read = pipe & 0xffff_ffff;
+    let ep = queue(&mut m, p, read, 0);
+    probe(&mut m, p, ep, READ | OUT, 0);
+    assert!(m.close_fd((pipe >> 32) as i32));
+    probe(&mut m, p, ep, READ | OUT, READ);
+    assert_eq!(m.event_syscall(232, [ep, p + 40, 1, 0, 0, 0]), Ok(1));
+    assert_eq!(m.vm.word(p + 40).unwrap() as u32, HUP);
+    assert_eq!(m.event_syscall(233, [ep, 2, read, 0, 0, 0]), Ok(0));
+    probe(&mut m, p, ep, IN, 0);
+}
+
+#[cfg(not(feature = "tools"))]
+#[test]
+fn parked_queue_poll_wakes_without_draining_the_inner_event() {
+    use crate::runtime::Registers;
+    let mut store = Store::new();
+    let mut m = Machine::new(&mut store, false);
+    let p = m.vm.allocate(4096, 4096, 3).unwrap();
+    let fd = m.event_syscall(290, [0; 6]).unwrap();
+    let ep = queue(&mut m, p, fd, EDGE | ONESHOT);
+    m.vm.put(p + 24, ep | (u64::from(IN) << 32)).unwrap();
+    m.slice_deadline = Some(Instant::now() + Duration::from_secs(60));
+    assert_eq!(m.event_syscall(7, [p + 24, 1, u64::MAX, 0, 0, 0]), Ok(0));
+    let mut regs = Registers::default();
+    m.rotate(&mut regs, false).unwrap();
+    assert!(m.scheduler_parked);
+    m.events.write(fd as i32, &1u64.to_le_bytes(), 1).unwrap();
+    m.poll_runnable(&mut regs).unwrap();
+    assert!(!m.scheduler_parked);
+    assert_eq!(regs.rax, 1);
+    #[cfg(all(feature = "source-key-proof", feature = "source-origin"))]
+    {
+        use alloc::string::ToString;
+        let [checks, ready] = m.events.1;
+        assert!(checks >= 2);
+        assert_eq!(ready, 1);
+        assert!(m.startup_activity().to_string().ends_with(&alloc::format!(" epolls={checks}/1")));
+        assert_eq!(m.events.clone().1, [0; 2]);
+    }
+    assert_eq!(m.vm.word(p + 24).unwrap() >> 48, u64::from(IN));
+    assert_eq!(m.event_syscall(232, [ep, p + 40, 1, 0, 0, 0]), Ok(1));
+    assert_eq!(m.vm.word(p + 44), Ok(COOKIE));
+    probe(&mut m, p, ep, IN, 0);
+}
+
+#[test]
+fn repeated_poll_slots_preserve_requested_masks_across_batch_boundaries() {
+    let mut store = Store::new();
+    let mut m = Machine::new(&mut store, false);
+    let p = m.vm.allocate(4096, 4096, 3).unwrap();
+    let fd = m.event_syscall(290, [1, 0, 0, 0, 0, 0]).unwrap();
+    let ep = queue(&mut m, p, fd, EDGE);
+    let dup = m.files(32, [ep, 0, 0, 0, 0, 0]).unwrap();
+    let table = p + 99;
+    for i in 0..33 {
+        let row = if i == 32 { dup | (u64::from(RDNORM) << 32) }
+            else { ep | (u64::from(IN) << 32) };
+        m.vm.put(table + i * 8, row).unwrap();
+    }
+    assert_eq!(m.event_syscall(7, [table, 33, 0, 0, 0, 0]), Ok(33));
+    assert_eq!(m.vm.word(table).unwrap() >> 48, u64::from(IN));
+    assert_eq!(m.vm.word(table + 256).unwrap() >> 48, u64::from(RDNORM));
+    #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(feature = "tools")))]
+    assert_eq!(m.events.1, [1, 1]);
+    assert_eq!(m.event_syscall(232, [ep, p + 40, 1, 0, 0, 0]), Ok(1));
+    assert_eq!(m.event_syscall(7, [table, 33, 0, 0, 0, 0]), Ok(0));
+}

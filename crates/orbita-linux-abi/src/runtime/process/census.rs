@@ -93,6 +93,7 @@ struct Startup<'a> {
     tail: &'a crate::runtime::tail::Tail,
     owner: Option<&'a Identity>,
     waits: [usize; 13],
+    epolls: [u64; 2],
     groups: usize,
     peers: usize,
     runnable: usize,
@@ -102,22 +103,24 @@ struct Startup<'a> {
 impl Machine<'_> {
     pub(in crate::runtime) fn startup_activity(&self) -> impl core::fmt::Display + '_ {
         let current = (!self.scheduler_parked).then_some(self.tid);
-        let active = (&self.family.active, &self.tasks, current);
-        let queued = self.family.queue.iter().map(|b| (&b.identity, &b.tasks, None));
+        let active = (&self.family.active, &self.tasks, current, &self.events);
+        let queued = self.family.queue.iter().map(|b| (&b.identity, &b.tasks, None, &b.events));
         let mut sample = Startup {
             #[cfg(not(target_os = "orbita"))]
             tail: &self.tail,
             owner: None,
             waits: [0; 13],
+            epolls: [0; 2],
             groups: 1 + self.family.queue.len(),
             peers: 0,
             runnable: 0,
         };
-        for (identity, tasks, selected) in core::iter::once(active).chain(queued) {
+        for (identity, tasks, selected, events) in core::iter::once(active).chain(queued) {
             let waits = tasks.startup_waits(identity.scope.local(identity.pid), selected);
             if identity.pid == 1 {
                 sample.owner = Some(identity);
                 sample.waits = waits;
+                sample.epolls = events.1;
             } else {
                 sample.peers += waits[2..12].iter().sum::<usize>();
                 sample.runnable += waits[2];
@@ -138,6 +141,10 @@ impl core::fmt::Display for Startup<'_> {
             sep = "/";
         }
         owner.activity.startup(f, &owner.diagnostics)?;
+        let [checks, ready] = self.epolls;
+        if checks != 0 {
+            write!(f, " epolls={checks}/{ready}")?;
+        }
         #[cfg(not(target_os = "orbita"))]
         self.tail.origin.write(f)?;
         Ok(())

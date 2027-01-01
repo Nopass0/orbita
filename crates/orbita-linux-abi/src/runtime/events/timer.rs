@@ -157,14 +157,23 @@ impl super::Events {
             return (0..wait.count)
                 .filter_map(|i| {
                     let slot = vm.word(wait.address.checked_add(8 * i as u64)?).ok()?;
-                    if (slot >> 32) as u32 & IN == 0 {
-                        return None;
+                    let interest = (slot >> 32) as u16 as u32;
+                    let fd = slot as i32;
+                    match self.0.get(&fd)? {
+                        Source::Queue(_) if interest & (IN | super::RDNORM) != 0 => {
+                            self.queue_wake(fd, now)
+                        }
+                        Source::Timer(timer) if interest & IN != 0 => timer.borrow().wake_at(now),
+                        _ => None,
                     }
-                    self.timer_wake(slot as i32, now)
                 })
                 .min();
         }
-        let Source::Queue(map) = self.0.get(&wait.ep)? else {
+        self.queue_wake(wait.ep, now)
+    }
+
+    fn queue_wake(&self, ep: i32, now: Instant) -> Option<Instant> {
+        let Source::Queue(map) = self.0.get(&ep)? else {
             return None;
         };
         map.borrow()
@@ -301,6 +310,14 @@ mod tests {
         m.vm.put(p + 64, u64::from(IN)).unwrap();
         assert_eq!(m.event_syscall(233, [ep, 1, fd, p + 64, 0, 0]), Ok(0));
         assert_eq!(m.events.poll_wake(&m.vm, wait, now), next);
+        wait.ep = -1;
+        for mask in [IN, super::super::RDNORM] {
+            m.vm.put(p + 64, ep | (u64::from(mask) << 32)).unwrap();
+            assert_eq!(m.events.poll_wake(&m.vm, wait, now), next);
+        }
+        m.vm.put(p + 64, ep).unwrap();
+        assert_eq!(m.events.poll_wake(&m.vm, wait, now), None);
+        wait.ep = ep as i32;
         put(&mut m.vm, p + 16, 0).unwrap();
         assert_eq!(m.event_syscall(286, [fd, 0, p, 0, 0, 0]), Ok(0));
         assert_eq!(m.events.poll_wake(&m.vm, wait, now), None);
