@@ -276,6 +276,33 @@ fn newest_errno_wins_without_revoking_an_earlier_denial_or_a_kill() {
 }
 
 #[test]
+fn denied_poll_does_not_advance_a_pending_display_request() {
+    let mut fs = Store::new();
+    let mut m = Machine::new(&mut fs, false);
+    m.start_display(&mut Vec::new()).unwrap();
+    let p = m.vm.allocate(4096, 4096, 3).unwrap();
+    call(&mut m, 157, SET).unwrap();
+    install(&mut m, p, &decision(0, 7, ERRNO + 13), false).unwrap();
+    let address = b"\x01\0/run/user/1000/wayland-0\0";
+    m.vm.write(p, address).unwrap();
+    let fd = call(&mut m, 41, [1, 1, 0, 0, 0, 0]).unwrap();
+    call(&mut m, 42, [fd, p, address.len() as u64, 0, 0, 0]).unwrap();
+
+    // Queue wl_display.sync without running the dispatcher.
+    m.vm.put(p, 1 | (12 << 48)).unwrap();
+    m.vm.put(p + 8, 2).unwrap();
+    assert_eq!(m.files(1, [fd, p, 12, 0, 0, 0]), Ok(12));
+    m.vm.put(p, fd | (1 << 32)).unwrap();
+    assert_eq!(call(&mut m, 7, [p, 1, 0, 0, 0, 0]), Err(13));
+    assert_eq!(m.files(0, [fd, p + 64, 24, 0, 0, 0]), Err(11));
+    assert_eq!(m.vm.word(p).unwrap() >> 48, 0);
+    m.vm.write(p + 128, &[0; 16]).unwrap();
+    assert_eq!(call(&mut m, 271, [p, 1, p + 128, 0, 0, 0]), Ok(1));
+    assert_eq!(m.vm.word(p).unwrap() >> 48, 1);
+    assert_eq!(m.files(0, [fd, p + 64, 24, 0, 0, 0]), Ok(24));
+}
+
+#[test]
 fn denial_precedes_clock_write_retry_queue_and_missing_call_accounting() {
     let mut fs = Store::new();
     let mut m = Machine::new(&mut fs, false);

@@ -953,6 +953,15 @@ impl<'a> Machine<'a> {
             .and_then(|start| context::Linux::new(self.family.local_pid(), tid, start))
     }
 
+    fn service_local_sockets(&mut self) {
+        launch_time!(self, Service, {
+            self.service_display();
+            if let Some(bus) = &mut self.notices {
+                bus.pump();
+            }
+        });
+    }
+
     // The scheduler owns all stopped calls, including the second call
     // captured in a shared quantum. None leaves the original registers
     // intact for the selected I/O retry. No queue selection happens here.
@@ -962,17 +971,35 @@ impl<'a> Machine<'a> {
         if let Some(capture) = &mut self.capture {
             capture.begin_call();
         }
+        let services = self.display.is_some() || self.notices.is_some();
+        let waiting = services && matches!(n, 7 | 232 | 271 | 281 | 441);
+        // A service turn is separate from the caller's system CPU time.
+        // On an unfiltered wait start charging only after the service turn.
         #[cfg(not(feature = "tools"))]
-        let system_start = self.start_system();
+        let mut system_start = (!waiting || self.local.filters.active()).then(|| self.start_system());
         #[cfg(not(feature = "tools"))]
         if let Err(errno) = self.check_filter(regs, &args) {
             #[cfg(feature = "syscall-tail")]
             if n == 10 && errno == 13 {
                 self.tail.protection = Some(crate::memory::ProtectionDenial::Filter);
             }
-            self.finish_system(system_start, false);
+            if let Some(start) = system_start {
+                self.finish_system(start, false);
+            }
             return Some(Err(errno));
         }
+        // A previous send can exceed one bounded display turn. Produce
+        // available replies before taking the readiness snapshot, including
+        // on a zero-time probe. A denied call never reaches the services.
+        if waiting {
+            #[cfg(not(feature = "tools"))]
+            if let Some(start) = system_start.take() {
+                self.finish_system(start, false);
+            }
+            self.service_local_sockets();
+        }
+        #[cfg(not(feature = "tools"))]
+        let system_start = system_start.unwrap_or_else(|| self.start_system());
         // Observe only calls admitted by seccomp. Permissions must be
         // sampled before a successful transition replaces the old ones.
         #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
@@ -1011,15 +1038,8 @@ impl<'a> Machine<'a> {
                 self.tail.first_missing(n, self.family.pid() == 1, self.tid == self.family.local_pid(), phase);
             }
         }
-        if (self.display.is_some() || self.notices.is_some())
-            && matches!(n, 0 | 1 | 3 | 7 | 19 | 20 | 42..=48 | 232 | 271 | 281 | 299 | 307)
-        {
-            launch_time!(self, Service, {
-                self.service_display();
-                if let Some(bus) = &mut self.notices {
-                    bus.pump();
-                }
-            });
+        if services && matches!(n, 0 | 1 | 3 | 19 | 20 | 42..=48 | 299 | 307) {
+            self.service_local_sockets();
         }
         if result == Err(11) && self.defer_local_io(n, args) {
             if let Some(stats) = &mut self.metrics {
