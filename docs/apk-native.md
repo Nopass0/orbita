@@ -2758,8 +2758,14 @@ Telegram FOSS вызывается `LifecycleDispatcher.init(Context)`.
 записи и родительских состояний. После двух вызовов `min`
 [регистрация](../crates/orbita-apk/src/activity/prologue/provider_discovery_calculate.rs)
 сравнивает порядковые номера состояний из подписанного `values()`
-и повторно проверяет присутствие слушателя в индексе. Следующий
-вызов — `LifecycleRegistry.pushParentState`.
+и повторно проверяет присутствие слушателя в индексе.
+Затем приложение сохраняет родительское состояние, и
+[метод из первичного DEX](../crates/orbita-apk/src/dex/read/api/provider_start/discovery_rise.rs)
+выполняет подписанный `packed-switch` по уже инициализированной
+таблице состояний. По фактическому индексу `INITIALIZED` выбран
+`ON_CREATE`. До передачи события наблюдателю исполнение доходит
+[в вызове](../crates/orbita-apk/src/activity/prologue/provider_discovery_push.rs)
+`ObserverWithState.dispatchEvent`.
 Загрузка шрифтов и проверка отдельных глифов здесь не запускались.
 Четвёртый `onCreate` ещё не вернул результат. До его завершения
 `Application.onCreate` и Activity не вызываются.

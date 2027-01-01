@@ -6,6 +6,8 @@ use super::*;
 mod append;
 #[path = "provider_discovery_calculate.rs"]
 mod calculate;
+#[path = "provider_discovery_push.rs"]
+mod push;
 #[path = "provider_discovery_wrap.rs"]
 mod wrap;
 
@@ -43,6 +45,11 @@ enum Stage {
     Contained,
     BeforePush,
     Pushing,
+    Pushed,
+    Parent,
+    Selecting,
+    Selected,
+    Dispatching,
     Pending,
 }
 
@@ -56,6 +63,7 @@ pub(super) struct Registration {
     wrap: wrap::Wrap,
     append: append::Append,
     target: calculate::Target,
+    push: push::Push,
 }
 
 impl Registration {
@@ -125,6 +133,13 @@ impl Event<'_> {
             .ok_or(Bad)?;
         let o = a.observer.as_ref().ok_or(Bad)?;
         let site = o.registration.as_ref().ok_or(Bad)?;
+        if site
+            .push
+            .as_ref()
+            .is_some_and(|x| (x.slot..x.slot + 2).contains(&slot))
+        {
+            return self.resume_push_service(state, start, slot, op, frame);
+        }
         if site
             .target
             .as_ref()
@@ -372,6 +387,7 @@ impl Event<'_> {
                         | Stage::Calculated
                         | Stage::Ordered
                         | Stage::Contained
+                        | Stage::Selected
                 ) =>
             {
                 let value = frame.result.take().ok_or(Bad)?;
@@ -494,6 +510,7 @@ impl Event<'_> {
                 p.stage = match p.stage {
                     Stage::Counted => Stage::Start,
                     Stage::Contained => Stage::BeforePush,
+                    Stage::Pushed => Stage::Parent,
                     _ => return Err(Bad),
                 };
                 frame.put(dst, initial);
@@ -561,8 +578,69 @@ impl Event<'_> {
                 && p.initial == Some(frame.get(args[1])?) =>
             {
                 p.advance(Stage::BeforePush, Stage::Pushing)?;
+                if let Some(x) = site.push.as_ref() {
+                    p.push
+                        .start(x.allowance, &mut self.capacity, &mut self.fuel)?;
+                    self.provider_frame(
+                        state,
+                        start,
+                        link.slot + x.slot,
+                        &[registry, frame.get(args[1])?],
+                    )?;
+                    let p = &mut state
+                        .discovery
+                        .as_mut()
+                        .ok_or(Bad)?
+                        .probe
+                        .deferred
+                        .delay
+                        .observer
+                        .registration;
+                    p.advance(Stage::Pushing, Stage::Pushed)?;
+                } else {
+                    d.phase = Phase::Waiting;
+                    r.waiting = Some(site.target.as_ref().ok_or(Bad)?.push);
+                    return Ok(true);
+                }
+            }
+            Op::Invoke {
+                target: Call::Local(id),
+                argc: 1,
+                args,
+            } if site.push.as_ref().is_some_and(|x| id == usize::from(x.up))
+                && p.initial == Some(frame.get(args[0])?) =>
+            {
+                p.advance(Stage::Parent, Stage::Selecting)?;
+                p.push.select()?;
+                let x = site.push.as_ref().ok_or(Bad)?;
+                self.provider_frame(state, start, link.slot + x.slot + 1, &[frame.get(args[0])?])?;
+                let p = &mut state
+                    .discovery
+                    .as_mut()
+                    .ok_or(Bad)?
+                    .probe
+                    .deferred
+                    .delay
+                    .observer
+                    .registration;
+                frame.result = Some(p.push.event()?);
+                p.advance(Stage::Selecting, Stage::Selected)?;
+            }
+            Op::Invoke {
+                target: Call::Local(id),
+                argc: 3,
+                args,
+            } if site
+                .push
+                .as_ref()
+                .is_some_and(|x| id == usize::from(x.dispatch))
+                && p.wrapper.ok_or(Bad)?.0 == frame.get(args[0])?
+                && d.value == Some(frame.get(args[1])?)
+                && p.push.event()? == frame.get(args[2])? =>
+            {
+                p.advance(Stage::Selected, Stage::Dispatching)?;
                 d.phase = Phase::Waiting;
-                r.waiting = Some(site.target.as_ref().ok_or(Bad)?.push);
+                r.waiting = Some(site.push.as_ref().ok_or(Bad)?.dispatch);
                 return Ok(true);
             }
 

@@ -447,10 +447,10 @@ impl Runtime {
         let result = p.target.returned()?;
         let initial = p.initial.ok_or(Bad)?;
         let difference = self.probe.selection.compare_states(initial, result)?;
-        if self.waiting != Some(b.push)
-            || p.stage != Stage::Pushing
+        if self.waiting != Some(site.pending())
+            || (site.push.is_none()
+                && (p.stage != Stage::Pushing || !heap.list_is_empty(parents)?))
             || p.target.parents != Some(parents)
-            || !heap.list_is_empty(parents)?
             || p.target.checks != 2
             || p.target.comparison != Some(difference)
             || difference >= 0
@@ -472,6 +472,9 @@ impl Runtime {
             link.file,a.calculate,calls[0],steps[0],b.parents,b.empty,b.lower,calls[3],steps[3]).map_err(|_|Bad)?;
         writeln!(out,"APK prologue provider observer_previous={}/{} calls={} steps={} field={} contains={} calls={} steps={} hash_contains={} compare={} difference={}",
             link.file,b.ceil,calls[1],steps[1],a.previous,b.contains,calls[2],steps[2],b.hash_contains,b.compare,difference).map_err(|_|Bad)?;
+        if site.push.is_some() {
+            return self.report_observer_push(link, current, out);
+        }
         writeln!(
             out,
             "APK prologue provider waiting={}/{} {}->{}{}",

@@ -54,6 +54,7 @@ pub(super) struct Heap {
     active: Vec<(u16, Option<Value>)>,
     initialized: Vec<u16>,
     indexed: Option<(usize, Value, Value)>,
+    parent: Option<(usize, Value)>,
 }
 
 impl Heap {
@@ -116,6 +117,36 @@ impl Heap {
         }
         self.get_mut(map)?.fields.push((field, entry));
         Ok(())
+    }
+    pub(super) fn push_parent(&mut self, list: Value, value: Value, ty: u16) -> Result<()> {
+        let state = self.get(value)?;
+        if !self.active.is_empty()
+            || state.ty != ty
+            || !matches!(state.body, Body::Constant { .. })
+            || self.parent.is_some()
+            || !self.list_is_empty(list)?
+        {
+            return Err(Bad);
+        }
+        let index = self.index(list)?;
+        let Body::List(items) = &mut self.get_mut(list)?.body else {
+            return Err(Bad);
+        };
+        items.push(value);
+        self.parent = Some((index, value));
+        Ok(())
+    }
+    pub(super) fn only_parent(&self, list: Value) -> Result<Value> {
+        let Body::List(items) = &self.get(list)?.body else {
+            return Err(Bad);
+        };
+        let &[value] = items.as_slice() else {
+            return Err(Bad);
+        };
+        if self.parent != Some((self.index(list)?, value)) {
+            return Err(Bad);
+        }
+        Ok(value)
     }
     pub(super) fn list_is_empty(&self, object: Value) -> Result<bool> {
         let Body::List(items) = &self.get(object)?.body else {
@@ -618,6 +649,10 @@ impl Heap {
                 Body::Reference(v) if v.load(Ordering::Acquire) == 0 => {}
                 Body::Weak(target) if !matches!(self.get(*target)?.body, Body::Fresh) => {}
                 Body::List(items) if items.is_empty() => {}
+                Body::List(items)
+                    if self.parent.is_some_and(|(slot, item)| {
+                        index == slot && items.as_slice() == [item]
+                    }) => {}
                 Body::Map(pairs) | Body::WeakMap(pairs) if pairs.is_empty() => {}
                 Body::Map(pairs)
                     if self.indexed.is_some_and(|(slot, key, item)| {
@@ -762,6 +797,34 @@ mod tests {
         assert!(h.enter(2, None).is_err());
         assert!(Heap::default().read(2, 4).is_err());
     }
+    #[test]
+    fn provider_initialization_parent_stack_retains_one_returned_state_from_the_same_heap() {
+        let mut h = Heap::default();
+        let list = h.allocate(5).unwrap();
+        h.platform(5, "Ljava/util/ArrayList;", &[list]).unwrap();
+        let second = h.allocate(5).unwrap();
+        h.platform(5, "Ljava/util/ArrayList;", &[second]).unwrap();
+        let state = h.allocate(2).unwrap();
+        h.enter(3, Some(state)).unwrap();
+        h.platform(
+            4,
+            "Ljava/lang/Enum;",
+            &[state, Value::String(7), Value::Int(0)],
+        )
+        .unwrap();
+        assert!(h.push_parent(list, state, 2).is_err());
+        h.finish(3).unwrap();
+        assert!(h.only_parent(list).is_err());
+        assert!(h.push_parent(list, state, 3).is_err());
+        assert!(h.push_parent(list, second, 5).is_err());
+        h.push_parent(list, state, 2).unwrap();
+        assert_eq!(h.only_parent(list), Ok(state));
+        assert_eq!(h.list_is_empty(list), Ok(false));
+        assert!(h.push_parent(list, state, 2).is_err());
+        assert!(h.push_parent(second, state, 2).is_err());
+        assert!(h.only_parent(second).is_err());
+    }
+
     #[test]
     fn provider_initialization_enum_array_requires_complete_ordinal_order() {
         let mut h = Heap::default();

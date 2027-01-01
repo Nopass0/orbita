@@ -33,7 +33,7 @@ impl Selection {
     pub(super) fn map_id(&self, object: Value) -> Result<usize> {
         MAPS.iter().position(|&v| v == object).ok_or(Bad)
     }
-    fn ordinal(&self, i: usize, object: Value) -> Result<Value> {
+    pub(super) fn ordinal(&self, i: usize, object: Value) -> Result<Value> {
         let n = self
             .arrays
             .get(i)

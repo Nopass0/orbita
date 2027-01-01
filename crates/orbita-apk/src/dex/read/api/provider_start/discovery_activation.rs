@@ -10,6 +10,13 @@ const HANDLER: &str = "Landroid/os/Handler;";
 const APPLICATION: &str = "Landroid/app/Application;";
 const CONTEXT_VOID: &str = "(Landroid/content/Context;)V";
 
+pub(crate) struct Rise {
+    pub method: u16,
+    pub selector: u16,
+    pub ordinal: u16,
+    pub cases: Vec<Option<u16>>,
+}
+
 pub(crate) struct Binding {
     methods: Vec<Method>,
     callback: Local,
@@ -425,8 +432,34 @@ impl Discovery {
                 for result in bridges {
                     let slot = start.methods.len() - self.slot;
                     if let Some(mut config) = result.deferred.take()
-                        && let Some(edges) = config.install(start, slot, trace.begin.sdk, lookup)
+                        && let Some(mut edges) =
+                            config.install(start, slot, trace.begin.sdk, lookup)
                     {
+                        if let Some(resume) = config.resume.as_mut()
+                            && let Some(registration) = resume
+                                .observer
+                                .as_mut()
+                                .and_then(|o| o.registration.as_mut())
+                            && let Some(ascending) = registration.ascending.take()
+                            && let Some(t) = registration.target.as_ref()
+                            && start.methods.len() == self.slot + t.slot + 4
+                            && let Some(action) = init
+                                .eager
+                                .iter()
+                                .find(|e| e.index == resume.child)
+                                .and_then(|e| e.activation.as_ref())
+                            && let Some(selection) =
+                                action.guard.as_ref().and_then(|g| g.selection.as_ref())
+                            && let Ok(rise) = selection.rising(
+                                primary,
+                                &action.event_class,
+                                &ascending.name,
+                                &ascending.signature,
+                            )
+                        {
+                            registration.push =
+                                ascending.install(start, t.slot + 4, &mut edges, rise);
+                        }
                         self.extensions.push((slot, edges));
                         result.deferred = Some(config);
                     }

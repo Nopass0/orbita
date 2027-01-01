@@ -47,7 +47,12 @@ fn offset(c: &mut Cursor<'_>, pc: usize) -> Result<usize> {
     pc.checked_add(low).ok_or(Bad)
 }
 
-fn payload(c: &mut Cursor<'_>, pc: usize, first: usize, labels: &[(usize, u16)]) -> Result<()> {
+pub(super) fn payload(
+    c: &mut Cursor<'_>,
+    pc: usize,
+    first: usize,
+    labels: &[(usize, u16)],
+) -> Result<()> {
     if !c.pc.is_multiple_of(2) || c.next()? != 0x0100 {
         return Err(Bad);
     }
@@ -74,6 +79,27 @@ fn payload(c: &mut Cursor<'_>, pc: usize, first: usize, labels: &[(usize, u16)])
         return Err(Bad);
     }
     Ok(())
+}
+
+pub(super) fn begin(c: &mut Cursor<'_>, key: u8) -> Result<(usize, usize, usize, usize)> {
+    let switch = c.pc;
+    if c.take(0x2b)? != key {
+        return Err(Bad);
+    }
+    let end = offset(c, switch)?;
+    let count = u16::from_le_bytes(*c.words.get(end + 1).ok_or(Bad)?) as usize;
+    if !(1..=7).contains(&count) {
+        return Err(Bad);
+    }
+    let first = c.ops.len();
+    for i in 0..count {
+        c.ops.push(Op::Case {
+            register: key,
+            key: i as i32 + 1,
+            target: 0,
+        });
+    }
+    Ok((switch, end, first, count))
 }
 
 pub(super) fn compile(
@@ -109,23 +135,7 @@ pub(super) fn compile(
         return Err(Bad);
     }
     c.ops.push(Op::GetInt(key, map, index));
-    let switch = c.pc;
-    if c.take(0x2b)? != key {
-        return Err(Bad);
-    }
-    let end = offset(&mut c, switch)?;
-    let count = u16::from_le_bytes(*c.words.get(end + 1).ok_or(Bad)?) as usize;
-    if !(1..=7).contains(&count) {
-        return Err(Bad);
-    }
-    let first = c.ops.len();
-    for i in 0..count {
-        c.ops.push(Op::Case {
-            register: key,
-            key: i as i32 + 1,
-            target: 0,
-        });
-    }
+    let (switch, end, first, count) = begin(&mut c, key)?;
     failure(s, &mut c)?;
     let mut labels = Vec::new();
     while c.pc < end {

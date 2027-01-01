@@ -3,6 +3,8 @@
 use super::*;
 #[path = "discovery_cases.rs"]
 mod cases;
+#[path = "discovery_rise.rs"]
+mod rise;
 #[path = "discovery_switch.rs"]
 mod switch;
 
@@ -34,6 +36,7 @@ pub(crate) struct Values {
 pub(crate) struct Binding {
     owner: Local,
     map_name: String,
+    state_map_name: String,
     state_name: String,
     state_fields: Vec<(String, u16)>,
     methods: Vec<Method>,
@@ -130,6 +133,7 @@ pub(super) fn capture(
     Ok(Binding {
         owner,
         map_name: map.field(tables[0].field)?.name.clone(),
+        state_map_name: map.field(tables[1].field)?.name.clone(),
         state_name: name.clone(),
         state_fields,
         methods: vec![init, method],
