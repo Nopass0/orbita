@@ -1,6 +1,6 @@
 //! Install image bytes only in a fresh private reservation. This is a
 //! kernel-only operation. No guest address is used as the source buffer.
-use super::{EINVAL, ENOMEM, MAP_BASE, MAP_CHUNK, Memory, PAGE, RELEASE, Result, extent};
+use super::{Area, EINVAL, ENOMEM, MAP_BASE, MAP_CHUNK, Memory, PAGE, RELEASE, Result, extent};
 
 impl Memory {
     /// Fill a reservation in a stopped root with the final page rights.
@@ -33,7 +33,8 @@ impl Memory {
         {
             return Err(EINVAL);
         }
-        let a = self.areas.get(self.first(at)).ok_or(ENOMEM)?;
+        let i = self.first(at);
+        let a = *self.areas.get(i).ok_or(ENOMEM)?;
         if a.lo > at
             || a.hi < end
             || a.backed
@@ -48,9 +49,17 @@ impl Memory {
         {
             return Err(EINVAL);
         }
-        // No VMA editing or allocation after the first page is published,
-        // other than the two boundary splits already reserved here.
-        self.areas.try_reserve(2).map_err(|_| ENOMEM)?;
+        // No metadata edits before the final successful commit. The
+        // reservation cannot move within the sorted table while stopped.
+        // A growing resident run only moves the shared boundary.
+        let fresh = Area { lo: at, hi: end, prot, backed: true, ..a };
+        let left = a.lo < at;
+        let right = a.hi > end;
+        let extend_left = !left && right && i != 0 && self.areas[i - 1].adjacent(fresh);
+        let extend_right = left && !right
+            && self.areas.get(i + 1).is_some_and(|&next| fresh.adjacent(next));
+        let cuts = usize::from(left && !extend_right) + usize::from(right && !extend_left);
+        self.areas.try_reserve(cuts).map_err(|_| ENOMEM)?;
         let mut cursor = at;
         while cursor < end {
             // A table frame may never be initialized with image data.
@@ -70,12 +79,35 @@ impl Memory {
             cursor += n;
             bytes = rest;
         }
-        let first = self.split(at);
-        let last = self.split(end);
-        self.areas[first].prot = prot;
-        self.areas[first].backed = true;
+        match (left, right) {
+            (false, false) => {
+                self.areas[i] = fresh;
+                self.merge(i, i + 1);
+            }
+            (false, true) => {
+                self.areas[i].lo = end;
+                if extend_left {
+                    self.areas[i - 1].hi = end;
+                } else {
+                    self.areas.insert(i, fresh);
+                }
+            }
+            (true, false) => {
+                self.areas[i].hi = at;
+                if extend_right {
+                    self.areas[i + 1].lo = at;
+                } else {
+                    self.areas.insert(i + 1, fresh);
+                }
+            }
+            (true, true) => {
+                // Insert both cuts with one move of the untouched tail.
+                self.areas[i].hi = at;
+                self.areas.extend([fresh, Area { lo: end, ..a }]);
+                self.areas[i + 1..].rotate_right(2);
+            }
+        }
         self.resident.add(end - at);
-        self.merge(first, last);
         Ok(())
     }
 
@@ -162,5 +194,72 @@ mod tests {
         assert_eq!(m.commit_image(at, PAGE, 1, &[]), Err(EINVAL));
         m.protect(at, PAGE, 1).unwrap();
         assert_eq!(m.read(at, 8).unwrap(), b"preserve");
+    }
+
+    #[test]
+    fn every_cut_matches_split_and_merge_including_unrelated_tail_and_fork_flags() {
+        const BASE: u64 = MAP_BASE + 2 * PAGE;
+        for flags in 0..8 {
+            for lo in 0..4 {
+                for hi in lo + 1..=4 {
+                    let mut m = Memory::default();
+                    m.map(BASE - PAGE, PAGE, 5).unwrap();
+                    m.map(BASE, 4 * PAGE, 0).unwrap();
+                    m.map(BASE + 4 * PAGE, PAGE, 5).unwrap();
+                    m.map(BASE + 7 * PAGE, PAGE, 3).unwrap();
+                    m.write(BASE + 7 * PAGE, b"tail").unwrap();
+                    for j in 0..3 {
+                        m.areas[j].dont_fork = flags & (1 << j) != 0;
+                    }
+                    let at = BASE + lo * PAGE;
+                    let end = BASE + hi * PAGE;
+                    let mut expected = Memory::default();
+                    expected.areas = m.areas.clone();
+                    let first = expected.split(at);
+                    let last = expected.split(end);
+                    expected.areas[first].prot = 5;
+                    expected.areas[first].backed = true;
+                    expected.merge(first, last);
+
+                    m.commit_image(at, end - at, 5, b"code").unwrap();
+                    assert_eq!(m.areas.len(), expected.areas.len());
+                    for (actual, old) in m.areas.iter().zip(&expected.areas) {
+                        assert_eq!((actual.lo, actual.hi), (old.lo, old.hi));
+                        assert!(Area { hi: old.lo, ..*actual }.adjacent(*old));
+                    }
+                    assert_eq!(m.resident_kib(), (3 + hi - lo) * (PAGE / 1024));
+                    assert_eq!(m.read(at, 5).unwrap(), b"code\0");
+                    assert!(m.write(at, b"x").is_err());
+                    assert_eq!(m.read(BASE + 7 * PAGE, 4).unwrap(), b"tail");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn extending_either_edge_and_closing_a_gap_need_no_spare_vma_slot() {
+        let at = MAP_BASE + 2 * PAGE;
+        let mut m = Memory::default();
+        m.map(at - PAGE, PAGE, 1).unwrap();
+        m.map(at, 3 * PAGE, 0).unwrap();
+        m.map(at + 3 * PAGE, PAGE, 1).unwrap();
+        m.areas.shrink_to_fit();
+        let capacity = m.areas.capacity();
+        let original = m.areas.as_ptr();
+        for p in [at, at + 2 * PAGE, at + PAGE] {
+            let prior = m.resident_kib();
+            m.budget = Some(m.pages.len());
+            assert_eq!(m.commit_image(p, PAGE, 1, b"x"), Err(ENOMEM));
+            assert_eq!(m.resident_kib(), prior);
+            assert!(m.read(p, 1).is_err());
+            m.budget = None;
+            m.commit_image(p, PAGE, 1, b"y").unwrap();
+            assert_eq!(m.resident_kib(), prior + PAGE / 1024);
+            assert_eq!(m.read(p, 1).unwrap(), b"y");
+            assert_eq!(m.areas.capacity(), capacity);
+            assert_eq!(m.areas.as_ptr(), original);
+        }
+        assert_eq!(m.areas.len(), 1);
+        assert_eq!((m.areas[0].lo, m.areas[0].hi), (at - PAGE, at + 4 * PAGE));
     }
 }
