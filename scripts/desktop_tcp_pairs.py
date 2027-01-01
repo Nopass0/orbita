@@ -29,8 +29,9 @@ QUAD_CPU = ("quad", "quadcpu")
 CACHE = ("quad", "cache")
 WIDE = ("cache", "wide")
 BALANCE = ("cache", "balance")
+REOPEN = ("cache", "reopen")
 PROGRESS = ("cache", "progress")
-SCSI = (QUAD_SMP, QUAD_CPU, CACHE, WIDE, BALANCE, PROGRESS)
+SCSI = (QUAD_SMP, QUAD_CPU, CACHE, WIDE, BALANCE, PROGRESS, REOPEN)
 SMP = (CPU_SMP, *SCSI)
 RETAIN = ("pages", "retain")
 DISPATCH = ("pages", "dispatch")
@@ -203,14 +204,14 @@ def summary(root, hashes, policies=POLICIES, *, scsi=False):
         if scsi and online:
             values.update(reads.checked(first["scsi"], first["read_bytes"],
                                         allow_quad=policy != "pair", allow_wide=policy == "wide"))
-            if policies in (QUAD_CPU, CACHE, BALANCE, PROGRESS) and not values["scsi_program_256k"]:
+            if policies in (QUAD_CPU, CACHE, BALANCE, PROGRESS, REOPEN) and not values["scsi_program_256k"]:
                 raise ValueError("missing 256 KiB control or candidate reads")
             if policies == WIDE:
                 if policy == "cache" and not values["scsi_program_256k"]:
                     raise ValueError("missing 256 KiB control reads")
                 if policy == "wide" and not values["scsi_program_512k"]:
                     raise ValueError("missing 512 KiB candidate reads")
-            if policies in (CACHE, WIDE, BALANCE, PROGRESS):
+            if policies in (CACHE, WIDE, BALANCE, PROGRESS, REOPEN):
                 # A reduction in device bytes is meaningful only after a
                 # complete check of the file, on the same physical extent.
                 extra = values["scsi_program_bytes"] - CLIENT["PROGRAM"][0]
@@ -261,6 +262,8 @@ def summary(root, hashes, policies=POLICIES, *, scsi=False):
 def main():
     parser = tcp.arguments(__doc__)
     variant = parser.add_mutually_exclusive_group(required=True)
+    variant.add_argument("--reopen-efi", type=Path,
+                         help="Compare one offline reopen from touched verified file blocks")
     variant.add_argument("--progress-efi", type=Path,
                          help="Compare verification label cadence on the same two-CPU release profile")
     variant.add_argument("--worker-balance-efi", type=Path,
@@ -286,7 +289,9 @@ def main():
     args = parser.parse_args()
     if args.cpu_accelerator != "kvm" or args.program.name != "Telegram":
         parser.error("requires KVM and the original Telegram")
-    if args.progress_efi is not None:
+    if args.reopen_efi is not None:
+        policies, paths = REOPEN, dict(cache=args.efi, reopen=args.reopen_efi)
+    elif args.progress_efi is not None:
         policies, paths = PROGRESS, dict(cache=args.efi, progress=args.progress_efi)
     elif args.worker_balance_efi is not None:
         policies, paths = BALANCE, dict(cache=args.efi, balance=args.worker_balance_efi)

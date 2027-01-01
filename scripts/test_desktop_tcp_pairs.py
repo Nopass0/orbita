@@ -256,6 +256,9 @@ class Pairs(unittest.TestCase):
     def test_wide_keeps_the_same_devices_and_the_full_file_check(self):
         self.check_full_smp(series.WIDE)
 
+    def test_offline_reopen_rechecks_both_owners_after_the_same_256k_scan(self):
+        self.check_cache_control(series.REOPEN)
+
     def test_progress_comparison_requires_cache_and_256k_in_both_images(self):
         self.check_cache_control(series.PROGRESS)
 
