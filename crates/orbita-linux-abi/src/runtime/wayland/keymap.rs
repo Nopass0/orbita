@@ -51,7 +51,32 @@ const EDIT: &[(CanvasKey, u32, &str)] = {
 const SHIFT: u32 = 1;
 const CTRL: u32 = 4;
 
+// Build the fast path directly from the same rows used for publication.
+// Zero is not an evdev key here. The plain level wins for the space key.
+const ASCII: [(u8, u8); 128] = {
+    let mut entries = [(0_u8, 0_u8); 128];
+    let mut row = 0;
+    while row < ROWS.len() {
+        let (base, low, high) = ROWS[row];
+        if low.is_ascii() && high.is_ascii() {
+            let mut i = 0;
+            while i < low.len() {
+                let code = (base + i as u32) as u8;
+                entries[high.as_bytes()[i] as usize] = (code, SHIFT as u8);
+                entries[low.as_bytes()[i] as usize] = (code, 0);
+                i += 1;
+            }
+        }
+        row += 1;
+    }
+    entries
+};
+
 fn printable(ch: char) -> Option<(u32, u32)> {
+    if ch.is_ascii() {
+        let (code, modifiers) = ASCII[ch as usize];
+        return (code != 0).then_some((u32::from(code), u32::from(modifiers)));
+    }
     for &(base, plain, upper) in ROWS {
         for (text, modifiers) in [(plain, 0), (upper, SHIFT)] {
             if let Some(i) = text.chars().position(|c| ch == c) {
@@ -77,48 +102,54 @@ pub(super) fn stroke(input: CanvasInput) -> Option<(u32, u32)> {
 }
 
 pub(super) fn build() -> Vec<u8> {
-    let mut keys = String::new();
-    let mut symbols = String::new();
+    // Emit each XKB section into the final buffer. Publishing a keyboard
+    // should not need two temporary strings or reallocations for the NUL.
+    let mut map = String::with_capacity(12 * 1024);
+    map.push_str(
+        r#"xkb_keymap {
+xkb_keycodes "orbita" { minimum = 8; maximum = 255;
+"#,
+    );
+    let controls = EDIT
+        .iter()
+        .map(|&(_, code, name)| (code, name))
+        .chain([(29, "Control_L"), (42, "Shift_L")]);
+    for &(base, lo, _) in ROWS {
+        for i in 0..lo.chars().count() {
+            let code = base + i as u32;
+            writeln!(map, "<K{code}> = {};", code + 8).unwrap();
+        }
+    }
+    for (code, _) in controls.clone() {
+        writeln!(map, "<K{code}> = {};", code + 8).unwrap();
+    }
+    map.push_str(
+        r#"};
+xkb_types "orbita" {
+ type "ONE_LEVEL" { modifiers=None; };
+ type "TWO_LEVEL" { modifiers=Shift; map[Shift]=Level2; };
+};
+xkb_compatibility "orbita" {};
+xkb_symbols "orbita" {
+ name[Group1]="Orbita";
+"#,
+    );
     for &(base, lo, hi) in ROWS {
         for (i, (a, b)) in lo.chars().zip(hi.chars()).enumerate() {
             let code = base + i as u32;
-            writeln!(keys, "<K{code}> = {};", code + 8).unwrap();
             writeln!(
-                symbols,
+                map,
                 "key <K{code}> {{ type=\"TWO_LEVEL\", [ U{:04X}, U{:04X} ] }};",
                 a as u32, b as u32
             )
             .unwrap();
         }
     }
-    for (code, name) in EDIT
-        .iter()
-        .map(|&(_, code, name)| (code, name))
-        .chain([(29, "Control_L"), (42, "Shift_L")])
-    {
-        writeln!(keys, "<K{code}> = {};", code + 8).unwrap();
-        writeln!(symbols, "key <K{code}> {{ [ {name} ] }};").unwrap();
+    for (code, name) in controls {
+        writeln!(map, "key <K{code}> {{ [ {name} ] }};").unwrap();
     }
-    let mut map = format!(
-        r#"xkb_keymap {{
-xkb_keycodes "orbita" {{ minimum = 8; maximum = 255;
-{keys}}};
-xkb_types "orbita" {{
- type "ONE_LEVEL" {{ modifiers=None; }};
- type "TWO_LEVEL" {{ modifiers=Shift; map[Shift]=Level2; }};
-}};
-xkb_compatibility "orbita" {{}};
-xkb_symbols "orbita" {{
- name[Group1]="Orbita";
-{symbols} modifier_map Control {{ <K29> }};
- modifier_map Shift {{ <K42> }};
-}};
-}};
-"#
-    )
-    .into_bytes();
-    map.push(0);
-    map
+    map.push_str(" modifier_map Control { <K29> };\n modifier_map Shift { <K42> };\n};\n};\n\0");
+    map.into_bytes()
 }
 
 #[cfg(test)]
@@ -130,7 +161,7 @@ mod tests {
     fn every_printable_key_has_an_unambiguous_shift_pair_and_xkb_name() {
         let map = build();
         assert_eq!(map.last(), Some(&0));
-        assert!(map.len() < 16384);
+        assert!(map.len() <= 12 * 1024);
         let text = core::str::from_utf8(&map[..map.len() - 1]).unwrap();
         assert!(!text.contains("include"));
         assert!(!text.contains('\0'));
@@ -166,6 +197,13 @@ mod tests {
             assert!(text.contains(&format!("<K{code}> = {};", code + 8)));
         }
         assert_eq!(symbols.len(), 281);
+        for c in 0..=127 {
+            let ch = char::from(c);
+            assert_eq!(
+                stroke(CanvasInput::Text(ch)).is_some(),
+                symbols.contains(&ch)
+            );
+        }
         assert!(stroke(CanvasInput::Text('🪐')).is_none());
         assert!(stroke(CanvasInput::Text('\n')).is_none());
         assert!(

@@ -105,3 +105,6 @@ fn first_epoll_pwait_sees_the_sync_after_a_full_display_turn() {
 fn first_epoll_pwait2_sees_the_sync_after_a_full_display_turn() {
     first_wait(441);
 }
+
+#[cfg(not(feature = "tools"))]
+mod keyboard;
