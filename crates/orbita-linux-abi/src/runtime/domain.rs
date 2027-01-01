@@ -252,6 +252,16 @@ impl Named {
         }
         let (left, right) = Local::connection(self.kind, pid, q.owner)?;
         left.set_passcred(self.passcred);
+        #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(feature = "tools")))]
+        if q.available.is_some() {
+            // Only reserved Orbita listeners can have a slot budget. Never
+            // record an application-controlled local address or service name.
+            left.set_service(match q.name.as_slice() {
+                b"\x01\0/run/user/1000/wayland-0\0" => 1,
+                b"\x01\0/run/user/1000/orbita-notifications\0" => 2,
+                _ => 0,
+            });
+        }
         q.pending.push_back((right, self.local.clone()));
         self.peer = Some(q.name.clone());
         Ok(left)

@@ -112,7 +112,14 @@ class ChildReport(unittest.TestCase):
         self.assertEqual(parse(base + "0/0/0/0"), dict(slots=0, sources=[], read=[], write=[]))
         self.assertEqual(parse(base + "2/8/8/0")["read"], ["socket"])
         self.assertEqual(parse(base + "2/1536/1536/0")["read"], ["unix_named", "socketpair"])
-        for bad in ("2/1/3/0", "1/3/0/0", "2/8/8/16", "1/0/0/0", "0/1/0/0", "1/2048/0/0",
+        observed = parse(base + "3/515/515/0/512/1")
+        self.assertEqual(observed["read"], ["eventfd", "pipe_read", "unix_named"])
+        self.assertEqual(observed["normal_read_only"], ["unix_named"])
+        self.assertEqual(observed["private_services"], ["wayland"])
+        self.assertEqual(parse(base + "1/512/512/0/0/2")["private_services"], ["session_bus"])
+        self.assertEqual(parse(base + "2/512/512/0/0/3")["private_services"], ["wayland", "session_bus"])
+        for bad in ("1/1/1/0/1/1", "1/1/0/0/1/0", "1/512/512/0/0/3", "1/512/512/0/0/4",
+                    "1/512/512/0/1/0", "1/512/512/0/0/0/0", "2/1/3/0", "1/3/0/0", "2/8/8/16", "1/0/0/0", "0/1/0/0", "1/2048/0/0",
                     "0/0/-1/0", "0/0/0", "0/0/0/0/0", "2/1/0/0 interests=2/1/0/0"):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 parse(base + bad)

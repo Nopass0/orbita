@@ -13,7 +13,7 @@ def _values(text):
 
 
 def _interests(raw, primary):
-    slots, sources, reads, writes = _values(raw)
+    slots, sources, reads, writes, *extras = _values(raw)
     if (primary["main"] != "poll" or sources >= 1 << len(POLL_SOURCES)
             or bool(slots) != bool(sources) or sources.bit_count() > slots
             or (reads | writes) & ~sources):
@@ -22,7 +22,16 @@ def _interests(raw, primary):
     def names(mask):
         return [name for i, name in enumerate(POLL_SOURCES) if mask & (1 << i)]
 
-    return dict(slots=slots, sources=names(sources), read=names(reads), write=names(writes))
+    result = dict(slots=slots, sources=names(sources), read=names(reads), write=names(writes))
+    if extras:
+        normal, services = extras
+        if (normal & ~reads or services > 3 or services and not sources & 512
+                or services == 3 and slots <= sources.bit_count()):
+            raise ValueError("inconsistent local poll interests")
+        result["normal_read_only"] = names(normal)
+        result["private_services"] = [name for bit, name in ((1, "wayland"), (2, "session_bus"))
+                                      if services & bit]
+    return result
 
 
 def _clock(raw, primary, waiting_children):

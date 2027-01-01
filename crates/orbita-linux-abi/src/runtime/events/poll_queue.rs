@@ -156,7 +156,7 @@ fn parked_primary_ppoll_records_only_checked_interests_at_entry() {
     m.rotate(&mut regs, false).unwrap();
     assert!(m.scheduler_parked);
     assert_eq!(m.events.clone().2, None);
-    let observed = " interests=6/1175/1171/2 ";
+    let observed = " interests=6/1175/1171/2/128/0 ";
     assert!(m.startup_activity().to_string().contains(observed));
     m.vm.put(p, u64::MAX).unwrap();
     m.poll_runnable(&mut regs).unwrap();
@@ -167,7 +167,7 @@ fn parked_primary_ppoll_records_only_checked_interests_at_entry() {
     assert_eq!(regs.rax, 1);
     assert!(!m.startup_activity().to_string().contains(" interests="));
     assert_eq!(m.event_syscall(7, [0, 0, 60000, 0, 0, 0]), Ok(0));
-    assert!(m.startup_activity().to_string().contains(" interests=0/0/0/0 "));
+    assert!(m.startup_activity().to_string().contains(" interests=0/0/0/0/0/0 "));
 }
 
 fn endpoints(m: &mut Machine<'_>, p: u64) -> (u64, u64, i32, i32) {

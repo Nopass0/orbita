@@ -97,7 +97,7 @@ struct Startup<'a> {
     owner: Option<&'a Identity>,
     waits: [usize; 13],
     epolls: [u64; 2],
-    poll: Option<[u32; 4]>,
+    poll: Option<[u32; 6]>,
     clock: clock::Sample,
     groups: usize,
     peers: usize,
@@ -158,8 +158,8 @@ impl core::fmt::Display for Startup<'_> {
         }
         owner.activity.startup(f, &owner.diagnostics)?;
         write!(f, " clock={}", self.clock)?;
-        if let Some([slots, all, reads, writes]) = self.poll {
-            write!(f, " interests={slots}/{all}/{reads}/{writes}")?;
+        if let Some([slots, all, reads, writes, normal, services]) = self.poll {
+            write!(f, " interests={slots}/{all}/{reads}/{writes}/{normal}/{services}")?;
         }
         let [checks, ready] = self.epolls;
         if checks != 0 {

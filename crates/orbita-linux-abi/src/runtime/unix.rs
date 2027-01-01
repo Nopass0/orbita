@@ -63,6 +63,12 @@ struct Inbox {
     #[cfg(all(any(feature = "syscall-tail", feature = "input-profile", feature = "frame-turn", feature = "initial-paint"), not(feature = "tools")))]
     delivery: Option<Rc<core::cell::Cell<receipt::Cursor>>>,
     packets: VecDeque<Packet>,
+    // Shared by both endpoint descriptions, their dup aliases and forked
+    // peers. A new message wakes readers even when older data is unread.
+    arrivals: u64,
+    releases: u64,
+    #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(feature = "tools")))]
+    service: u8,
     offset: usize,
     bytes: usize,
     in_flight: usize,
@@ -125,6 +131,22 @@ impl Local {
         credentials(scope.visible(self.creator) as u32, ids)
     }
 
+    pub(super) fn poll_generation(&self) -> (u64, u64) {
+        let arrivals = self.inbox.borrow().arrivals;
+        let releases = self.remote.upgrade().map_or(0, |peer| peer.borrow().releases);
+        (arrivals, releases)
+    }
+
+    #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(feature = "tools")))]
+    pub(super) fn set_service(&self, service: u8) {
+        self.inbox.borrow_mut().service = service;
+    }
+
+    #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(feature = "tools")))]
+    pub(super) fn poll_service(&self) -> u8 {
+        self.inbox.borrow().service
+    }
+
     pub(super) fn ready(&self) -> u32 {
         let q = self.inbox.borrow();
         let mut mask = if q.packets.is_empty() { 0 } else { IN };
@@ -167,8 +189,14 @@ impl Local {
         }
         if how != 0 {
             self.write_closed = true;
-            if let Some(peer) = self.remote.upgrade() {
-                peer.borrow_mut().writer_closed = true;
+            // A datagram writer shutting down does not send an EOF to its
+            // peer. Streams and sequenced packets do notify readers.
+            if self.kind != DGRAM && let Some(peer) = self.remote.upgrade() {
+                let mut peer = peer.borrow_mut();
+                if !peer.writer_closed {
+                    peer.writer_closed = true;
+                    peer.arrivals = peer.arrivals.wrapping_add(1);
+                }
             }
         }
         Ok(0)
@@ -226,6 +254,7 @@ impl Local {
             sender,
         });
         q.bytes += n;
+        q.arrivals = q.arrivals.wrapping_add(1);
         #[cfg(all(any(feature = "syscall-tail", feature = "input-profile", feature = "frame-turn", feature = "initial-paint"), not(feature = "tools")))]
         if let Some(c) = &q.delivery {
             receipt::Cursor::sent(c, n);
@@ -294,6 +323,10 @@ impl Local {
         }
         if !peek {
             q.packets.drain(..cleared);
+            // MSG_PEEK and a partial stream read do not release a packet.
+            if cleared != 0 {
+                q.releases = q.releases.wrapping_add(1);
+            }
             q.offset = off;
             q.bytes -= result.size + result.truncated;
             #[cfg(all(any(feature = "syscall-tail", feature = "input-profile", feature = "frame-turn", feature = "initial-paint"), not(feature = "tools")))]

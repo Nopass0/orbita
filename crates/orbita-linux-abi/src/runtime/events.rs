@@ -13,6 +13,8 @@ mod timer;
 use pipe::Pipe;
 #[cfg(test)]
 mod poll_queue;
+#[cfg(test)]
+mod local_poll;
 
 pub(super) const IN: u32 = 1;
 pub(super) const OUT: u32 = 4;
@@ -109,9 +111,9 @@ pub(super) struct Events(
     // Poll table checks and readable results, including scheduler rechecks.
     #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(feature = "tools")))]
     pub(in crate::runtime) [u64; 2],
-    // Main poll at entry: nonnegative slots, all, read and write classes.
+    // Main poll at entry: slots, all/read/write, RDNORM-only and service classes.
     #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(feature = "tools")))]
-    pub(in crate::runtime) Option<[u32; 4]>,
+    pub(in crate::runtime) Option<[u32; 6]>,
 );
 
 impl Clone for Events {
@@ -187,7 +189,7 @@ pub(super) struct Waiting {
 // Only classify rows already validated and looked up by collect. The
 // scheduler never copies, re-reads or queries a descriptor for the report.
 #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(feature = "tools")))]
-fn poll_class(row: &mut [u32; 4], source: Option<&Source>, interest: u32) {
+fn poll_class(row: &mut [u32; 6], source: Option<&Source>, interest: u32) {
     let bit = match source {
         Some(Source::Counter { .. }) => 1,
         Some(Source::Pipe { output: false, .. }) => 2,
@@ -196,7 +198,10 @@ fn poll_class(row: &mut [u32; 4], source: Option<&Source>, interest: u32) {
             let socket = socket.borrow();
             match socket.pair() {
                 None => 8,
-                Some(_) if socket.is_private_stream() => 512,
+                Some(pair) if socket.is_private_stream() => {
+                    row[5] |= u32::from(pair.poll_service());
+                    512
+                }
                 Some(_) => 1024,
             }
         }
@@ -210,6 +215,9 @@ fn poll_class(row: &mut [u32; 4], source: Option<&Source>, interest: u32) {
     row[1] |= bit;
     if interest & (IN | RDNORM) != 0 {
         row[2] |= bit;
+        if interest & IN == 0 {
+            row[4] |= bit;
+        }
     }
     if interest & (OUT | WRNORM) != 0 {
         row[3] |= bit;
@@ -231,7 +239,8 @@ impl Source {
         } else if let Self::Pipe { buf, .. } = self {
             buf.borrow().generation()
         } else if let Self::Socket(s) = self {
-            s.borrow().stalled
+            let socket = s.borrow();
+            socket.pair().map_or(socket.stalled, |pair| pair.poll_generation())
         } else {
             (0, 0)
         }
@@ -260,7 +269,19 @@ impl Source {
             Self::Timer(timer) => timer.borrow().ready(),
             Self::Changes(q) => q.borrow().ready(),
             Self::Process(handle) => handle.ready(),
-            Self::Socket(s) => s.borrow_mut().ready(),
+            Self::Socket(s) => {
+                let mut socket = s.borrow_mut();
+                let mut mask = socket.ready();
+                if socket.pair().is_some() {
+                    if mask & IN != 0 {
+                        mask |= RDNORM;
+                    }
+                    if mask & OUT != 0 {
+                        mask |= WRNORM;
+                    }
+                }
+                mask
+            }
         }
     }
 }
@@ -478,7 +499,7 @@ impl Events {
         fds: &BTreeMap<i32, Descriptor>,
         wait: Waiting,
         #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(feature = "tools")))]
-        mut classes: Option<&mut [u32; 4]>,
+        mut classes: Option<&mut [u32; 6]>,
     ) -> Result<u64> {
         if wait.ep == -1 {
             let mut count = 0;
@@ -702,7 +723,7 @@ impl Machine<'_> {
         }
         #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(feature = "tools")))]
         let mut classes = (!probe && ep == -1 && self.family.pid() == 1
-            && self.tid == self.family.local_pid()).then_some([0; 4]);
+            && self.tid == self.family.local_pid()).then_some([0; 6]);
         let ready = self.events.collect_at_entry(
             &mut self.vm, &self.fds, request,
             #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(feature = "tools")))]
