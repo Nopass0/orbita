@@ -171,6 +171,8 @@ desktop-tcp-work = ["desktop-tcp-pair", "orbita-linux-abi/source-tcp-work"]
 desktop-tcp-reuse = ["desktop-tcp-pair", "orbita-linux-abi/source-tcp-reuse"]
 # Coalesce read-only verification updates at the configured shell cadence.
 desktop-tcp-progress = ["desktop-tcp-cache"]
+# One offline reopen from touched immutable blocks of an accepted first frame.
+desktop-tcp-reopen = ["desktop-tcp-cache", "orbita-linux-abi/source-tcp-reopen"]
 desktop-tcp-cache = ["desktop-tcp-quad", "desktop-tcp-reuse", "orbita-linux-abi/source-tcp-cache"]
 # Only the authorized program file can issue an eight-buffer command.
 desktop-tcp-512k = [

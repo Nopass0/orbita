@@ -77,6 +77,9 @@ impl Window {
             let program = launch.admit(_volume)?;
             #[cfg(feature = "desktop-usb-profile")]
             self.profile_checked(checking);
+            #[cfg(feature = "desktop-tcp-reopen")]
+            return super::recent::open(program, args, _volume.desktop_epoch());
+            #[cfg(not(feature = "desktop-tcp-reopen"))]
             return Desktop::open_source(program, args);
         }
         Desktop::open_command(self.ready()?, args)

@@ -8,6 +8,10 @@ pub use online::SourceTcp;
 #[cfg(all(feature = "source-tcp-reuse", not(any(feature = "tools", target_os = "orbita"))))]
 use crate::store::desktop::file::reuse::Startup;
 mod parked;
+#[cfg(all(feature = "source-tcp-reopen", not(any(feature = "tools", target_os = "orbita"))))]
+mod reopen;
+#[cfg(all(feature = "source-tcp-reopen", not(any(feature = "tools", target_os = "orbita"))))]
+pub use reopen::{ReadBlocks, RecentProgram};
 #[cfg(all(feature = "source-key-proof", feature = "source-origin"))]
 mod startup;
 pub use parked::{ParkedDesktop, WindowFailure};
@@ -33,6 +37,9 @@ use orbita_abi::window::{CanvasInput, Command, FrameInput, WindowAction};
 pub struct Step {
     /// Latest committed pixels. The surface identity stays in the process.
     pub frame: Option<WindowFrame>,
+    /// One-use read-only bytes. Only a confirmed first network frame can offer them.
+    #[cfg(all(feature = "source-tcp-reopen", not(any(feature = "tools", target_os = "orbita"))))]
+    pub read_blocks: Option<ReadBlocks>,
     /// Updated window constraints if the active surface changed them.
     pub commands: Vec<Command>,
     /// One authenticated request from the currently displayed surface.
@@ -410,6 +417,13 @@ impl<'a> Desktop<'a> {
         if let Some((_, until)) = &self.startup
             && (result.frame.is_some() || self.done.is_some() || Instant::now() >= *until)
         {
+            #[cfg(all(feature = "source-tcp-reopen", not(any(feature = "tools", target_os = "orbita"))))]
+            if result.frame.is_some() && self.done.is_none()
+                && self.machine.dial.is_some() && Instant::now() < *until
+                && let Some((data, _)) = self.startup.take()
+            {
+                result.read_blocks = ReadBlocks::from_verified(data);
+            }
             self.startup = None;
         }
         if let Some(owner) = &self.shown {

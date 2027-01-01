@@ -105,6 +105,25 @@ impl Startup {
         self.blocks.is_some()
     }
 
+    #[cfg(all(feature = "source-tcp-reopen", not(any(feature = "tools", target_os = "orbita"))))]
+    pub(crate) fn keep_recent(&mut self, budget: usize) -> usize {
+        self.blocks.as_mut().map_or(0, |blocks| blocks.keep_recent(budget))
+    }
+
+    #[cfg(all(feature = "source-tcp-reopen", not(any(feature = "tools", target_os = "orbita"))))]
+    pub(crate) fn same_length(&self, len: usize) -> bool {
+        self.blocks.as_ref().is_some_and(|blocks| blocks.length() == len)
+    }
+
+    #[cfg(all(feature = "source-tcp-cache", feature = "source-r128"))]
+    pub(super) fn touches_blocks(&self, _span: &Range<usize>) -> bool {
+        #[cfg(all(feature = "source-tcp-reopen", not(any(feature = "tools", target_os = "orbita"))))]
+        if let Some(blocks) = &self.blocks {
+            return blocks.resident(_span);
+        }
+        self.has_blocks()
+    }
+
     pub(crate) fn collect(&mut self, at: usize, bytes: &[u8]) -> Option<()> {
         #[cfg(feature = "source-tcp-cache")]
         if let Some(blocks) = &mut self.blocks {

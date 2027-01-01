@@ -6,10 +6,26 @@ use crate::store::desktop::file::MAX_DESKTOP_FILE;
 // Do not depend on finding one contiguous allocation as large as the file.
 pub(super) const BLOCK: usize = 2 << 20;
 
+#[cfg(all(
+    feature = "source-tcp-reopen",
+    not(any(feature = "tools", target_os = "orbita"))
+))]
+use core::sync::atomic::{AtomicBool, Ordering};
+#[cfg(all(
+    feature = "source-tcp-reopen",
+    not(any(feature = "tools", target_os = "orbita"))
+))]
+const BLOCKS: usize = MAX_DESKTOP_FILE.div_ceil(BLOCK);
+
 pub(super) struct Blocks {
     len: usize,
     filled: usize,
     data: Vec<Vec<u8>>,
+    #[cfg(all(
+        feature = "source-tcp-reopen",
+        not(any(feature = "tools", target_os = "orbita"))
+    ))]
+    touched: [AtomicBool; BLOCKS],
 }
 
 impl Blocks {
@@ -21,7 +37,17 @@ impl Blocks {
             len,
             filled: 0,
             data: Vec::new(),
+            #[cfg(all(
+                feature = "source-tcp-reopen",
+                not(any(feature = "tools", target_os = "orbita"))
+            ))]
+            touched: [const { AtomicBool::new(false) }; BLOCKS],
         })
+    }
+
+    #[cfg(all(feature = "source-tcp-reopen", not(any(feature = "tools", target_os = "orbita"))))]
+    pub(super) fn length(&self) -> usize {
+        self.len
     }
 
     pub(super) fn complete(&self) -> bool {
@@ -49,6 +75,52 @@ impl Blocks {
         Some(())
     }
 
+    // Return only the private, read-only source blocks actually accessed.
+    // No executable mappings, dirty pages or identities are copied.
+    #[cfg(all(
+        feature = "source-tcp-reopen",
+        not(any(feature = "tools", target_os = "orbita"))
+    ))]
+    pub(super) fn keep_recent(&mut self, budget: usize) -> usize {
+        if !self.complete() {
+            return 0;
+        }
+        let mut kept = 0;
+        for (part, used) in self.data.iter_mut().zip(&mut self.touched) {
+            if *used.get_mut() && part.capacity() <= budget - kept {
+                kept += part.capacity();
+            } else {
+                *part = Vec::new();
+            }
+        }
+        kept
+    }
+
+    #[cfg(all(
+        feature = "source-tcp-reopen",
+        not(any(feature = "tools", target_os = "orbita"))
+    ))]
+    #[cfg(any(test, feature = "source-r128"))]
+    pub(super) fn resident(&self, span: &Range<usize>) -> bool {
+        self.complete()
+            && !span.is_empty()
+            && span.end <= self.len
+            && self.data[span.start / BLOCK..=(span.end - 1) / BLOCK]
+                .iter()
+                .any(|p| !p.is_empty())
+    }
+
+    #[cfg(all(
+        feature = "source-tcp-reopen",
+        not(any(feature = "tools", target_os = "orbita"))
+    ))]
+    fn touch(&self, index: usize) {
+        let flag = &self.touched[index];
+        if !flag.load(Ordering::Relaxed) {
+            flag.store(true, Ordering::Relaxed);
+        }
+    }
+
     // A pair crossing an allocation boundary declines the combined read.
     // Its two normal faults still copy from these same verified blocks.
     pub(super) fn get(&self, span: &Range<usize>) -> Option<&[u8]> {
@@ -56,18 +128,41 @@ impl Blocks {
             return None;
         }
         let start = span.start % BLOCK;
-        self.data
-            .get(span.start / BLOCK)?
-            .get(start..start + span.len())
+        let index = span.start / BLOCK;
+        let bytes = self.data.get(index)?.get(start..start + span.len())?;
+        #[cfg(all(
+            feature = "source-tcp-reopen",
+            not(any(feature = "tools", target_os = "orbita"))
+        ))]
+        self.touch(index);
+        Some(bytes)
     }
 
     pub(super) fn copy(&self, mut at: usize, mut out: &mut [u8]) -> bool {
         if !self.complete() || at > self.len || out.len() > self.len - at {
             return false;
         }
+        // Once some blocks were evicted, a miss must leave the entire
+        // destination unchanged for the ordinary reader.
+        #[cfg(all(
+            feature = "source-tcp-reopen",
+            not(any(feature = "tools", target_os = "orbita"))
+        ))]
+        if !out.is_empty()
+            && self.data[at / BLOCK..=(at + out.len() - 1) / BLOCK]
+                .iter()
+                .any(Vec::is_empty)
+        {
+            return false;
+        }
         while !out.is_empty() {
             let offset = at % BLOCK;
             let n = out.len().min(BLOCK - offset);
+            #[cfg(all(
+                feature = "source-tcp-reopen",
+                not(any(feature = "tools", target_os = "orbita"))
+            ))]
+            self.touch(at / BLOCK);
             out[..n].copy_from_slice(&self.data[at / BLOCK][offset..offset + n]);
             at += n;
             out = &mut out[n..];
@@ -79,6 +174,44 @@ impl Blocks {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(
+        feature = "source-tcp-reopen",
+        not(any(feature = "tools", target_os = "orbita"))
+    ))]
+    #[test]
+    fn retain_only_touched_chunks_with_no_partial_writes_on_misses() {
+        let mut blocks = Blocks::new(3 * BLOCK + 3, usize::MAX).unwrap();
+        for i in 0..3 {
+            blocks
+                .append(i * BLOCK, &alloc::vec![i as u8; BLOCK])
+                .unwrap();
+        }
+        assert_eq!(blocks.keep_recent(2 * BLOCK), 0);
+        blocks.append(3 * BLOCK, &[3; 3]).unwrap();
+        // A failed read and a pair which crosses a boundary mark nothing.
+        assert!(blocks.get(&(BLOCK - 1..BLOCK + 1)).is_none());
+        assert!(blocks.get(&(BLOCK..BLOCK + 3)).is_some());
+        let mut out = [7; 4];
+        assert!(blocks.copy(3 * BLOCK - 2, &mut out));
+        assert_eq!(out, [2, 2, 3, 3]);
+        assert_eq!(blocks.keep_recent(2 * BLOCK + 3), 2 * BLOCK + 3);
+        assert!(blocks.data[0].is_empty());
+        assert!(!blocks.resident(&(0..BLOCK)));
+        assert!(blocks.resident(&(BLOCK - 1..BLOCK + 1)));
+        assert!(!blocks.copy(BLOCK - 1, &mut out));
+        assert_eq!(out, [2, 2, 3, 3]);
+        assert!(blocks.copy(BLOCK, &mut out));
+        assert_eq!(out, [1; 4]);
+        assert_eq!(blocks.keep_recent(BLOCK), BLOCK);
+        assert!(blocks.data[2].is_empty());
+        assert!(!blocks.copy(2 * BLOCK - 2, &mut out));
+        assert_eq!(out, [1; 4]);
+        assert!(blocks.get(&(2 * BLOCK..2 * BLOCK + 2)).is_none());
+        assert!(!blocks.resident(&(2 * BLOCK..2 * BLOCK + 2)));
+        assert_eq!(blocks.keep_recent(0), 0);
+        assert!(blocks.copy(0, &mut []));
+    }
 
     #[test]
     fn accepts_only_the_complete_ordered_stream_with_memory_to_spare() {

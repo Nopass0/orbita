@@ -81,6 +81,8 @@ source-tcp-work = ["source-tcp-pair", "orbita-fs/protected-file-work"]
 source-tcp-reuse = ["source-tcp-pair"]
 # Only in-memory bytes of this one admission, discarded at the first frame.
 source-tcp-cache = ["source-tcp-reuse", "source-tcp-quad"]
+# Offer only touched, verified blocks to one offline reopen in the same login.
+source-tcp-reopen = ["source-tcp-cache"]
 # Same digest, release reuse and scheduler budget. No new file data.
 source-tcp-512k = ["source-tcp-cache", "orbita-fs/protected-file-512k"]
 source-r128-profile = ["launch-groups"]

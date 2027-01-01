@@ -2,6 +2,10 @@
 //! private Wayland display, input mailbox and window. The application cannot
 //! select the source volume, access the Orbita ABI, or replace its identity.
 mod check;
+#[cfg(feature = "desktop-tcp-reopen")]
+mod recent;
+#[cfg(feature = "desktop-tcp-reopen")]
+pub(crate) use recent::collect_recent_program;
 #[cfg(feature = "desktop-usb-child-proof")]
 mod child_proof;
 mod file;
@@ -1251,6 +1255,10 @@ impl Session {
                 show(&self.source)?;
             }
             if port(|b| b.stage_frame(Arc::new(image))) == Some(true) {
+                #[cfg(feature = "desktop-tcp-reopen")]
+                if self.frames == 0 && self.tcp && let Some(bytes) = step.read_blocks {
+                    recent::accepted(bytes, self.epoch);
+                }
                 #[cfg(feature = "desktop-usb-profile")]
                 if self.frames == 0 { self.source.profile_accepted(); }
                 #[cfg(feature = "desktop-usb-work")]

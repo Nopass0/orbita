@@ -3154,6 +3154,8 @@ pub(crate) fn run(
         if t2 - window_start >= 0.5 {
             #[cfg(all(feature = "desktop-usb-hold", not(any(feature = "source-desktop-index", feature = "desktop-usb-index"))))]
             crate::boot::packages::desktop::collect_archive((t2 * 1000.) as u64);
+            #[cfg(feature = "desktop-tcp-reopen")]
+            crate::abi::linux_window::collect_recent_program();
             #[cfg(feature = "desktop-tcp-retain")]
             crate::boot::packages::desktop::collect_client_pages((t2 * 1000.) as u64);
             fps = (frames_in_window as f64 / (t2 - window_start)) as f32;

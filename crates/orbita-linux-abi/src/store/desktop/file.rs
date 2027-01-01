@@ -182,7 +182,7 @@ impl DesktopFile {
             // Two ordinary faults can copy across a cache block boundary
             // without issuing a second physical read of the program.
             #[cfg(feature = "source-tcp-cache")]
-            if data.has_blocks() {
+            if data.touches_blocks(&span) {
                 return Ok(None);
             }
         }
