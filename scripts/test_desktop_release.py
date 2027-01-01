@@ -58,6 +58,44 @@ class VendorProgram(unittest.TestCase):
                     self.assertIs(report["jitless_requested"], enabled)
                     self.assertIsNone(report["window_log_ns"])
 
+    def test_client_timeout_records_activity_without_certifying_a_window(self):
+        trial = TRIAL["trial"]
+        ns = trial.__globals__
+        prefix = ("usb-loading: pid=2 turns=0 calls=0 timers=0 unsupported=0 children=0 clients=0"
+                  " protocol=0 commits=0 read=0 mapped=0 phase=1 free_bytes=32 free_blocks=2 used_frames=3")
+        activity = (" origin=1/0/0 waits=0/0/1/0/0/0/0/0/0/0/0/0/0"
+                    " seen=0 leader=0 recent=- errors=- files=-")
+        pin = (1, "a"*64)
+        for app, detail, valid in ((release.bundle.PROFILE, activity, True),
+                                   (release.bundle.PROFILE, "", False), ("yandex", activity, False)):
+            with self.subTest(app=app, detail=detail), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / "serial.log").write_text("boot\n" + LOAD + prefix + detail + "\ngui stats updates_per_s=2\n")
+                (root / "release-00.ppm").touch()
+                capture = Mock(return_value=(None, Mock(start=198, finish=200)))
+                with (patch.dict(ns, actions=Mock(return_value=(None, None, capture, None))),
+                      patch.dict(ns["USB"], select=Mock(return_value=("boot\n", (1, 1))),
+                                 press_run=Mock(return_value=(100, 180))),
+                      patch.dict(ns["DISK"], media_stats=Mock(side_effect=[(0, 0), (512, 1)])),
+                      patch.dict(ns["BUILD"], readback=Mock(return_value=pin)),
+                      patch.object(ns["desktop_usb"], "require_protected"),
+                      patch.object(ns["discord_client"], "linkage", return_value={}),
+                      patch.object(ns["desktop_vcpu"], "sample", return_value={"kvm": True}) as sample,
+                      patch("builtins.print"),
+                      self.assertRaisesRegex(ValueError, "interaction not confirmed" if valid else "unexpected offline")):
+                    trial(Mock(), root, root, None, app=app, program=Path(release.bundle.NAME),
+                          pins={release.bundle.LIBRARY_PATH: pin})
+                if valid:
+                    sample.assert_called_once()
+                    report = json.loads((root / "results.json").read_text())
+                    self.assertEqual(report["result"], "no_window")
+                    self.assertEqual(report["timeout_cpu"], {"kvm": True})
+                    self.assertEqual(report["gui_reports"], 1)
+                    self.assertNotIn("failure", report["job"])
+                    self.assertEqual(report["job"]["startup"][0]["activity"]["primary"]["main"], "ready")
+                else:
+                    sample.assert_not_called()
+
     def test_default_browser_arguments_still_require_the_mapped_widget_and_owner(self):
         validate = TRIAL["page_requirements"]
         flags = dict(widget=True, widget_map=True, widget_file=True, first_run=True,

@@ -973,7 +973,17 @@ impl<'a> Machine<'a> {
         #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
         let prior = (n == 10 && matches!(args[2], 3 | 5 | 6 | 7))
             .then(|| self.vm.policy_range(args[0], args[1]));
+        #[cfg(all(feature = "source-origin", feature = "source-outcome",
+                  not(any(feature = "tools", target_os = "orbita"))))]
+        if matches!(n, 2 | 4 | 6 | 257 | 262 | 332)
+            && self.family.pid() == 1 && self.fs.pending.origin.is_some()
+        {
+            self.tail.origin.begin(n);
+        }
         let result = launch_time!(self, Dispatch(n), self.allowed_call(regs, args));
+        #[cfg(all(feature = "source-origin", feature = "source-outcome",
+                  not(any(feature = "tools", target_os = "orbita"))))]
+        self.tail.origin.complete(result.err());
         #[cfg(all(feature = "source-outcome", feature = "source-tools", not(feature = "tools")))]
         self.family.record_tool_io(n, &args, result.err(), &self.vm);
         #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]

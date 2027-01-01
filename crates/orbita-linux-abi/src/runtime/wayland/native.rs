@@ -493,6 +493,12 @@ impl<'a> Desktop<'a> {
         self.machine.fs.resources.as_ref()?.widget_reads()
     }
 
+    /// Numeric wait classes and bounded primary dispatches between USB turns.
+    #[cfg(all(feature = "source-key-proof", feature = "source-origin"))]
+    pub fn startup_activity(&self) -> impl core::fmt::Display + '_ {
+        self.machine.startup_activity()
+    }
+
     /// Numeric categories and recent dispatches for a failed USB launch.
     /// The returned view borrows this stopped process and reads no new user data.
     #[cfg(feature = "source-outcome")]

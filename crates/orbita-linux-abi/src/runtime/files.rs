@@ -504,6 +504,9 @@ impl Machine<'_> {
         let key = self.resolve_proc(&path)?;
         #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
         self.family.probe_file(super::tail::Operation::Open, &key);
+        #[cfg(all(feature = "source-origin", feature = "source-outcome",
+                  not(any(feature = "tools", target_os = "orbita"))))]
+        self.tail.origin.resolved(&key);
         #[cfg(all(feature = "source-resources", not(any(feature = "tools", target_os = "orbita"))))]
         if let Some(data) = &self.fs.resources {
             data.open(self.resource_access.as_ref(), &raw, &path, &key, flags)?;
@@ -1042,6 +1045,9 @@ impl Machine<'_> {
     fn stat_resolved(&mut self, dir: i32, path: &str, follow: bool, name: String) -> Result<[u8; 144]> {
         #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
         self.family.probe_file(super::tail::Operation::Metadata, &name);
+        #[cfg(all(feature = "source-origin", feature = "source-outcome",
+                  not(any(feature = "tools", target_os = "orbita"))))]
+        self.tail.origin.resolved(&name);
         if lookup::directory_suffix(path) && !self.is_directory(&name) {
             return Err(self.directory_error(&name));
         }

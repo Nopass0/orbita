@@ -399,6 +399,24 @@ def after_window(line, job):
     job["window_stop"] = result
 
 
+# Fixed order shared with the isolated origin collector. ENOENT is a
+# lookup result, not a claim about which dependency caused an exit.
+ASSETS = ("app_archive", "fallback_archive", "loose_package", "build_info",
+          "crash_reporter", "sandbox_helper", "graphics", "updater_addon",
+          "updater_launcher", "other_addon", "unpacked_data", "other_archive")
+
+
+def origin_assets(value, calls):
+    masks = value.split("/")
+    result = {}
+    for key, text in zip(("stat", "open", "missing", "denied", "other_error"), masks, strict=True):
+        bits = number(text, (1 << len(ASSETS)) - 1)
+        result[key] = [name for i, name in enumerate(ASSETS) if bits & 1 << i]
+    if not 0 < sum(map(len, result.values())) <= calls:
+        raise ValueError("inconsistent origin resource observations")
+    return result
+
+
 def _decode(line, owner, prefix):
     if len(line) > 896 or not line.startswith(prefix):
         raise ValueError("unknown failure receipt")
@@ -408,6 +426,9 @@ def _decode(line, owner, prefix):
     # Recognize only complete revisions. Legacy records end after files
     # or after main_fault. Extended faults have one extra numeric topic.
     tail = tokens[len(fields):]
+    assets = None
+    if len(tail) in (len(EVENTS) + 3, len(EVENTS) + 4) and tail[-1].startswith("assets="):
+        assets = tail.pop()[7:]
     policy = len(tail) == len(EVENTS) + 3 and tail[-1].startswith("mp=")
     if policy:
         code = number(tail.pop()[3:], len(PROTECTION) - 1)
@@ -436,6 +457,8 @@ def _decode(line, owner, prefix):
             receipt[key] = event(value, key, receipt, details=details)
         if details:
             child_rows(tail[len(EVENTS):], receipt["child_fault"])
+        if assets is not None:
+            receipt["origin_assets"] = origin_assets(assets, receipt["calls"])
         if policy:
             matches = [i for i, item in enumerate(receipt["errors"]) if item[:3] == [1, 10, 13]]
             if not matches or not code:

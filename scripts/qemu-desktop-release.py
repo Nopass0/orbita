@@ -279,8 +279,10 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
     after, halt = desktop_failure.kernel_stop(serial.read_text(errors="replace"))
     desktop_usb.require_protected(after, sectors=sectors)
     job = observe(before, after, final=True)
-    if "startup" in job and page is None:
-        raise ValueError("unexpected offline startup samples")
+    origin = app == release.bundle.PROFILE
+    if "startup" in job:
+        if ("activity" in job["startup"][0]) != origin or page is None and not origin:
+            raise ValueError("unexpected offline startup samples")
     reads, requests = (b-a for a, b in zip(baseline, DISK["media_stats"](qmp, operations=True), strict=True))
     if trace is not None:
         trace.finish()
@@ -299,8 +301,11 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
                   private_executable=any(".tools/" in key and key != release.bundle.LIBRARY_PATH for key in pins),
                   entry_only=not any(".files/" in key or ".tools/" in key for key in pins))
 
-    if app == release.bundle.PROFILE:
+    if origin:
         report["private_library"] = release.bundle.LIBRARY_PATH in pins
+        # Count periodic reports, never their payload or guest-generated text.
+        report["gui_reports"] = sum("gui stats updates_per_s=" in row and row.endswith("\n")
+                                    for row in after[len(before):].splitlines(keepends=True))
 
     def save():
         try:
@@ -367,7 +372,7 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
     try:
         # Sample the failed single-CPU trial only after the timed recording
         # and disk counters are final. Activity cannot validate a launch.
-        if page is not None and result == "no_window" and job.get("startup"):
+        if (page is not None or origin) and result == "no_window" and job.get("startup"):
             report["timeout_cpu"] = desktop_vcpu.sample(qmp)
     finally:
         save()

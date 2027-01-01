@@ -2,6 +2,7 @@
 import re
 
 import desktop_failure as detail
+import desktop_origin_progress
 
 TAG = "usb-child-"
 MODE_TAG = "usb-jitless:"
@@ -37,6 +38,7 @@ START_ROW, DETAIL_ROW = map(_loading, (START_FIELDS, DETAIL_FIELDS))
 
 def startup(line, job):
     """Accept a bounded prefix of pre-window samples for one mapped owner."""
+    line, marker, activity = line.partition(" origin=")
     match = DETAIL_ROW.fullmatch(line) or START_ROW.fullmatch(line)
     if (not match or type(job.get("pid")) is not int or not 0 < job["pid"] < 1 << 32
             or "mapping_ms" not in job or any(k in job for k in ("exit", "mount_ms", "failure"))):
@@ -60,6 +62,10 @@ def startup(line, job):
                 or bool(free) != bool(blocks) or free < 16*blocks or free % 8
                 or fields["used_frames"] >= 1 << 52):
             raise ValueError("inconsistent startup phase or memory")
+    if marker and not detailed or prior and bool(marker) != ("activity" in prior[-1]):
+        raise ValueError("mixed startup formats")
+    if marker:
+        fields["activity"] = desktop_origin_progress.parse(activity, fields["calls"])
     job.setdefault("startup", []).append(fields)
 
 

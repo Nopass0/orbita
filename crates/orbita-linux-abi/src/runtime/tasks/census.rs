@@ -40,7 +40,7 @@ fn classify(wait: Option<Block>) -> (State, bool) {
 }
 
 impl Tasks {
-    pub(in crate::runtime) fn append_waits(&self, text: &mut String, leader: u64, current: Option<u64>) {
+    fn waits(&self, leader: u64, current: Option<u64>) -> (State, bool, [usize; 10], usize) {
         // During a parked selection even the last current TID is queued.
         // It must not be counted twice or reported as runnable.
         let rows = self.pending.iter().map(|task| (task.tid, task.wait));
@@ -57,6 +57,22 @@ impl Tasks {
                 main_timed = deadline;
             }
         }
+        (main, main_timed, counts, timed)
+    }
+
+    #[cfg(all(feature = "source-key-proof", feature = "source-origin"))]
+    pub(in crate::runtime) fn startup_waits(&self, leader: u64, current: Option<u64>) -> [usize; 13] {
+        let (state, deadline, counts, timed) = self.waits(leader, current);
+        let mut row = [0; 13];
+        row[0] = state as usize;
+        row[1] = usize::from(deadline);
+        row[2..12].copy_from_slice(&counts);
+        row[12] = timed;
+        row
+    }
+
+    pub(in crate::runtime) fn append_waits(&self, text: &mut String, leader: u64, current: Option<u64>) {
+        let (main, main_timed, counts, timed) = self.waits(leader, current);
         let [ready, futex, poll, epoll, read, write, child, signal, sleep, other] = counts;
         let _ = write!(text,
             " main={main:?} deadline={} ready={ready} futex={futex} poll={poll} epoll={epoll} read={read} write={write} child={child} signal={signal} sleep={sleep} other={other} timed={timed}",

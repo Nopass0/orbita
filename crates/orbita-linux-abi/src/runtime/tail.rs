@@ -6,6 +6,9 @@ use core::fmt::Write;
 
 #[cfg(feature = "source-outcome")]
 mod outcome;
+#[cfg(all(feature = "source-origin", feature = "source-outcome",
+          not(any(feature = "tools", target_os = "orbita"))))]
+mod origin;
 mod activity;
 pub(super) use activity::Activity;
 #[cfg(all(feature = "source-outcome", not(feature = "tools")))]
@@ -95,6 +98,9 @@ pub(super) struct Tail {
     pub(super) terminal: u8,
     #[cfg(feature = "source-outcome")]
     launch: outcome::Launch,
+    #[cfg(all(feature = "source-origin", feature = "source-outcome",
+              not(any(feature = "tools", target_os = "orbita"))))]
+    pub(super) origin: origin::Assets,
     calls: Recent<32>,
     errors: Recent<16>,
     stream: files::Stream,

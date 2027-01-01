@@ -236,7 +236,7 @@ jobs:
                     -- --include-ignored resources::origin::
                 export ORBITA_ORIGIN_OWNER_PAGES="$bin/owner.pages"
                 export ORBITA_ORIGIN_LIBRARY_PAGES="$bin/library.pages"
-                features+=,desktop-usb-origin
+                features+=,desktop-usb-origin,desktop-usb-key-proof
                 if [[ "${{ inputs.client_jitless }}" == true ]]; then features+=,desktop-usb-origin-jitless; fi
               fi
               if [[ "${{ inputs.crashpad }}" == true ]]; then

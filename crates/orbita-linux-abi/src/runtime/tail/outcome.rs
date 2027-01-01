@@ -192,6 +192,8 @@ impl fmt::Display for Outcome<'_> {
             let code = self.0.errors.visible_protection(8, Some(b'M'));
             if code != 0 { write!(f, " mp={code}")?; }
         }
+        #[cfg(all(feature = "source-origin", not(any(feature = "tools", target_os = "orbita"))))]
+        self.0.origin.write(f)?;
         Ok(())
     }
 }

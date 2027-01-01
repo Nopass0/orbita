@@ -50,8 +50,12 @@ impl Source {
         // Sample system-wide memory counters in constant time.
         let heap = crate::ALLOCATOR.stats();
         let (_, used_frames) = orbita_mm::persistent_frame_stats();
+        #[cfg(feature = "desktop-usb-origin")]
+        let activity = app.startup_activity();
+        #[cfg(not(feature = "desktop-usb-origin"))]
+        let activity = "";
         orbita_platform::log_record_fmt(format_args!(
-            "usb-loading: pid={pid} turns={turns} calls={} timers={} unsupported={} children={} clients={} protocol={} commits={} read={read} mapped={mapped} phase={} free_bytes={} free_blocks={} used_frames={used_frames}",
+            "usb-loading: pid={pid} turns={turns} calls={} timers={} unsupported={} children={} clients={} protocol={} commits={} read={read} mapped={mapped} phase={} free_bytes={} free_blocks={} used_frames={used_frames}{activity}",
             s.syscalls, s.timers, s.unsupported, s.child_faults, s.clients, s.protocol_errors, s.commits,
             app.startup_phase(), heap.free_bytes, heap.free_blocks,
         ));

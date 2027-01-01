@@ -89,6 +89,18 @@ impl Request {
 }
 
 impl Activity {
+    #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(feature = "tools")))]
+    pub(in crate::runtime) fn startup(
+        &self, f: &mut core::fmt::Formatter<'_>, files: &History,
+    ) -> core::fmt::Result {
+        write!(f, " seen={} leader={} recent=", self.seen, self.leader)?;
+        self.calls.numbers(f, 6)?;
+        f.write_str(" errors=")?;
+        self.errors.numbers(f, 4)?;
+        f.write_str(" files=")?;
+        files.numbers(f, 4)
+    }
+
     pub(in crate::runtime) fn progress(&self, text: &mut String, scope: Scope, primary: bool, init: bool) {
         if primary {
             text.push_str(" group=Primary");

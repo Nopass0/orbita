@@ -31,6 +31,25 @@ class PrimaryProtection(unittest.TestCase):
                 failure.parse(invalid + " mp=1", {"pid": 2})
 
 
+class OriginAssets(unittest.TestCase):
+    def test_masks_require_a_complete_same_job_receipt_and_disclose_only_categories(self):
+        row = ROW.replace("1/257/2/3", "1/10/13/1") + DETAILS
+        field = " assets=1/1/128/16/512"
+        for base in (row, row + " mp=1"):
+            received = failure.parse(base + field, {"pid": 2})
+            self.assertEqual(received["origin_assets"], dict(
+                stat=["app_archive"], open=["app_archive"], missing=["updater_addon"],
+                denied=["crash_reporter"], other_error=["other_addon"]))
+        self.assertNotIn("origin_assets", failure.parse(row, {"pid": 2}))
+        for suffix in ("", "1/0/0/0", "1/1/0/0/0/0", "0/0/0/0/0", "1/4096/0/0/0", "0/00/0/0/1",
+                       "1/2/3/4/private", "1/0/0/0/0 mp=1", "1/0/0/0/0" + field):
+            with self.assertRaises(ValueError):
+                failure.parse(row + " assets=" + suffix, {"pid": 2})
+        for base, pid in ((row, 3), (ROW, 2), (ROW + EVENTS, 2), (row.replace("calls=1930", "calls=4"), 2)):
+            with self.assertRaises(ValueError):
+                failure.parse(base + field, {"pid": pid})
+
+
 class KernelStop(unittest.TestCase):
     def test_kernel_cpu_fault_exports_only_vector_and_stops_before_diagnostics(self):
         for name, vector in failure.VECTORS_X86.items():
@@ -449,4 +468,11 @@ class LaunchStop(unittest.TestCase):
         longest += " missing=4/512/4 child_fault=4/4/5/3/5/5/4/19/19 main_fault=2/4/5/3/5/5/4/19/19"
         longest = longest.replace("/4/19/19", "/1/19/19/15")
         longest += " ce=4/512/255/255,4/512/255/255 cf=7/9/10,7/9/10"
+        self.assertLessEqual(len(longest), 896)
+        # Even leaving every other field at the u64 maximum, the existing
+        # parser bounds these four counters much more tightly.
+        for key, maximum in dict(error=1, opened=32, used=32, terminal=4).items():
+            longest = longest.replace(f" {key}={failure.MASK}", f" {key}={maximum}")
+        longest = longest.replace(failure.PREFIX, "usb-window-stop: ")
+        longest += " mp=1 assets=4095/4095/4095/4095/4095"
         self.assertLessEqual(len(longest), 896)

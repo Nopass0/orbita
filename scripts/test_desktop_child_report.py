@@ -8,6 +8,36 @@ TOTAL = "usb-child-summary: pid=3 children=1 threads=3 overflow=0\n"
 
 
 class ChildReport(unittest.TestCase):
+    def test_startup_census_is_bounded_and_attached_only_to_complete_turns(self):
+        job = dict(pid=2, mapping_ms=0)
+        base = ("usb-loading: pid=2 turns=0 calls=17 timers=2 unsupported=0 children=0 clients=0"
+                " protocol=0 commits=0 read=0 mapped=0 phase=1 free_bytes=32 free_blocks=2 used_frames=3")
+        suffix = (" origin=2/3/1 waits=3/1/0/1/0/1/0/0/0/0/0/0/1 seen=9 leader=5"
+                  " recent=2/202/0/1,1/232/0/1 errors=1/257/2/2 files=1/3/7 assets=1/1/128/0/0")
+        report.startup(base + suffix, job)
+        row = job["startup"][0]["activity"]
+        self.assertEqual((row["groups"], row["child_threads"], row["child_ready"]), (2, 3, 1))
+        main = row["primary"]
+        self.assertEqual((main["main"], main["deadline"], main["timed"]), ("epoll", True, 1))
+        self.assertEqual(main["waits"]["futex"], 1)
+        self.assertEqual(main["origin_assets"]["missing"], ["updater_addon"])
+        self.assertEqual(main["recent"][0], [2, 202, 0, 1])
+        second = base.replace("turns=0", "turns=1")
+        with self.assertRaises(ValueError):
+            report.startup(second, job)
+        report.startup(second + " origin=2/3/1 waits=-", job)
+        self.assertIsNone(job["startup"][1]["activity"]["primary"])
+        for old, new in [("origin=2", "origin=0"), ("2/3/1", "2/3/4"), ("2/3/1", "1/3/1"),
+                         ("3/1/0/1", "0/1/0/1"), ("3/1/0/1", "13/0/0/1"),
+                         ("3/1/0/1", "3/1/1"), ("0/0/1 seen", "0/0/0 seen"),
+                         ("seen=9", "seen=18"), ("leader=5", "leader=10"),
+                         ("errors=1", "errors=3"), ("1/3/7", "/home/private"),
+                         ("1/1/128", "1/1/4096"), ("assets=", "unknown=")]:
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                report.startup(base + suffix.replace(old, new), dict(pid=2, mapping_ms=0))
+        with self.assertRaises(ValueError):
+            report.startup(base.split(" phase=")[0] + suffix, dict(pid=2, mapping_ms=0))
+
     def test_widget_distinguishes_no_payload_from_rejected_and_verified_payloads(self):
         row = "usb-widget: pid=3 verified=1\r\n"
         self.assertIsNone(report.widget("", ROW, JOB, True))

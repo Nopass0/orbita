@@ -85,6 +85,65 @@ impl Machine<'_> {
     }
 }
 
+// Borrow only the original group, irrespective of the last scheduled
+// group or its namespace. Do not resolve a wait or read registers.
+#[cfg(all(feature = "source-key-proof", feature = "source-origin"))]
+struct Startup<'a> {
+    #[cfg(not(target_os = "orbita"))]
+    tail: &'a crate::runtime::tail::Tail,
+    owner: Option<&'a Identity>,
+    waits: [usize; 13],
+    groups: usize,
+    peers: usize,
+    runnable: usize,
+}
+
+#[cfg(all(feature = "source-key-proof", feature = "source-origin"))]
+impl Machine<'_> {
+    pub(in crate::runtime) fn startup_activity(&self) -> impl core::fmt::Display + '_ {
+        let current = (!self.scheduler_parked).then_some(self.tid);
+        let active = (&self.family.active, &self.tasks, current);
+        let queued = self.family.queue.iter().map(|b| (&b.identity, &b.tasks, None));
+        let mut sample = Startup {
+            #[cfg(not(target_os = "orbita"))]
+            tail: &self.tail,
+            owner: None,
+            waits: [0; 13],
+            groups: 1 + self.family.queue.len(),
+            peers: 0,
+            runnable: 0,
+        };
+        for (identity, tasks, selected) in core::iter::once(active).chain(queued) {
+            let waits = tasks.startup_waits(identity.scope.local(identity.pid), selected);
+            if identity.pid == 1 {
+                sample.owner = Some(identity);
+                sample.waits = waits;
+            } else {
+                sample.peers += waits[2..12].iter().sum::<usize>();
+                sample.runnable += waits[2];
+            }
+        }
+        sample
+    }
+}
+
+#[cfg(all(feature = "source-key-proof", feature = "source-origin"))]
+impl core::fmt::Display for Startup<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, " origin={}/{}/{} waits=", self.groups, self.peers, self.runnable)?;
+        let Some(owner) = self.owner else { return f.write_str("-") };
+        let mut sep = "";
+        for field in self.waits {
+            write!(f, "{sep}{field}")?;
+            sep = "/";
+        }
+        owner.activity.startup(f, &owner.diagnostics)?;
+        #[cfg(not(target_os = "orbita"))]
+        self.tail.origin.write(f)?;
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -135,8 +194,17 @@ mod tests {
         let text = m.task_activity().unwrap();
         assert!(text.contains("main=Epoll deadline=1 ready=0 futex=0 poll=0 epoll=1"));
         assert!(text.ends_with("timed=1"));
+        #[cfg(all(feature = "source-key-proof", feature = "source-origin"))]
+        let saved = m.startup_activity().to_string();
+        #[cfg(all(feature = "source-key-proof", feature = "source-origin"))]
+        assert_eq!(saved, concat!(
+            " origin=1/0/0 waits=3/1/0/0/0/1/0/0/0/0/0/0/1",
+            " seen=0 leader=0 recent=- errors=- files=-"
+        ));
         m.events.write(fd as i32, &1u64.to_le_bytes(), 1).unwrap();
         assert_eq!(m.task_activity(), Some(text));
+        #[cfg(all(feature = "source-key-proof", feature = "source-origin"))]
+        assert_eq!(m.startup_activity().to_string(), saved);
         assert_eq!(m.vm.word(p + 36), Ok(0));
         m.poll_runnable(&mut r).unwrap();
         assert!(!m.scheduler_parked);
@@ -188,6 +256,29 @@ mod tests {
         let after = m.task_activity().unwrap();
         assert!(after.contains(" group=PrivateInit calls=1 main_calls=1 recent C?/? errors C?/? main=Ready"));
         assert!(!after.contains("2147483647"));
+    }
+
+    #[cfg(all(feature = "source-key-proof", feature = "source-origin"))]
+    #[test]
+    fn startup_uses_parked_primary_not_a_local_init_and_omits_contents() {
+        let mut store = Store::new();
+        let mut m = Machine::new(&mut store, false);
+        let mut r = Registers::default();
+        let page = m.vm.allocate(4096, 4096, 3).unwrap();
+        m.vm.write(page, b"/home/private-name\0").unwrap();
+        assert_eq!(m.files(21, [page, 0, 0, 0, 0, 0]), Err(2));
+        m.record_call(21, Some(2));
+        m.fork_process(&r, [NEWUSER | NEWPID | SIGCHLD, 0, 0, 0, 0, 0]).unwrap();
+        let before = m.startup_activity().to_string();
+        assert!(before.starts_with(concat!(
+            " origin=2/1/1 waits=0/0/1/0/0/0/0/0/0/0/0/0/0",
+            " seen=1 leader=1 recent=1/21/2/1 errors=1/21/2/1 files="
+        )));
+        assert!(!before.contains("private-name"));
+        m.rotate(&mut r, false).unwrap();
+        assert_eq!(m.family.local_pid(), 1);
+        m.record_call(59, Some(13));
+        assert_eq!(m.startup_activity().to_string(), before);
     }
 
     #[test]
