@@ -138,9 +138,24 @@ def _reply_queues(values, clients, live, main):
                 main_poll_readers=watching, unread_in_main_poll=pending)
 
 
+def _display_watchers(values, queues):
+    # Rows describe sockets still awaiting a client read. Counts can fall as
+    # connections drain. Different aliases can be armed and disabled together.
+    installed, other, armed, disabled, latched, rebound, registered, polled, read = values
+    if (max(values) > queues["unread_by_client"]
+            or max(armed, disabled, rebound) > min(installed, registered)
+            or latched > armed or max(other, queues["unread_in_main_poll"]) > polled):
+        raise ValueError("inconsistent unread display registrations")
+    return dict(unread_installed=installed, unread_other_poll=other,
+                unread_epoll_read=armed, unread_epoll_disabled=disabled,
+                unread_epoll_latched=latched, unread_epoll_rebound=rebound,
+                unread_ever_registered=registered, unread_ever_polled=polled,
+                unread_previously_read=read)
+
+
 def services(value, fields, prior):
     """A read-only family snapshot. Counts can outlive the original group."""
-    if len(value) > 320:
+    if len(value) > 340:
         raise ValueError("oversized service history")
     (requests, live, partial, pending, streams, datagrams, connects, open_error, connect_error,
      opens, read, mapped, a, b, c, d, *messages) = map(detail.number, value.split("/"))
@@ -158,6 +173,9 @@ def services(value, fields, prior):
                   ip=dict(streams=streams, datagrams=datagrams, connects=connects,
                           open_error=open_error, connect_error=connect_error),
                   archive=dict(opens=opens, read=read, mapped=mapped), unsupported_numbers=missing)
+    observations = None
+    if len(messages) == 27:
+        observations, messages = messages[:9], messages[9:]
     console = None
     if len(messages) == 18:
         console = messages[6:9]
@@ -177,8 +195,12 @@ def services(value, fields, prior):
         result["stderr"] = _messages(messages, fields, prior.get("services", {}))
     if console is not None:
         result["console"] = _console(console, fields, result["stderr"], prior.get("services", {}))
+    if observations is not None:
+        result["wayland"].update(_display_watchers(observations, result["wayland"]))
     if "services" in prior:
         old = prior["services"]
+        if ("unread_installed" in old["wayland"]) != (observations is not None):
+            raise ValueError("mixed display registration formats")
         if ("console" in old) != ("console" in result):
             raise ValueError("mixed startup console observations")
         if ("unread_bytes" in result["wayland"]) != ("unread_bytes" in old["wayland"]):

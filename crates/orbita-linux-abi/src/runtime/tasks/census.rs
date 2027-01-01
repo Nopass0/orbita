@@ -40,6 +40,20 @@ fn classify(wait: Option<Block>) -> (State, Option<Instant>) {
 }
 
 impl Tasks {
+    #[cfg(all(feature = "source-key-proof", feature = "source-origin"))]
+    pub(in crate::runtime) fn other_poll_has(
+        &self,
+        server: &crate::runtime::unix::Local,
+        current: Option<&crate::runtime::signals::Local>,
+    ) -> bool {
+        let watching = |wait, local: &crate::runtime::signals::Local| {
+            matches!(wait, Some(Block::Events(w)) if w.ep == -1)
+                && local.display_readers.contains(server)
+        };
+        current.is_some_and(|task| watching(self.wait, task))
+            || self.pending.iter().any(|task| watching(task.wait, &task.local))
+    }
+
     fn waits(
         &self,
         leader: u64,

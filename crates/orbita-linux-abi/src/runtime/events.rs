@@ -7,6 +7,8 @@ use alloc::collections::BTreeMap;
 use alloc::rc::{Rc, Weak};
 use crate::time::Duration;
 
+#[cfg(all(feature = "source-key-proof", feature = "source-origin", not(feature = "tools")))]
+mod display_watchers;
 mod delivery;
 mod identity;
 use identity::Key;
@@ -534,6 +536,12 @@ impl Events {
                 generation: (0, 0),
             },
         );
+        #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(feature = "tools")))]
+        if let Some(Source::Socket(socket)) = self.0.get(&fd)
+            && let Some(pair) = socket.borrow().pair()
+        {
+            pair.note_registration();
+        }
         Ok(0)
     }
 
@@ -744,8 +752,7 @@ impl Machine<'_> {
             request.deadline = Some(Instant::now().checked_add(duration).ok_or(22)?);
         }
         #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(feature = "tools")))]
-        let mut classes = (!probe && ep == -1 && self.family.pid() == 1
-            && self.tid == self.family.local_pid()).then(Interests::default);
+        let mut classes = (!probe && ep == -1).then(Interests::default);
         let ready = self.events.collect_at_entry(
             &mut self.vm, &self.fds, request,
             #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(feature = "tools")))]
@@ -765,8 +772,12 @@ impl Machine<'_> {
                 self.local.finish_poll();
             } else {
                 #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(feature = "tools")))]
-                if classes.is_some() {
-                    self.events.2 = classes;
+                if let Some(interest) = classes {
+                    if self.family.pid() == 1 && self.tid == self.family.local_pid() {
+                        self.events.2 = Some(interest);
+                    } else {
+                        self.local.display_readers = interest.readers;
+                    }
                 }
                 self.wait_events(request);
             }

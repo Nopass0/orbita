@@ -245,6 +245,34 @@ class ChildReport(unittest.TestCase):
                                + "1/24/1/0/0/0/1/1", job)
         self.assertEqual(len(job["startup"]), 3)
 
+    def test_unread_display_registrations_are_per_connection_and_clear_after_a_read(self):
+        prefix = ("usb-loading: pid=2 turns={} calls=30 timers=0 unsupported=0 children=0 clients=2"
+                  " protocol=0 commits=0 read=0 mapped=0 phase=2 free_bytes=32 free_blocks=2 used_frames=3"
+                  " origin=2/1/0 waits=2/1/0/0/1/0/0/0/0/0/0/0/1 seen=3 leader=1"
+                  " recent=1/271/0/1 errors=- files=- interests=3/515/515/0/0/1"
+                  " services=33/2/0/0/0/0/0/0/0/0/0/0/0/0/0/0/")
+        remaining = "/0/0/0/0/0/0/0/0/0/0/1/32/1/1/1/0/1/0"
+        job = dict(pid=2, mapping_ms=0)
+        report.startup(prefix.format(0) + "1/0/0/0/0/0/0/0/1" + remaining, job)
+        report.startup(prefix.format(1) + "1/1/1/1/1/1/1/1/1" + remaining, job)
+        report.startup(prefix.format(2) + "0/0/0/0/0/0/0/0/0" + "/0" * 16 + "/1/0", job)
+        rows = [x["activity"]["services"]["wayland"] for x in job["startup"]]
+        self.assertEqual([row["unread_installed"] for row in rows], [1, 1, 0])
+        self.assertEqual([row["unread_previously_read"] for row in rows], [1, 1, 0])
+        for key in ("other_poll", "epoll_read", "epoll_disabled", "epoll_latched", "epoll_rebound",
+                    "ever_registered", "ever_polled"):
+            self.assertEqual([row["unread_" + key] for row in rows], [0, 1, 0])
+        for invalid in ("2/0/0/0/0/0/0/0/0", "0/0/1/0/0/0/1/0/0", "1/0/0/0/1/0/1/0/0",
+                        "1/0/0/1/0/0/0/0/0", "1/0/0/0/0/1/0/0/0", "1/1/0/0/0/0/0/0/1",
+                        "1/1/0/0/0/0/0/0", "1/0/0/0/0/0/0/0/fd", "1/0/0/0/0/0/0/1/0/0"):
+            with self.subTest(value=invalid), self.assertRaises(ValueError):
+                report.startup(prefix.format(4) + invalid + remaining, job)
+        with self.assertRaises(ValueError):
+            report.startup(prefix.format(4) + remaining[1:], job)
+        with self.assertRaises(ValueError):
+            report.startup(prefix.format(4) + "1/0/0/0/0/0/0/0/1" + remaining[:-1] + "1", job)
+        self.assertEqual(len(job["startup"]), 3)
+
     def test_primary_poll_interests_omit_numbers_and_only_count_enabled_slots(self):
         base = ("usb-loading: pid=2 turns=0 calls=3 timers=0 unsupported=0 children=0 clients=0"
                 " protocol=0 commits=0 read=0 mapped=0 phase=1 free_bytes=32 free_blocks=2 used_frames=3"

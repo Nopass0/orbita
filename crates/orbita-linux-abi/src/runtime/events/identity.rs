@@ -13,6 +13,15 @@ pub(super) struct Key {
 }
 
 impl Key {
+    #[cfg(all(
+        feature = "source-key-proof",
+        feature = "source-origin",
+        not(feature = "tools")
+    ))]
+    pub(super) fn rebound(&self) -> bool {
+        self.registered != self.live
+    }
+
     pub(super) fn bound(fd: i32) -> RangeInclusive<Self> {
         Self {
             live: fd,

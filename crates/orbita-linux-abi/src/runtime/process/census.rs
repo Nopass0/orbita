@@ -106,6 +106,20 @@ pub(in crate::runtime) struct Startup<'a> {
 
 #[cfg(all(feature = "source-key-proof", feature = "source-origin"))]
 impl Machine<'_> {
+    pub(in crate::runtime) fn display_watchers(
+        &self,
+        server: &crate::runtime::unix::Local,
+        observed: &mut crate::runtime::unix::observed::Observed,
+    ) {
+        let current = (!self.scheduler_parked).then_some(&self.local);
+        let active = (&self.events, &self.tasks, current);
+        let saved = self.family.queue.iter().map(|b| (&b.events, &b.tasks, None));
+        for (events, tasks, selected) in core::iter::once(active).chain(saved) {
+            events.display_interests(server, observed);
+            observed.other_poll |= tasks.other_poll_has(server, selected);
+        }
+    }
+
     pub(in crate::runtime) fn startup_activity(&self) -> Startup<'_> {
         self.startup_activity_at(crate::time::Instant::now())
     }

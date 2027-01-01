@@ -119,6 +119,8 @@ pub(super) struct Local {
     // ppoll/epoll_pwait may be interrupted in a different scheduling
     // slice. The original mask belongs to this thread, even while parked.
     poll_restore: Option<u64>,
+    #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(feature = "tools")))]
+    pub(super) display_readers: super::unix::observed::Readers,
     pending: u64,
     // At most one entry per pending standard signal. The first sender
     // survives coalescing just as the first SIGCHLD status does.
@@ -201,6 +203,8 @@ impl Local {
     }
 
     pub(super) fn finish_poll(&mut self) {
+        #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(feature = "tools")))]
+        { self.display_readers = Default::default(); }
         if let Some(mask) = self.poll_restore.take() {
             self.mask = mask;
         }

@@ -12,6 +12,7 @@ struct Summary<T> {
     missing: [u16; 4],
     messages: Option<([u32; 6], [u32; 3])>,
     queues: crate::runtime::unix::observed::Queues,
+    watchers: crate::runtime::unix::observed::Watchers,
 }
 
 pub(super) fn sample<'a>(machine: &'a Machine<'_>) -> impl Display + 'a {
@@ -23,6 +24,7 @@ pub(super) fn sample<'a>(machine: &'a Machine<'_>) -> impl Display + 'a {
         missing: [0; 4],
         messages: None,
         queues: Default::default(),
+        watchers: Default::default(),
     };
     if let Some(d) = &machine.display {
         summary.display[0] = d.frame.metrics.as_ref().map_or(0, |m| m.requests);
@@ -34,6 +36,10 @@ pub(super) fn sample<'a>(machine: &'a Machine<'_>) -> impl Display + 'a {
             summary.display[3] += u64::from(client.has_pending_output());
             let readers = summary.activity.poll.map(|p| &p.readers);
             summary.queues.add(&client.socket, readers);
+            if let Some(mut row) = client.socket.pending_observation() {
+                machine.display_watchers(&client.socket, &mut row);
+                summary.watchers.add(row);
+            }
         }
     }
     if let Some(stats) = &machine.metrics {
@@ -82,8 +88,8 @@ impl<T: Display> Display for Summary<T> {
         {
             write!(
                 f,
-                "/{writes}/{complete}/{topics}/{joined}/{more}/{clipped}/{plain}/{lines}/{markers}/{}",
-                self.queues
+                "/{}/{writes}/{complete}/{topics}/{joined}/{more}/{clipped}/{plain}/{lines}/{markers}/{}",
+                self.watchers, self.queues
             )?;
         }
         Ok(())
@@ -318,6 +324,96 @@ mod tests {
             assert!(report.ends_with("/1/1/0/0/0/0/2/2/33/0/0/0/0/0/0/0/0/0"));
             assert!(!report.contains("private") && !report.contains("52834"));
         }
+    }
+
+    #[cfg(not(any(feature = "tools", target_os = "orbita")))]
+    #[test]
+    fn observe_an_unread_display_socket_through_epoll_aliases_and_another_poll() {
+        use crate::{
+            runtime::{Registers, console::Capture},
+            store::desktop::file::{DesktopFile, tests::Synthetic},
+        };
+        use alloc::rc::Rc;
+        let mut fs = Store::new();
+        let mut env = environment(&mut fs);
+        let mut m = Machine::new(&mut fs, false);
+        m.fs.pending.origin = Some(Rc::new(DesktopFile::open(Synthetic::new(1 << 20)).unwrap()));
+        Capture::watch_window(&mut m);
+        m.start_display(&mut env).unwrap();
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        let address = b"\x01\0/run/user/1000/wayland-0\0";
+        m.vm.write(p, address).unwrap();
+        let fd = m.network(41, [1, 1, 0, 0, 0, 0]).unwrap();
+        m.network(42, [fd, p, address.len() as u64, 0, 0, 0])
+            .unwrap();
+        m.service_display();
+        let observe = |m: &Machine<'_>| {
+            let row = sample(m).to_string();
+            row.split_once(" services=")
+                .unwrap()
+                .1
+                .split('/')
+                .skip(16)
+                .take(9)
+                .collect::<alloc::vec::Vec<_>>()
+                .join("/")
+        };
+        let send = |m: &mut Machine<'_>| {
+            m.vm.put(p + 96, 1 | (12 << 48)).unwrap();
+            m.vm.put(p + 104, 2).unwrap();
+            assert_eq!(m.files(1, [fd, p + 96, 12, 0, 0, 0]), Ok(12));
+            m.service_display();
+        };
+        send(&mut m);
+        assert_eq!(observe(&m), "1/0/0/0/0/0/0/0/0");
+        let ep = m.event_syscall(291, [0; 6]).unwrap();
+        m.vm.put(p + 256, (1 << 31) | 1).unwrap();
+        m.vm.put(p + 260, 99).unwrap();
+        assert_eq!(m.event_syscall(233, [ep, 1, fd, p + 256, 0, 0]), Ok(0));
+        assert_eq!(observe(&m), "1/0/1/0/0/0/1/0/0");
+        let alias = m.files(32, [fd, 0, 0, 0, 0, 0]).unwrap();
+        assert_eq!(m.files(3, [fd, 0, 0, 0, 0, 0]), Ok(0));
+        for _ in 0..2 {
+            assert_eq!(observe(&m), "1/0/1/0/0/1/1/0/0");
+        }
+        let wait = [ep, p + 320, 1, 0, 0, 0];
+        assert_eq!(m.event_syscall(232, wait), Ok(1));
+        assert_eq!(m.vm.word(p + 324), Ok(99));
+        assert_eq!(observe(&m), "1/0/1/0/1/1/1/0/0");
+        assert_eq!(m.event_syscall(232, wait), Ok(0));
+        assert_eq!(m.files(33, [alias, fd, 0, 0, 0, 0]), Ok(fd));
+        m.vm.put(p + 256, (1 << 30) | 1).unwrap();
+        assert_eq!(m.event_syscall(233, [ep, 3, fd, p + 256, 0, 0]), Ok(0));
+        assert_eq!(m.event_syscall(232, wait), Ok(1));
+        assert_eq!(observe(&m), "1/0/0/1/0/1/1/0/0");
+        assert_eq!(m.event_syscall(233, [ep, 2, fd, 0, 0, 0]), Ok(0));
+        assert_eq!(m.files(0, [fd, p + 128, 5, 0, 0, 0]), Ok(5));
+        assert_eq!(observe(&m), "1/0/0/0/0/0/1/0/1");
+        assert_eq!(m.files(0, [fd, p + 133, 19, 0, 0, 0]), Ok(19));
+        assert_eq!(observe(&m), "0/0/0/0/0/0/0/0/0");
+        // A worker may be asleep in poll while the leader watches a different
+        // display socket. Sampling must leave the original wait untouched.
+        m.tid = 2;
+        m.vm.put(p + 32, fd | (1 << 32)).unwrap();
+        assert_eq!(m.event_syscall(7, [p + 32, 1, u64::MAX, 0, 0, 0]), Ok(0));
+        let mut regs = Registers::default();
+        m.rotate(&mut regs, false).unwrap();
+        assert!(m.scheduler_parked);
+        send(&mut m);
+        assert_eq!(observe(&m), "1/1/0/0/0/0/1/1/1");
+        assert!(m.scheduler_parked);
+        m.poll_runnable(&mut regs).unwrap();
+        assert_eq!(regs.rax, 1);
+        assert_eq!(observe(&m), "1/0/0/0/0/0/1/1/1");
+        let in_flight = m.capture(fd as i32).unwrap();
+        for n in [alias, fd] {
+            assert_eq!(m.files(3, [n, 0, 0, 0, 0, 0]), Ok(0));
+        }
+        assert_eq!(observe(&m), "0/0/0/0/0/0/1/1/1");
+        let restored = m.install(in_flight, false).unwrap() as u64;
+        assert_eq!(observe(&m), "1/0/0/0/0/0/1/1/1");
+        assert_eq!(m.files(0, [restored, p + 128, 24, 0, 0, 0]), Ok(24));
+        assert_eq!(observe(&m), "0/0/0/0/0/0/0/0/0");
     }
 
     #[test]

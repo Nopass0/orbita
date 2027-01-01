@@ -11,6 +11,7 @@ impl Readers {
     // Called only for a Wayland read interest found during normal pollfd
     // validation. Duplicate fds reference one inbox and take one slot.
     pub(in crate::runtime) fn add(&mut self, endpoint: &Local) {
+        endpoint.inbox.borrow_mut().was_polled = true;
         let id = alloc::rc::Rc::downgrade(&endpoint.inbox);
         if self.0.iter().any(|q| q.ptr_eq(&id)) {
             return;
@@ -20,7 +21,7 @@ impl Readers {
         }
     }
 
-    fn contains(&self, server: &Local) -> bool {
+    pub(in crate::runtime) fn contains(&self, server: &Local) -> bool {
         self.0.iter().any(|q| q.ptr_eq(&server.remote))
     }
 }
@@ -75,6 +76,88 @@ impl fmt::Display for Queues {
             self.closed,
             self.monitored,
             self.pending
+        )
+    }
+}
+
+/// One display socket can appear via aliases in several groups. Count a
+/// connection once in each applicable category, regardless of alias count.
+#[derive(Default)]
+pub(in crate::runtime) struct Observed {
+    pub(in crate::runtime) installed: bool,
+    pub(in crate::runtime) other_poll: bool,
+    pub(in crate::runtime) armed: bool,
+    pub(in crate::runtime) disabled: bool,
+    pub(in crate::runtime) latched: bool,
+    pub(in crate::runtime) rebound: bool,
+    pub(in crate::runtime) registered: bool,
+    polled: bool,
+    read: bool,
+}
+
+impl Local {
+    pub(in crate::runtime) fn receives_from(&self, server: &Local) -> bool {
+        alloc::rc::Rc::as_ptr(&self.inbox) == server.remote.as_ptr()
+    }
+
+    pub(in crate::runtime) fn note_registration(&self) {
+        let mut q = self.inbox.borrow_mut();
+        if q.service == 1 {
+            q.was_registered = true;
+        }
+    }
+
+    // The server identifies its client by weak endpoint identity. An
+    // in-flight file may keep an inbox alive without an installed fd.
+    pub(in crate::runtime) fn pending_observation(&self) -> Option<Observed> {
+        let client = self.remote.upgrade()?;
+        let q = client.borrow();
+        (q.bytes != 0).then_some(Observed {
+            registered: q.was_registered,
+            polled: q.was_polled,
+            read: q.releases != 0 || q.offset != 0,
+            ..Default::default()
+        })
+    }
+}
+
+#[derive(Default)]
+pub(in crate::runtime) struct Watchers([u8; 9]);
+
+impl Watchers {
+    pub(in crate::runtime) fn add(&mut self, row: Observed) {
+        for (count, present) in self.0.iter_mut().zip([
+            row.installed,
+            row.other_poll,
+            row.armed,
+            row.disabled,
+            row.latched,
+            row.rebound,
+            row.registered,
+            row.polled,
+            row.read,
+        ]) {
+            *count += u8::from(present);
+        }
+    }
+}
+
+impl fmt::Display for Watchers {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let [
+            installed,
+            other,
+            armed,
+            off,
+            latched,
+            moved,
+            registered,
+            polled,
+            read,
+        ] = self.0;
+        write!(
+            f,
+            "{installed}/{other}/{armed}/{off}/{latched}/{moved}/{registered}/{polled}/{read}"
         )
     }
 }

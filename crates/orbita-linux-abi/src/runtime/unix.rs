@@ -71,6 +71,10 @@ struct Inbox {
     releases: u64,
     #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(feature = "tools")))]
     service: u8,
+    #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(feature = "tools")))]
+    was_registered: bool,
+    #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(feature = "tools")))]
+    was_polled: bool,
     offset: usize,
     bytes: usize,
     in_flight: usize,
