@@ -5,7 +5,14 @@ use super::*;
 
 use super::preview::{Strings, entry_offset};
 
-pub(crate) fn provider_path(mut bytes: &[u8], package: &str, resource: u32) -> Result<String> {
+// The optional string and XML path use the same verified table bytes and
+// one structural traversal. No locale or alias resolution is implied.
+pub(crate) fn provider_values(
+    mut bytes: &[u8],
+    package: &str,
+    resource: u32,
+    marker: Option<(u32, &str)>,
+) -> Result<(String, Option<(u32, String)>)> {
     let kind = ((resource >> 16) & 0xff) as usize;
     let slot = (resource & 0xffff) as usize;
     let root = take(&mut bytes, 2)?;
@@ -47,7 +54,23 @@ pub(crate) fn provider_path(mut bytes: &[u8], package: &str, resource: u32) -> R
     if types.read(kind - 1)? != "xml" || word(raw, 276)? as usize != raw.len() - rest.len() {
         return Err(Bad);
     }
+    let text_kind = if let Some((id, key)) = marker {
+        let index = ((id >> 16) & 0xff) as usize;
+        if id >> 24 != 0x7f
+            || index == 0
+            || index == kind
+            || key.len() > 96
+            || !crate::segment(key)
+            || types.read(index - 1)? != "string"
+        {
+            return Err(Bad);
+        }
+        Some((index, (id & 0xffff) as usize))
+    } else {
+        None
+    };
     let keys = Strings::take(&mut rest)?;
+    let mut text = None;
     let mut found = None;
     let mut seen = [false; 256];
     let mut blocks = 0;
@@ -76,7 +99,13 @@ pub(crate) fn provider_path(mut bytes: &[u8], package: &str, resource: u32) -> R
             if h < 24 || raw[8] as usize != id || word(raw, 20)? as usize != h - 20 {
                 return Err(Bad);
             }
-            if id == kind {
+            if id == kind || text_kind.is_some_and(|(index, _)| id == index) {
+                let slot = if id == kind {
+                    slot
+                } else {
+                    text_kind.ok_or(Bad)?.1
+                };
+                let result = if id == kind { &mut found } else { &mut text };
                 let start = word(raw, 16)? as usize;
                 let n = word(raw, 12)? as usize;
                 let offsets = raw.get(h..start).ok_or(Bad)?;
@@ -89,7 +118,7 @@ pub(crate) fn provider_path(mut bytes: &[u8], package: &str, resource: u32) -> R
                     return Err(Bad);
                 }
                 if let Some(offset) = entry_offset(offsets, raw[9], n, slot)? {
-                    if found.is_some() || offset % 4 != 0 || raw[24..h].iter().any(|&b| b != 0) {
+                    if result.is_some() || offset % 4 != 0 || raw[24..h].iter().any(|&b| b != 0) {
                         return Err(Bad);
                     }
                     let entry = raw[start..].get(offset..).ok_or(Bad)?;
@@ -99,11 +128,18 @@ pub(crate) fn provider_path(mut bytes: &[u8], package: &str, resource: u32) -> R
                         return Err(Bad);
                     }
                     let key = keys.read(word(entry, 4)? as usize)?;
-                    let path = values.read(word(entry, 12)? as usize)?;
-                    if key.len() > 96 || !crate::segment(&key) || !xml_path(&path, &key, "xml") {
+                    let value = values.read(word(entry, 12)? as usize)?;
+                    if key.len() > 96 || !crate::segment(&key) {
                         return Err(Bad);
                     }
-                    found = Some(path);
+                    if id == kind {
+                        if !xml_path(&value, &key, "xml") {
+                            return Err(Bad);
+                        }
+                    } else if key != marker.ok_or(Bad)?.1 || !crate::xml::visible(&value, 256) {
+                        return Err(Bad);
+                    }
+                    *result = Some(value);
                 }
             }
             if !rest.starts_with(&0x201u16.to_le_bytes()) {
@@ -111,5 +147,10 @@ pub(crate) fn provider_path(mut bytes: &[u8], package: &str, resource: u32) -> R
             }
         }
     }
-    found.ok_or(Bad)
+    let resolved = if let Some((id, _)) = marker {
+        Some((id, text.ok_or(Bad)?))
+    } else {
+        None
+    };
+    Ok((found.ok_or(Bad)?, resolved))
 }

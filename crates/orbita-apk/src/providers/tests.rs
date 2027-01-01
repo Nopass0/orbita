@@ -270,6 +270,9 @@ fn provider_xml_only_accepts_unqualified_unique_string_attributes() {
 
 #[test]
 fn provider_xml_requires_one_unambiguous_xml_reference_in_the_same_package() {
+    let provider_path = |bytes: &[u8], package: &str, id: u32| {
+        provider_values(bytes, package, id, None).map(|v| v.0)
+    };
     let table = |kind: &str, value: &str, offset: u32, flags: u32, repeat: u32, id: u32| {
         let types = pool(&[kind]);
         let mut pkg = [0u32; 70];
@@ -348,6 +351,7 @@ fn provider_xml_pull_parser_preserves_names_paths_order_and_boundaries() {
         name: "res/xml/paths.xml".into(),
         paths,
         cursor: 0,
+        marker: None,
     };
     assert_eq!(doc.roots(), 2);
     assert_eq!(doc.tag(), None);
@@ -369,4 +373,61 @@ fn provider_xml_pull_parser_preserves_names_paths_order_and_boundaries() {
         assert_eq!(doc.attribute("path"), path);
         assert_eq!(doc.attribute("Name"), None);
     }
+}
+
+#[test]
+fn provider_xml_and_own_string_use_one_signed_table_with_neither_alias_nor_qualifier() {
+    let make = |repeat: u32| {
+        let types = pool(&["xml", "string"]);
+        let mut pkg = [0u32; 70];
+        pkg[0] = 0x7f;
+        pkg[1] = b'a' as u32;
+        pkg[65] = 288;
+        pkg[67] = 288 + types.len() as u32;
+        let items = [
+            types,
+            pool(&["paths", "tag"]),
+            chunk(0x202, 16, &[1, 1, 0], &[]),
+            chunk(0x201, 28, &[1, 1, 32, 8, 0, 0, 8, 0, 0x0300_0008, 0], &[]),
+            chunk(0x202, 16, &[2, 1, 0], &[]),
+            chunk(0x201, 28, &[2, 1, 32, 8, 0, 0, 8, 1, 0x0300_0008, 1], &[]),
+            chunk(
+                0x201,
+                28,
+                &[2, 1, 32, 8, 22, repeat, 8, 1, 0x0300_0008, 1],
+                &[],
+            ),
+        ]
+        .concat();
+        chunk(
+            2,
+            12,
+            &[1],
+            &[
+                pool(&["res/xml/paths.xml", "from-application"]),
+                chunk(0x200, 288, &pkg, &items),
+            ]
+            .concat(),
+        )
+    };
+    let (xml, tag) = (0x7f01_0000, 0x7f02_0000);
+    let table = make(u32::MAX);
+    let pair = provider_values(&table, "a", xml, Some((tag, "tag"))).unwrap();
+    assert_eq!(
+        pair,
+        (
+            "res/xml/paths.xml".into(),
+            Some((tag, "from-application".into()))
+        )
+    );
+    for request in [
+        (tag, "other"),
+        (tag + 1, "tag"),
+        (xml, "paths"),
+        (0x0102_0000, "tag"),
+    ] {
+        assert!(provider_values(&table, "a", xml, Some(request)).is_err());
+    }
+    assert!(provider_values(&make(0), "a", xml, Some((tag, "tag"))).is_err());
+    assert!(provider_values(&make(0), "a", xml, None).is_ok());
 }

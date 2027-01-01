@@ -6,7 +6,7 @@ use crate::{
     Info, Result,
     dex::bootstrap::{Bootstrap, ProviderStart},
     manifest::qualified,
-    resources::provider_path,
+    resources::provider_values,
     xml::{self, Attrs, Value, Visitor},
 };
 use alloc::{collections::BTreeMap, string::String, vec::Vec};
@@ -49,6 +49,8 @@ pub(crate) struct Document<'a> {
     paths: paths::Paths,
     #[cfg(any(test, feature = "startup-probe"))]
     cursor: usize,
+    #[cfg(any(test, feature = "startup-probe"))]
+    marker: Option<(u32, String)>,
 }
 
 impl Catalog {
@@ -132,6 +134,21 @@ impl Catalog {
         Some((&row.name, &row.authority, row.metadata.len()))
     }
 
+    // Projection sees names only during the authenticated member scan.
+    // No map reaches an application until installed_metadata succeeds.
+    #[cfg(any(test, feature = "startup-probe"))]
+    pub(crate) fn discovery_keys(&self, index: usize) -> Result<Vec<&str>> {
+        self.discovery_details(index).ok_or(Bad)?;
+        Ok(self
+            .rows
+            .get(index)
+            .ok_or(Bad)?
+            .metadata
+            .keys()
+            .map(String::as_str)
+            .collect())
+    }
+
     // The package manager can open only this installed declaration and
     // only for a request using the matching binary class and GET_META_DATA.
     #[cfg(any(test, feature = "startup-probe"))]
@@ -189,7 +206,16 @@ impl Catalog {
             .ok_or(Error::Storage)?;
         let files = self.files.as_ref().ok_or(Error::Resources)?;
         let table = file.provider_resource(files, None)?;
-        let name = provider_path(&table, &plan.package, id)?;
+        #[cfg(any(test, feature = "startup-probe"))]
+        let marker = plan
+            .provider_target()?
+            .and_then(|s| s.discovery.as_ref())
+            .and_then(|d| d.trace.as_ref())
+            .and_then(|t| t.bundle.as_ref())
+            .map(|b| (b.resource, b.key.as_str()));
+        #[cfg(not(any(test, feature = "startup-probe")))]
+        let marker = None;
+        let (name, _literal) = provider_values(&table, &plan.package, id, marker)?;
         drop(table);
         let bytes = file.provider_resource(files, Some(&name))?;
         let paths = paths::Paths::parse(&bytes)?;
@@ -201,6 +227,8 @@ impl Catalog {
             paths,
             #[cfg(any(test, feature = "startup-probe"))]
             cursor: 0,
+            #[cfg(any(test, feature = "startup-probe"))]
+            marker: _literal,
         })
     }
 
@@ -289,6 +317,18 @@ struct Manifest<'a> {
     package: &'a str,
     rows: Vec<ProviderInfo>,
     current: Option<usize>,
+}
+
+#[cfg(any(test, feature = "startup-probe"))]
+impl Document<'_> {
+    pub(crate) fn string<'a>(&'a self, plan: &Bootstrap, id: u32) -> Result<&'a str> {
+        self.owner.live(plan)?;
+        let (actual, label) = self.marker.as_ref().ok_or(Error::Resources)?;
+        if *actual != id {
+            return Err(Error::Resources);
+        }
+        Ok(label)
+    }
 }
 
 fn flag(attrs: &Attrs<'_>, name: &str, default: Option<bool>) -> Result<bool> {

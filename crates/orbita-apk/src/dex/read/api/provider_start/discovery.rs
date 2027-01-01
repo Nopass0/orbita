@@ -115,6 +115,7 @@ impl DiscoveryDraft {
         ordinal: usize,
         owner: &str,
         index: usize,
+        names: &[&str],
         locate: impl Fn(&str) -> Option<usize>,
     ) -> Result<Self> {
         let d = File(bytes);
@@ -217,6 +218,7 @@ impl DiscoveryDraft {
             &layout,
             ty,
             &error,
+            names,
             &locate,
         )
         .ok();

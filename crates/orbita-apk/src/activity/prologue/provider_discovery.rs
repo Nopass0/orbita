@@ -3,6 +3,8 @@
 use super::*;
 use crate::dex::bootstrap::Discovery;
 use alloc::collections::BTreeSet;
+#[path = "provider_discovery_bundle.rs"]
+mod bundle;
 #[path = "provider_discovery_helper.rs"]
 mod helper;
 #[path = "provider_discovery_trace.rs"]
@@ -23,8 +25,9 @@ pub(super) struct Runtime {
     looked_up: bool,
     waiting: Option<u16>,
     trace: trace::Lookup,
-    calls: [usize; 8],
-    steps: [usize; 8],
+    bundle: bundle::Walk,
+    calls: [usize; 9],
+    steps: [usize; 9],
 }
 
 impl Runtime {
@@ -92,7 +95,7 @@ impl Event<'_> {
         frame: &mut Frame,
         cost: usize,
     ) -> Result<bool> {
-        if frame.result.is_some() != matches!(op, Op::Result(_)) || slot >= 8 {
+        if frame.result.is_some() != matches!(op, Op::Result(_)) || slot >= 9 {
             return Err(Bad);
         }
         let link = start.discovery.as_ref().ok_or(Bad)?;
@@ -192,6 +195,7 @@ impl Event<'_> {
                 r.waiting = Some(link.start);
                 return Ok(true);
             }
+            (8, _) => return self.bundle_service(state, start, op, frame),
             (5..=7, _) => return self.lookup_service(state, start, slot, op, frame),
             (2..=4, _) => return self.helper_service(state, start, slot, op, frame),
             _ => return Err(Error::Framework),
@@ -211,9 +215,14 @@ impl State {
             .private_authority(self.attachment.as_ref().ok_or(Bad)?.uid)?;
         if !r.looked_up
             || self.completed() != link.index
-            || r.waiting != Some(link.trace.as_ref().map_or(link.start, |t| t.lookup.target))
+            || r.waiting
+                != Some(link.trace.as_ref().map_or(link.start, |t| {
+                    t.bundle
+                        .as_ref()
+                        .map_or(t.lookup.target, |b| b.sites.target)
+                }))
             || r.calls[..5].contains(&0)
-            || !r.helper.bound(link)?
+            || !r.helper.connected(link)?
         {
             return Err(Bad);
         }

@@ -31,7 +31,7 @@ def lines(arm, level, providers=False):
         event(arm, 7, probe["base"]["totals"](arm, True)),
         "APK stream Open elapsed_ms=Some(3) result=" + probe["stream"].THROWN,
         "APK prologue refused File unavailable in this home",
-        event(arm, 8, (22680 if arm else 16706, 695, 993) if providers else (8932 if arm else 6561, 88, 113)),
+        event(arm, 8, (24136 if arm else 17767, 748, 1061) if providers else (8932 if arm else 6561, 88, 113)),
     ]
     return records + ["APK prologue " + line for line in probe["expected"](arm, level, providers)]
 
@@ -92,16 +92,16 @@ class Contract(unittest.TestCase):
                 with redirect_stdout(StringIO()):
                     result = probe["validate"](text, arm, level, True)
                 self.assertEqual(result["completed_methods"], 43)
-                self.assertEqual(result["calls"], 695)
-                self.assertEqual(result["steps"], 993)
-                self.assertEqual(result["provider_code_bytes"], 13748 if arm else 10145)
+                self.assertEqual(result["calls"], 748)
+                self.assertEqual(result["steps"], 1061)
+                self.assertEqual(result["provider_code_bytes"], 15204 if arm else 11206)
                 self.assertTrue(result["provider_invoked"])
                 self.assertTrue(result["provider_attached"])
                 self.assertFalse(result["provider_published"])
                 self.assertEqual(result["pending_providers"], 1)
                 self.assertTrue(result["provider_on_create"])
                 self.assertTrue(result["provider_super_bound"])
-                self.assertEqual(result["provider_methods_compiled"], 32)
+                self.assertEqual(result["provider_methods_compiled"], 33)
                 self.assertEqual(result["pending_provider_method"], 24726)
                 self.assertTrue(result["next_provider_constructed"])
                 self.assertEqual(result["next_provider_static_target"], [1, 12747])
@@ -118,7 +118,10 @@ class Contract(unittest.TestCase):
                 self.assertEqual(result["simple_provider_results"], [True])
                 self.assertTrue(result["initializer_context_bound"])
                 self.assertEqual(result["initializer_factory"], [3, 24717])
-                self.assertEqual(result["pending_initializer_method"], [3, 24714])
+                self.assertEqual(result["initializer_marker"], "0x7f0f2349")
+                self.assertEqual(result["discovered_initializers"], [[3, 2662], [3, 2994]])
+                self.assertEqual(result["selected_initializer"], [3, 2662])
+                self.assertEqual(result["pending_initializer_method"], [3, 24716])
                 self.assertEqual(result["provider_metadata_entries"], 2)
                 self.assertEqual(result["pending_trace_section"], "Startup")
                 self.assertTrue(result["provider_path_built"])
@@ -132,7 +135,7 @@ class Contract(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     probe["validate"](text, arm, level)
                 for a, b in [
-                    ("calls=695", "calls=673"), ("steps=993", "steps=968"),
+                    ("calls=748", "calls=673"), ("steps=1061", "steps=968"),
                     ("next=4/5487", "next=4/6279"), ("fields=3 uid=1000", "fields=2 uid=1000"),
                     ("inherited_attach=true", "inherited_attach=false"), ("init=29653", "init=29661"),
                     ("onCreate=29661", "onCreate=12757"), ("invoking=4/31331", "invoking=1/31331"),
@@ -171,7 +174,15 @@ class Contract(unittest.TestCase):
                     ("end_pending=24747", "ended=24747"),
                     ("lookup=24713", "lookup=24714"), ("getProviderInfo=758", "getProviderInfo=757"),
                     ("flags=128", "flags=0"), ("field=56 entries=2", "field=56 entries=1"),
-                    ("waiting=3/24714", "returned=3/24714"),
+                    ("invoking=3/24714", "returned=3/24714"),
+                    ("bundle=24714 calls=53", "bundle=24714 calls=52"), ("steps=68 string=", "steps=67 string="),
+                    ("string=0x7f0f2349", "string=0x7f0f2348"), ("key=androidx_startup", "key=androidx_other"),
+                    ("value=androidx.startup", "value=androidx.other"), ("keys=2 classes=2", "keys=1 classes=2"),
+                    ("discovered=2", "discovered=1"), ("interface=Landroidx/startup/", "interface=Ljava/lang/"),
+                    ("forName=3/2662", "forName=4/2662"), ("forName=3/2994", "forName=3/2662"),
+                    ("constants=2", "constants=0"), ("assignable=true", "assignable=false"),
+                    ("selected=true", "selected=false"), ("initializer=3/2662", "initializer=3/2994"),
+                    ("visiting=0", "visiting=1"), ("waiting=3/24716", "returned=3/24716"),
                     ("discoverAndInitialize()V", "onCreate()Z"),
                     ("inherited=4/6279", "inherited=3/6279"),
                     ("init=33787", "init=29653"), ("onCreate=33791", "onCreate=29661"),

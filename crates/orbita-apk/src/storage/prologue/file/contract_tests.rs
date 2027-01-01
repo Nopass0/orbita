@@ -164,7 +164,7 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         let original=ordinary.native_image()?;
         let full=plan.native_image()?;
         assert!(full.code().starts_with(original.code()));
-        assert_eq!(initial.process_methods().len(),32);
+        assert_eq!(initial.process_methods().len(),33);
         let predicate=&initial.process_methods()[21].as_ref().unwrap().ops;
         let end=predicate.len()-3;
         assert!(crate::dex::bootstrap::ProviderStart::valid_return(21,predicate,end));
@@ -243,6 +243,25 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert!(discovery.allows(30,1,3,3,2));
         assert!(discovery.allows(30,1,4,3,2));
         assert!(!discovery.allows(30,1,3,1,2));
+        let bundle=trace.bundle.as_ref().expect("signed resource field and both metadata loops");
+        assert_eq!((bundle.resource,bundle.key.as_str()),(0x7f0f2349,"androidx_startup"));
+        assert_eq!((bundle.sites.marker,bundle.sites.get_string,bundle.sites.for_name),(12877,0x269,0xf7ad));
+        assert_eq!((bundle.sites.target,bundle.sites.name.as_str()),(24716,"doInitialize"));
+        assert_eq!((bundle.sites.literal,bundle.interface.as_str()),(3385,"Landroidx/startup/Initializer;"));
+        assert_eq!(bundle.classes.len(),2);
+        for (index,(ty,name,fields)) in [(2662,"androidx.emoji2.text.EmojiCompatInitializer",2),(2994,"androidx.lifecycle.ProcessLifecycleInitializer",0)].iter().enumerate(){
+            let candidate=&bundle.classes[index];
+            assert_eq!((candidate.ty,candidate.name.as_str(),candidate.fields.len()),(*ty,*name,*fields));
+            assert!(candidate.implements);
+            let decl=plan.loader()?.lookup(name)?.unwrap();
+            assert_eq!((decl.file,decl.type_id,decl.descriptor),(3,*ty,candidate.descriptor.as_str()));
+        }
+        let before=source.calls.load(Ordering::Relaxed);
+        let document=catalog.load_xml(plan,"org.telegram.messenger.beta.provider",crate::providers::FILE_PATHS,0x7f120007)?;
+        assert_eq!(document.string(plan,bundle.resource)?,"androidx.startup");
+        assert!(document.string(plan,bundle.resource+1).is_err());
+        assert!(document.string(ordinary,bundle.resource).is_err());
+        assert_eq!(source.calls.load(Ordering::Relaxed)-before,98);
         let owner="androidx.startup.InitializationProvider";
         let rows=catalog.installed_metadata(plan,3,&plan.package,owner,0x80)?;
         assert_eq!(rows.len(),2);
@@ -307,7 +326,7 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert_eq!(binding.strategy,12751);
         assert_eq!(binding.strategy_name,"getPathStrategy");
         assert_eq!(initial.create_id(),12757);
-        assert_eq!(full.code().len()-original.code().len(),10145);
+        assert_eq!(full.code().len()-original.code().len(),11206);
         assert_eq!(full.starts.load(Ordering::Relaxed),0);
         let (ids, pending)=initial.ids();
         assert_eq!(ids,[12742,12743]);
@@ -323,7 +342,7 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert!(plan.checked_attach_contract(19).is_err());
         assert!(ordinary.provider_target()?.is_none());
         assert_eq!(original.starts.load(Ordering::Relaxed),0);
-        std::println!("provider process has {} native bytes, thirty-two complete methods appended, no host entry",full.code().len());
+        std::println!("provider process has {} native bytes, thirty-three complete methods appended, no host entry",full.code().len());
         Ok((0,String::new()))
     }).unwrap();
     assert!(constructed);

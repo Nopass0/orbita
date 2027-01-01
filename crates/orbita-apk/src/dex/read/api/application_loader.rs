@@ -138,9 +138,16 @@ impl ModuleReview for Application {
                         .position(|r| r.owner.get(&self.directory.text) == name)
                 };
                 if let Some(row) = locate(&owner) {
-                    self.discovery =
-                        bootstrap::DiscoveryDraft::capture(bytes, file, row, &owner, index, locate)
-                            .ok();
+                    self.discovery = bootstrap::DiscoveryDraft::capture(
+                        bytes,
+                        file,
+                        row,
+                        &owner,
+                        index,
+                        &catalog.discovery_keys(index)?,
+                        locate,
+                    )
+                    .ok();
                 }
             }
         }

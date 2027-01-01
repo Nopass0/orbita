@@ -7,7 +7,7 @@ pub(super) struct Layout {
     pub(super) instance: u16,
     pub(super) lock: u16,
     pub(super) context: u16,
-    set: u16,
+    pub(super) set: u16,
     map: u16,
 }
 
@@ -91,7 +91,11 @@ impl Layout {
 }
 
 impl Cursor<'_> {
-    fn new_object(&mut self, symbols: &mut Symbols<'_, '_>, kind: &str) -> Result<(u8, u16, u16)> {
+    pub(super) fn new_object(
+        &mut self,
+        symbols: &mut Symbols<'_, '_>,
+        kind: &str,
+    ) -> Result<(u8, u16, u16)> {
         let dst = self.local(0x22)?;
         let ty = self.next()?;
         if symbols.ty(usize::from(ty))? != kind {

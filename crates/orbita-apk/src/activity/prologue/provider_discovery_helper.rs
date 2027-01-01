@@ -12,7 +12,7 @@ pub(super) struct Helper {
     allocated: bool,
     initialized: bool,
     pending: Option<(usize, bool)>,
-    discovered: Option<BTreeSet<usize>>,
+    pub(super) discovered: Option<BTreeSet<usize>>,
     resolved: Option<BTreeMap<usize, Value>>,
     fields: BTreeMap<u16, Value>,
     constructed: bool,
@@ -60,6 +60,9 @@ impl Helper {
         self.result.take().ok_or(Bad)
     }
     pub(super) fn bound(&self, link: &Discovery) -> Result<bool> {
+        Ok(self.connected(link)? && self.discovered.as_ref().is_some_and(BTreeSet::is_empty))
+    }
+    pub(super) fn connected(&self, link: &Discovery) -> Result<bool> {
         Ok(self.ready
             && self.constructed
             && !self.held
@@ -71,7 +74,7 @@ impl Helper {
             && self.read(link.context_field)? == Value::Application
             && self.read(link.collections[0].2)? == SET
             && self.read(link.collections[1].2)? == MAP
-            && self.discovered.as_ref().is_some_and(BTreeSet::is_empty)
+            && self.discovered.is_some()
             && self.resolved.as_ref().is_some_and(BTreeMap::is_empty))
     }
 

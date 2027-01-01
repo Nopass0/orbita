@@ -7,7 +7,7 @@ const OWNER: ClassId = ClassId::Defined(2);
 const LABEL: Value = Value::Object(usize::MAX - 20);
 const COMPONENT: Value = Value::Object(usize::MAX - 21);
 const INFO: Value = Value::Object(usize::MAX - 22);
-const BUNDLE: Value = Value::Object(usize::MAX - 23);
+pub(super) const BUNDLE: Value = Value::Object(usize::MAX - 23);
 
 struct Section {
     name: String,
@@ -22,7 +22,7 @@ pub(super) struct Lookup {
     level: Option<i32>,
     component: bool,
     identity: Option<(String, String)>,
-    data: Option<BTreeMap<String, String>>,
+    pub(super) data: Option<BTreeMap<String, String>>,
     opened: bool,
 }
 
@@ -286,7 +286,17 @@ impl Event<'_> {
                 && frame.get(args[1])? == BUNDLE
                 && lookup.opened =>
             {
-                r.waiting = Some(sites.target);
+                if let Some(b) = &trace.bundle {
+                    let metadata = lookup.data.as_ref().ok_or(Bad)?;
+                    if !metadata.keys().eq(b.classes.iter().map(|c| &c.name)) {
+                        return Err(Bad);
+                    }
+                    r.bundle
+                        .open(&mut self.capacity, &mut self.fuel, metadata.len())?;
+                    self.provider_frame(state, start, link.slot + 8, &[HELPER, BUNDLE])?;
+                } else {
+                    r.waiting = Some(sites.target);
+                }
                 return Ok(true);
             }
             (5, Op::Result(dst)) => {
@@ -325,9 +335,14 @@ impl Runtime {
         } else if level >= 18 || self.calls[7] != 0 {
             return Err(Bad);
         }
-        writeln!(out,"APK prologue provider lookup={} calls={} steps={} getProviderInfo={} flags=128 field={} entries={} waiting={}/{} {}(Landroid/os/Bundle;)V",
+        let action = if trace.bundle.is_some() {
+            "invoking"
+        } else {
+            "waiting"
+        };
+        writeln!(out,"APK prologue provider lookup={} calls={} steps={} getProviderInfo={} flags=128 field={} entries={} {action}={}/{} {}(Landroid/os/Bundle;)V",
             link.start,self.calls[5],self.steps[5],trace.lookup.info,trace.lookup.metadata,self.metadata,link.file,trace.lookup.target,trace.lookup.name.escape_default()).map_err(|_|Bad)?;
-        Ok(())
+        self.report_bundle(link, out)
     }
 }
 
