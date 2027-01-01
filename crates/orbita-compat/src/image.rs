@@ -351,20 +351,31 @@ impl<'a> Plan<'a> {
         // They only select predefined Rust operations. No DLL is looked up,
         // no instruction is patched and no target pointer is dereferenced.
         let table = pe.import_table().map_err(|_| Bad)?.ok_or(Error::Import)?;
-        const MAX_IMPORTS: usize = 32;
+        const MAX_MODULES: usize = 8;
+        const OTHER_IMPORTS: usize = 32;
+        // A Win64 console uses the same gate page as an ORBIMG command.
+        // Preserve the existing PE32 and dialog limits.
+        let max_imports = if wide && !gui {
+            (crate::native::PAGE / crate::native::STRIDE) as usize
+        } else {
+            OTHER_IMPORTS
+        };
         // The optional IAT size includes terminators and may be inaccurate.
         // Use it only as a bounded hint. Walk and verify every thunk below.
         if let Some(dir) = pe.data_directory(pe::IMAGE_DIRECTORY_ENTRY_IAT) {
             let (_, bytes) = dir.address_range();
             plan.imports
-                .try_reserve_exact(((bytes / word) as usize).min(MAX_IMPORTS))
+                .try_reserve_exact(((bytes / word) as usize).min(max_imports))
                 .map_err(|_| Error::Limit)?;
         }
         let mut modules = table.descriptors().map_err(|_| Bad)?;
+        // Slots of each module form a contiguous, word-aligned range.
+        // Compare against earlier modules, not every previously read slot.
+        let mut ranges = [(0, 0); MAX_MODULES];
         let mut count = 0;
         while let Some(desc) = modules.next().map_err(|_| Bad)? {
             count += 1;
-            if count > 8 {
+            if count > MAX_MODULES {
                 return Err(Error::Limit);
             }
             let dll = table.name(desc.name.get(LE)).map_err(|_| Bad)?;
@@ -387,9 +398,10 @@ impl<'a> Plan<'a> {
             let mut refs = table
                 .thunks(if lookup == 0 { first } else { lookup })
                 .map_err(|_| Bad)?;
-            let mut slot = base + u64::from(first);
+            let start = base + u64::from(first);
+            let mut slot = start;
             while let Some(raw) = refs.next::<H>().map_err(|_| Bad)? {
-                if plan.imports.len() >= MAX_IMPORTS {
+                if plan.imports.len() >= max_imports {
                     return Err(Error::Limit);
                 }
                 let Import::Name(_, name) = table.import::<H>(raw).map_err(|_| Bad)? else {
@@ -400,13 +412,20 @@ impl<'a> Plan<'a> {
                     !r.execute
                         && slot >= r.base
                         && slot + u64::from(word) <= r.base + r.data.len() as u64
-                }) || plan.imports.iter().any(|&(v, _)| v == slot)
+                }) || ranges[..count - 1]
+                    .iter()
+                    .any(|&(lo, hi)| lo <= slot && slot < hi)
                 {
                     return Err(Invalid);
                 }
+                plan.imports.try_reserve(1).map_err(|_| Error::Limit)?;
                 plan.imports.push((slot, api));
                 slot += u64::from(word);
             }
+            ranges[count - 1] = (start, slot);
+        }
+        if plan.imports.len() > OTHER_IMPORTS && plan.dialog() {
+            return Err(Error::Limit);
         }
         if plan
             .imports
@@ -476,6 +495,83 @@ impl<'a> Plan<'a> {
 mod tests {
     use super::*;
     use crate::native::{WinCall, image};
+
+    // Grow only the data section of this fixture. The duplicate symbol names
+    // occupy distinct IAT cells. This image is parsed, never executed.
+    fn win64_imports(count: usize) -> Vec<u8> {
+        let mut bytes = include_bytes!("../tests/examples/hello.exe").to_vec();
+        let section = bytes.windows(8).position(|s| s == b".rdata\0\0").unwrap();
+        assert_eq!(&bytes[0x69a..0x6a6], b"ExitProcess\0");
+        bytes.resize(0x1000, 0);
+        for offset in [8, 16] {
+            bytes[section + offset..section + offset + 4].copy_from_slice(&0xa00u32.to_le_bytes());
+        }
+        // An omitted lookup table uses the IAT itself, starting at RVA 0x2100.
+        bytes[0x630..0x634].fill(0);
+        bytes[0x640..0x644].copy_from_slice(&0x2100u32.to_le_bytes());
+        for slot in bytes[0x700..0x700 + count * 8].chunks_exact_mut(8) {
+            slot.copy_from_slice(&0x2098u64.to_le_bytes());
+        }
+        let nt = u32::from_le_bytes(bytes[60..64].try_into().unwrap()) as usize;
+        let iat = nt + 24 + 112 + 12 * 8;
+        bytes[iat..iat + 4].copy_from_slice(&0x2100u32.to_le_bytes());
+        bytes[iat + 4..iat + 8].copy_from_slice(&(8 * (count as u32 + 1)).to_le_bytes());
+        bytes
+    }
+
+    #[test]
+    fn win64_console_and_orbimg_share_one_page_of_imports() {
+        use crate::native::{GATES, PAGE, Program, STRIDE};
+        let limit = (PAGE / STRIDE) as usize;
+        for count in [32, 33, limit] {
+            let bytes = win64_imports(count);
+            let pe = Program::parse(&bytes).unwrap();
+            let encoded = image::import(&bytes).unwrap();
+            let other = Program::parse(&encoded).unwrap();
+            assert_eq!(pe.imports(), other.imports());
+            assert_eq!(pe.imports().len(), count);
+            assert!(pe.imports().iter().all(|&c| c == WinCall::Exit));
+            assert_eq!(pe.gates(), other.gates());
+            assert_eq!(pe.gates().len(), count * STRIDE as usize);
+            let last = count as u64 - 1;
+            assert_eq!(pe.gate_return(last), Some(GATES + last * STRIDE + 10));
+            assert_eq!(pe.gate_return(last + 1), None);
+        }
+        assert!(matches!(
+            Plan::read(&win64_imports(limit + 1)),
+            Err(Error::Limit)
+        ));
+
+        let mut original = win64_imports(33);
+        let nt = u32::from_le_bytes(original[60..64].try_into().unwrap()) as usize;
+        let iat = nt + 24 + 112 + 12 * 8;
+        original[iat..iat + 8].fill(0);
+        assert_eq!(Program::parse(&original).unwrap().imports().len(), 33);
+        // A graphical image keeps its original capacity.
+        original[nt + 24 + 68..nt + 24 + 70].copy_from_slice(&2u16.to_le_bytes());
+        assert!(matches!(Plan::read(&original), Err(Error::Limit)));
+    }
+
+    #[test]
+    fn win64_uses_disjoint_iat_ranges_across_modules() {
+        let mut bytes = win64_imports(33);
+        let nt = u32::from_le_bytes(bytes[60..64].try_into().unwrap()) as usize;
+        let import = nt + 24 + 112 + 8;
+        bytes[import + 4..import + 8].copy_from_slice(&60u32.to_le_bytes());
+        bytes.copy_within(0x630..0x644, 0x644);
+        bytes[0x658..0x66c].fill(0);
+        bytes[0x644..0x648].copy_from_slice(&0x20d0u32.to_le_bytes());
+        bytes[0x6d0..0x6d8].copy_from_slice(&0x2098u64.to_le_bytes());
+        // A separate table may sit below or above the first one.
+        for first in [0x20e0u32, 0x2220] {
+            bytes[0x654..0x658].copy_from_slice(&first.to_le_bytes());
+            assert_eq!(Plan::read(&bytes).unwrap().imports.len(), 34);
+        }
+        for first in [0x2100u32, 0x2180, 0x2200] {
+            bytes[0x654..0x658].copy_from_slice(&first.to_le_bytes());
+            assert!(matches!(Plan::read(&bytes), Err(Error::Layout)));
+        }
+    }
 
     #[test]
     fn dbghelp_is_console_only_and_survives_orbimg_conversion() {
