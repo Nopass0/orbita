@@ -3,6 +3,8 @@
 use super::*;
 #[path = "discovery_glyph.rs"]
 mod glyph;
+#[path = "discovery_instance.rs"]
+mod instance;
 #[path = "discovery_singleton.rs"]
 mod singleton;
 
@@ -28,6 +30,7 @@ pub(crate) struct Binding {
     pub signature: String,
     pub setup: Option<glyph::Setup>,
     pub factory: Option<singleton::Factory>,
+    pub instance: Option<instance::Instance>,
 }
 
 fn allocation(c: &mut Cursor<'_>) -> Result<(u8, u16)> {
@@ -223,6 +226,10 @@ impl Binding {
         let factory = setup.as_ref().and_then(|_| {
             singleton::Factory::capture(s, &service, def, initialize, object_init, &base).ok()
         });
+        let instance = setup.as_ref().zip(factory.as_ref()).and_then(|(g, f)| {
+            instance::Instance::capture(s, &service, def, &base, g, f, sdk, object_init, locate)
+                .ok()
+        });
         let bodies = [body, c.finish(2)?, loader_body];
         let mut classes = vec![local];
         for item in graph.draft.classes {
@@ -251,6 +258,7 @@ impl Binding {
             signature,
             setup,
             factory,
+            instance,
         })
     }
 
@@ -292,6 +300,13 @@ impl Binding {
             && factory.install(start, setup.slot + 5, &mut edges).is_some()
         {
             self.factory = Some(factory);
+        }
+        if let Some(mut instance) = self.instance.take()
+            && let Some(f) = self.factory.as_mut()
+            && let Some(extra) = instance.install(start, f.slot + 2, &mut edges, lookup)
+        {
+            f.allowance += extra;
+            self.instance = Some(instance);
         }
         Some(edges)
     }

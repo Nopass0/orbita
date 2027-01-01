@@ -34,7 +34,7 @@ pub(crate) struct Setup {
     pub signature: String,
 }
 
-fn store(c: &mut Cursor<'_>, opcode: u8, src: u8) -> Result<u16> {
+pub(super) fn store(c: &mut Cursor<'_>, opcode: u8, src: u8) -> Result<u16> {
     if c.take(opcode)? != src | (c.this << 4) {
         return Err(Bad);
     }

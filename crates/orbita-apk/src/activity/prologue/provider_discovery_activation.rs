@@ -22,7 +22,7 @@ struct Listener {
 pub(super) struct Active {
     owner: Option<Value>,
     attaching: bool,
-    queue: Queue,
+    pub(super) queue: Queue,
     handler: Option<Value>,
     stored: bool,
     registry: Option<Value>,

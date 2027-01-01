@@ -2700,7 +2700,19 @@ Telegram FOSS вызывается `LifecycleDispatcher.init(Context)`.
 создаёт два разных объекта блокировки. [Обработчик](../crates/orbita-apk/src/activity/prologue/provider_discovery_singleton.rs)
 дважды читает `volatile`-ссылку на экземпляр. Второе чтение идёт
 под монитором того же потока, что и инициализация провайдера.
-Вложенный вызов конструктора `EmojiCompat` ожидает выполнения.
+
+[Закрытый конструктор](../crates/orbita-apk/src/dex/read/api/provider_start/discovery_instance.rs)
+создаёт блокировку чтения и записи, устанавливает начальное состояние
+загрузки и копирует восемь полей конфигурации с проверкой типов.
+[Обработчик](../crates/orbita-apk/src/activity/prologue/provider_discovery_instance.rs)
+использует ту же очередь главного потока, что и владелец жизненного
+цикла. Для множества обработчиков выполняются [три метода
+`ArraySet`](../crates/orbita-apk/src/dex/read/api/provider_start/discovery_arrays.rs)
+из самого приложения. [Статический инициализатор](../crates/orbita-apk/src/activity/prologue/provider_discovery_arrays.rs)
+создаёт два массива длины ноль разных типов. Конструктор
+`ArraySet()` передаёт нулевую ёмкость в `ArraySet(int)`.
+После проверки исходной коллекции и повторного чтения SDK
+следующим ожидается вызов `CompatInternal19.<init>`.
 При выходе монитор освобождается без публикации экземпляра.
 Загрузка шрифтов и проверка отдельных глифов здесь не запускались.
 Четвёртый `onCreate` ещё не вернул результат. До его завершения

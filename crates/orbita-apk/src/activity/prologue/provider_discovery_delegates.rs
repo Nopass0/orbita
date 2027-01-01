@@ -608,6 +608,7 @@ impl Runtime {
                                 g.initialize,
                                 b.context,
                                 f.constructor,
+                                b.instance.as_ref().map(|i| i.pending()),
                             );
                         }
                         return self

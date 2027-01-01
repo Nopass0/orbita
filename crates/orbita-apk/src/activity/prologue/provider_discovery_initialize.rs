@@ -362,6 +362,27 @@ impl Event<'_> {
                     .as_ref()
                     .and_then(|v| v.get(current))
                     .and_then(|b| b.deferred.as_ref())
+                    .and_then(|b| b.instance.as_ref())
+                    .and_then(|i| i.arrays.as_ref())
+                    .is_some_and(|a| inside(a.slot, 3))
+                {
+                    return self.array_service(state, start, slot, op, frame);
+                }
+                if init
+                    .bridges
+                    .as_ref()
+                    .and_then(|v| v.get(current))
+                    .and_then(|b| b.deferred.as_ref())
+                    .and_then(|b| b.instance.as_ref())
+                    .is_some_and(|i| slot == i.slot)
+                {
+                    return self.instance_service(state, start, slot, op, frame);
+                }
+                if init
+                    .bridges
+                    .as_ref()
+                    .and_then(|v| v.get(current))
+                    .and_then(|b| b.deferred.as_ref())
                     .and_then(|b| b.factory.as_ref())
                     .is_some_and(|f| inside(f.slot, 2))
                 {

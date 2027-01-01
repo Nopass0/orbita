@@ -134,6 +134,16 @@ fn bridge_class(
 
 impl Cursor<'_> {
     pub(in super::super) fn sdk_guard(&mut self, minimum: i32) -> Result<(u16, (usize, usize))> {
+        self.sdk_branch(minimum, 0x34)
+    }
+    pub(in super::super) fn sdk_branch(
+        &mut self,
+        minimum: i32,
+        opcode: u8,
+    ) -> Result<(u16, (usize, usize))> {
+        if !matches!(opcode, 0x34 | 0x35) {
+            return Err(Bad);
+        }
         let dst = self.local(0x60)?;
         let field = self.next()?;
         self.ops.push(Op::Startup(StartupOp::ReadStatic {
@@ -148,7 +158,7 @@ impl Cursor<'_> {
         }
         self.ops.push(Op::Const(level, threshold));
         let pc = self.pc;
-        if self.take(0x34)? != dst | (level << 4) {
+        if self.take(opcode)? != dst | (level << 4) {
             return Err(Bad);
         }
         let offset = self.next()? as i16;
@@ -157,7 +167,7 @@ impl Cursor<'_> {
         }
         let branch = (self.ops.len(), pc + offset as usize);
         self.ops.push(Op::If {
-            condition: 2,
+            condition: opcode - 0x32,
             left: dst,
             right: Some(level),
             target: 0,

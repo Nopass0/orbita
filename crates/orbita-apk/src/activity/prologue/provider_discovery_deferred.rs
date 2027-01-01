@@ -3,6 +3,8 @@
 use super::*;
 #[path = "provider_discovery_glyph.rs"]
 mod glyph;
+#[path = "provider_discovery_instance.rs"]
+mod instance;
 #[path = "provider_discovery_singleton.rs"]
 mod singleton;
 
@@ -17,6 +19,7 @@ pub(super) struct Deferred {
     super_call: Option<u16>,
     glyph: glyph::Outcome,
     gate: singleton::Gate,
+    construction: instance::Construction,
 }
 
 impl Deferred {
@@ -335,7 +338,8 @@ impl Event<'_> {
                     let released = r.probe.deferred.gate.leave_pending(thread);
                     outcome?;
                     released?;
-                    if r.waiting != Some(f.constructor) {
+                    if r.waiting != Some(b.instance.as_ref().map_or(f.constructor, |i| i.pending()))
+                    {
                         return Err(Bad);
                     }
                 } else {

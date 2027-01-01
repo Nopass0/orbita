@@ -17,6 +17,10 @@ enum Body {
     },
     Reference(AtomicUsize),
     Integer(AtomicI32),
+    ReadWrite {
+        owner: core::sync::atomic::AtomicU64,
+        readers: AtomicUsize,
+    },
     ThreadLocal(BTreeMap<core::num::NonZeroU64, Value>),
     TextPaint {
         pixels: Option<u32>,
@@ -86,6 +90,32 @@ impl Heap {
             .find(|&&(f, _)| f == field)
             .ok_or(Bad)?;
         Ok(value)
+    }
+    // A bound constructor verified these primitive and reference fields
+    // absent from all preceding writes. Dalvik zero/null share storage.
+    pub(super) fn default_zero(&self, object: Value, field: u16) -> Result<Value> {
+        let actor = self.get(object)?;
+        if !matches!(actor.body, Body::Instance) || actor.fields.iter().any(|&(f, _)| f == field) {
+            return Err(Bad);
+        }
+        Ok(Value::Int(0))
+    }
+    pub(super) fn unlocked(&self, object: Value) -> Result<()> {
+        match &self.get(object)?.body {
+            Body::ReadWrite { owner, readers }
+                if owner.load(Ordering::Acquire) == 0 && readers.load(Ordering::Acquire) == 0 =>
+            {
+                Ok(())
+            }
+            _ => Err(Bad),
+        }
+    }
+    pub(super) fn suspend(&mut self, id: u16, object: Value) -> Result<()> {
+        if self.current(id)? != Some(object) || !matches!(self.get(object)?.body, Body::Instance) {
+            return Err(Bad);
+        }
+        self.active.pop();
+        Ok(())
     }
     pub(super) fn replace(
         &mut self,
@@ -304,6 +334,10 @@ impl Heap {
         }
         let body = match (name, own, params) {
             ("Ljava/lang/Object;", _, []) => Body::Instance,
+            ("Ljava/util/concurrent/locks/ReentrantReadWriteLock;", false, []) => Body::ReadWrite {
+                owner: core::sync::atomic::AtomicU64::new(0),
+                readers: AtomicUsize::new(0),
+            },
             ("Ljava/lang/ThreadLocal;", false, []) => Body::ThreadLocal(BTreeMap::new()),
             ("Landroid/text/TextPaint;", false, []) => Body::TextPaint { pixels: None },
             ("Ljava/util/concurrent/atomic/AtomicInteger;", false, [Value::Int(n)]) => {
@@ -348,6 +382,48 @@ impl Heap {
         Ok(())
     }
 
+    pub(super) fn empty_array(&mut self, ty: u16, length: Value) -> Result<Value> {
+        if length != Value::Int(0) {
+            return Err(Bad);
+        }
+        let object = self.allocate(ty)?;
+        self.get_mut(object)?.body = Body::Array {
+            length: 0,
+            items: Vec::new(),
+        };
+        Ok(object)
+    }
+    pub(super) fn backing(&self, object: Value, ty: u16) -> Result<()> {
+        let value = self.get(object)?;
+        match &value.body {
+            Body::Array { length: 0, items } if items.is_empty() && value.ty == ty => Ok(()),
+            _ => Err(Bad),
+        }
+    }
+    pub(super) fn empty_set(
+        &self,
+        set: Value,
+        id: u16,
+        arrays: [u16; 2],
+        members: [u16; 2],
+        types: [u16; 2],
+        size: u16,
+    ) -> Result<i32> {
+        if types[0] == types[1] {
+            return Err(Bad);
+        }
+        for n in 0..2 {
+            let value = self.value(set, members[n])?;
+            self.backing(value, types[n])?;
+            if value != self.read(id, arrays[n])? {
+                return Err(Bad);
+            }
+        }
+        match self.value(set, size)? {
+            Value::Int(count @ 0) => Ok(count),
+            _ => Err(Bad),
+        }
+    }
     pub(super) fn array(&mut self, length: Value) -> Result<Value> {
         let Value::Int(n @ 1..=7) = length else {
             return Err(Bad);
@@ -462,6 +538,34 @@ impl Heap {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn provider_initialization_empty_collection_verifies_declared_arrays_and_aliases() {
+        let mut h = Heap::for_configuration();
+        h.enter(9, None).unwrap();
+        assert!(h.empty_array(1, Value::Int(1)).is_err());
+        assert!(h.empty_array(1, Value::Int(-1)).is_err());
+        let first = h.empty_array(1, Value::Int(0)).unwrap();
+        let second = h.empty_array(2, Value::Int(0)).unwrap();
+        assert!(h.backing(second, 1).is_err());
+        h.publish(11, first).unwrap();
+        h.publish(12, second).unwrap();
+        h.finish(9).unwrap();
+        let set = h.allocate(3).unwrap();
+        h.enter(10, Some(set)).unwrap();
+        h.platform(3, "Ljava/lang/Object;", &[set]).unwrap();
+        h.put(set, 13, first).unwrap();
+        h.put(set, 14, second).unwrap();
+        let check = |h: &Heap| h.empty_set(set, 9, [11, 12], [13, 14], [1, 2], 15);
+        assert!(check(&h).is_err());
+        h.put(set, 15, Value::Int(0)).unwrap();
+        assert_eq!(check(&h), Ok(0));
+        let other = h.empty_array(2, Value::Int(0)).unwrap();
+        h.replace(set, 14, second, other).unwrap();
+        assert!(check(&h).is_err());
+        h.replace(set, 14, other, second).unwrap();
+        h.replace(set, 15, Value::Int(0), Value::Int(1)).unwrap();
+        assert!(check(&h).is_err());
+    }
     #[test]
     fn provider_initialization_paint_and_thread_local_retain_distinct_native_state() {
         let mut h = Heap::for_configuration();

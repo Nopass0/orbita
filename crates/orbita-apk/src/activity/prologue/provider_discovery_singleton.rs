@@ -37,7 +37,7 @@ impl Gate {
         fuel: &mut usize,
     ) -> Result<()> {
         if self.phase != Phase::Cold
-            || !(1..=64).contains(&allowance)
+            || !(1..=128).contains(&allowance)
             || *capacity > STEPS
             || *fuel > *capacity
         {
@@ -112,6 +112,13 @@ impl Gate {
         self.target = Some(id);
         Ok(())
     }
+    pub(super) fn invoking(&self, thread: NonZeroU64, object: Value, id: u16) -> bool {
+        self.phase == Phase::Calling
+            && self.allocated == Some(object)
+            && self.target == Some(id)
+            && self.owner.load(Ordering::Acquire) == thread.get()
+            && self.instance.load(Ordering::Acquire) == 0
+    }
     pub(super) fn leave_pending(&mut self, thread: NonZeroU64) -> Result<()> {
         self.owner
             .compare_exchange(thread.get(), 0, Ordering::AcqRel, Ordering::Acquire)
@@ -142,9 +149,16 @@ impl Deferred {
         id: u16,
         context: u16,
         target: u16,
+        nested: Option<u16>,
     ) -> Result<u16> {
         self.configured(current, id, context)?;
-        self.gate.pending(target)
+        self.gate.pending(target)?;
+        if self.construction.actor.is_some() != nested.is_some()
+            || nested.is_some() && self.construction.actor != self.gate.allocated
+        {
+            return Err(Bad);
+        }
+        Ok(nested.unwrap_or(target))
     }
 }
 
@@ -250,7 +264,20 @@ impl Event<'_> {
                 },
             ) if id == usize::from(f.constructor) && d.config == Some(frame.get(args[1])?) => {
                 gate.invoke(thread, frame.get(args[0])?, f.constructor)?;
-                r.waiting = Some(f.constructor);
+                if let Some(i) = b.instance.as_ref() {
+                    let actor = frame.get(args[0])?;
+                    let config = frame.get(args[1])?;
+                    if d.construction.actor.replace(actor).is_some() {
+                        return Err(Bad);
+                    }
+                    h.enter(f.constructor, Some(actor))?;
+                    self.provider_frame(state, start, link.slot + i.slot, &[actor, config])?;
+                    if state.discovery.as_ref().ok_or(Bad)?.waiting != Some(i.pending()) {
+                        return Err(Bad);
+                    }
+                } else {
+                    r.waiting = Some(f.constructor);
+                }
                 return Ok(true);
             }
             _ => return Err(Error::Framework),
@@ -287,6 +314,9 @@ impl Runtime {
         }
         writeln!(out,"APK prologue provider static_factory={}/{} clinit={} calls={} steps={} locks={},{} invoke={} calls={} steps={} volatile={} monitor_released={} published={}",
             link.file,f.owner,f.clinit,calls[0],steps[0],f.locks[0],f.locks[1],g.initialize,calls[1],steps[1],f.instance,d.gate.owner.load(Ordering::Acquire)==0,d.gate.instance.load(Ordering::Acquire)!=0).map_err(|_|Bad)?;
+        if b.instance.is_some() {
+            return self.report_instance(link, current, out);
+        }
         writeln!(
             out,
             "APK prologue provider waiting={}/{} {}-><init>{}",
