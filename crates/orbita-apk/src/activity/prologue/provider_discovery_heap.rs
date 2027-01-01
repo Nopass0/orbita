@@ -56,6 +56,42 @@ impl Heap {
         self.items.get_mut(index).ok_or(Bad)
     }
 
+    pub(super) fn boolean(&self, receiver: Value, field: u16) -> Result<bool> {
+        let object = self.get(receiver)?;
+        if !matches!(object.body, Body::Instance) {
+            return Err(Bad);
+        }
+        let &(_, value) = object
+            .fields
+            .iter()
+            .find(|&&(f, _)| f == field)
+            .ok_or(Bad)?;
+        match value {
+            Value::Int(0) => Ok(false),
+            Value::Int(1) => Ok(true),
+            _ => Err(Bad),
+        }
+    }
+    pub(super) fn begin_executors(&mut self, id: u16) -> Result<()> {
+        if !self.items.is_empty() {
+            return Err(Bad);
+        }
+        self.partition = 128;
+        self.begin(id, &[])
+    }
+    pub(super) fn wrappers(&self, id: u16, fields: [u16; 2]) -> Result<()> {
+        let a = self.read(id, fields[0])?;
+        let b = self.read(id, fields[1])?;
+        if !self.active.is_empty()
+            || a == b
+            || !matches!(self.get(a)?.body, Body::Instance)
+            || !matches!(self.get(b)?.body, Body::Instance)
+        {
+            return Err(Bad);
+        }
+        Ok(())
+    }
+
     pub(super) fn begin_primary(&mut self, id: u16) -> Result<()> {
         if !self.items.is_empty() {
             return Err(Bad);

@@ -2525,7 +2525,15 @@ Telegram FOSS вызывается `LifecycleDispatcher.init(Context)`.
 с объявлением в первом DEX по классу, имени и типу поля.
 [Обслуживание вызова](../crates/orbita-apk/src/activity/prologue/provider_discovery_activation.rs)
 выполняет инициализатор перечисления и семь вызовов его конструктора.
-Следующий вызов — `LifecycleRegistry.handleLifecycleEvent(ON_CREATE)`.
+
+[Проверка реестра](../crates/orbita-apk/src/dex/read/api/provider_start/discovery_thread.rs)
+охватывает передачу события в `handleLifecycleEvent` и тело
+`enforceMainThreadIfNeeded`. Ветвление читает поле реестра, которое
+заполнил его конструктор. При включённой проверке запускается
+[инициализатор класса исполнителей](../crates/orbita-apk/src/dex/read/api/provider_start/discovery_executor.rs).
+Оба объекта `Executor` попадают в свои статические поля после возврата
+подписанных конструкторов. Следующим ожидается
+`ArchTaskExecutor.getInstance()`. Проверка потока ещё не завершена.
 Четвёртый `onCreate` ещё не вернул результат. До его завершения
 `Application.onCreate` и Activity не вызываются.
 

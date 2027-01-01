@@ -197,7 +197,7 @@ impl Graph<'_> {
             return Err(Bad);
         }
         for interface in &class.interfaces {
-            if !matches!(interface.as_str(), RUNNABLE | ITERABLE)
+            if !matches!(interface.as_str(), RUNNABLE | ITERABLE | EXECUTOR)
                 && self.load(s, interface, name, true)?.class.access & 0x200 == 0
             {
                 return Err(Error::Framework);

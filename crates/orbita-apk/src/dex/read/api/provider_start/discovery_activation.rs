@@ -2,6 +2,8 @@
 //! Resolve its enum constant in the retained primary DEX by descriptor,
 //! field name and type. The two members have disjoint numeric ID spaces.
 use super::*;
+#[path = "discovery_thread.rs"]
+mod thread;
 const HANDLER: &str = "Landroid/os/Handler;";
 const APPLICATION: &str = "Landroid/app/Application;";
 const CONTEXT_VOID: &str = "(Landroid/content/Context;)V";
@@ -23,6 +25,7 @@ pub(crate) struct Binding {
     pub event_field: u16,
     pub event: Option<super::Binding>,
     pub dispatch: u16,
+    pub guard: Option<thread::Binding>,
     pub target: String,
     pub name: String,
 }
@@ -173,7 +176,9 @@ impl Draft {
             return Err(Bad);
         }
         c.ops.push(Op::Return(None));
+        let guard = thread::capture(s, &self.classes, target, call, &event_class, locate).ok();
         Ok(Binding {
+            guard,
             methods: vec![start, c.finish(2)?],
             callback,
             event_class,
@@ -282,7 +287,15 @@ impl Binding {
             edges.trace(self.slot + i, &m.ops, None).ok()?;
         }
         self.event = Some(event.finish(edges, start, slot, lookup)?);
+        let after = self.slot + self.methods.len();
         start.methods.extend(self.methods.drain(..).map(Some));
+        if let Some(mut guard) = self.guard.take()
+            && guard
+                .finish(start, primary, &self.event_class, after, edges, lookup)
+                .is_some()
+        {
+            self.guard = Some(guard);
+        }
         Some(())
     }
 }

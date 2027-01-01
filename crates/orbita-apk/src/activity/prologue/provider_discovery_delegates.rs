@@ -439,7 +439,11 @@ impl Runtime {
                         .hooks
                         .completed(self.uid, hooks.callback, hooks.events)?;
                     if let Some(action) = &next.activation {
-                        return self.probe.activation.pending(action.dispatch);
+                        let target = self.probe.activation.pending(action.dispatch)?;
+                        if let Some(g) = action.guard.as_ref() {
+                            return self.probe.thread.pending(g.factory, g.getter);
+                        }
+                        return Ok(target);
                     }
                     Ok(hooks.next)
                 } else {

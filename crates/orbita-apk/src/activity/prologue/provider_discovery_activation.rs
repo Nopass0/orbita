@@ -13,7 +13,7 @@ pub(super) struct Active {
     stored: bool,
     registry: Option<Value>,
     event: Option<Value>,
-    waiting: Option<u16>,
+    dispatched: Option<u16>,
 }
 
 impl Active {
@@ -48,7 +48,7 @@ impl Active {
             || !self.queue.contains(handler)
             || self.registry.is_none()
             || self.event.is_none()
-            || self.waiting != Some(id)
+            || self.dispatched != Some(id)
         {
             return Err(Bad);
         }
@@ -197,7 +197,20 @@ impl Event<'_> {
                 && active.registry == Some(frame.get(args[0])?)
                 && active.event == Some(frame.get(args[1])?) =>
             {
-                active.waiting = Some(action.dispatch);
+                active.dispatched = Some(action.dispatch);
+                if let Some(guard) = action.guard.as_ref() {
+                    let registry = frame.get(args[0])?;
+                    let event = frame.get(args[1])?;
+                    r.probe.thread.start(
+                        registry,
+                        event,
+                        &mut self.capacity,
+                        &mut self.fuel,
+                        guard.allowance,
+                    )?;
+                    self.provider_frame(state, start, link.slot + guard.slot, &[registry, event])?;
+                    return Ok(true);
+                }
                 r.waiting = Some(active.pending(action.dispatch)?);
                 return Ok(true);
             }
@@ -250,6 +263,9 @@ impl Runtime {
             link.file,action.entry,calls[0],steps[0],action.attach,calls[1],steps[1],action.handler_field,action.registry_field).map_err(|_|Bad)?;
         writeln!(out,"APK prologue provider enum_ref={}/{} class=1/{} field={} clinit={} calls={} steps={} constructor={} calls={} steps={} count={} name={} ordinal={}",
             link.file,action.event_reference,event.owner,action.event_field,id,inits[0],costs[0],event.ids[1],inits[1],costs[1],event.labels.len(),name.escape_default(),ordinal).map_err(|_|Bad)?;
+        if action.guard.is_some() {
+            return self.report_thread(link, current, out);
+        }
         writeln!(
             out,
             "APK prologue provider waiting={}/{} {}->{}({})V",

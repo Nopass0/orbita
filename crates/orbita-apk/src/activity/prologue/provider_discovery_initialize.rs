@@ -17,6 +17,8 @@ mod launch;
 mod objects;
 #[path = "provider_discovery_reflection.rs"]
 mod reflection;
+#[path = "provider_discovery_thread.rs"]
+mod thread;
 
 const MISSING_METHOD: Value = Value::Object(usize::MAX - 80);
 
@@ -45,6 +47,8 @@ pub(super) struct Probe {
     heap: heap::Heap,
     primary: heap::Heap,
     activation: activation::Active,
+    executors: heap::Heap,
+    thread: thread::Check,
     raised: Option<Fault>,
     caught: Option<Fault>,
 }
@@ -311,6 +315,31 @@ impl Event<'_> {
                 }) =>
             {
                 return self.activation_service(state, start, slot, op, frame);
+            }
+            (12..=91, _)
+                if init.eager.iter().any(|b| {
+                    b.index == current
+                        && b.activation
+                            .as_ref()
+                            .and_then(|a| a.guard.as_ref())
+                            .is_some_and(|g| {
+                                (g.executor.slot..g.executor.slot + g.executor.ids.len())
+                                    .contains(&slot)
+                            })
+                }) =>
+            {
+                return self.object_service(state, start, slot, op, frame);
+            }
+            (12..=91, _)
+                if init.eager.iter().any(|b| {
+                    b.index == current
+                        && b.activation
+                            .as_ref()
+                            .and_then(|a| a.guard.as_ref())
+                            .is_some_and(|g| (g.slot..g.slot + 2).contains(&slot))
+                }) =>
+            {
+                return self.thread_service(state, start, slot, op, frame);
             }
             (12..=59, _) if init.delegates.is_some() => {
                 return self.delegate_body(state, start, slot, op, frame);

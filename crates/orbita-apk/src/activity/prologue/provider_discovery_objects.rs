@@ -26,9 +26,17 @@ impl Event<'_> {
             .as_ref()
             .and_then(|a| a.event.as_ref())
             .filter(|b| (b.slot..b.slot + b.ids.len()).contains(&slot));
-        let (binding, heap) = match primary {
-            Some(e) => (e, &mut r.probe.primary),
-            None => (entry.objects.as_ref().ok_or(Bad)?, &mut r.probe.heap),
+        let executors = entry
+            .activation
+            .as_ref()
+            .and_then(|a| a.guard.as_ref())
+            .map(|g| &g.executor)
+            .filter(|b| (b.slot..b.slot + b.ids.len()).contains(&slot));
+        let (binding, heap) = match (primary, executors) {
+            (Some(e), None) => (e, &mut r.probe.primary),
+            (None, Some(e)) => (e, &mut r.probe.executors),
+            (None, None) => (entry.objects.as_ref().ok_or(Bad)?, &mut r.probe.heap),
+            _ => return Err(Bad),
         };
         let method = *binding
             .ids
@@ -85,7 +93,7 @@ impl Event<'_> {
                 field,
                 opcode: 0x62,
             }) => {
-                if primary.is_some() {
+                if primary.is_some() || executors.is_some() {
                     return Err(Bad);
                 }
                 let &(_, id) = binding

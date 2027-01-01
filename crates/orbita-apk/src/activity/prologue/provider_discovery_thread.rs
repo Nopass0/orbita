@@ -1,0 +1,255 @@
+//! The registry's signed boolean controls the branch. A disabled guard
+//! returns directly to the caller. An enabled guard must run the executor
+//! class initializer before its singleton factory can be entered.
+use super::*;
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    #[default]
+    Idle,
+    Started,
+    Labeled,
+    Checking,
+    Enabled,
+    Disabled,
+    Returned,
+    AwaitingFactory,
+    AwaitingTarget,
+}
+
+#[derive(Default)]
+pub(super) struct Check {
+    phase: Phase,
+    registry: Option<Value>,
+    event: Option<Value>,
+}
+
+impl Check {
+    pub(super) fn start(
+        &mut self,
+        registry: Value,
+        event: Value,
+        capacity: &mut usize,
+        fuel: &mut usize,
+        allowance: usize,
+    ) -> Result<()> {
+        if self.phase != Phase::Idle
+            || registry == event
+            || *capacity > STEPS
+            || *fuel > *capacity
+            || !(1..=256).contains(&allowance)
+        {
+            return Err(Error::Budget);
+        }
+        let extra = allowance.min(STEPS - *capacity);
+        *capacity += extra;
+        *fuel += extra;
+        self.phase = Phase::Started;
+        self.registry = Some(registry);
+        self.event = Some(event);
+        Ok(())
+    }
+    pub(super) fn pending(&self, factory: u16, getter: u16) -> Result<u16> {
+        match self.phase {
+            Phase::AwaitingFactory => Ok(factory),
+            Phase::AwaitingTarget => Ok(getter),
+            _ => Err(Bad),
+        }
+    }
+}
+
+impl Event<'_> {
+    pub(super) fn thread_service(
+        &mut self,
+        state: &mut State,
+        start: &ProviderStart,
+        slot: usize,
+        op: Op,
+        frame: &mut Frame,
+    ) -> Result<bool> {
+        let link = start.discovery.as_ref().ok_or(Bad)?;
+        let init = link
+            .trace
+            .as_ref()
+            .and_then(|t| t.bundle.as_ref())
+            .and_then(|b| b.initialize.as_ref())
+            .ok_or(Bad)?;
+        let r = state.discovery.as_mut().ok_or(Bad)?;
+        let current = r.probe.current(r.bundle.selected.ok_or(Bad)?);
+        let guard = init
+            .eager
+            .iter()
+            .find(|b| b.index == current)
+            .and_then(|b| b.activation.as_ref())
+            .and_then(|a| a.guard.as_ref())
+            .ok_or(Bad)?;
+        let step = slot.checked_sub(guard.slot).ok_or(Bad)?;
+        let check = &mut r.probe.thread;
+        match (step, check.phase, op) {
+            (0, Phase::Started, Op::Label(dst, label)) if label == guard.label => {
+                frame.put(dst, Value::String(label));
+                check.phase = Phase::Labeled;
+            }
+            (
+                0,
+                Phase::Labeled,
+                Op::Invoke {
+                    target: Call::Local(id),
+                    argc: 2,
+                    args,
+                },
+            ) if id == guard.check as usize
+                && check.registry == Some(frame.get(args[0])?)
+                && frame.get(args[1])? == Value::String(guard.label) =>
+            {
+                check.phase = Phase::Checking;
+                self.provider_frame(
+                    state,
+                    start,
+                    link.slot + guard.slot + 1,
+                    &[frame.get(args[0])?, frame.get(args[1])?],
+                )?;
+                return Ok(state.discovery.as_ref().ok_or(Bad)?.waiting.is_some());
+            }
+            (
+                1,
+                Phase::Checking,
+                Op::Startup(StartupOp::ReadMember {
+                    dst,
+                    receiver,
+                    field,
+                }),
+            ) if field == guard.flag && check.registry == Some(frame.get(receiver)?) => {
+                let enabled = r.probe.heap.boolean(frame.get(receiver)?, field)?;
+                check.phase = if enabled {
+                    Phase::Enabled
+                } else {
+                    Phase::Disabled
+                };
+                frame.put(dst, Value::Int(i32::from(enabled)));
+            }
+            (1, Phase::Disabled, Op::Return(None)) => {
+                check.phase = Phase::Returned;
+                return Ok(true);
+            }
+            (
+                1,
+                Phase::Enabled,
+                Op::Invoke {
+                    target: Call::Local(id),
+                    argc: 0,
+                    ..
+                },
+            ) if id == guard.factory as usize => {
+                let graph = &guard.executor;
+                let clinit = *graph.ids.first().ok_or(Bad)?;
+                r.probe.executors.begin_executors(clinit)?;
+                self.provider_frame(state, start, link.slot + graph.slot, &[])?;
+                let r = state.discovery.as_mut().ok_or(Bad)?;
+                r.probe.executors.wrappers(clinit, guard.fields)?;
+                r.probe.thread.phase = Phase::AwaitingFactory;
+                r.waiting = Some(guard.factory);
+                return Ok(true);
+            }
+            (
+                0,
+                Phase::Returned,
+                Op::Invoke {
+                    target: Call::Local(id),
+                    argc: 1,
+                    args,
+                },
+            ) if id == guard.getter as usize && check.event == Some(frame.get(args[0])?) => {
+                check.phase = Phase::AwaitingTarget;
+                r.waiting = Some(guard.getter);
+                return Ok(true);
+            }
+            _ => return Err(Error::Framework),
+        }
+        Ok(false)
+    }
+}
+
+impl Runtime {
+    pub(super) fn report_thread(
+        &self,
+        link: &Discovery,
+        current: usize,
+        out: &mut String,
+    ) -> Result<()> {
+        let init = link
+            .trace
+            .as_ref()
+            .and_then(|t| t.bundle.as_ref())
+            .and_then(|b| b.initialize.as_ref())
+            .ok_or(Bad)?;
+        let action = init
+            .eager
+            .iter()
+            .find(|b| b.index == current)
+            .and_then(|b| b.activation.as_ref())
+            .ok_or(Bad)?;
+        let g = action.guard.as_ref().ok_or(Bad)?;
+        let enabled = self.probe.thread.phase == Phase::AwaitingFactory;
+        let pending = self.probe.thread.pending(g.factory, g.getter)?;
+        let calls = self.calls.get(g.slot..g.slot + 2).ok_or(Bad)?;
+        let steps = self.steps.get(g.slot..g.slot + 2).ok_or(Bad)?;
+        writeln!(out,"APK prologue provider event={}/{} {}->{} calls={} steps={} guard={} calls={} steps={} field={} enabled={}",
+            link.file,action.dispatch,action.target.escape_default(),action.name.escape_default(),
+            calls[0],steps[0],g.check,calls[1],steps[1],g.flag,enabled).map_err(|_|Bad)?;
+        if !enabled {
+            return writeln!(
+                out,
+                "APK prologue provider waiting={}/{} {}->{}{}",
+                link.file,
+                pending,
+                action.event_class.escape_default(),
+                g.getter_name.escape_default(),
+                g.getter_signature.escape_default()
+            )
+            .map_err(|_| Bad);
+        }
+        let graph = &g.executor;
+        let clinit = *graph.ids.first().ok_or(Bad)?;
+        self.probe.executors.wrappers(clinit, g.fields)?;
+        let range = graph.slot..graph.slot + graph.ids.len();
+        let exec = self.calls.get(range.clone()).ok_or(Bad)?;
+        let cost = self.steps.get(range).ok_or(Bad)?;
+        if exec.contains(&0) || cost.contains(&0) {
+            return Err(Bad);
+        }
+        writeln!(out,"APK prologue provider executors={}/{} clinit={} calls={} steps={} fields={},{} predicate={}",link.file,graph.owner,clinit,exec.iter().sum::<usize>(),cost.iter().sum::<usize>(),g.fields[0],g.fields[1],g.predicate).map_err(|_|Bad)?;
+        writeln!(
+            out,
+            "APK prologue provider waiting={}/{} {}->{}(){}",
+            link.file,
+            pending,
+            g.target.escape_default(),
+            g.name.escape_default(),
+            g.target.escape_default()
+        )
+        .map_err(|_| Bad)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn provider_initialization_thread_reserves_once_and_preserves_fuel_spent() {
+        let mut c = Check::default();
+        let (mut capacity, mut fuel) = (STEPS - 12, 3);
+        let owner = Value::Object(5);
+        let event = Value::Object(6);
+        assert!(c.start(owner, owner, &mut capacity, &mut fuel, 15).is_err());
+        assert!(
+            c.start(owner, event, &mut capacity, &mut fuel, 257)
+                .is_err()
+        );
+        assert_eq!((capacity, fuel), (STEPS - 12, 3));
+        c.start(owner, event, &mut capacity, &mut fuel, 20).unwrap();
+        assert_eq!((capacity, fuel), (STEPS, 15));
+        assert!(c.start(owner, event, &mut capacity, &mut fuel, 20).is_err());
+        assert!(c.pending(10, 11).is_err());
+    }
+}

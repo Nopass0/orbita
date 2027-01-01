@@ -52,7 +52,7 @@ def counts(arm, providers=False):
     image = base["totals"](arm, True)[0]
     calls, steps = sum(m[3] for m in ROUTE), sum(m[4] for m in ROUTE)
     if providers:
-        return image + (25136 if arm else 18315), calls + 984, steps + 1331
+        return image + (26240 if arm else 19096), calls + 999, steps + 1347
     return image, calls, steps
 
 
@@ -165,8 +165,11 @@ def expected(arm, level, providers=False):
             "provider owner_init=3/21537 calls=2 steps=2 attach=21532 calls=6 steps=6 handler=11028 registry=11031",
             "provider enum_ref=3/10967 class=1/417 field=116 clinit=737 calls=38 steps=46 "
             "constructor=738 calls=14 steps=14 count=7 name=ON_CREATE ordinal=0",
-            "provider waiting=3/21428 Landroidx/lifecycle/LifecycleRegistry;->handleLifecycleEvent"
-            "(Landroidx/lifecycle/Lifecycle$Event;)V",
+            "provider event=3/21428 Landroidx/lifecycle/LifecycleRegistry;->handleLifecycleEvent "
+            "calls=2 steps=2 guard=21424 calls=2 steps=3 field=10984 enabled=true",
+            "provider executors=3/1317 clinit=10266 calls=11 steps=11 fields=3838,3836 predicate=10273",
+            "provider waiting=3/10271 Landroidx/arch/core/executor/ArchTaskExecutor;->getInstance()"
+            "Landroidx/arch/core/executor/ArchTaskExecutor;",
             ATTACHED,
         ]
     return rows + [
@@ -212,11 +215,11 @@ def validate(text, arm, level, providers=False):
             "certificate_sha256": CERT, "platform_sdk": 0, "ordinary_attach_api": 19,
             "ordinary_pending_providers": len(PROVIDERS), "ordinary_guest_open_ms": timings[1],
             "diagnostic_attach_api": level, "code_bytes": event[0], "calls": event[1], "steps": event[2],
-            "completed_methods": len(ROUTE) + (54 if providers else 0),
+            "completed_methods": len(ROUTE) + (57 if providers else 0),
             "pending_providers": len(PROVIDERS) - (3 if providers else 0),
             "provider_xml": "res/xml/provider_paths.xml", "declared_roots": 4,
-            "provider_methods_compiled": 63 if providers else 3,
-            "provider_code_bytes": (25136 if arm else 18315) if providers else (568 if arm else 400),
+            "provider_methods_compiled": 68 if providers else 3,
+            "provider_code_bytes": (26240 if arm else 19096) if providers else (568 if arm else 400),
             "provider_invoked": providers, "provider_attached": providers, "provider_published": False, "provider_on_create": providers,
             "provider_super_bound": providers, "pending_provider_method": 24726 if providers else None,
             "next_provider_constructed": providers,
@@ -257,7 +260,10 @@ def validate(text, arm, level, providers=False):
             "owner_handler_field": [3, 11028] if providers else None,
             "owner_event_field": [1, 116] if providers else None,
             "owner_event": "ON_CREATE" if providers else None,
-            "pending_initializer_method": [3, 21428] if providers else None,
+            "lifecycle_event_method": [3, 21428] if providers else None,
+            "main_thread_guard": [3, 21424] if providers else None,
+            "task_executor_clinit": [3, 10266] if providers else None,
+            "pending_initializer_method": [3, 10271] if providers else None,
             "provider_metadata_entries": 2 if providers else None,
             "pending_trace_section": "Startup" if providers else None,
             "pending_static_target": None,

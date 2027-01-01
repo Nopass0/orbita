@@ -16,12 +16,13 @@ use members::Class;
 const ENUM: &str = "Ljava/lang/Enum;";
 const RUNNABLE: &str = "Ljava/lang/Runnable;";
 const ITERABLE: &str = "Ljava/lang/Iterable;";
+const EXECUTOR: &str = "Ljava/util/concurrent/Executor;";
 const WEAK: &str = "Ljava/lang/ref/WeakReference;";
 const ATOMIC: &str = "Ljava/util/concurrent/atomic/AtomicReference;";
 const ARRAY_LIST: &str = "Ljava/util/ArrayList;";
 const WEAK_MAP: &str = "Ljava/util/WeakHashMap;";
-const PLATFORM: [&str; 10] = [
-    OBJECT, ENUM, RUNNABLE, ITERABLE, STRING, WEAK, ATOMIC, ARRAY_LIST, MAP, WEAK_MAP,
+const PLATFORM: [&str; 11] = [
+    OBJECT, ENUM, RUNNABLE, ITERABLE, EXECUTOR, STRING, WEAK, ATOMIC, ARRAY_LIST, MAP, WEAK_MAP,
 ];
 
 #[derive(Default)]
