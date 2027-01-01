@@ -68,9 +68,11 @@ class Interactive(unittest.TestCase):
         with self.assertRaises(ValueError):
             q.observe(JOB, b, Sample(158, 159))
         shot = Mock(return_value=(a, Sample(165, 166)))
-        with patch.object(page.time, "monotonic_ns", return_value=160), patch.object(page, "_click") as click:
-            q.press(qmp, "activate", shot)
-            click.assert_called_once_with(qmp, (557, 374))
+        with patch.object(page.time, "monotonic_ns", return_value=160), patch.object(page, "_click", return_value=162) as click:
+            live = Mock(return_value=JOB)
+            q.press(qmp, "activate", shot, current_job=live)
+            click.assert_called_once_with(qmp, (557, 374), measure=True)
+            self.assertEqual(live.call_count, 2)
             with self.assertRaises(ValueError):
                 q.press(qmp, "activate", shot)
         shot.assert_called_once_with("activate")
@@ -85,11 +87,68 @@ class Interactive(unittest.TestCase):
         self.assertEqual(q.result(JOB), "offline_page_rendered")
         self.assertEqual(q.report["click_ns"], 60)
         self.assertEqual(q.report["response_upper_ns"], 32)
+        self.assertEqual(q.report["release_ns"], 62)
+        self.assertEqual(q.report["release_upper_ns"], 30)
         self.assertEqual(q.report["response"]["upper_ns"], 92)
         self.assertEqual(q.report["confirmed_ns"], 102)
         self.assertEqual(q.result(dict(JOB, exit=0)), "browser_exited")
         self.assertEqual(q.result(dict(JOB, failure={})), "browser_exited")
         self.assertEqual(q.result(dict(JOB, pid=7)), "offline_page_unconfirmed")
+
+    def test_count_immediate_frame_only_after_live_confirmation(self):
+        q, qmp = loaded(), Mock()
+        a, b = document(), document(button.RED)
+        q.observe(JOB, a, Sample(140, 142))
+        q.observe(JOB, a, Sample(150, 152))
+        shot = Mock(return_value=(b, Sample(166, 169)))
+        with patch.object(page.time, "monotonic_ns", side_effect=[160, 164]), patch.object(page.time, "sleep") as delay:
+            q.press(qmp, "activate", shot, current_job=lambda: JOB)
+        self.assertEqual(qmp.call.call_count, 4)
+        self.assertEqual([call.args[0] for call in delay.call_args_list], [.15, .15, 0])
+        self.assertEqual(q.result(JOB), "offline_page_unconfirmed")
+        self.assertNotIn("response", q.report)
+        with self.assertRaises(ValueError):
+            q.observe(JOB, b, Sample(166, 169))
+        q.observe(JOB, b, Sample(180, 183))
+        self.assertEqual(q.result(JOB), "offline_page_rendered")
+        self.assertEqual(q.report["release_upper_ns"], 5)
+        self.assertEqual(q.report["response_upper_ns"], 9)
+        self.assertEqual(q.report["response"]["upper_ns"], 69)
+        self.assertEqual(q.report["confirmed_ns"], 83)
+        self.assertEqual(q.report["presses"][-1]["capture_ns"], 69)
+        self.assertEqual(q.result(dict(JOB, window_stop={})), "browser_exited")
+
+    def test_stopped_owner_and_replayed_release_cannot_authorize_click(self):
+        a, b = document(), document(button.RED)
+        for invalid in [{}, dict(JOB, pid=12), dict(JOB, exit=0), dict(JOB, window_stop={}), dict(JOB, failure={})]:
+            q, qmp = loaded(), Mock()
+            q.observe(JOB, a, Sample(140, 142))
+            q.observe(JOB, a, Sample(150, 152))
+            with self.assertRaises(ValueError):
+                q.press(qmp, "activate", Mock(), current_job=lambda: invalid)
+            qmp.call.assert_not_called()
+        for release in (152, 166, None):
+            q = loaded()
+            q.observe(JOB, a, Sample(140, 142))
+            q.observe(JOB, a, Sample(150, 152))
+            with patch.object(page.time, "monotonic_ns", return_value=160), patch.object(page, "_click", return_value=release):
+                with self.assertRaises(ValueError):
+                    q.press(Mock(), "activate", lambda _: (b, Sample(166, 169)), current_job=lambda: JOB)
+            self.assertNotIn("response", q.report)
+
+    def test_confirmation_after_a_missed_first_sample_uses_new_pair(self):
+        q = loaded()
+        a, b = document(), document(button.RED)
+        q.observe(JOB, a, Sample(140, 142))
+        q.observe(JOB, a, Sample(150, 152))
+        with patch.object(page.time, "monotonic_ns", return_value=160), patch.object(page, "_click", return_value=164):
+            q.press(Mock(), "activate", lambda _: (b, Sample(166, 169)), current_job=Mock(side_effect=[JOB, {}]))
+        q.observe(JOB, b, Sample(180, 183))
+        self.assertNotIn("response", q.report)
+        q.observe(JOB, b, Sample(190, 193))
+        self.assertEqual(q.report["release_upper_ns"], 19)
+        self.assertEqual(q.report["response_upper_ns"], 23)
+        self.assertEqual(q.report["confirmed_ns"], 93)
 
     def test_require_the_reviewed_interactive_profile(self):
         check = runpy.run_path(str(Path(__file__).with_name("qemu-desktop-release.py")))["page_requirements"]

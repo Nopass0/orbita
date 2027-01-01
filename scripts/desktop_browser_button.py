@@ -96,5 +96,6 @@ class ButtonPage(page.Page):
         click = self.report["presses"][-1]["start_ns"]
         self.report.update(rendered=True, confirmed_ns=sample.finish-self.start,
                            click_ns=click, response_upper_ns=first.finish-self.start-click,
+                           release_upper_ns=first.finish-self.start-self.report["release_ns"],
                            response=frame_timing.bounds(self.start, self.missing, first))
         return True

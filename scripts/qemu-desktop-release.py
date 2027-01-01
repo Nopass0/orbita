@@ -200,6 +200,10 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
             (out / f"release-{label}.ppm").hardlink_to(out / f"release-{name}.ppm")
         return shot, when
 
+    def current_job():
+        running, halt = desktop_failure.kernel_stop(serial.read_text(errors="replace"))
+        return {} if halt else observe(before, running)
+
     while len(frames) < limit:
         i = len(frames)
         running, halt = desktop_failure.kernel_stop(serial.read_text(errors="replace"))
@@ -264,7 +268,7 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
                             break
                         if action == "activate":
                             (out / "release-button.ppm").hardlink_to(out / f"release-{i:02}.ppm")
-                        page.press(qmp, action, record)
+                        page.press(qmp, action, record, current_job=current_job)
                     if page.report["rendered"] or page.report.get("input_blocked"):
                         break
                 elif sample.start >= start + browser.report["confirmed_ns"] + 8_000_000_000:
@@ -272,7 +276,12 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
         elif "exit" in job:
             break
         active = browser and saw_window and (page or len(browser.report["presses"]) < 3)
-        time.sleep(.25 if i < 16 or active else 1)
+        # Two prompt, separate samples after release. Resume normal
+        # polling if the page is slow to avoid consuming its frame budget.
+        if page and "release_ns" in page.report and frames[-1] - page.report["release_ns"] < 150_000_000:
+            time.sleep(.02)
+        else:
+            time.sleep(.25 if i < 16 or active else 1)
     (out / "release-last.ppm").hardlink_to(out / f"release-{len(frames)-1:02}.ppm")
     # The public recording remains useful even if a later receipt is rejected.
     (out / "capture.ffconcat").write_text(timeline(frames, navigation=offline_page), encoding="ascii")

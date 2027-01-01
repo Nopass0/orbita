@@ -243,7 +243,7 @@ def _typed(frame):
             and all(_ink(frame[2], x, 298, 110, 31) >= 60 for x in (656, 844, 1032)))
 
 
-def _click(qmp, target):
+def _click(qmp, target, *, measure=False):
     move_pointer(qmp, *target)
 
     def button(down):
@@ -253,8 +253,12 @@ def _click(qmp, target):
     try:
         time.sleep(.15)
     finally:
+        # Bracket the actual QMP release, excluding pointer travel and
+        # the deliberate button hold from the second latency estimate.
+        release = time.monotonic_ns() if measure else None
         button(False)
-    move_pointer(qmp, 1540, 840)
+    move_pointer(qmp, 1540, 840, delay=0 if measure else .15)
+    return release
 
 
 def _holes(points, width, height):
@@ -435,7 +439,7 @@ class Page:
         if self.pending is not None or sample.start < self.after or sample.finish <= sample.start:
             raise ValueError("stale page capture or outstanding gesture")
         self.after = sample.finish
-        if "exit" in job or "failure" in job or "mount_ms" not in job:
+        if "exit" in job or "failure" in job or "window_stop" in job or "mount_ms" not in job:
             self.first = None
             return None
         pid = job.get("pid")
@@ -465,10 +469,17 @@ class Page:
         self.pending = self.actions[step]
         return self.pending
 
-    def press(self, qmp, name, capture):
+    def press(self, qmp, name, capture, *, current_job=None):
         index = len(self.report["presses"])
         if index >= len(self.actions) or name != self.actions[index] or self.pending != name:
             raise ValueError("unexpected browser navigation gesture")
+        if name == "activate":
+            if not callable(current_job):
+                raise ValueError("missing live browser owner")
+            live = current_job()
+            if (live.get("pid") != self.owner or "mount_ms" not in live
+                    or any(k in live for k in ("exit", "failure", "window_stop"))):
+                raise ValueError("browser no longer active")
         self.pending = "sent"  # A failed or interrupted gesture must not be retried.
         start = time.monotonic_ns()
         anchor = start
@@ -481,7 +492,10 @@ class Page:
             self.report["focus_shortcut"] = "Ctrl+" + self.shortcut.upper()
             _key(qmp, "ctrl", self.shortcut)
         elif name == "activate":
-            _click(qmp, self.target)
+            anchor = _click(qmp, self.target, measure=True)
+            if type(anchor) is not int or anchor < start:
+                raise ValueError("invalid button release")
+            self.report["release_ns"] = anchor-self.start
         else:
             marks = {len(self.url)*n//4 for n in (1, 2, 3)}
             self.report["progress_ns"] = []
@@ -520,17 +534,23 @@ class Page:
                 raise ValueError("stale typed address")
             self.report["enter_ns"] = anchor-self.start
             _key(qmp, "ret")
-        _, sample = capture(name)
+        shot, sample = capture(name)
         if sample.start <= anchor or sample.finish <= sample.start:
             raise ValueError("stale post-input capture")
-        self.after = sample.finish
         self.pending = None
         self.missing = None
         self.report["presses"].append(dict(action=name, start_ns=start-self.start,
                                            capture_ns=sample.finish-self.start))
+        if name == "activate":
+            # Consume the labelled screenshot as the first observation
+            # only. The next independent live frame must still confirm it.
+            self.after = anchor
+            self.observe(current_job(), shot, sample)
+        else:
+            self.after = sample.finish
 
     def result(self, job):
-        if "exit" in job or "failure" in job:
+        if "exit" in job or "failure" in job or "window_stop" in job:
             return "browser_exited"
         if (self.report["rendered"] and job.get("pid") == self.owner
                 and "mount_ms" in job and len(self.report["presses"]) == len(self.actions)):
