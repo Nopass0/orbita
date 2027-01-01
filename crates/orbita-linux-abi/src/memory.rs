@@ -811,17 +811,67 @@ impl Memory {
         #[cfg(all(feature = "worker-pages", not(any(feature = "tools", target_os = "orbita"))))]
         { self.pending_thread_stack = None; }
         let end = extent(at, len)?;
-        let (first, last) = self.split_range(at, end)?;
+        let first = self.first(at);
+        // Only a surviving prefix and suffix of the same VMA need a
+        // new entry. A late RELEASE failure can also leave such a suffix.
+        if let Some(a) = self.areas.get(first)
+            && a.lo < at
+            && (end < a.hi || a.backed && a.hi - at > MAP_CHUNK)
+        {
+            self.areas.try_reserve(1).map_err(|_| ENOMEM)?;
+        }
+        let mut last = first;
         let mut released = 0;
-        for i in first..last {
-            let a = self.areas[i];
-            if a.backed {
-                self.change(RELEASE, a.lo, a.hi, 0)?;
-                released += a.hi - a.lo;
+        while let Some(&area) = self.areas.get(last)
+            && area.lo < end
+        {
+            if area.backed {
+                let mut cursor = at.max(area.lo);
+                let limit = end.min(area.hi);
+                while cursor < limit {
+                    // Only one chunk is atomic. Never describe already
+                    // returned frames as accessible after a later failure.
+                    let next = limit.min(cursor + MAP_CHUNK);
+                    if let Err(e) = self.change(RELEASE, cursor, next, 0) {
+                        if released != 0 {
+                            self.finish_release(first, last, at, cursor, released);
+                        }
+                        return Err(e);
+                    }
+                    released += next - cursor;
+                    cursor = next;
+                }
+            }
+            if area.hi > end {
+                break;
+            }
+            last += 1;
+        }
+        self.finish_release(first, last, at, end, released);
+        Ok(())
+    }
+
+    // first and last are the original lower bounds of at and end.
+    // Trim surviving edges directly and move the untouched tail once.
+    fn finish_release(&mut self, first: usize, last: usize, at: u64, end: u64, released: u64) {
+        let left = self.areas.get(first).is_some_and(|a| a.lo < at);
+        if left && first == last {
+            let tail = Area { lo: end, ..self.areas[first] };
+            self.areas[first].hi = at;
+            self.areas.insert(first + 1, tail);
+        } else {
+            if left {
+                self.areas[first].hi = at;
+            }
+            if let Some(a) = self.areas.get_mut(last).filter(|a| a.lo < end) {
+                a.lo = end;
+            }
+            let remove = first + usize::from(left);
+            if remove < last {
+                self.areas.drain(remove..last);
             }
         }
         self.resident.remove(released);
-        self.areas.drain(first..last);
         #[cfg(all(feature = "demand-primary", not(any(feature = "tools", target_os = "orbita"))))]
         self.clear_released_primary(at, end);
         #[cfg(all(feature = "stack-pages", not(any(feature = "tools", target_os = "orbita"))))]
@@ -829,7 +879,6 @@ impl Memory {
         if at >= MAP_BASE {
             self.prefix_end = self.prefix_end.min(at);
         }
-        Ok(())
     }
 
     // Fixtures can mark a subrange of an existing mapping. Production

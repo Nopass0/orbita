@@ -53,6 +53,73 @@ mod tests {
     }
 
     #[test]
+    fn unmap_uses_only_the_slots_needed_for_surviving_edges() {
+        let mut vm = Memory::default();
+        vm.map_as(AT, 6 * PAGE, 0, true).unwrap();
+        vm.areas.shrink_to_fit();
+        let cap = vm.areas.capacity();
+        vm.release(AT, PAGE).unwrap();
+        vm.release(AT + 5 * PAGE, PAGE).unwrap();
+        assert_eq!(vm.areas.capacity(), cap);
+        assert_eq!(vm.areas.len(), 1);
+        vm.areas.reserve_exact(1);
+        let cap = vm.areas.capacity();
+        vm.release(AT + 2 * PAGE, PAGE + 1).unwrap();
+        assert_eq!(vm.areas.capacity(), cap);
+        assert_eq!(vm.areas.len(), 2);
+        assert_eq!((vm.areas[0].lo, vm.areas[0].hi), (AT + PAGE, AT + 2 * PAGE));
+        assert_eq!((vm.areas[1].lo, vm.areas[1].hi), (AT + 4 * PAGE, AT + 5 * PAGE));
+        assert!(vm.areas.iter().all(|a| a.anonymous && !a.backed));
+        check(&vm, 0, 0);
+    }
+
+    #[cfg(not(feature = "tools"))]
+    #[test]
+    fn unmap_forgets_a_released_prefix_on_failure_in_a_later_area() {
+        use crate::context::RELEASE;
+        use crate::memory::EFAULT;
+        let mut vm = Memory::default();
+        vm.map(AT, 2 * PAGE, 3).unwrap();
+        vm.map(AT + 2 * PAGE, PAGE, 0).unwrap();
+        vm.map(AT + 4 * PAGE, 2 * PAGE, 1).unwrap();
+        vm.put(AT, 37).unwrap();
+        vm.page_probe = Some(|op, at, _, _| op != RELEASE || at != AT + 4 * PAGE);
+        assert_eq!(vm.release(AT + PAGE, 4 * PAGE), Err(ENOMEM));
+        vm.page_probe = None;
+        assert_eq!(vm.readable(AT + PAGE, 1), Err(EFAULT));
+        assert_eq!(vm.word(AT), Ok(37));
+        assert_eq!(vm.word(AT + 4 * PAGE), Ok(0));
+        assert_eq!(vm.areas.len(), 2);
+        check(&vm, 3, 4);
+        assert_eq!(vm.allocate(PAGE, PAGE, 3), Ok(AT + PAGE));
+        check(&vm, 4, 4);
+    }
+
+    #[cfg(not(feature = "tools"))]
+    #[test]
+    fn unmap_keeps_both_edges_on_failure_in_a_later_chunk() {
+        use crate::context::{MAP_CHUNK, RELEASE};
+        use crate::memory::EFAULT;
+        const CUT: u64 = AT + PAGE;
+        const STOP: u64 = CUT + MAP_CHUNK;
+        let mut vm = Memory::default();
+        vm.map(AT, MAP_CHUNK + 3 * PAGE, 3).unwrap();
+        vm.put(AT, 23).unwrap();
+        vm.put(STOP, 53).unwrap();
+        vm.page_probe = Some(|op, at, _, _| op != RELEASE || at != STOP);
+        assert_eq!(vm.release(CUT, MAP_CHUNK + 2 * PAGE), Err(ENOMEM));
+        vm.page_probe = None;
+        assert_eq!(vm.readable(CUT, 1), Err(EFAULT));
+        assert_eq!(vm.writable(STOP - 1, 1), Err(EFAULT));
+        assert_eq!(vm.word(AT), Ok(23));
+        assert_eq!(vm.word(STOP), Ok(53));
+        assert_eq!(vm.areas.len(), 2);
+        check(&vm, 3, MAP_CHUNK / PAGE + 3);
+        vm.release(CUT, MAP_CHUNK + 2 * PAGE).unwrap();
+        check(&vm, 1, MAP_CHUNK / PAGE + 3);
+    }
+
+    #[test]
     fn backed_none_survives_protection_until_discard_or_release() {
         let mut vm = Memory::default();
         vm.map_as(AT, 1 << 32, 0, true).unwrap();
