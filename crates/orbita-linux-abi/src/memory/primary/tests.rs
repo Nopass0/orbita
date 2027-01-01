@@ -12,6 +12,8 @@ struct Medium {
     dead: Cell<bool>,
     #[cfg(feature = "demand-cluster")]
     batch: Cell<bool>,
+    #[cfg(feature = "demand-cluster")]
+    last: Cell<(usize, usize)>,
 }
 
 impl Reader for Medium {
@@ -36,6 +38,8 @@ impl Reader for Medium {
             return Err(5);
         }
         self.calls.set(seq);
+        #[cfg(feature = "demand-cluster")]
+        self.last.set((range.start, range.end));
         if seq == self.fail_on.get() {
             self.dead.set(true);
             return Err(5);
@@ -360,6 +364,85 @@ fn readonly_data_never_gains_execution_on_a_read_or_fetch_fault() {
     assert_eq!(vm.read(data + PAGE, 1).unwrap(), [6]);
     assert!(!vm.executable_at(data + PAGE));
     assert!(vm.write(data + PAGE, b"X").is_err());
+}
+
+#[cfg(feature = "demand-cluster")]
+#[test]
+fn explicit_population_limits_each_read_to_the_checked_range() {
+    let (mut vm, at, source) = fresh();
+    source.batch.set(true);
+    let page = PAGE as usize;
+    vm.advise(at + PAGE, 2 * PAGE + 1, 22).unwrap();
+    assert_eq!(source.calls.get(), 1);
+    assert_eq!(source.last.get(), (page, 4 * page));
+    assert_eq!(vm.pages.len(), 3);
+    assert!(vm.executable_at(at + PAGE));
+    assert!(!vm.executable_at(at));
+    vm.protect(at + 4 * PAGE, 3 * PAGE, 1).unwrap();
+    assert_eq!(source.calls.get(), 2);
+    assert_eq!(source.last.get(), (4 * page, 7 * page));
+    assert_eq!(vm.pages.len(), 6);
+    assert!(!vm.executable_at(at + 4 * PAGE));
+    assert_eq!(vm.read(at + 6 * PAGE, 1).unwrap(), [7]);
+    vm.prepare_primary_pc(at).unwrap();
+    assert_eq!(source.last.get(), (0, page));
+    assert_eq!(vm.pages.len(), 7);
+}
+
+#[cfg(feature = "demand-cluster")]
+#[test]
+fn explicit_population_needs_a_provider_and_obeys_group_boundaries() {
+    for batch in [false, true] {
+        let source = Rc::new(Medium::default());
+        source.batch.set(batch);
+        let mut vm = Memory::default();
+        let at = MAP_BASE + 13 * PAGE;
+        vm.map(at, N, 0).unwrap();
+        vm.reserve_primary(at, N, None, record(source.clone())).unwrap();
+        vm.advise(at, N, 22).unwrap();
+        assert_eq!(source.calls.get(), if batch { 2 } else { 8 });
+        if batch {
+            assert_eq!(source.last.get(), ((3 * PAGE) as usize, N as usize));
+        }
+        for i in 0..8 {
+            let p = at + i * PAGE;
+            assert!(vm.executable_at(p));
+            assert_eq!(vm.read(p, 1).unwrap(), [i as u8 + 1]);
+        }
+    }
+}
+
+#[cfg(feature = "demand-cluster")]
+#[test]
+fn explicit_population_keeps_replacements_and_stops_on_failure() {
+    let (mut vm, at, source) = fresh();
+    source.batch.set(true);
+    let hole = at + 3 * PAGE;
+    vm.release(hole, PAGE).unwrap();
+    assert_eq!(vm.advise(at, N, 22), Err(ENOMEM));
+    assert_eq!(source.calls.get(), 0);
+    vm.map(hole, PAGE, 3).unwrap();
+    vm.write(hole, b"M").unwrap();
+    vm.advise(at, N, 22).unwrap();
+    assert_eq!(source.calls.get(), 2);
+    assert_eq!(vm.read(hole, 1).unwrap(), b"M");
+    assert!(!vm.executable_at(hole));
+
+    let (mut vm, at, source) = fresh();
+    source.batch.set(true);
+    source.fail_on.set(1);
+    assert_eq!(vm.advise(at, N, 22), Err(5));
+    assert_eq!(source.calls.get(), 1);
+    assert!(vm.pages.is_empty());
+
+    let (mut vm, at, source) = fresh();
+    source.batch.set(true);
+    vm.budget = Some(1);
+    assert_eq!(vm.advise(at, N, 22), Err(ENOMEM));
+    assert_eq!(vm.pages.len(), 1);
+    assert!(vm.executable_at(at));
+    assert!(!vm.executable_at(at + PAGE));
+    assert_eq!(source.calls.get(), 2);
 }
 
 #[cfg(feature = "demand-cluster")]

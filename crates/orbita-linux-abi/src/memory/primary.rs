@@ -41,6 +41,13 @@ impl Mapping {
     }
 }
 
+enum Request {
+    Single,
+    Fault,
+    // Exclusive end of an already checked mprotect or madvise interval.
+    Populate(u64),
+}
+
 impl Memory {
     #[cfg(all(feature = "launch-groups", not(target_os = "orbita")))]
     pub(crate) fn group_probe(&self) -> Option<&crate::runtime::GroupProbe> {
@@ -208,11 +215,11 @@ impl Memory {
     // Refuse writes, protection faults, supervisor accesses and all other
     // error bits before checking the medium or allocating a physical leaf.
     pub(crate) fn resolve_primary(&mut self, address: u64, error: u64) -> Result<()> {
-        self.install_primary(address, error, false)
+        self.install_primary(address, error, Request::Single).map(|_| ())
     }
 
     pub(crate) fn fault_primary(&mut self, address: u64, error: u64) -> bool {
-        self.install_primary(address, error, true).is_ok()
+        self.install_primary(address, error, Request::Fault).is_ok()
     }
 
     #[cfg(feature = "demand-cluster")]
@@ -255,10 +262,27 @@ impl Memory {
         .then_some(start..end)
     }
 
-    fn primary_bytes(&self, page: u64, _hardware: bool) -> Result<(u64, Vec<u8>)> {
+    fn primary_bytes(
+        &self,
+        page: u64,
+        _hardware: bool,
+        _requested_end: Option<u64>,
+    ) -> Result<(u64, Vec<u8>)> {
         let mapping = self.primary.as_ref().ok_or(EFAULT)?;
         #[cfg(feature = "demand-cluster")]
-        if _hardware && let Some(range) = self.cluster_bounds(mapping, page) {
+        let span = if _hardware {
+            self.cluster_bounds(mapping, page)
+        } else {
+            // Explicit population consumes only the requested suffix of
+            // one block, area and page table. No preceding or future page.
+            _requested_end.filter(|&end| end > page + PAGE).and_then(|end| {
+                let group = self.cluster_bounds(mapping, page)?;
+                let stop = end.min(group.end).min(page + 16 * PAGE);
+                (stop > page + PAGE).then_some(page..stop)
+            })
+        };
+        #[cfg(feature = "demand-cluster")]
+        if let Some(range) = span {
             match mapping.read(range.start, (range.end - range.start) as usize) {
                 Ok(bytes) => return Ok((range.start, bytes)),
                 // The scratch buffer was unavailable. Only the original
@@ -467,8 +491,13 @@ impl Memory {
         }
     }
 
-    fn install_primary(&mut self, address: u64, error: u64, hardware: bool) -> Result<()> {
+    fn install_primary(&mut self, address: u64, error: u64, request: Request) -> Result<u64> {
         let prot = self.request_rights(address, error)?;
+        let (hardware, requested_end) = match request {
+            Request::Single => (false, None),
+            Request::Fault => (true, None),
+            Request::Populate(end) => (false, Some(end)),
+        };
         let started = crate::time::Instant::now();
         let page = down(address);
         #[cfg(feature = "demand-borrow")]
@@ -482,7 +511,7 @@ impl Memory {
         let (pages, publish_ns, _first) = if let Some(result) = direct {
             result
         } else {
-            let (at, bytes) = self.primary_bytes(page, hardware)?;
+            let (at, bytes) = self.primary_bytes(page, hardware, requested_end)?;
             self.publish_primary(page, at, prot, &bytes)?
         };
         #[cfg(feature = "source-r128-next")]
@@ -526,7 +555,7 @@ impl Memory {
                 fault_ns,
             });
         }
-        Ok(())
+        Ok(pages)
     }
 
     /// A measurement can look only at a still resident, unmodified primary span.
@@ -586,8 +615,10 @@ impl Memory {
             let next = area.hi.min(end);
             if area.deferred_primary() {
                 while pos < next {
-                    self.resolve_primary(pos, 4)?;
-                    pos += PAGE;
+                    // On frame pressure publish_primary can commit just
+                    // one page. Advance only over what was published.
+                    let count = self.install_primary(pos, 4, Request::Populate(next))?;
+                    pos += count * PAGE;
                 }
             } else {
                 pos = next;

@@ -158,8 +158,8 @@ impl Reader for Snapshot {
         }
     }
 
-    // Only a logical kernel copyin or explicit single-page population
-    // reaches this path. Never export the source as a separate mmap file.
+    // Only a logical kernel copyin or explicit population reaches
+    // this path. Never export the source as a separate mmap file.
     fn load(&self, _: &str, range: Range<usize>, rights: Option<u32>) -> Result<Option<Vec<u8>>> {
         if rights.is_some() {
             return Err(EFAULT);
