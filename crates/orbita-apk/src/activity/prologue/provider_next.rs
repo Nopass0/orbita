@@ -2,7 +2,10 @@
 //! object handles never alias the strategy cache or the XML parser.
 use super::*;
 use crate::dex::bootstrap::{FollowKind as Kind, Following};
+use alloc::boxed::Box;
 use alloc::collections::BTreeSet;
+#[path = "provider_counter.rs"]
+mod counter;
 
 const RECEIVER: Value = Value::Object(MAX_OBJECTS);
 const FIRST: usize = MAX_OBJECTS + 1;
@@ -45,6 +48,7 @@ pub(super) struct Instance {
     objects: Vec<Field>,
     context: Option<(u32, String)>,
     waiting: Option<u16>,
+    counter: Option<Box<counter::Progress>>,
 }
 
 impl Instance {
@@ -159,8 +163,8 @@ impl Instance {
         {
             return Err(Bad);
         }
-        // The next instruction requires initialization of the resolved
-        // primary class. No count, class state or return value is supplied.
+        // Suspend this frame for the real static invocation. Only the
+        // resolved method may produce the result of the call.
         self.waiting = Some(link.reference);
         Ok(())
     }
@@ -204,7 +208,7 @@ impl Event<'_> {
 impl State {
     pub(super) fn report_following(&self, start: &ProviderStart, out: &mut String) -> Result<()> {
         let Some(link) = &start.following else {
-            return (self.following.is_none() && self.calls[10..] == [0, 0])
+            return (self.following.is_none() && self.calls[10..].iter().all(|v| *v == 0))
                 .then_some(())
                 .ok_or(Bad);
         };
@@ -214,13 +218,16 @@ impl State {
         if receiver.detached
             || !receiver.constructed
             || receiver.waiting != Some(link.reference)
-            || self.calls[10..].contains(&0)
+            || self.calls[10..12].contains(&0)
             || self.attachment.as_ref().ok_or(Bad)?.uid != *uid
         {
             return Err(Bad);
         }
         writeln!(out,"APK prologue provider next={}/{} init={} calls={} steps={} fields={} uid={} authority={} inherited_attach=true",
             link.file,link.ty,link.init,self.calls[10],self.steps[10],receiver.fields.len(),uid,authority.escape_default()).map_err(|_|Bad)?;
+        if link.counter.is_some() {
+            return self.report_counter(link, out);
+        }
         writeln!(out,"APK prologue provider onCreate={} calls={} steps={} waiting={}/{} target=1/{} {}->{}()I before class initialization",
             link.create,self.calls[11],self.steps[11],link.file,link.reference,link.target,link.class.escape_default(),link.name.escape_default()).map_err(|_|Bad)?;
         Ok(())

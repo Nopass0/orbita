@@ -53,8 +53,8 @@ pub(super) struct State {
     detached: bool,
     writes: usize,
     pull: events::Progress,
-    calls: [usize; 12],
-    steps: [usize; 12],
+    calls: [usize; 15],
+    steps: [usize; 15],
     following: Option<next::Instance>,
     canonical: Option<Value>,
     inserted: usize,
@@ -310,7 +310,16 @@ impl Event<'_> {
             self.checked_context()?;
             let cost = budget - self.fuel;
             let changed = changed_registers(&prior, &frame.regs[..n]);
-            if matches!(index, 10 | 11) {
+            if matches!(index, 12..=14) {
+                let counter = start
+                    .following
+                    .as_ref()
+                    .and_then(|link| link.counter.as_ref())
+                    .ok_or(Bad)?;
+                if !counter.allows(index, from, frame.ip, cost, changed) {
+                    return Err(Bad);
+                }
+            } else if matches!(index, 10 | 11) {
                 let next = start.following.as_ref().ok_or(Bad)?;
                 if !next.allows(index == 10, from, frame.ip, cost, changed) {
                     return Err(Bad);
@@ -391,11 +400,23 @@ impl Event<'_> {
                     let receiver = state.following.as_mut().ok_or(Bad)?;
                     if index == 11 {
                         receiver.callback(next, op, &frame, self.checked_context()?.source.uid)?;
+                        if next.counter.is_some() {
+                            self.enter_counter(state, start)?;
+                        }
                         return Ok(());
                     }
                     if !receiver.construct(next, op, &mut frame)? {
                         continue;
                     }
+                }
+                12 | 14 => {
+                    if !state.initialize_counter(start, index, op, &mut frame)? {
+                        continue;
+                    }
+                }
+                13 => {
+                    self.enter_factory(state, start, op, &frame)?;
+                    return Ok(());
                 }
                 5 => {
                     if !state.strategy_constructor(start, op, &mut frame)? {

@@ -330,11 +330,23 @@ impl<F: FnMut(usize, &mut [u8]) -> Option<usize>> AndroidModules<F> {
     /// one bounded allocation, dropped before return. The caller remains
     /// responsible for authenticating the source and its version.
     pub fn scan_application<E: From<Error>>(
-        mut self,
+        self,
         mut visit: impl FnMut(usize, &[u8], usize) -> core::result::Result<(), E>,
     ) -> core::result::Result<Vec<u8>, E> {
+        self.scan_application_with_primary(|file, body, capacity, _| visit(file, body, capacity))
+    }
+
+    /// Like [`Self::scan_application`], with the immutable primary member
+    /// available as the fourth argument of every visit. On the first visit
+    /// the two slices refer to the same allocation. This allows cross-file
+    /// references to be checked without copying bytes or rereading entries.
+    /// The caller must still authenticate the entire source before use.
+    pub fn scan_application_with_primary<E: From<Error>>(
+        mut self,
+        mut visit: impl FnMut(usize, &[u8], usize, &[u8]) -> core::result::Result<(), E>,
+    ) -> core::result::Result<Vec<u8>, E> {
         let primary = self.0.take(1)?;
-        visit(1, &primary, primary.capacity())?;
+        visit(1, &primary, primary.capacity(), &primary)?;
         let count = self.0.files();
         // All sizes passed check_members before the manifest was returned.
         // Reserve once, then grow only the initialized prefix as necessary.
@@ -351,7 +363,7 @@ impl<F: FnMut(usize, &mut [u8]) -> Option<usize>> AndroidModules<F> {
         for i in 1..count {
             let m = self.0.members[i].take().ok_or(Bad)?;
             self.0.extract_into(&m, &mut secondary)?;
-            visit(i + 1, &secondary[..m.size], secondary.capacity())?;
+            visit(i + 1, &secondary[..m.size], secondary.capacity(), &primary)?;
         }
         Ok(primary)
     }

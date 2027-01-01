@@ -3,8 +3,11 @@
 //! A verified declaration alone is a suspension point, not a callable.
 use super::*;
 
+use alloc::boxed::Box;
 #[path = "next_body.rs"]
 mod body;
+#[path = "counter.rs"]
+mod counter;
 
 const SET: &str = "Ljava/util/HashSet;";
 const OBJECT: &str = "Ljava/lang/Object;";
@@ -34,6 +37,7 @@ pub(crate) struct Following {
     pub target: u16,
     pub class: String,
     pub name: String,
+    pub counter: Option<Box<counter::Counter>>,
     edges: early::Edges,
 }
 
@@ -68,6 +72,7 @@ impl Following {
 pub(crate) struct FollowDraft {
     link: Following,
     methods: [Method; 2],
+    counter: Option<Box<counter::Draft>>,
     interface: String,
     implementations: Vec<(String, String)>,
 }
@@ -144,9 +149,11 @@ impl FollowDraft {
                 target: 0,
                 class: target,
                 name,
+                counter: None,
                 edges,
             },
             methods: [ctor, callback],
+            counter: None,
             interface: class.interfaces[0].clone(),
             implementations,
         })
@@ -213,13 +220,16 @@ impl FollowDraft {
         if start.process_methods().len() != 10 {
             return;
         }
-        let Ok(id) = self.resolve(primary, lookup) else {
+        let Ok(id) = self.resolve(primary, &lookup) else {
             return;
         };
         self.link.target = id;
         let [ctor, callback] = self.methods;
         start.methods[10] = Some(ctor);
         start.methods[11] = Some(callback);
+        if let Some(draft) = self.counter {
+            draft.finish(start, &mut self.link, lookup);
+        }
         start.following = Some(self.link);
     }
 }
@@ -286,6 +296,7 @@ impl Following {
             target: 12,
             class: "Lapp/Count;".into(),
             name: "length".into(),
+            counter: None,
             edges: early::Edges::default(),
         }
     }

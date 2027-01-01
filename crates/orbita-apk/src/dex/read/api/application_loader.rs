@@ -54,7 +54,27 @@ impl ModuleReview for Application {
         // The primary rows below refer to this exact allocation. Linking
         // still waits for uniqueness, the final page and source checks.
         self.primary =
-            members.scan_application(|file, body, capacity| self.index(file, body, capacity))?;
+            members.scan_application_with_primary(|file, body, capacity, _primary| {
+                #[cfg(all(feature = "stream-launch", any(test, feature = "startup-probe")))]
+                let first = self.directory.rows.len();
+                self.index(file, body, capacity)?;
+                #[cfg(all(feature = "stream-launch", any(test, feature = "startup-probe")))]
+                if let Some(draft) = &mut self.following {
+                    // Capture only signed-member candidates while both buffers
+                    // are borrowed. Resolving them still waits for select().
+                    let locate = |name: &str, primary: bool| {
+                        let rows = if primary {
+                            &self.directory.rows[..self.rows.len()]
+                        } else {
+                            &self.directory.rows[first..]
+                        };
+                        rows.iter()
+                            .position(|r| r.owner.get(&self.directory.text) == name)
+                    };
+                    draft.capture_counter(file, _primary, body, locate);
+                }
+                Ok::<_, Error>(())
+            })?;
         Ok(None)
     }
 

@@ -31,7 +31,7 @@ def lines(arm, level, providers=False):
         event(arm, 7, probe["base"]["totals"](arm, True)),
         "APK stream Open elapsed_ms=Some(3) result=" + probe["stream"].THROWN,
         "APK prologue refused File unavailable in this home",
-        event(arm, 8, (16800 if arm else 12359, 351, 540) if providers else (8932 if arm else 6561, 88, 113)),
+        event(arm, 8, (17500 if arm else 12914, 358, 553) if providers else (8932 if arm else 6561, 88, 113)),
     ]
     return records + ["APK prologue " + line for line in probe["expected"](arm, level, providers)]
 
@@ -91,20 +91,22 @@ class Contract(unittest.TestCase):
                 text = "\n".join(lines(arm, level, True))
                 with redirect_stdout(StringIO()):
                     result = probe["validate"](text, arm, level, True)
-                self.assertEqual(result["completed_methods"], 24)
-                self.assertEqual(result["calls"], 351)
-                self.assertEqual(result["steps"], 540)
-                self.assertEqual(result["provider_code_bytes"], 7868 if arm else 5798)
+                self.assertEqual(result["completed_methods"], 26)
+                self.assertEqual(result["calls"], 358)
+                self.assertEqual(result["steps"], 553)
+                self.assertEqual(result["provider_code_bytes"], 8568 if arm else 6353)
                 self.assertTrue(result["provider_invoked"])
                 self.assertTrue(result["provider_attached"])
                 self.assertFalse(result["provider_published"])
                 self.assertEqual(result["pending_providers"], 3)
                 self.assertTrue(result["provider_on_create"])
                 self.assertTrue(result["provider_super_bound"])
-                self.assertEqual(result["provider_methods_compiled"], 12)
+                self.assertEqual(result["provider_methods_compiled"], 15)
                 self.assertEqual(result["pending_provider_method"], 29661)
                 self.assertTrue(result["next_provider_constructed"])
                 self.assertEqual(result["next_provider_static_target"], [1, 12747])
+                self.assertEqual(result["initialized_arrays"], [[1, 2449, 4], [4, 7258, 4]])
+                self.assertEqual(result["pending_static_target"], [4, 21186])
                 self.assertTrue(result["provider_path_built"])
                 self.assertEqual(result["provider_xml_events"], 12)
                 self.assertEqual(result["provider_paths_added"], 4)
@@ -116,12 +118,17 @@ class Contract(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     probe["validate"](text, arm, level)
                 for a, b in [
-                    ("calls=351", "calls=339"), ("steps=540", "steps=527"),
+                    ("calls=358", "calls=351"), ("steps=553", "steps=540"),
                     ("next=4/5487", "next=4/6279"), ("fields=3 uid=1000", "fields=2 uid=1000"),
                     ("inherited_attach=true", "inherited_attach=false"), ("init=29653", "init=29661"),
-                    ("onCreate=29661", "onCreate=12757"), ("waiting=4/31331", "waiting=1/31331"),
+                    ("onCreate=29661", "onCreate=12757"), ("invoking=4/31331", "invoking=1/31331"),
                     ("target=1/12747", "target=4/12747"), ("getActivatedAccountsCount", "getInstance"),
-                    ("before class initialization", "returned=0"),
+                    ("class=1/3111", "class=4/3111"), ("clinit=12740", "clinit=21177"),
+                    ("field=2449 slots=4", "field=7258 slots=4"), ("integers=9", "integers=8"),
+                    ("count=12747", "count=21186"), ("invoking=1/9027", "invoking=4/9027"),
+                    ("index=0 target=4/21186", "index=1 target=4/21186"),
+                    ("class=4/3617", "class=1/3617"), ("clinit=21177", "clinit=12740"),
+                    ("field=7258 slots=4", "field=7258 slots=0"), ("waiting=4/21186", "returned=0"),
                     ("clinit=12742", "clinit=12743"), ("init=12743", "init=12744"),
                     ("writes=5 strings=2", "writes=4 strings=2"), ("maps=1", "maps=0"),
                     ("attachInfo=12745", "attachInfo=12746"), ("uid=1000 super_bound", "uid=1001 super_bound"),

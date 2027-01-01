@@ -422,8 +422,12 @@ fn application_scan_moves_primary_and_uses_one_private_secondary_buffer() {
     })
     .unwrap();
     let mut views = Vec::new();
+    let mut source = None;
     let primary = scan
-        .scan_application(|file, body, capacity| {
+        .scan_application_with_primary(|file, body, capacity, primary| {
+            let address = *source.get_or_insert(body.as_ptr());
+            assert_eq!(primary.as_ptr(), address);
+            assert_eq!(primary, files[0].1);
             assert_eq!(file, views.len() + 1);
             assert_eq!(body, files[file - 1].1);
             views.push((body.as_ptr(), capacity));
