@@ -132,6 +132,8 @@ table! {
     RemoveDirectoryW => RemoveDirectoryW,
     DeleteFileA => DeleteFileA,
     DeleteFileW => DeleteFileW,
+    GetFileSize => GetFileSize,
+    SetFilePointer => SetFilePointer,
 }
 
 impl WinCall {

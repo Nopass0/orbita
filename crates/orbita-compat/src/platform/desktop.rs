@@ -1,6 +1,6 @@
 //! Synchronous Win64 file imports backed by the active Orbita login.
 //! C:\ names only /home/user. No path can select another drive or a device.
-use super::{Api, Console, Memory, ProcessCall, Reply};
+use super::{Api, Console, Memory, ProcessCall, Reply, file_pointer};
 use alloc::{string::String, vec::Vec};
 use orbita_fs::{AccessRequest, DesktopDescription, DesktopFiles, FsError, InodeMetadata};
 
@@ -221,7 +221,9 @@ impl Files {
             | Api::ReadFile
             | Api::WriteFile
             | Api::GetFileType
+            | Api::SetFilePointer
             | Api::SetFilePointerEx
+            | Api::GetFileSize
             | Api::GetFileSizeEx
             | Api::GetFileInformationByHandle
             | Api::GetFileInformationByHandleEx
@@ -535,6 +537,10 @@ impl Files {
             Api::GetFileType => {
                 handle.stat(home).map_err(winerror)?;
             }
+            Api::GetFileSize => {
+                let size = handle.stat(home).map_err(winerror)?.size_bytes;
+                return file_pointer::split(mem, b, size, last);
+            }
             Api::GetFileSizeEx => {
                 let size = handle.stat(home).map_err(winerror)?.size_bytes;
                 store(mem, b, &size.to_le_bytes())?;
@@ -581,6 +587,14 @@ impl Files {
                     .check_access(home, AccessRequest::WRITE)
                     .map_err(winerror)?;
                 handle.resize(home, file.position).map_err(winerror)?;
+            }
+            Api::SetFilePointer => {
+                return file_pointer::seek(mem, args, &mut file.position, last, || {
+                    handle
+                        .stat(home)
+                        .map(|meta| meta.size_bytes)
+                        .map_err(winerror)
+                });
             }
             Api::SetFilePointerEx => {
                 let base = match d as u32 {
@@ -652,7 +666,8 @@ impl Files {
                 Ok(Reply::Value(match api {
                     Api::CreateFileA | Api::CreateFileW
                     | Api::FindFirstFileW | Api::FindFirstFileExW => u64::MAX,
-                    Api::GetFileAttributesA | Api::GetFileAttributesW => u64::from(u32::MAX),
+                    Api::GetFileAttributesA | Api::GetFileAttributesW
+                    | Api::GetFileSize | Api::SetFilePointer => u64::from(u32::MAX),
                     _ => 0,
                 }))
             }

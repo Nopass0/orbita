@@ -4,7 +4,7 @@ mod information;
 mod search;
 #[cfg(feature = "storage")]
 pub(super) use search::matches_name;
-use super::{Console, Error, Memory, Reply, Result};
+use super::{Api, Console, Error, Memory, Reply, Result, file_pointer};
 use crate::{MAX_INPUT, Selected};
 use alloc::sync::Arc;
 
@@ -143,6 +143,39 @@ impl Console {
         }
         self.document.handle = None;
         Ok(Reply::Value(1))
+    }
+
+    pub(super) fn split_document(
+        &mut self,
+        mem: &mut Memory,
+        api: Api,
+        args: [u64; 4],
+    ) -> Result<Reply> {
+        let result = if !self.document.live(args[0]) {
+            Err(if self.pipe(args[0]).is_some() {
+                1
+            } else {
+                BAD_HANDLE
+            })
+        } else {
+            let size = self.document.length()?;
+            if api == Api::GetFileSize {
+                file_pointer::split(mem, args[1], size, &mut self.last_error)
+            } else {
+                file_pointer::seek(
+                    mem,
+                    args,
+                    &mut self.document.position,
+                    &mut self.last_error,
+                    || Ok(size),
+                )
+            }
+        };
+        let low = result.unwrap_or_else(|code| {
+            self.last_error = code;
+            u64::from(u32::MAX)
+        });
+        Ok(Reply::Value(low))
     }
 
     pub(super) fn document_size(&mut self, mem: &mut Memory, out: u64) -> Result<Reply> {
@@ -651,6 +684,47 @@ mod tests {
             Ok(Reply::Value(1))
         );
         assert_eq!(m.read(DATA, 1).unwrap(), b"a");
+    }
+
+    #[test]
+    fn split_file_size_and_position_reuse_the_selected_input_without_new_rights() {
+        let (mut c, mut m) = setup();
+        let h = open(&mut c, &mut m, "Отчёт.pc");
+        let seek = Api::SetFilePointer;
+        let size = Api::GetFileSize;
+        let sentinel = u64::from(u32::MAX);
+        let ok = |v| Ok(Reply::Value(v));
+        m.write(COUNT, &[0xa5; 8]).unwrap();
+        assert_eq!(c.windows(&mut m, size, [h, COUNT, 0, 0], SP), ok(5));
+        assert_eq!(m.number(COUNT, 8), Ok(0xa5a5_a5a5_0000_0000));
+        assert_eq!(c.windows(&mut m, seek, [h, sentinel, 0, 2], SP), ok(4));
+        assert_eq!(
+            c.windows(&mut m, seek, [h, 1, u64::MAX, 1], SP),
+            ok(sentinel)
+        );
+        assert_eq!(c.last_error, 998);
+        assert_eq!(c.windows(&mut m, size, [h, 0, 0, 0], SP), ok(5));
+        assert_eq!(
+            c.windows(&mut m, Api::ReadFile, [h, DATA, 4, COUNT], SP),
+            ok(1)
+        );
+        assert_eq!(m.read(DATA, 1).unwrap(), b"e");
+        assert_eq!(m.number(COUNT, 4), Ok(1));
+        assert_eq!(c.windows(&mut m, seek, [h, 5, COUNT, 0], SP), ok(5));
+        assert_eq!(c.document.position, (1 << 32) + 5);
+        assert_eq!(
+            c.windows(&mut m, Api::WriteFile, [h, DATA, 1, COUNT], SP),
+            ok(0)
+        );
+        assert_eq!(c.last_error, ACCESS_DENIED);
+        assert_eq!(c.windows(&mut m, Api::CloseHandle, [h, 0, 0, 0], SP), ok(1));
+        for api in [size, seek] {
+            assert_eq!(
+                c.windows(&mut m, api, [h, COUNT, COUNT, 1], SP),
+                ok(sentinel)
+            );
+            assert_eq!(c.last_error, BAD_HANDLE);
+        }
     }
 
     #[test]

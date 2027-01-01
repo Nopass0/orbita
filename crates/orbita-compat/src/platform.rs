@@ -7,6 +7,7 @@ pub(super) use crt::Call as RuntimeCall;
 #[cfg(feature = "storage")]
 pub(super) mod desktop;
 mod document;
+mod file_pointer;
 mod process;
 pub(super) use process::Call as ProcessCall;
 mod symbols;
@@ -25,6 +26,7 @@ pub(super) enum Api {
     UnDecorateSymbolName,
     Window(crate::wizard::Call),
     GetFileType,
+    GetFileSize,
     GetFileSizeEx,
     CreateFileW,
     CreateFileA,
@@ -47,6 +49,7 @@ pub(super) enum Api {
     SetEndOfFile,
     GetFinalPathNameByHandleA,
     GetFinalPathNameByHandleW,
+    SetFilePointer,
     SetFilePointerEx,
     GetLastError,
     SetLastError,
@@ -105,6 +108,7 @@ impl Api {
             | Self::ExitProcess => 1,
             Self::FindFirstFileW
             | Self::FindNextFileW
+            | Self::GetFileSize
             | Self::GetFileSizeEx
             | Self::MoveFileA
             | Self::MoveFileW
@@ -122,6 +126,7 @@ impl Api {
             | Self::GetFileAttributesExW
             | Self::GetFileAttributesExA => 3,
             Self::MessageBoxW
+            | Self::SetFilePointer
             | Self::GetFileInformationByHandleEx
             | Self::GetFileTime
             | Self::SetFileTime
@@ -232,6 +237,7 @@ impl Api {
             b"GetTickCount64" => Self::Clock(ClockCall::Ticks64),
             b"GetSystemTimeAsFileTime" => Self::Clock(ClockCall::FileTime),
             b"GetFileType" => Self::GetFileType,
+            b"GetFileSize" => Self::GetFileSize,
             b"GetFileSizeEx" => Self::GetFileSizeEx,
             b"CreateFileW" => Self::CreateFileW,
             b"CreateFileA" => Self::CreateFileA,
@@ -254,6 +260,7 @@ impl Api {
             b"SetEndOfFile" => Self::SetEndOfFile,
             b"GetFinalPathNameByHandleA" => Self::GetFinalPathNameByHandleA,
             b"GetFinalPathNameByHandleW" => Self::GetFinalPathNameByHandleW,
+            b"SetFilePointer" => Self::SetFilePointer,
             b"SetFilePointerEx" => Self::SetFilePointerEx,
             b"GetLastError" => Self::GetLastError,
             b"SetLastError" => Self::SetLastError,
@@ -290,6 +297,7 @@ impl Api {
             Self::UnDecorateSymbolName => "UnDecorateSymbolName",
             Self::Window(call) => call.name(),
             Self::GetFileType => "GetFileType",
+            Self::GetFileSize => "GetFileSize",
             Self::GetFileSizeEx => "GetFileSizeEx",
             Self::CreateFileW => "CreateFileW",
             Self::CreateFileA => "CreateFileA",
@@ -312,6 +320,7 @@ impl Api {
             Self::SetEndOfFile => "SetEndOfFile",
             Self::GetFinalPathNameByHandleA => "GetFinalPathNameByHandleA",
             Self::GetFinalPathNameByHandleW => "GetFinalPathNameByHandleW",
+            Self::SetFilePointer => "SetFilePointer",
             Self::SetFilePointerEx => "SetFilePointerEx",
             Self::GetLastError => "GetLastError",
             Self::SetLastError => "SetLastError",
@@ -581,6 +590,7 @@ impl Console {
             {
                 self.failure(if self.document.live(a) { 5 } else { 6 })
             }
+            Api::SetFilePointer | Api::GetFileSize => self.split_document(mem, api, args),
             Api::SetFilePointerEx | Api::GetFileSizeEx if !self.document.live(a) => {
                 self.failure(if self.pipe(a).is_some() {
                     1 // ERROR_INVALID_FUNCTION
@@ -680,6 +690,13 @@ mod tests {
                 c.windows(&mut mem, Api::GetFileType, args, p),
                 Ok(Reply::Value(3))
             );
+            for api in [Api::SetFilePointer, Api::GetFileSize] {
+                assert_eq!(
+                    c.windows(&mut mem, api, [handle, p, p, 0], p),
+                    Ok(Reply::Value(u64::from(u32::MAX)))
+                );
+                assert_eq!(c.last_error, 1);
+            }
             for api in [Api::SetFilePointerEx, Api::GetFileSizeEx] {
                 assert_eq!(
                     c.windows(&mut mem, api, [handle, p, p, 0], p),
@@ -695,6 +712,8 @@ mod tests {
             b"CreateFileW".as_slice(),
             b"SetFilePointerEx",
             b"GetFileSizeEx",
+            b"SetFilePointer",
+            b"GetFileSize",
             b"GetFileType",
             b"GetConsoleMode",
             b"SetConsoleMode",

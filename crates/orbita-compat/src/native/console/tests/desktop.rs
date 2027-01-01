@@ -6,6 +6,7 @@ use orbita_fs::{BlockSize, DesktopFiles, FsCapabilities, MemoryVolume, VolumeId}
 mod information;
 mod moves;
 mod names;
+mod pointer;
 mod resize;
 mod search;
 mod times;
@@ -53,6 +54,8 @@ fn parameters() -> (Console, Stack) {
         WinCall::RemoveDirectoryW,
         WinCall::DeleteFileA,
         WinCall::DeleteFileW,
+        WinCall::GetFileSize,
+        WinCall::SetFilePointer,
     ];
     let stack = Stack::windows(b"hello.exe\0", &c.imports).unwrap();
     (c, stack)

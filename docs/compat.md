@@ -823,7 +823,7 @@ Windows GUI. Импорт функций возможен только по им
 | `KERNEL32.dll`, состояние задачи | `GetModuleFileNameW`, `CloseHandle`, `GetEnvironmentVariableW` для локального окружения |
 | `KERNEL32.dll`, выбранный снимок | `FindFirstFileW`, `FindFirstFileExW`, `FindNextFileW`, `FindClose`, `GetFileAttributesA/W` и `GetFileAttributesExA/W` |
 | `KERNEL32.dll`, кодировки | `MultiByteToWideChar` и `WideCharToMultiByte` для UTF-8 и UTF-16LE |
-| `KERNEL32.dll`, файлы | `CreateFileA/W` только для чтения выбранной копии, `GetFileSizeEx`, `SetFilePointerEx`, `GetFileInformationByHandle` и `GetFinalPathNameByHandleA/W` для её открытого дескриптора |
+| `KERNEL32.dll`, файлы | `CreateFileA/W` только для чтения выбранной копии, `GetFileSize`, `GetFileSizeEx`, `SetFilePointer`, `SetFilePointerEx`, `GetFileInformationByHandle` и `GetFinalPathNameByHandleA/W` для её открытого дескриптора |
 | `KERNEL32.dll`, [время](#время-в-программах-windows) | `QueryPerformanceCounter`, `QueryPerformanceFrequency`, `GetTickCount`, `GetTickCount64`, `GetSystemTimeAsFileTime` |
 | `KERNEL32.dll`, ошибки | `GetLastError` и `SetLastError` на одну задачу |
 | `KERNEL32.dll`, параметры | `SetEnvironmentVariableW`, `ExpandEnvironmentStringsW`, `GetFullPathNameW`, `SetCurrentDirectoryW`, `GetWindowsDirectoryW`, `GetVersion`, `VirtualFree` |
@@ -897,6 +897,10 @@ Windows к нему не подключается. `GetConsoleMode` и `SetConso
 При успехе завершающий ноль записан, но в длину не входит.
 Запросы пути входят в общий предел 128 проверок имени. Чтение данных
 по дескриптору после запросов продолжается с прежнего смещения.
+
+`GetFileSize` и `SetFilePointer` [передают смещения в двух словах DWORD](desktop-files.md#размер-и-позиция-файла-в-двух-словах-dword).
+У выбранного документа все варианты вызова используют общую позицию.
+Право на запись в копию не предоставляется.
 
 `GetFileSizeEx` выдаёт размер копии в байтах без изменения позиции.
 `SetFilePointerEx` принимает 64-битное смещение от начала файла,

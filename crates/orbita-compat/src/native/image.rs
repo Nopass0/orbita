@@ -483,6 +483,12 @@ mod tests {
         check_windows_import("DeleteFileW", WinCall::DeleteFileW, 97, 4);
     }
 
+    #[test]
+    fn split_file_offsets_use_dword_results_and_a_single_high_pointer_slot() {
+        check_windows_import("GetFileSize", WinCall::GetFileSize, 98, 8);
+        check_windows_import("SetFilePointer", WinCall::SetFilePointer, 99, 16);
+    }
+
     fn check_windows_import(symbol: &str, call: WinCall, id: u8, cleanup: u16) {
         let win32 = include_bytes!("../../tests/examples/hello32.exe").as_slice();
         for (source, lookup, iat) in [(win32, 0x5c, 0x6c), (WIN64, 0x60, 0x80)] {
