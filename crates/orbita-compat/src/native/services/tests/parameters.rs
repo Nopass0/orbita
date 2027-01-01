@@ -254,3 +254,45 @@ fn only_imported_lines_are_present_and_a_missing_encoding_cannot_be_bound() {
         assert_eq!(host.allocations, 0);
     }
 }
+
+#[test]
+fn tabs_are_quoted_in_both_lines_and_preserved_in_argv() {
+    let words = ["run.exe", "два\tслова", "\t", "a\t\\", "\tкрай\t", ""];
+    let expected = "run.exe \"два\tслова\" \"\t\" \"a\t\\\\\" \"\tкрай\t\" \"\"";
+    let imports = [WinCall::CommandA, WinCall::CommandW, WinCall::Argv];
+    let args = alloc::format!("/pkg/{}\0", words.join("\0"));
+    let stack = Stack::windows(args.as_bytes(), &imports)
+        .unwrap()
+        .at(LOW + 3 * PAGE - STACK_SIZE);
+    let mut engine = Services::windows(&stack, None, &imports, None).unwrap();
+    let mut host = User::new();
+    assert!(host.write(stack.pointer(), stack.data()));
+    let Action::Resume(a) = engine.call(&mut host, WinCall::CommandA, [0; 4], 0) else {
+        panic!()
+    };
+    let Action::Resume(w) = engine.call(&mut host, WinCall::CommandW, [0; 4], 0) else {
+        panic!()
+    };
+    let narrow = alloc::format!("{expected}\0");
+    assert_eq!(host.read(a, narrow.len()).unwrap(), narrow.as_bytes());
+    let utf16 = wide(expected);
+    assert_eq!(host.read(w, utf16.len()).unwrap(), utf16);
+    let count = LOW + PAGE;
+    assert_eq!(
+        engine.call(&mut host, WinCall::Argv, [w, count, 0, 0], 0),
+        Action::Resume(LOW)
+    );
+    let mem = Memory::stopped(&mut host);
+    assert_eq!(mem.number(count, 4), Ok(words.len() as u64));
+    for (index, word) in words.iter().enumerate() {
+        let ptr = mem.number(LOW + index as u64 * 8, 8).unwrap();
+        let bytes = wide(word);
+        assert_eq!(mem.read(ptr, bytes.len()).unwrap(), bytes);
+    }
+    assert_eq!(mem.number(LOW + words.len() as u64 * 8, 8), Ok(0));
+    // A reviewed task still rejects control characters before encoding.
+    assert!(matches!(
+        Task::new("run.exe", Vec::new(), &[String::from("x\ty")]),
+        Err(Error::Arguments)
+    ));
+}

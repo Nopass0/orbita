@@ -467,7 +467,8 @@ pub(super) fn windows_words<'a>(argv: impl Iterator<Item = &'a str>, mut emit: i
         if i != 0 {
             emit(" ");
         }
-        if !word.is_empty() && !word.contains([' ', '"']) {
+        // Win32 separates unquoted words at both spaces and horizontal tabs.
+        if !word.is_empty() && !word.contains([' ', '\t', '"']) {
             emit(word);
             continue;
         }
