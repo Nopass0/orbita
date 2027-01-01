@@ -8,12 +8,39 @@ does not invoke the importer for Windows.
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
 
 HERE = Path(__file__).resolve().parent
 MIB = 1024 * 1024
+
+
+def package_disk(disk: Path, images: dict[str, bytes]) -> dict[str, str]:
+    """Write and verify the command volume with reproducible FAT metadata."""
+    # 2000-01-01 UTC is representable by FAT. Limit this test clock to
+    # mtools and set the serial explicitly: mformat draws it separately.
+    disk = disk.absolute()
+    env = dict(os.environ, TZ="UTC0", SOURCE_DATE_EPOCH="946684800")
+
+    def run(*command):
+        subprocess.run(command, cwd=disk.parent, check=True, timeout=40, env=env)
+
+    run("mformat", "-C", "-i", disk, "-N", "0x20000101", "-T", "8192", "-c", "1", "::")
+    run("mmd", "-i", disk, "::/pkg")
+    checksums = {}
+    for image, data in images.items():
+        run("mcopy", "-i", disk, image, "::/pkg/")
+        copied = subprocess.check_output(["mcopy", "-i", disk, f"::/pkg/{image}", "-"],
+                                         timeout=10, env=env)
+        if copied != data:
+            raise ValueError(f"package round-trip failed for {image}")
+        checksums[image] = hashlib.sha256(data).hexdigest()
+    content = disk.read_bytes()
+    if len(content) != 4 * MIB or content[54:62] != b"FAT16   ":
+        raise ValueError("expected a 4 MiB FAT16 volume")
+    return checksums
 
 
 def main():
@@ -139,9 +166,7 @@ def main():
             "/entry:mainCRTStartup", "/out:winhome.exe", "winhome.obj", *libraries)
 
         disk = root / ("desktop-pe.img" if args.raw_pe else "desktop-v2.img")
-        run("mformat", "-C", "-i", disk, "-T", "8192", "-c", "1", "::")
-        run("mmd", "-i", disk, "::/pkg")
-        checksums = {}
+        images = {}
         programs = [(name, 1) for name in linux] + [("winhome.exe", 3)]
         for program, platform in programs:
             if args.raw_pe and platform == 3:
@@ -156,15 +181,8 @@ def main():
                 data = (root / image).read_bytes()
                 if data[:12] != b"ORBIMG\x02\x01" + platform.to_bytes(4, "little"):
                     raise ValueError(f"unexpected platform or format for {image}")
-            run("mcopy", "-i", disk, image, "::/pkg/")
-            copied = subprocess.check_output(["mcopy", "-i", disk, f"::/pkg/{image}", "-"],
-                                             timeout=10)
-            if copied != data:
-                raise ValueError(f"package round-trip failed for {image}")
-            checksums[image] = hashlib.sha256(data).hexdigest()
-        content = disk.read_bytes()
-        if len(content) != 4 * MIB or content[54:62] != b"FAT16   ":
-            raise ValueError("expected a 4 MiB FAT16 volume")
+            images[image] = data
+        checksums = package_disk(disk, images)
         args.out.mkdir(parents=True)
         for name in dict.fromkeys([*checksums, "winhome.exe", disk.name]):
             with (args.out / name).open("xb") as output:

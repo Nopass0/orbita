@@ -1,13 +1,61 @@
 """Check that the Win64 disk probe detects eager reads and conversions."""
+import hashlib
+import os
 from pathlib import Path
 import runpy
+import shutil
 import sys
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 from subprocess import CompletedProcess
 
 sys.path.insert(0, str(Path(__file__).parent))
 probe = runpy.run_path(str(Path(__file__).with_name("qemu-desktop-files.py")))
+
+
+class DesktopDiskTest(unittest.TestCase):
+    @staticmethod
+    def package(disk, images):
+        builder = Path(__file__).parent / "fixtures" / "desktop-files" / "build.py"
+        return runpy.run_path(str(builder))["package_disk"](disk, images)
+
+    @unittest.skipUnless(all(shutil.which(cmd) for cmd in ("mformat", "mmd", "mcopy")),
+                         "requires mtools for the FAT16 comparison")
+    def test_command_disk_matches_across_host_clocks_and_time_zones(self):
+        images = {"linhome.orbimg": bytes(range(256)), "winhome.exe": b"\x00\tcommand\xff"}
+        checksums = {name: hashlib.sha256(data).hexdigest() for name, data in images.items()}
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            for name, data in images.items():
+                (folder / name).write_bytes(data)
+            disks = []
+            for tz, epoch in (("GMT+9", "978307200"), ("GMT-5", "1704067200")):
+                with patch.dict(os.environ, TZ=tz, SOURCE_DATE_EPOCH=epoch):
+                    path = folder / f"disk-{epoch}.img"
+                    self.assertEqual(self.package(path, images), checksums)
+                    self.assertEqual(os.environ["TZ"], tz)
+                    self.assertEqual(os.environ["SOURCE_DATE_EPOCH"], epoch)
+                    disks.append(path.read_bytes())
+            self.assertEqual(len(disks[0]), 4 * 1024 * 1024)
+            self.assertEqual(disks[0][54:62], b"FAT16   ")
+            self.assertEqual(int.from_bytes(disks[0][39:43], "little"), 0x20000101)
+            # The first root entry is /pkg. FAT stores local time in both
+            # the creation and modification fields, so verify midnight UTC.
+            data = disks[0]
+            sector = int.from_bytes(data[11:13], "little")
+            reserved = int.from_bytes(data[14:16], "little")
+            sectors_per_fat = int.from_bytes(data[22:24], "little")
+            root = (reserved + data[16] * sectors_per_fat) * sector
+            self.assertEqual(data[root:root + 11], b"PKG        ")
+            self.assertEqual(data[root + 14:root + 18], b"\x00\x00\x21\x28")
+            self.assertEqual(data[root + 22:root + 26], b"\x00\x00\x21\x28")
+            self.assertTrue(disks[0] == disks[1])
+
+    def test_command_disk_still_rejects_a_changed_file(self):
+        with (patch("subprocess.run"), patch("subprocess.check_output", return_value=b"bad"),
+              self.assertRaisesRegex(ValueError, "package round-trip failed")):
+            self.package(Path("disk.img"), {"winhome.exe": b"expected"})
 
 
 class DesktopFilesTest(unittest.TestCase):
