@@ -301,6 +301,64 @@ fn credential_mode_include_never_grants_transport_outside_the_document_origin() 
 }
 
 #[test]
+fn absent_javascript_credentials_stay_distinct_from_explicit_header_text() {
+    let mut ctx = Realm::new([0x42; 64]).unwrap();
+    run(&mut ctx, "", Mode::Browser);
+    run(
+        &mut ctx,
+        r#"[0,[[1,0,"html",[],""],[2,1,"head",[],""],[3,1,"body",[],""]],"https://example.test/",[390,804,true,true,false,"en",100,0,0,0,true],[],125]"#,
+        Mode::Message,
+    );
+    run(
+        &mut ctx,
+        r#"
+        const deny=(...args)=>fetch(...args).catch(()=>{});
+        const headers=new Headers({Authorization:undefined});
+        if(headers.get("authorization")!=="undefined")throw 1;
+        const request=new Request("/guest",{headers});
+        const copy=request.clone();
+        headers.set("authorization","undefined");
+        deny("/literal",{headers});
+        fetch(copy);
+        request.headers.set("authorization",null);
+        if(request.headers.get("AUTHORIZATION")!=="null")throw 2;
+        fetch(request);
+        request.headers.set("authorization","null");
+        deny(request);
+        request.headers.set("authorization",undefined);
+        request.headers.append("authorization","private");
+        deny(request);
+        copy.headers.delete("authorization");
+        copy.headers.set("authorization",{toString:()=>"undefined"});
+        deny(copy);
+        deny("/private",{headers:{Authorization:undefined,Cookie:"private"}});
+        deny("http://example.test/",{headers:{Authorization:null}});
+        const xhr=new XMLHttpRequest();
+        xhr.open("GET","/xhr");
+        xhr.setRequestHeader("Authorization",undefined);
+        xhr.send();
+        fetch("/post",{method:"POST",body:"{}",headers:{Authorization:null,"Client-Id":"web"}});
+        "#,
+        Mode::Script,
+    );
+    run(&mut ctx, "[2]", Mode::Message);
+    let reply = run(&mut ctx, "__orbita.flush()", Mode::Value);
+    let frame: Value = serde_json::from_str(&reply).unwrap();
+    assert_eq!(frame[7], 0);
+    assert_eq!(
+        frame[2],
+        serde_json::json!([
+            [1, "https://example.test/guest", null, true],
+            [2, "https://example.test/guest", null, true],
+            [3, "https://example.test/xhr", null, true],
+            [4, "https://example.test/post", "text/plain;charset=UTF-8", "{}", false,
+                [["client-id", "web"]]]
+        ])
+    );
+    Change::decode(&reply).unwrap();
+}
+
+#[test]
 fn request_headers_can_be_edited_but_must_pass_again_at_dispatch() {
     let mut ctx = Realm::new([0x29; 64]).unwrap();
     run(&mut ctx, "", Mode::Browser);

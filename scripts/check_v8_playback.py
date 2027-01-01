@@ -358,17 +358,18 @@ def check_fetch_fields(worker):
             "Accept-Language":"en-GB, en;q=0.9","Content-Language":"en"}});
         const req=new Request(url,{method:"POST",body:"{}",credentials:"include",headers:{"Client-ID":"app.1"}});
         if(req.credentials!=="include" || req.mode!=="cors")throw Error();
-        req.headers.set("Authorization","");
+        req.headers.set("Authorization",null);
         req.headers.set("Cookie","privateValue");
         fetch(req).catch(()=>denied++);
         if(req.bodyUsed)throw Error();
         req.headers.delete("Cookie");
         fetch(req);
-        if(!req.bodyUsed || req.headers.get("Authorization")!=="")throw Error();
+        if(!req.bodyUsed || req.headers.get("Authorization")!=="null")throw Error();
         const xhr=new XMLHttpRequest();
         xhr.open("GET",url);
         xhr.withCredentials=true;
         xhr.setRequestHeader("X-Api-Version","2");
+        xhr.setRequestHeader("Authorization",undefined);
         xhr.send();
     """
     boot = BOOT.copy() + [(0, script), (4, "[2]"), (0, "if(denied!==21) throw Error()")]

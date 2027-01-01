@@ -88,10 +88,16 @@ function runTimers() {
         if (--quota===0) break;
     }
 }
+// Preserve Web IDL's visible string while distinguishing an optional
+// JS value that was never supplied from literal text chosen by the page.
+const absentAuthorization=new WeakMap();
 class Headers {
     constructor(values=[]) {
         this._m=new Map();
         for (const [k,v] of (values[Symbol.iterator]?values:Object.entries(values))) this.append(k,v);
+        const missing=absentAuthorization.get(values);
+        if(missing!==undefined && this._m.get("authorization")===missing)
+            absentAuthorization.set(this,missing);
     }
     set(k,v) {
         const key=string(k).toLowerCase(),value=string(v);
@@ -103,12 +109,20 @@ class Headers {
         while (start<end && (value[start]===" " || value[start]==="\t")) start++;
         while (end>start && (value[end-1]===" " || value[end-1]==="\t")) end--;
         this._m.set(key,value.slice(start,end));
+        if(key==="authorization") {
+            if(v===null || v===undefined) absentAuthorization.set(this,value);
+            else absentAuthorization.delete(this);
+        }
     }
     append(k,v) { this.set(k,this.has(k)?this.get(k)+", "+v:v); }
     forEach(fn,scope) { for(const [k,v] of this) fn.call(scope,v,k,this); }
     has(k) { return this._m.has(string(k).toLowerCase()); }
     get(k) { return this._m.get(string(k).toLowerCase()) ?? null; }
-    delete(k) { this._m.delete(string(k).toLowerCase()); }
+    delete(k) {
+        const key=string(k).toLowerCase();
+        if(key==="authorization") absentAuthorization.delete(this);
+        this._m.delete(key);
+    }
     entries() { return this._m.entries(); }
     keys() { return this._m.keys(); }
     values() { return this._m.values(); }
@@ -374,10 +388,11 @@ function requestPayload(req) {
     let range=null,kind=null,fields=null,bytes=0;
     for(const [name,value] of req.headers) {
         if(name==="accept" && value==="*/*") continue;
-        // Omit only an empty placeholder, without modifying Headers.
-        // Explicit tokens are checked again on the native side. There
-        // are no ambient credentials or automatic authorization retries.
-        if(name==="authorization" && value==="") continue;
+        // No ambient credentials or authorization retries. Only a genuine
+        // nullish JS input may omit its placeholder on an HTTPS request.
+        if(name==="authorization" && (value==="" ||
+            (bodyInfo(req).secure && (value==="undefined" || value==="null") &&
+             absentAuthorization.get(req.headers)===value))) continue;
         // Elide a restatement of the default. Native code limits an
         // anonymous language override to the primary subtag too.
         if(name==="accept-language") {
