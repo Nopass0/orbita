@@ -9,6 +9,7 @@ import tarfile
 import tempfile
 
 import deb_command as deb
+import discord_asar_report as asar
 import discord_module_report as module
 import source_layout
 import source_reader_probe
@@ -207,6 +208,9 @@ def inventory(raw, work, *, module_report=False):
             elif suffix := next((s for s in DATA if name == s or name.endswith("/" + s)), None):
                 if suffix in data:
                     raise ValueError("ambiguous client resource")
+                if module_report and suffix == "resources/app.asar":
+                    data[suffix] = asar.inspect(stream, head, item.size)
+                    return
                 digest = hashlib.sha256(head)
                 total = len(head)
                 while chunk := stream.read(1 << 20):
@@ -255,7 +259,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--module-report", action="store_true",
-                        help="check the reviewed media library and updater addon with the local source_module tool")
+                        help="inspect the pinned archive and check the library and native addon with source_module")
     args = parser.parse_args()
     report = inspect(module_report=args.module_report)
     with args.output.open("x", encoding="utf-8") as output:

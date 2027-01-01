@@ -1,0 +1,109 @@
+"""A known byte count does not imply that an Electron script executed."""
+from hashlib import sha256
+from io import BytesIO
+import json
+from pathlib import Path
+import struct
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import discord_asar_report as asar
+import discord_client as client
+import discord_client_release as bundle
+from test_discord_client import package
+
+
+def encode(header, body=b""):
+    if isinstance(header, dict):
+        header = json.dumps(header, separators=(",", ":")).encode()
+    padding = bytes(-len(header) % 4)
+    count = len(header) + len(padding)
+    return struct.pack("<4I", 4, count + 8, count + 4, len(header)) + header + padding + body
+
+
+def fixture(main="./dist/private.js"):
+    manifest = json.dumps({"main": main}).encode()
+    source = b"never read as code" * 65536
+    tree = {"files": {
+        "dist": {"files": {"private.js": {"offset": "0", "size": len(source)}}},
+        "package.json": {"offset": str(len(source)), "size": len(manifest)},
+        "local": {"unpacked": True, "size": 1024},
+        "alias": {"link": "dist/private.js"},
+    }}
+    return encode(tree, source + manifest), len(source), len(manifest)
+
+
+def pin(raw):
+    return len(raw), sha256(raw).hexdigest()
+
+
+class StaticArchive(unittest.TestCase):
+    def test_layout_uses_absolute_byte_ranges_and_handles_an_entry_larger_than_one_mib(self):
+        raw, body, meta = fixture()
+        prefix = len(raw) - body - meta
+        with patch.object(bundle, "ARCHIVE_PIN", pin(raw)):
+            result = asar.inspect(BytesIO(raw[20:]), raw[:20], len(raw))
+        self.assertEqual(result, dict(bytes=len(raw), sha256=pin(raw)[1], layout=dict(
+            prefix_bytes=prefix, packed_files=2, manifest=dict(offset=prefix + body, bytes=meta),
+            main=dict(offset=prefix, bytes=body))))
+        self.assertGreater(body, 1 << 20)
+        for detail in ("private", "dist", "alias", "local", "never read"):
+            self.assertNotIn(detail, json.dumps(result))
+
+    def test_pin_is_verified_before_any_internal_parsing(self):
+        raw = fixture()[0]
+        with patch.object(bundle, "ARCHIVE_PIN", pin(raw)), patch.object(asar, "_layout") as layout:
+            for value, size in [(raw, len(raw)+1), (raw[:-1], len(raw)), (raw+b"!", len(raw)),
+                                (raw[:-1]+b"!", len(raw))]:
+                with self.assertRaises(ValueError):
+                    asar.inspect(BytesIO(value[20:]), value[:20], size)
+            layout.assert_not_called()
+
+    def test_no_following_links_external_files_paths_or_import_fallbacks(self):
+        for name in ("alias", "local", "../dist/private.js", "/dist/private.js", "dist/private", 42, None):
+            self.assertNotIn("main", asar._layout(fixture(name)[0]))
+        self.assertNotIn("manifest", asar._layout(encode({"files": {}})))
+
+    def test_rejects_invalid_framing_invalid_objects_and_duplicate_keys(self):
+        valid = encode({"files": {}})
+        for offset in (0, 4, 8, 12):
+            with self.assertRaises(ValueError):
+                asar._layout(valid[:offset] + bytes(4) + valid[offset+4:])
+        for raw in (valid[:15], valid[:-1], encode(b"[]"), encode(b"broken"), encode(b'{"files":1,"files":{}}'),
+                    encode(b"\xff"), encode({"files": {}})[:-1]+b"!"):
+            with self.assertRaises(ValueError):
+                asar._layout(raw)
+
+    def test_only_disjoint_owned_ranges_with_real_lengths_and_offsets_are_counted(self):
+        ok = dict(offset="0", size=3)
+        for bad in (dict(ok, size=True), dict(ok, size=-1), dict(ok, offset="01"),
+                    dict(ok, offset=0), dict(ok, offset="3"), dict(ok, link="other"),
+                    dict(ok, unpacked=True), dict(ok, unpacked=1), dict(ok, files={})):
+            with self.assertRaises(ValueError):
+                asar._layout(encode({"files": {"x": bad}}, b"abc"))
+        for files in ({"x": ok, "y": ok}, {"..": ok}, {"x/y": ok}, {"x\\y": ok}, {"": ok}):
+            with self.assertRaises(ValueError):
+                asar._layout(encode({"files": files}, b"abc"))
+
+    def test_manifest_tree_depth_and_padding_are_bounded(self):
+        root = {"files": {}}
+        for _ in range(33):
+            root = {"files": {"child": root}}
+        too_many = {"files": {str(i): {"offset": "0", "size": 0} for i in range(8193)}}
+        too_large = {"files": {"package.json": {"offset": "0", "size": 131073}}}
+        padded = encode(b'{"files":{}} ')
+        for raw in (encode(root), encode(too_many), encode(too_large, bytes(131073)), padded[:-1]+b"!"):
+            with self.assertRaises(ValueError):
+                asar._layout(raw)
+
+    def test_inventory_adds_the_layout_only_to_the_requested_static_report(self):
+        raw = fixture()[0]
+        pair = ("files/libffmpeg.so", b"\x7fELF"+bytes(32)), ("files/resources/app.asar", raw)
+        with (tempfile.TemporaryDirectory() as work, patch.object(bundle, "ARCHIVE_PIN", pin(raw)),
+              patch.object(client, "inspect_image", return_value={}), patch.object(client.module, "inspect")):
+            baseline = client.inventory(package(*pair), Path(work))
+            result = client.inventory(package(*pair), Path(work), module_report=True)
+            self.assertNotIn("layout", baseline["resources"][bundle.ARCHIVE])
+            self.assertEqual(result["resources"][bundle.ARCHIVE]["layout"], asar._layout(raw))
+            self.assertEqual(list(Path(work).iterdir()), [])
