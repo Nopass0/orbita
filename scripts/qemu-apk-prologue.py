@@ -3,7 +3,8 @@
 
 The only allowed input here is a pinned third-party Telegram-FOSS 10.14.3
 beta release. Neither the package nor its native libraries run on the host.
-Requires test-android-bootstrap on the selected guest platform.
+The normal Phone build uses --stream-launch --release-card. Detailed guest
+measurements require test-android-bootstrap on the selected platform.
 """
 from pathlib import Path
 import hashlib
@@ -352,10 +353,12 @@ def check(args, apk):
                                               apk_foss_stream.installed_totals(args.arm), arm=args.arm,
                                               cpus=args.cpus or 2, check_scan=args.check_scan,
                                               check_input=args.check_input,
-                                              check_parallel_hashes=args.check_parallel_hashes)
+                                              check_parallel_hashes=args.check_parallel_hashes,
+                                              release_card=args.release_card)
             check_disk(verifier, disk)
-            (phone.out / "stream.json").write_text(json.dumps(report, indent=2) + "\n")
-            print("APK_STREAM_PASS", report, flush=True)
+            name = "release-card.json" if args.release_card else "stream.json"
+            (phone.out / name).write_text(json.dumps(report, indent=2) + "\n")
+            print("APK_RELEASE_CARD_PASS" if args.release_card else "APK_STREAM_PASS", report, flush=True)
             return
         report = apk_foss_review.exercise(phone, key, command, read, android, APK, arm=args.arm)
         check_disk(verifier, disk)
@@ -397,6 +400,8 @@ def main():
     mode.add_argument("--review", action="store_true", help="review both hashes and inspect the APK without executing it")
     mode.add_argument("--stream-launch", action="store_true",
                       help="confirm installation by reference, open twice and unlink from the ordinary Phone card")
+    parser.add_argument("--release-card", action="store_true",
+                        help="compare visible status and disk receipts on a regular Phone build")
     parser.add_argument("--check-input", action="store_true",
                         help="require measured APK review and signed DEX source counts on x86 or ARM64")
     parser.add_argument("--check-scan", action="store_true",
@@ -406,6 +411,9 @@ def main():
     parser.add_argument("--frozen-home", action="store_true",
                         help="use a fixed read-only ARM64 home and check sector counters")
     args = release["parse"](parser)
+    if args.release_card and (not args.stream_launch or args.check_input or args.check_scan
+                              or args.check_parallel_hashes or args.verify_only):
+        parser.error("--release-card requires --stream-launch without diagnostic switches")
     if args.check_parallel_hashes:
         if args.arm or args.cpus != 4 or not args.stream_launch or args.verify_only:
             parser.error("--check-parallel-hashes requires x86 --stream-launch --cpus 4 in a running guest")

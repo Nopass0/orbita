@@ -301,6 +301,60 @@ class Prologue(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     stream.trace(text.replace("pid=8", "pid=7"), arm, totals, 4)
 
+    def test_release_card_cannot_use_probe_lines_faults_or_a_second_boot(self):
+        stream = probe["apk_foss_stream"]
+        for arm in (False, True):
+            totals = stream.installed_totals(arm)
+            text = "\n".join(trace(arm)[:1 + int(arm)])
+            event = "ARM64 APK EL0 code={} calls={} steps={}".format(*totals)
+            stream.retail.boot(text, arm, totals, 0)
+            for bad in ("PANIC:", "APK stream Install", "APK input linked ", "APK prologue ",
+                        "native: Android ring3", "ARM64 fault", text, event):
+                with self.assertRaises(RuntimeError):
+                    stream.retail.boot(text + "\n" + bad, arm, totals, 0)
+            if arm:
+                with self.assertRaises(RuntimeError):
+                    stream.retail.boot(text, arm, totals, 1)
+                text += ("\n" + event)*2
+                with self.assertRaises(RuntimeError):
+                    stream.retail.boot(text, arm, (123, 4, 5), 2)
+            stream.retail.boot(text, arm, totals, 2)
+
+    def test_release_timings_require_four_observations_and_never_invent_process_counts(self):
+        retail = probe["apk_foss_stream"].retail
+        for arm in (False, True):
+            item = retail.Observations(arm, (123, 4, 5))
+            with self.assertRaises(RuntimeError):
+                item.report(probe["APK"], probe["CERT"], 140)
+            item.samples.extend([50, 48, 17, 21])
+            r = item.report(probe["APK"], probe["CERT"], 140)
+            self.assertEqual("el0" in r, arm)
+            self.assertNotIn("guest_open_ms", r)
+            self.assertNotIn("calls", r)
+            self.assertEqual(r["host_tap_to_frame_ns"]["open"], [48, 17])
+
+    def test_release_status_matches_only_complete_pixels_in_the_card(self):
+        retail = probe["apk_foss_stream"].retail
+        from hashlib import sha256
+        black = sha256(bytes((234 - 26)*(287 - 225)*3)).hexdigest()
+        frame = bytearray(480*1040*3)
+        self.assertFalse(retail.matches(frame, retail.PENDING_ONE))
+        self.assertFalse(retail.matches(frame[:-1], black))
+        frame[33] = 234
+        self.assertTrue(retail.matches(frame, black))
+        frame[3*(480*286 + 233)] = 1
+        self.assertFalse(retail.matches(frame, black))
+
+    def test_release_mode_cannot_suppress_requested_measurements(self):
+        for flags in ([], ["--review"], ["--stream-launch", "--check-input"],
+                      ["--stream-launch", "--check-scan"], ["--stream-launch", "--verify-only"],
+                      ["--stream-launch", "--cpus", "4", "--check-parallel-hashes"]):
+            argv = ["prologue", "--out", "unused", "--release-card", "--apk", "unused.apk", *flags]
+            with (patch.object(sys, "argv", argv), patch.object(sys, "stderr", new_callable=StringIO),
+                  patch.dict(probe["main"].__globals__, {"check": lambda *_: self.fail()})):
+                with self.assertRaises(SystemExit):
+                    probe["main"]()
+
     def test_stream_owner_and_source_bind_the_full_receipt(self):
         stream = probe["apk_foss_stream"]
         data = stream.receipt(probe["APK"], probe["CERT"], probe["PACKAGE"])

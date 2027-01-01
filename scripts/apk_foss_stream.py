@@ -3,6 +3,7 @@ import re
 import struct
 import time
 
+import apk_foss_release as retail
 import apk_foss_review as review
 import arm_fixture
 import check_android_native as x86
@@ -206,7 +207,10 @@ def same_open_button(first, again):
 
 
 def exercise(phone, read, android, apk, cert, package, totals, *, arm, cpus=2, check_scan=False,
-             check_input=False, check_parallel_hashes=False):
+             check_input=False, check_parallel_hashes=False, release_card=False):
+    require(not release_card or not (check_scan or check_input or check_parallel_hashes),
+            "release cards have no diagnostic counters")
+    visual = retail.Observations(arm, totals) if release_card else None
     name = "/home/user/Android/" + package
     ref, copy = name + ".ref", name + ".apk"
     expected = receipt(apk, cert, package)
@@ -215,23 +219,36 @@ def exercise(phone, read, android, apk, cert, package, totals, *, arm, cpus=2, c
     _, index, checked = review.inspect_card(phone, android, split=True)
     require(read(ref) is None and read(copy) is None, "unexpected publication before confirmation")
     text = phone.log.read_text(errors="replace")
-    trace(text, arm, totals, 0)
-    scan = scan_report(text, arm=arm, cpus=cpus, size=apk[1], strict=check_scan)
-    if check_parallel_hashes:
-        require_parallel_hashes(scan, apk[1])
+    if visual:
+        visual.check(phone, 0)
+    else:
+        trace(text, arm, totals, 0)
+        scan = scan_report(text, arm=arm, cpus=cpus, size=apk[1], strict=check_scan)
+        if check_parallel_hashes:
+            require_parallel_hashes(scan, apk[1])
+    start = time.monotonic_ns()
     phone.tap(336, 944)
-    wait_action(phone, arm, totals, 1)
+    if not visual:
+        wait_action(phone, arm, totals, 1)
     installed = phone.frame("linked", lambda f: delta(checked, f, sheet, 35) > 0.022
-                            and review.verified_rows(f), timeout=80)
+                            and review.verified_rows(f)
+                            and (not visual or retail.matches(f, retail.INSTALLED)), timeout=80)
+    if visual:
+        visual.observed(phone, start)
     review.check_rows(installed)
     require(review.saved(read, ref) == expected and read(copy) is None, "wrong registration or duplicated APK")
     for attempt in range(2):
         time.sleep(0.7)
+        start = time.monotonic_ns()
         phone.tap(340, 944)
-        wait_action(phone, arm, totals, 2 + attempt)
+        if not visual:
+            wait_action(phone, arm, totals, 2 + attempt)
         stopped = phone.frame("providers-" + str(attempt + 1),
                               lambda f: delta(installed, f, card, 35) > 0.025
-                              and android["contrast"](f, (26, 265, 235, 287), 45) > 140)
+                              and android["contrast"](f, (26, 265, 235, 287), 45) > 140
+                              and (not visual or retail.matches(f, retail.PENDING_ONE)))
+        if visual:
+            visual.observed(phone, start)
         require(read(ref) == expected and read(copy) is None, "opening changed the registration")
         time.sleep(0.7)
         if attempt == 0:
@@ -242,20 +259,35 @@ def exercise(phone, read, android, apk, cert, package, totals, *, arm, cpus=2, c
                                    and delta(installed, f, (40, 884, 214, 978), 35) < 0.012
                                    and delta(installed, f, card) < 0.015 and review.verified_rows(f))
             review.check_rows(restored)
-            trace(phone.log.read_text(errors="replace"), arm, totals, 2)
+            if visual:
+                require(retail.matches(restored, retail.INSTALLED), "stale stop after reopening")
+                visual.check(phone, 1)
+            else:
+                trace(phone.log.read_text(errors="replace"), arm, totals, 2)
     tap(phone, 188, 944)
     phone.frame("confirm-unlink", lambda f: delta(stopped, f, sheet, 40) > 0.12)
     require(read(ref) == expected, "removal without confirmation")
-    trace(phone.log.read_text(errors="replace"), arm, totals, 3)
+    if visual:
+        visual.check(phone, 2)
+    else:
+        trace(phone.log.read_text(errors="replace"), arm, totals, 3)
     time.sleep(0.7)
+    start = time.monotonic_ns()
     phone.tap(334, 944)
-    wait_action(phone, arm, totals, 4)
+    if not visual:
+        wait_action(phone, arm, totals, 4)
     phone.frame("unlinked", lambda f: delta(index, f, card) < 0.02)
+    if visual:
+        visual.observed(phone, start)
     until = time.monotonic() + 70
     while read(ref) is not None:
         require(time.monotonic() < until, "registration remained on disk")
         time.sleep(0.35)
     text = phone.log.read_text(errors="replace")
+    if visual:
+        visual.check(phone, 2)
+        require(read(copy) is None, "unexpected APK copy after removal")
+        return visual.report(apk, cert, len(expected))
     times = trace(text, arm, totals, 4)
     require(scan == scan_report(text, arm=arm, cpus=cpus, size=apk[1], strict=check_scan),
             "scan changed during execution")
