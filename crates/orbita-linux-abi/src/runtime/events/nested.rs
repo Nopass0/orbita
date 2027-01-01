@@ -1,6 +1,8 @@
 //! An epoll fd can itself be monitored. Its only public readiness is a
 //! readable queue. A parent never receives, latches or disarms child events.
-use super::{BTreeMap, EpollSet, IN, OUT, RDNORM, Rc, RefCell, Result, Source, WRNORM, delivery};
+use super::{
+    BTreeMap, EpollSet, IN, Key, OUT, RDNORM, Rc, RefCell, Result, Source, WRNORM, delivery,
+};
 use alloc::boxed::Box;
 
 pub(super) type Id = *const RefCell<delivery::Queue>;
@@ -31,10 +33,13 @@ pub(super) fn admit(
             self.heights.insert(id, None);
             let queue = node.borrow();
             let sources = self.sources;
-            let children = queue.watches.keys().filter_map(|fd| match sources.get(fd) {
-                Some(Source::Queue(q)) => Some(q),
-                _ => None,
-            });
+            let children = queue
+                .watches
+                .keys()
+                .filter_map(|key| match sources.get(&key.live) {
+                    Some(Source::Queue(q)) => Some(q),
+                    _ => None,
+                });
             let extra = Rc::ptr_eq(node, self.parent).then_some(self.child);
             let mut height = 0;
             for lower in children.chain(extra) {
@@ -65,11 +70,17 @@ pub(super) fn admit(
 #[derive(Default, Clone)]
 pub(super) struct Signals {
     epoch: u64,
-    prior: BTreeMap<i32, Snapshot>,
+    prior: BTreeMap<Key, Snapshot>,
 }
 
 impl Signals {
-    fn observe(&mut self, fd: i32, ready: u32, generation: (u64, u64)) {
+    pub(super) fn transfer(&mut self, old: Key, new: Key) {
+        if let Some(prior) = self.prior.remove(&old) {
+            self.prior.insert(new, prior);
+        }
+    }
+
+    fn observe(&mut self, fd: Key, ready: u32, generation: (u64, u64)) {
         if ready == 0 {
             if let Some(old) = self.prior.get_mut(&fd) {
                 old.0 = 0;
@@ -89,13 +100,13 @@ impl Signals {
 }
 
 impl delivery::Queue {
-    pub(super) fn forget(&mut self, fd: i32) {
+    pub(super) fn forget(&mut self, fd: Key) {
         if let Some(signals) = &mut self.signals {
             signals.prior.remove(&fd);
         }
     }
 
-    pub(super) fn remove(&mut self, fd: i32) -> Option<super::Watch> {
+    pub(super) fn remove(&mut self, fd: Key) -> Option<super::Watch> {
         self.forget(fd);
         self.watches.remove(&fd)
     }
@@ -122,13 +133,13 @@ impl Scan {
         let queue = &mut *queue;
         let signals = queue.signals.get_or_insert_with(Box::default);
         let mut pending = false;
-        for (&fd, watch) in &queue.watches {
+        for (&key, watch) in &queue.watches {
             if watch.mask == 0 {
                 continue;
             }
-            if let Some(inner) = sources.get(&fd) {
+            if let Some(inner) = sources.get(&key.live) {
                 let (_, ready, generation) = watch.probe(inner, sources, self);
-                signals.observe(fd, ready, generation);
+                signals.observe(key, ready, generation);
                 pending |= ready != 0;
             }
         }

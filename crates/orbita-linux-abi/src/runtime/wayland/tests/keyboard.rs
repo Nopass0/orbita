@@ -548,6 +548,15 @@ fn shortcuts_wake_the_second_presented_toplevel_without_new_frames_and_stop_on_u
 
 #[test]
 fn one_recvmsg_after_a_single_epoll_edge_delivers_seat_and_keymap() {
+    keymap_after_epoll(false);
+}
+
+#[test]
+fn an_unread_keymap_stays_watched_when_the_client_keeps_only_a_duplicate() {
+    keymap_after_epoll(true);
+}
+
+fn keymap_after_epoll(split: bool) {
     use crate::runtime::environment;
     let mut fs = Store::new();
     let mut env = environment(&mut fs);
@@ -583,9 +592,22 @@ fn one_recvmsg_after_a_single_epoll_edge_delivers_seat_and_keymap() {
         &[Word(4), Text("wl_seat"), Word(4), Word(12)],
     )
     .unwrap();
+    let wait = [ep, p + 224, 1, 0, 0, 0];
+    if split {
+        send(&mut m, &batch);
+        assert_eq!(m.event_syscall(232, wait), Ok(1));
+        assert_eq!(m.files(0, [fd, p, 32, 0, 0, 0]), Ok(32));
+        batch.clear();
+    }
     event(&mut batch, 12, 1, &[Word(13)]).unwrap();
     send(&mut m, &batch);
-    let wait = [ep, p + 224, 1, 0, 0, 0];
+    let fd = if split {
+        let alias = m.files(32, [fd, 0, 0, 0, 0, 0]).unwrap();
+        assert!(m.close_fd(fd as i32));
+        alias
+    } else {
+        fd
+    };
     assert_eq!(m.event_syscall(232, wait), Ok(1));
     assert_eq!(m.vm.word(p + 228), Ok(19));
     m.vm.write(p, &[0; 160]).unwrap();
@@ -599,13 +621,15 @@ fn one_recvmsg_after_a_single_epoll_edge_delivers_seat_and_keymap() {
     ] {
         m.vm.put(p + off, value).unwrap();
     }
-    assert_eq!(m.message(fd as i32, p, 0, false), Ok(64));
+    let expected = if split { 32 } else { 64 };
+    assert_eq!(m.message(fd as i32, p, 0, false), Ok(expected));
     assert_eq!(m.vm.word(p + 40), Ok(24));
     assert_eq!(m.vm.word(p + 48).unwrap() as u32, 0);
     let map = m.vm.word(p + 80).unwrap() & 0xffff_ffff;
-    let bytes = m.vm.read(p + 256, 64).unwrap();
+    let bytes = m.vm.read(p + 256, expected as usize).unwrap();
     let mut rest = &bytes[..];
-    for (id, op) in [(12, 0), (12, 1), (13, 0), (13, 5)] {
+    let events = [(12, 0), (12, 1), (13, 0), (13, 5)];
+    for &(id, op) in &events[if split { 2 } else { 0 }..] {
         let (mut row, length) = Request::read(rest).unwrap().unwrap();
         assert_eq!((row.id, row.opcode), (id, op));
         if (id, op) == (13, 0) {

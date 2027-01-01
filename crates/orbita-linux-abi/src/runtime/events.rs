@@ -8,6 +8,8 @@ use alloc::rc::{Rc, Weak};
 use crate::time::Duration;
 
 mod delivery;
+mod identity;
+use identity::Key;
 mod nested;
 #[cfg(test)]
 mod nested_tests;
@@ -19,6 +21,8 @@ use pipe::Pipe;
 mod poll_queue;
 #[cfg(test)]
 mod local_poll;
+#[cfg(test)]
+mod aliases;
 
 pub(super) const IN: u32 = 1;
 pub(super) const OUT: u32 = 4;
@@ -69,7 +73,7 @@ struct Counter {
 enum Source {
     Timer(Rc<RefCell<timer::Timer>>),
     Changes(Rc<RefCell<inotify::Queue>>),
-    Process(Rc<super::process::pidfd::Handle>),
+    Process(Rc<super::process::pidfd::Handle>, Rc<()>),
     Socket(super::sockets::Shared),
     Counter {
         count: Rc<RefCell<Counter>>,
@@ -105,8 +109,8 @@ impl<'a> QueueScan<'a> {
         }
         // A readable epoll descriptor exposes neither the flags nor the
         // user data of the inner descriptor. Only epoll_wait delivers it.
-        let pending = queue.borrow().watches.iter().any(|(fd, watch)| {
-            watch.mask != 0 && sources.get(fd).is_some_and(|s| watch.probe(s, sources, &mut self.nested).1 != 0)
+        let pending = queue.borrow().watches.iter().any(|(key, watch)| {
+            watch.mask != 0 && sources.get(&key.live).is_some_and(|s| watch.probe(s, sources, &mut self.nested).1 != 0)
         });
         let ready = if pending { IN | RDNORM } else { 0 };
         self.last = Some((queue, ready));
@@ -233,7 +237,7 @@ fn poll_class(observed: &mut Interests, source: Option<&Source>, interest: u32) 
         }
         Some(Source::Timer(_)) => 16,
         Some(Source::Changes(_)) => 32,
-        Some(Source::Process(_)) => 64,
+        Some(Source::Process(..)) => 64,
         Some(Source::Queue(_)) => 128,
         None => 256,
     };
@@ -294,7 +298,7 @@ impl Source {
             Self::Queue(_) => 0,
             Self::Timer(timer) => timer.borrow().ready(),
             Self::Changes(q) => q.borrow().ready(),
-            Self::Process(handle) => handle.ready(),
+            Self::Process(handle, _) => handle.ready(),
             Self::Socket(s) => {
                 let mut socket = s.borrow_mut();
                 let mut mask = socket.ready();
@@ -341,15 +345,20 @@ impl Events {
         self.0.contains_key(&n)
     }
     pub(super) fn close(&mut self, n: i32) {
-        self.0.remove(&n);
-        for fd in self.0.values_mut() {
-            if let Source::Queue(map) = fd {
-                map.borrow_mut().remove(n);
+        let Some(source) = self.0.remove(&n) else { return };
+        // Only search for aliases when at least one queue used this fd.
+        // All queues in this table can use the same surviving descriptor.
+        let mut alias = None;
+        for entry in self.0.values() {
+            if let Source::Queue(queue) = entry {
+                queue.borrow_mut().detach(n, || *alias.get_or_insert_with(|| {
+                    self.0.iter().find_map(|(&fd, s)| s.same(&source).then_some(fd))
+                }));
             }
         }
     }
     pub(super) fn process(&self, fd: i32) -> Option<u64> {
-        if let Source::Process(handle) = self.0.get(&fd)? {
+        if let Source::Process(handle, _) = self.0.get(&fd)? {
             Some(handle.pid)
         } else {
             None
@@ -389,11 +398,12 @@ impl Events {
         // inspect the endpoint if a watch actually has a latched edge.
         let mut ready = None;
         for obj in self.0.values() {
-            if let Source::Queue(map) = obj
-                && let Some(w) = map.borrow_mut().watches.get_mut(&fd)
-                && w.last != 0
-            {
-                w.last &= *ready.get_or_insert_with(|| self.0.get(&fd).map_or(0, Source::ready));
+            if let Source::Queue(map) = obj {
+                for (_, watch) in map.borrow_mut().watches.range_mut(Key::bound(fd)) {
+                    if watch.last != 0 {
+                        watch.last &= *ready.get_or_insert_with(|| self.0.get(&fd).map_or(0, Source::ready));
+                    }
+                }
             }
         }
     }
@@ -479,41 +489,44 @@ impl Events {
         if ep == fd {
             return Err(22);
         }
-        if !self.has(fd) {
-            return Err(1);
-        }
+        let source = self.0.get(&fd).ok_or(1)?;
         let Source::Queue(watches) = self.0.get(&ep).ok_or(9)? else {
             return Err(22);
         };
-        if let Some(Source::Queue(other)) = self.0.get(&fd) {
+        let key = watches.borrow().key(&self.0, fd, source)?;
+        if let Source::Queue(other) = source {
             if Rc::ptr_eq(other, watches) {
                 return Err(22);
             }
-            if op == 1 && !watches.borrow().watches.contains_key(&fd) {
+            if op == 1 && !watches.borrow().watches.contains_key(&key) {
                 nested::admit(&self.0, watches, other)?;
             }
         }
         let mut queue = watches.borrow_mut();
         if op == 2 {
-            queue.remove(fd).ok_or(2)?;
+            queue.remove(key).ok_or(2)?;
             return Ok(0);
         }
         if op != 1 && op != 3 {
             return Err(22);
         }
-        if op == 1 && queue.watches.contains_key(&fd) {
+        if op == 1 && queue.watches.contains_key(&key) {
             return Err(17);
         }
-        if op == 3 && !queue.watches.contains_key(&fd) {
+        // Retained aliases must not multiply the previous per-queue bound.
+        if op == 1 && queue.watches.len() >= super::DESCRIPTOR_LIMIT as usize {
+            return Err(28);
+        }
+        if op == 3 && !queue.watches.contains_key(&key) {
             return Err(2);
         }
         let mut data = [0; 12];
         vm.copy_out(p, &mut data)?;
         let mask = u32::from_le_bytes(data[..4].try_into().unwrap()) | HUP | ERR;
         let data = u64::from_le_bytes(data[4..].try_into().unwrap());
-        queue.forget(fd);
+        queue.forget(key);
         queue.watches.insert(
-            fd,
+            key,
             Watch {
                 data,
                 mask,
@@ -644,12 +657,12 @@ impl Machine<'_> {
         handle: Rc<super::process::pidfd::Handle>,
         flags: u64,
     ) -> Result<u64> {
-        self.event(Source::Process(handle), 0x80000 | 2 | flags)
+        self.event(Source::Process(handle, Rc::new(())), 0x80000 | 2 | flags)
     }
 
     fn event(&mut self, obj: Source, flags: u64) -> Result<u64> {
         let name = match &obj {
-            Source::Process(_) => "pidfd",
+            Source::Process(..) => "pidfd",
             Source::Socket(_) => "socket",
             Source::Counter { .. } => "eventfd",
             Source::Timer(_) => "timerfd",

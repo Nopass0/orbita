@@ -88,6 +88,7 @@ use files::Descriptor;
 
 const BREAK_SIZE: u64 = 64 << 20;
 const MAX_IO: usize = 1 << 20;
+const DESCRIPTOR_LIMIT: u64 = 256;
 
 // CLI programs share the caller's overlay. A paused browser keeps a
 // private, owned overlay across successive requests on the same thread.
@@ -317,7 +318,7 @@ impl<'a> Machine<'a> {
                 3 => (stack::SIZE, stack::SIZE),
                 4 => (0, 0),
                 6 => (128, 128),
-                7 => (256, 256),
+                7 => (DESCRIPTOR_LIMIT, DESCRIPTOR_LIMIT),
                 8 => (0, 0),
                 _ => (u64::MAX, u64::MAX),
             }),

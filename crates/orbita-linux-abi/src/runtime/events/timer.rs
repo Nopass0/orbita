@@ -189,8 +189,8 @@ impl super::Events {
             .watches
             .iter()
             .filter(|(_, watch)| watch.mask & (IN | super::RDNORM) != 0)
-            .filter_map(|(&fd, watch)| {
-                let source = self.0.get(&fd)?;
+            .filter_map(|(key, watch)| {
+                let source = self.0.get(&key.live)?;
                 if let Source::Queue(child) = source {
                     let id = Rc::as_ptr(child);
                     if let Some(due) = seen.get(&id) {
