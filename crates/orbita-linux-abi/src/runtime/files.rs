@@ -850,8 +850,14 @@ impl Machine<'_> {
                 }
                 return self.capture.as_mut().ok_or(9)?.write(channel, data);
             }
-            self.output.extend_from_slice(data);
-            self.flush(false);
+            // The native backend deliberately emits no application text
+            // through println!. Keep the checked read above, but don't copy
+            // discarded output into a second buffer or scan for line ends.
+            #[cfg(feature = "tools")]
+            {
+                self.output.extend_from_slice(data);
+                self.flush(false);
+            }
         } else {
             let f = self.fd(n)?.clone();
             if f.status() & 3 == 0 {
@@ -958,18 +964,23 @@ impl Machine<'_> {
     }
 
     pub(super) fn flush(&mut self, done: bool) {
-        while !self.output.is_empty() {
-            let take = match self.output.iter().take(1024).position(|&b| b == b'\n') {
+        let mut used = 0;
+        while used < self.output.len() {
+            let data = &self.output[used..];
+            let take = match data.iter().take(1024).position(|&b| b == b'\n') {
                 Some(n) => n + 1,
-                None if done || self.output.len() >= 1024 => self.output.len().min(1024),
+                None if done || data.len() >= 1024 => data.len().min(1024),
                 _ => break,
             };
-            let line = &self.output[..take];
+            let line = &data[..take];
             println!(
                 "{}",
                 String::from_utf8_lossy(line.strip_suffix(b"\n").unwrap_or(line))
             );
-            self.output.drain(..take);
+            used += take;
+        }
+        if used != 0 {
+            self.output.drain(..used);
         }
     }
     fn vector(&mut self, n: i32, v: u64, count: u64, write: bool) -> Result<u64> {
@@ -1851,6 +1862,47 @@ mod tests {
         assert_eq!(m.free_fd(-1), Ok(0));
         m.limits[7].0 = 0;
         assert_eq!(m.free_fd(0), Err(24));
+    }
+
+    #[cfg(not(feature = "tools"))]
+    #[test]
+    fn uncaptured_window_output_checks_memory_without_a_second_buffer() {
+        use crate::runtime::console::Capture;
+        let mut fs = Store::new();
+        let mut m = Machine::new(&mut fs, false);
+        Capture::watch_window(&mut m);
+        let p = m.vm.allocate(8192, 4096, 3).unwrap();
+        let alias = m.files(32, [1, 0, 0, 0, 0, 0]).unwrap();
+        m.vm.write(p, &b"x\n".repeat(2048)).unwrap();
+        m.vm.write(p + 4096, b"end").unwrap();
+        assert_eq!(m.files(1, [alias, p, 4099, 0, 0, 0]), Ok(4099));
+        assert_eq!(m.files(1, [1, 0, 27, 0, 0, 0]), Err(14));
+        // The first vector completes even when the next pointer is invalid.
+        m.vm.put(p + 4096, p).unwrap();
+        m.vm.put(p + 4104, 13).unwrap();
+        m.vm.put(p + 4112, 0).unwrap();
+        m.vm.put(p + 4120, 32).unwrap();
+        assert_eq!(m.files(20, [alias, p + 4096, 2, 0, 0, 0]), Ok(13));
+        assert_eq!(m.output.capacity(), 0);
+        assert!(m.capture.as_ref().unwrap().diagnostic().is_empty());
+        m.vm.write(p, b"notice\n").unwrap();
+        assert_eq!(m.files(1, [2, p, 7, 0, 0, 0]), Ok(7));
+        assert_eq!(m.capture.unwrap().diagnostic(), ["stderr  notice"]);
+    }
+
+    #[cfg(feature = "tools")]
+    #[test]
+    fn tool_console_retains_only_the_partial_suffix_between_writes() {
+        let mut fs = Store::new();
+        let mut m = Machine::new(&mut fs, false);
+        m.write_bytes(1, b"a\nb\npart", None).unwrap();
+        assert_eq!(m.output, b"part");
+        m.write_bytes(2, b"ial\n\n", None).unwrap();
+        assert!(m.output.is_empty());
+        m.write_bytes(1, &[b'c'; 2049], None).unwrap();
+        assert_eq!(m.output, b"c");
+        m.flush(true);
+        assert!(m.output.is_empty());
     }
 
     #[test]
