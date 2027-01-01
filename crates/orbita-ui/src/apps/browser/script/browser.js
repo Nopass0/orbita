@@ -321,8 +321,11 @@ Object.defineProperty(Request.prototype,Symbol.toStringTag,{value:"Request",conf
 function authorizationRefusal(value,req) {
     if(!bodyInfo(req).secure) return 6;
     if(value.length>768) return 3;
+    // Do not convert a missing JS credential into a token or a retry.
+    // The observer sees only a category, never a field or token value.
+    if(value==="undefined" || value==="null") return 4;
     if(/^(?:Bearer|OAuth)$/i.test(value)) return 7;
-    return /^(?:Bearer|OAuth) [a-z0-9._~+\/-]+=*$/i.test(value)?0:1;
+    return /^(?:Bearer|OAuth) +[a-z0-9._~+\/-]+=*$/i.test(value)?0:1;
 }
 function requestField(name,value) {
     if(!value || value.length>128 || /[^ -~]/.test(value)) return false;

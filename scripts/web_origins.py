@@ -746,9 +746,10 @@ def header_detail(code, mask):
     if not (0 < kind < len(HEADER_GROUPS) and mask & (1 << (min(kind, 5) - 1))):
         return None
     allowed = ((1, 4) if kind == 2 else (4,) if kind == 3 else
-               (1, 2, 3) if kind < 8 else (1, 2, 3, 5, 6, 7) if kind == 10 else (5,))
+               (1, 2, 3) if kind < 8 else (1, 2, 3, 4, 5, 6, 7) if kind == 10 else (5,))
     if reason in allowed:
-        return dict(group=HEADER_GROUPS[kind], reason=HEADER_ERRORS[reason])
+        detail = "missing_value" if (kind, reason) == (10, 4) else HEADER_ERRORS[reason]
+        return dict(group=HEADER_GROUPS[kind], reason=detail)
     return None
 
 

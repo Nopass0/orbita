@@ -153,13 +153,13 @@ fn valid(name: &str, v: &str) -> bool {
     }
 }
 
-// A single token68 after one SP. No challenges, parameters, duplicate
+// RFC 9110 credentials use 1*SP. No challenges, parameters, duplicate
 // fields joined by commas, passwords or proxy credentials.
 fn explicit_token(value: &str) -> bool {
     let Some((scheme, data)) = value.split_once(' ') else {
         return false;
     };
-    let token = data.trim_end_matches('=');
+    let token = data.trim_start_matches(' ').trim_end_matches('=');
     (scheme.eq_ignore_ascii_case("Bearer") || scheme.eq_ignore_ascii_case("OAuth"))
         && !token.is_empty()
         && token
@@ -314,7 +314,12 @@ mod tests {
 
     #[test]
     fn explicit_http_tokens_stay_single_bounded_and_redacted() {
-        for token in ["Bearer example-token._~+/==", "oAUth example-token"] {
+        for token in [
+            "Bearer example-token._~+/==",
+            "oAUth example-token",
+            "Bearer  example-token",
+            "OAuth   example-token",
+        ] {
             let mut h = FetchHeaders::default();
             assert!(h.insert("authorization", token));
             assert!(!h.insert("authorization", token));
@@ -332,7 +337,10 @@ mod tests {
             "Basic c2FtcGxl",
             "Bearer",
             "Bearer =",
-            "Bearer  sample",
+            "Bearer  ",
+            "Bearer  a b",
+            "null",
+            "undefined",
             "Bearer sam=ple",
             "OAuth test, OAuth other",
             "Bearer \tvalue",

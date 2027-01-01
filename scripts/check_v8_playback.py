@@ -454,10 +454,10 @@ def check_explicit_tokens(worker):
         reject(here,"Bearer "+"x".repeat(745));
         fetch(here,{headers:{Authorization:"Bearer "+"x".repeat(744)}});
         fetch("https://api.example.test/",{method:"POST",body:"{}",
-            headers:{Authorization:"oAuTh page-example._~+/=="}});
+            headers:{Authorization:"oAuTh   page-example._~+/=="}});
         const xhr=new XMLHttpRequest();
         xhr.open("GET",here);
-        xhr.setRequestHeader("Authorization","Bearer local-example");
+        xhr.setRequestHeader("Authorization","Bearer  local-example");
         xhr.send();
         fetch(here);
     """
@@ -475,8 +475,8 @@ def check_explicit_tokens(worker):
     frame = json.loads(raw[17:])
     require(not frame[7] and frame[2] == [
         [1, URL, None, None, True, [["authorization", "Bearer "+"x"*744]]],
-        [2, outside, "text/plain;charset=UTF-8", "{}", True, [["authorization", "oAuTh page-example._~+/=="]]],
-        [3, URL, None, None, True, [["authorization", "Bearer local-example"]]],
+        [2, outside, "text/plain;charset=UTF-8", "{}", True, [["authorization", "oAuTh   page-example._~+/=="]]],
+        [3, URL, None, None, True, [["authorization", "Bearer  local-example"]]],
         [4, URL, None, True],
     ], "incorrect per-request token scope")
 
@@ -498,6 +498,9 @@ def check_first_header(worker):
         ({"Client-Session-ID": "privateValue"}, 16, 69),
         ({"X-Device-ID": "privateValue"}, 16, 77),
         ({"Authorization": "privateValue"}, 16, 81),
+        ({"Authorization": "undefined"}, 16, 84),
+        ({"Authorization": "null"}, 16, 84),
+        ({"Authorization": "OAuth x y"}, 16, 81),
         ({"Authorization": "OAuth "}, 16, 87),
         ({"Authorization": "Bearer " + "x" * 745}, 16, 83),
         ({**dict.fromkeys(fields, "a"), "Pragma": "no-cache",

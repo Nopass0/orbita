@@ -295,13 +295,14 @@ fn counters<const N: usize>(sample: &Value) -> Result<[u16; N], Fault> {
 // A detail only refines a header bit already attributed to this packet.
 // Classes 1..4 match their respective bits, 5..15 refine "other".
 // Codes 1..5 mean value, field count, byte count, method, blocked name.
-// 6 and 7 are exclusive to explicit authorization (transport and absent token).
+// For Authorization, 4 means a missing JS value, 6 and 7 mean an
+// insecure transport and a scheme without its required token.
 #[cfg(feature = "web-request-profile")]
 fn first_header_code(code: u16, reasons: u16) -> Result<u8, Fault> {
     let kind = code >> 3;
     let valid = matches!(
         (kind, code & 7),
-        (1 | 4..=7 | 10, 1..=3) | (2, 1 | 4) | (3, 4) | (8..=15, 5) | (10, 6 | 7)
+        (1 | 4..=7 | 10, 1..=3) | (2, 1 | 4) | (3, 4) | (8..=15, 5) | (10, 4 | 6 | 7)
     );
     if !valid || reasons & (1 << (kind.min(5) - 1)) == 0 {
         return Err(Fault::Message);
