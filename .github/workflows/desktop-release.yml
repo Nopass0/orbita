@@ -40,6 +40,10 @@ on:
         type: boolean
         description: Click RUN in the original offline Yandex browser and require a JavaScript response (jitless-widget-stack)
         default: false
+      fast_typing:
+        type: boolean
+        description: Replay the same 124 address characters at up to 50 per second (requires interactive_page)
+        default: false
       reuse_pair:
         type: boolean
         description: Six clean browser boots comparing immutable pages across exec (requires crashpad, reexec and resource_table)
@@ -88,6 +92,7 @@ jobs:
             [[ "${{ inputs.resource_table }}" == true && "${{ inputs.first_run }}" == false ]]
           fi
           if [[ "${{ inputs.offline_page }}" != false ]]; then [[ "${{ inputs.first_run }}" == true ]]; fi
+          if [[ "${{ inputs.fast_typing }}" == true ]]; then [[ "${{ inputs.interactive_page }}" == true ]]; fi
           if [[ "${{ inputs.interactive_page }}" == true ]]; then
             [[ "${{ inputs.app }}" == yandex && "${{ inputs.offline_page }}" == jitless-widget-stack ]]
           fi
@@ -118,7 +123,7 @@ jobs:
           bash scripts/qemu-ci-cpu.sh kvm
           PYTHONPATH=scripts python3 -B -m unittest test_desktop_release test_desktop_release_data test_make_desktop_usb \
             test_desktop_tool test_source_desktop_tool test_desktop_setup test_desktop_failure test_desktop_crashpad test_desktop_browser \
-            test_desktop_usb_index test_desktop_usb_profile test_desktop_reuse test_desktop_browser_page test_desktop_browser_button test_desktop_child_report test_desktop_resource_counts \
+            test_desktop_usb_index test_desktop_usb_profile test_desktop_reuse test_desktop_browser_page test_desktop_browser_button test_desktop_browser_typing test_desktop_child_report test_desktop_resource_counts \
             test_desktop_vcpu test_desktop_kernel_site test_desktop_tool_public test_desktop_files_public \
             test_desktop_usb_reads test_desktop_tool_reads
       - name: Verify pinned client and offline medium boundaries
@@ -324,6 +329,7 @@ jobs:
           if [[ "${{ inputs.first_run }}" == true ]]; then options+=(--first-run); fi
           if [[ "${{ inputs.offline_page }}" != false ]]; then options+=(--offline-page); fi
           if [[ "${{ inputs.interactive_page }}" == true ]]; then options+=(--interactive-page); fi
+          if [[ "${{ inputs.fast_typing }}" == true ]]; then options+=(--fast-typing); fi
           if [[ "${{ inputs.offline_page }}" == jitless* || "${{ inputs.client_jitless }}" == true ]]; then options+=(--jitless); fi
           if [[ "${{ inputs.offline_page }}" == jitless-widget* || "${{ inputs.offline_page }}" == widget-stack ]]; then options+=(--widget); fi
           if [[ "${{ inputs.offline_page }}" == jitless-widget-* || "${{ inputs.offline_page }}" == widget-stack ]]; then options+=(--widget-file); fi

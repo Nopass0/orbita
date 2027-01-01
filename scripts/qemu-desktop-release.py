@@ -101,12 +101,16 @@ def observe(before, after, *, final=False):
     return result
 
 
-def keyboard_ready(before, serial, owner, wanted):
+def keyboard_ready(before, serial, owner, wanted, *, fast=False):
     """Require all strokes for this live window. Never retry a key."""
-    for attempt in range(6):
+    # Allow the client to drain a burst independently of the time spent
+    # injecting it. This only rechecks receipts and never resends input.
+    for attempt in range(51 if fast else 6):
         if attempt:
             time.sleep(.04)
         current = serial.read_text(errors="replace")
+        if fast and desktop_failure.kernel_stop(current)[1]:
+            return False
         if not current.endswith("\n"):
             continue
         try:
@@ -122,6 +126,11 @@ def keyboard_ready(before, serial, owner, wanted):
         if first and (not first["delivered"] or first["protocol"]):
             return False
         rows = proof["keyboard_progress"]
+        if fast and wanted == 1:
+            if rows:
+                return False
+            if proof["keyboard_first_read"]:
+                return proof["keyboard_first_read"]["focused"]
         if rows and rows[-1]["events"] >= wanted:
             return rows[-1]["events"] == rows[-1]["delivered"] == wanted
     return False
@@ -172,7 +181,7 @@ def status(job, samples):
 
 def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=None, offline_page=False,
           resource_pair=False, jitless=False, retain_resources=False, widget_file=False, widget_map=False,
-          tool_trace=None, interactive_page=False):
+          tool_trace=None, interactive_page=False, fast_typing=False):
     serial = root / "serial.log"
     key, _, capture, _ = actions(qmp, out, root, verifier, "release")
     initial = {}
@@ -201,7 +210,9 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
     limit = 96 if offline_page else 60
     probe = desktop_browser_button.ButtonPage if interactive_page else desktop_browser_page.Page
     page = probe(
-        start, ready=lambda owner, count: keyboard_ready(before, serial, owner, count)) if offline_page else None
+        start, fast_typing=fast_typing,
+        ready=lambda owner, count: keyboard_ready(before, serial, owner, count, fast=fast_typing)
+    ) if offline_page else None
     saw_window = None
     browser = desktop_browser.FirstRun(start) if first_run else None
     setup = None
@@ -384,6 +395,9 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
         report.update(page=page.report, result=result, navigation_confirmed=result == "offline_page_rendered")
         if interactive_page:
             report["javascript_confirmed"] = report["navigation_confirmed"] and "response" in page.report
+        if page.replay:
+            report["keyboard_replay"] = page.replay.summary(page.report, report)
+            print("fast keyboard replay", report["keyboard_replay"], flush=True)
     if page is not None or app == release.bundle.PROFILE:
         report["jitless_requested"] = desktop_child_report.jitless(before, after, job, jitless)
     retained = retain_resources or (resource_pair and arm == "shared")
@@ -422,6 +436,8 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
         raise ValueError(f"upstream browser launch unconfirmed ({result})")
     if widget and verified is not True:
         raise ValueError("private browser payload not verified in the guest")
+    if fast_typing and not report["keyboard_replay"]["confirmed"]:
+        raise ValueError("rapid keyboard delivery or visible JavaScript response not confirmed")
     if not confirmed or reads == 0 or requests == 0:
         raise ValueError("upstream desktop interaction not confirmed")
 
@@ -488,7 +504,7 @@ def boot(args, program, *, arm=None):
     args.pkg = media
     run(args, lambda *a: trial(*a, app=args.app, program=program, pins=pins, first_run=args.first_run,
                                arm=arm, offline_page=args.offline_page, resource_pair=args.resource_pair,
-                               interactive_page=args.interactive_page,
+                               interactive_page=args.interactive_page, fast_typing=args.fast_typing,
                                jitless=args.jitless, retain_resources=args.retain_resources,
                                widget_file=args.widget_file, widget_map=args.widget_map),
         network=False, cpus=1, memory_mib=3072, usb_boot=True, usb_read_proof=args.offline_page)
@@ -496,6 +512,8 @@ def boot(args, program, *, arm=None):
 
 def page_requirements(args):
     """Keep the same pinned widget and offline checks with default V8 arguments."""
+    if getattr(args, "fast_typing", False) and not getattr(args, "interactive_page", False):
+        return "--fast-typing requires --interactive-page"
     if getattr(args, "interactive_page", False) and not (
             args.app == "yandex" and args.offline_page and args.jitless and args.widget_map):
         return "--interactive-page requires offline Yandex with --jitless and --widget-map"
@@ -539,6 +557,8 @@ if __name__ == "__main__":
                         help="include the reviewed browser module for the offline test with --jitless or --widget-map")
     parser.add_argument("--jitless", action="store_true",
                         help="require the pinned program's --js-flags=--jitless launch receipt")
+    parser.add_argument("--fast-typing", action="store_true",
+                        help="exercise real key presses at up to 50 characters/s during --interactive-page")
     parser.add_argument("--interactive-page", action="store_true",
                         help="check a local JavaScript click response after --offline-page")
     parser.add_argument("--offline-page", action="store_true",

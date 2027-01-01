@@ -3,6 +3,7 @@ import hashlib
 import re
 import time
 
+import desktop_browser_typing as key_replay
 import frame_timing
 from gui_fixture import move_pointer
 
@@ -395,9 +396,9 @@ def rendered(frame):
     return None
 
 
-def _key(qmp, *codes):
+def _key(qmp, *codes, fast=False):
     # send-key can leave delayed releases and later presses in QEMU's
-    # timer queue after it returns. Keep the same 55/105 ms cadence.
+    # timer queue. Always issue both edges, even for the fast trial.
     def keys(down):
         qmp.call("input-send-event", events=[
             dict(type="key", data=dict(down=down, key=dict(type="qcode", data=code)))
@@ -405,10 +406,10 @@ def _key(qmp, *codes):
 
     keys(True)
     try:
-        time.sleep(.055)
+        time.sleep(key_replay.HOLD_MS / 1000 if fast else .055)
     finally:
         keys(False)
-    time.sleep(.105)
+    time.sleep(key_replay.GAP_MS / 1000 if fast else .105)
 
 
 class Page:
@@ -417,8 +418,9 @@ class Page:
     actions = ACTIONS
     url = URL
 
-    def __init__(self, start, *, ready=None):
+    def __init__(self, start, *, ready=None, fast_typing=False):
         self.ready = ready
+        self.replay = key_replay.Replay(start) if fast_typing else None
         self.start = self.after = start
         self.owner = self.first = self.pending = self.missing = None
         self.report = dict(rendered=False, presses=[], seen=[], characters=len(self.url),
@@ -469,6 +471,11 @@ class Page:
         self.pending = self.actions[step]
         return self.pending
 
+    def _block(self, reason, when):
+        self.report.update(input_blocked=True, blocked_ns=when-self.start)
+        if self.replay:
+            self.replay.stopped = reason
+
     def press(self, qmp, name, capture, *, current_job=None):
         index = len(self.report["presses"])
         if index >= len(self.actions) or name != self.actions[index] or self.pending != name:
@@ -481,6 +488,9 @@ class Page:
                     or any(k in live for k in ("exit", "failure", "window_stop"))):
                 raise ValueError("browser no longer active")
         self.pending = "sent"  # A failed or interrupted gesture must not be retried.
+        if name == "activate" and self.replay and self.ready(self.owner, len(self.url) + 2) is not True:
+            self._block("enter_unconfirmed", time.monotonic_ns())
+            return
         start = time.monotonic_ns()
         anchor = start
         if start < self.after:
@@ -500,8 +510,25 @@ class Page:
             marks = {len(self.url)*n//4 for n in (1, 2, 3)}
             self.report["progress_ns"] = []
             last = start
+            if self.replay and (not callable(self.ready) or self.ready(self.owner, 1) is not True):
+                self._block("focus_unconfirmed", time.monotonic_ns())
+                return
             for index, c in enumerate(self.url, 1):
-                _key(qmp, *(("shift", c.lower()) if "A" <= c <= "Z" else KEYS.get(c, (c,))))
+                codes = ("shift", c.lower()) if "A" <= c <= "Z" else KEYS.get(c, (c,))
+                if self.replay:
+                    # Check the owner at the start of each run between screenshots.
+                    if (index == 1 or index - 1 in marks) and not key_replay.live(current_job, self.owner):
+                        self._block("owner_changed", time.monotonic_ns())
+                        return
+                    before = time.monotonic_ns()
+                    if before < last:
+                        raise ValueError("stale rapid typing sample")
+                    _key(qmp, *codes, fast=True)
+                    end = time.monotonic_ns()
+                    self.replay.record(before, end, len(codes))
+                    last = end
+                else:
+                    _key(qmp, *codes)
                 if index in marks:
                     _, sample = capture(None)
                     if sample.start < last or sample.finish <= sample.start:
@@ -523,10 +550,11 @@ class Page:
                 if not _typed(typed):
                     # Preserve the recording and numeric reports. Never send
                     # Enter on a remaining selection or an unconfirmed field.
-                    self.report.update(input_blocked=True, blocked_ns=last-self.start)
+                    self._block("address_unconfirmed", last)
                     return
             if not complete or self.ready(self.owner, wanted) is not True:
-                self.report.update(delivery_confirmed=False, input_blocked=True, blocked_ns=last-self.start)
+                self.report["delivery_confirmed"] = False
+                self._block("delivery_unconfirmed", last)
                 return
             self.report["typed_ns"] = sample.finish-self.start
             anchor = time.monotonic_ns()
