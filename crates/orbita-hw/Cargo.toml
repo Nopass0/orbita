@@ -16,6 +16,8 @@ protected-usb = []
 protected-read-pair = ["protected-usb"]
 # Extend only explicitly requested protected reads to three or four data phases.
 protected-read-quad = ["protected-read-pair"]
+# One exact 512 KiB read for a validated, contiguous program interval.
+protected-read-512k = ["protected-read-quad"]
 # Read one completed data buffer while receiving the CSW elsewhere.
 protected-csw = ["protected-usb"]
 test-source-desktop-usb = ["protected-usb"]

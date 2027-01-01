@@ -1,4 +1,4 @@
-//! A single protected READ(10) for three or four consecutive transfers.
+//! A single protected READ(10) for a verified multi-transfer extent.
 //! Each transfer uses the ordinary 64 KiB DMA buffer, including a short tail.
 use super::{Bulk, Disk, Phase, ReadOnlyDisk};
 
@@ -16,12 +16,36 @@ impl<B: Bulk> ReadOnlyDisk<B> {
         work: &mut dyn FnMut(),
         live: &dyn Fn() -> bool,
     ) -> Result<(), &'static str> {
+        self.read_extent(lba, dst, work, live, 257..=512)
+    }
+
+    /// Receive exactly 1024 sectors in eight bounded transfers. The command
+    /// and status are shared. On any failure no bytes may reach the caller.
+    #[cfg(feature = "protected-read-512k")]
+    pub fn read_512k_with_work(
+        &mut self,
+        lba: u32,
+        dst: &mut [u8],
+        work: &mut dyn FnMut(),
+        live: &dyn Fn() -> bool,
+    ) -> Result<(), &'static str> {
+        self.read_extent(lba, dst, work, live, 1024..=1024)
+    }
+
+    fn read_extent(
+        &mut self,
+        lba: u32,
+        dst: &mut [u8],
+        work: &mut dyn FnMut(),
+        live: &dyn Fn() -> bool,
+        allowed: core::ops::RangeInclusive<usize>,
+    ) -> Result<(), &'static str> {
         let disk = &mut self.0;
         let result = (|| {
             // Validate the entire range before sending even the first byte.
             // Both the BE sector count and LE byte count must fit in the CBW.
             let sectors = dst.len() / SECTOR;
-            if !(257..=512).contains(&sectors) || !dst.len().is_multiple_of(SECTOR) {
+            if !allowed.contains(&sectors) || !dst.len().is_multiple_of(SECTOR) {
                 return Err("USB out of range");
             }
             let mut cdb = disk.block_cdb(lba, STAGE, false)?;

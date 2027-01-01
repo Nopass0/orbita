@@ -45,7 +45,8 @@ impl Bulk for &mut Link {
         assert_eq!(u32::from_le_bytes(self.setup.tag), self.commands.len() as u32 + 5);
         self.next = u32::from_be_bytes(bytes[17..21].try_into().unwrap());
         let sectors = u16::from_be_bytes(bytes[22..24].try_into().unwrap());
-        assert!((257..=512).contains(&sectors));
+        assert!((257..=512).contains(&sectors)
+            || (cfg!(feature = "protected-read-512k") && sectors == 1024));
         assert_eq!(bytes[8..12], (512 * u32::from(sectors)).to_le_bytes());
         self.commands.push((self.next, sectors));
         self.left = usize::from(sectors) * 512;
@@ -124,13 +125,43 @@ fn reject_oversize_unaligned_and_cross_end_before_cbw() {
     assert_eq!(link.stages, 0);
 }
 
+#[cfg(feature = "protected-read-512k")]
+#[test]
+fn program_read_requires_exact_extent_and_never_widens_archive_reads() {
+    let mut link = Link::default();
+    let mut disk = ReadOnlyDisk::open(&mut link).unwrap();
+    let mut out = vec![1; 1025 * 512];
+    for (lba, len) in [(0, 0), (0, 512 * 512), (0, 513 * 512), (0, 1024 * 512 - 1),
+                       (0, 1025 * 512), (1025, 1024 * 512), (u32::MAX, 1024 * 512)] {
+        let dst = &mut out[..len];
+        dst.fill(1);
+        assert!(disk.read_512k_with_work(lba, dst, &mut || panic!(), &|| true).is_err());
+        assert!(dst.iter().all(|&b| b == 0));
+    }
+    let dst = &mut out[..1024 * 512];
+    assert!(disk.read_quad_with_work(0, dst, &mut || panic!(), &|| true).is_err());
+    assert!(disk.read_pair_with_work(0, dst, &mut || panic!(), &|| true).is_err());
+    let mut visits = 0;
+    disk.read_512k_with_work(1024, dst, &mut || visits += 1, &|| true).unwrap();
+    for (i, sector) in dst.chunks_exact(512).enumerate() {
+        assert_eq!(sector, [((1024 + i) % 251) as u8; 512]);
+    }
+    assert_eq!((link.stages, visits), (10, 1));
+    assert_eq!(link.commands, [(1024, 1024)]);
+}
+
 fn abort(count: usize, fault: Fault, revoke: usize, expected: usize) {
     let mut link = Link { fault, ..Link::default() };
     let mut disk = ReadOnlyDisk::open(&mut link).unwrap();
     let mut dst = vec![1; count * 512];
     let checks = Cell::new(0);
     let alive = || { checks.set(checks.get() + 1); checks.get() != revoke };
-    assert!(disk.read_quad_with_work(1, &mut dst, &mut || {}, &alive).is_err());
+    let read = match count {
+        #[cfg(feature = "protected-read-512k")]
+        1024 => disk.read_512k_with_work(1, &mut dst, &mut || {}, &alive),
+        _ => disk.read_quad_with_work(1, &mut dst, &mut || {}, &alive),
+    };
+    assert!(read.is_err());
     assert!(dst.iter().all(|b| *b == 0));
     assert!(disk.read(0, &mut dst[..512]).is_err());
     assert!(disk.read_quad_with_work(1, &mut dst, &mut || panic!(), &|| true).is_err());
@@ -139,7 +170,11 @@ fn abort(count: usize, fault: Fault, revoke: usize, expected: usize) {
 
 #[test]
 fn poison_on_every_incomplete_stage_lost_lease_and_bad_status() {
-    for (count, stages) in [(257, 5), (480, 6), (512, 6)] {
+    for (count, stages) in [
+        (257, 5), (480, 6), (512, 6),
+        #[cfg(feature = "protected-read-512k")]
+        (1024, 10),
+    ] {
         for n in 1..=stages {
             for fault in [Fault::Short(n), Fault::Long(n), Fault::Error(n)] {
                 abort(count, fault, 0, n);
