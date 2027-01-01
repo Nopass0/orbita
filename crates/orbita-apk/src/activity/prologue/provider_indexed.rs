@@ -3,6 +3,9 @@
 use super::*;
 use crate::dex::ClassId;
 
+#[path = "provider_profile.rs"]
+mod profile;
+pub(super) use profile::ProfileRun;
 const FIRST_ITEM: usize = FIRST_ARRAY + 2;
 const LOCK: Value = Value::Class(ClassId::Defined(1));
 
@@ -149,13 +152,26 @@ impl Event<'_> {
                 let progress = state.progress()?;
                 let index = progress.index.ok_or(Bad)?;
                 let item = frame.get(args[0])?;
-                if reference != usize::from(f.config_reference)
-                    || progress.slot(index)? != item
-                    || item == Value::Int(0)
+                if let Some(profile) = &counter.profile
+                    && reference == usize::from(profile.query)
                 {
-                    return Err(Bad);
+                    self.query_profile(state, start, item, frame)?;
+                } else {
+                    if reference != usize::from(f.config_reference)
+                        || progress.slot(index)? != item
+                        || item == Value::Int(0)
+                    {
+                        return Err(Bad);
+                    }
+                    self.provider_frame(state, start, 17, &[item])?;
+                    if counter.profile.is_none() {
+                        return Ok(true);
+                    }
+                    frame.result = Some(state.take_profile()?);
                 }
-                self.provider_frame(state, start, 17, &[item])?;
+            }
+            Op::Return(Some(src)) if counter.profile.is_some() => {
+                state.finish_count(frame.get(src)?)?;
                 return Ok(true);
             }
             _ => return Err(Error::Framework),
@@ -171,7 +187,7 @@ impl Event<'_> {
         op: Op,
         frame: &mut Frame,
     ) -> Result<bool> {
-        if frame.result.is_some() {
+        if frame.result.is_some() != (slot == 17 && matches!(op, Op::Result(_))) {
             return Err(Bad);
         }
         let counter = start
@@ -289,7 +305,18 @@ impl Event<'_> {
                 && !p.factory.locked
                 && p.factory.waiting.is_none() =>
             {
-                p.factory.waiting = Some(f.request);
+                if counter.profile.is_none() {
+                    p.factory.waiting = Some(f.request);
+                    return Ok(true);
+                }
+                self.invoke_profile(state, start, arg, frame)?;
+            }
+            (17, Op::Result(dst)) if counter.profile.is_some() => {
+                let value = frame.result.take().ok_or(Bad)?;
+                frame.put(dst, value);
+            }
+            (17, Op::Return(Some(src))) if counter.profile.is_some() => {
+                state.return_profile(frame.get(src)?)?;
                 return Ok(true);
             }
             _ => return Err(Error::Framework),
@@ -310,7 +337,10 @@ impl State {
         let b = progress.ready(1)?;
         let f = counter.factory.as_ref().ok_or(Bad)?;
         let item = progress.index.ok_or(Bad)?;
-        if self.calls[15..].contains(&0)
+        if counter.profile.is_some() {
+            return self.report_profiles(link, progress, out);
+        }
+        if self.calls[15..18].contains(&0)
             || progress.factory.locked
             || progress.factory.result.is_some()
             || progress.factory.waiting != Some(f.request)

@@ -6,7 +6,7 @@ pub(super) struct Sites {
     pub(super) bound: u8,
     pub(super) instance: u16,
     pub(super) config: u16,
-    active: u16,
+    pub(super) active: u16,
 }
 
 impl Sites {

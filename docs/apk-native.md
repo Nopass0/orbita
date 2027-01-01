@@ -2027,7 +2027,7 @@ authority или пропуске выхода из монитора запус�
 [Отчёт](../crates/orbita-apk/src/activity/prologue/provider_report.rs)
 различает завершение `attachInfo` первого провайдера и публикацию URI.
 Ни один провайдер не опубликован, доступ к файлам не выдан. Из четырёх
-провайдеров три ещё не завершили инициализацию.
+провайдеров на этом шаге три ещё ожидают запуска.
 
 Тот же режим `--providers` продолжает запуск со следующей записью
 манифеста. В FOSS это `NotificationImageProvider` в четвёртом DEX.
@@ -2062,7 +2062,13 @@ sequenceDiagram
     I-->>U: Тот же объект из ячейки 0
     U->>I: getUserConfig 21198
     I->>U: Ссылка 31335 разрешена в метод 12755
-    Note over U: Остановка перед вызовом второй фабрики
+    U->>U: Конструкторы UserConfig и BaseController
+    U->>I: Повторный getInstance с тем же индексом
+    I-->>U: Тот же AccountInstance
+    U->>U: Проверка currentUser внутри sync
+    Note over U,I: Цикл продолжается до границы из DEX
+    U-->>P: Число активных аккаунтов
+    P-->>A: Возврат из onCreate
 ```
 
 [Состояние второго экземпляра](../crates/orbita-apk/src/activity/prologue/provider_next.rs)
@@ -2091,10 +2097,27 @@ AccountInstance. Каждый [инициализатор](../crates/orbita-apk/
 Ссылка становится видимой в массиве только после завершения конструктора.
 После освобождения монитора `getActivatedAccountsCount` получает этот
 объект. Вызванный на нём `getUserConfig` читает поле индекса и вызывает
-`UserConfig.getInstance(0)` из первого DEX. Сейчас запуск останавливается
-перед входом в этот метод. Результат подсчёта остаётся неизвестным.
-Второй провайдер входит в число трёх незавершённых.
-До их возврата `Application.onCreate` и Activity не вызываются.
+`UserConfig.getInstance(0)` из первого DEX.
+
+[Проверка второй фабрики](../crates/orbita-apk/src/dex/read/api/provider_start/profile.rs)
+охватывает оба конструктора и защищённый монитором метод
+`isClientActivated`. Объект получает [типизированные поля](../crates/orbita-apk/src/activity/prologue/provider_profile_fields.rs)
+из объявлений своего класса и родителя. Конструктор `BaseController`
+повторно обращается к `AccountInstance.getInstance` с тем же индексом.
+На этот раз исходный код возвращает уже опубликованную ссылку. Для
+`UserConfig` создаётся отдельная блокировка. Значения `long`
+читаются только из полной пары регистров. Ссылка `currentUser`
+остаётся пустой в новом объекте, пока приложение её не запишет.
+
+[Цикл](../crates/orbita-apk/src/activity/prologue/provider_profile.rs)
+выполняет нативные проверки и передаёт возвращённое методом число
+в `NotificationImageProvider.onCreate`. На чистом запуске подписанного
+FOSS все четыре ссылки пусты. При нулевом результате ветвь подписки
+на уведомления пропускается самой программой. Обработчик возвращает
+`true`. Если код потребует пока отсутствующую службу, событие
+прервётся. Проверка охватывает только объекты этого запуска и ничего
+не говорит о ранее сохранённых аккаунтах. После возврата остаются
+два незапущенных провайдера. До их возврата `Application.onCreate` и Activity не вызываются.
 
 ```sh
 python3 -B scripts/qemu-apk-contract.py --providers --contract 19 --apk "$APK" --verifier "$VERIFIER" --efi "$EFI" --pkg "$PKG" --out "$OUT/provider-x86"

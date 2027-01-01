@@ -92,6 +92,7 @@ pub(super) struct Progress {
     classes: [Option<Class>; 2],
     index: Option<usize>,
     factory: indexed::Run,
+    profile: indexed::ProfileRun,
 }
 
 impl Progress {
@@ -153,6 +154,9 @@ impl Event<'_> {
         }
         receiver.counter = Some(Box::default());
         self.initialize_owner(state, start, 0)?;
+        if link.counter.as_ref().is_some_and(|c| c.profile.is_some()) {
+            state.reserve_iterations(&mut self.capacity, &mut self.fuel)?;
+        }
         self.provider_frame(state, start, 13, &[])
     }
 
@@ -183,14 +187,15 @@ impl Event<'_> {
         let progress = state.progress()?;
         if reference != usize::from(counter.reference)
             || frame.result.is_some()
-            || progress.index.is_some()
-            || index != 0
+            || !progress.accepts_next(index, counter.profile.is_some())
             || progress.ready(0)?.array()?.get(index) != Some(&None)
         {
             return Err(Bad);
         }
         progress.index = Some(index);
-        self.initialize_owner(state, start, 1)?;
+        if index == 0 {
+            self.initialize_owner(state, start, 1)?;
+        }
         if state.progress()?.ready(1)?.array()?.get(index) != Some(&None) {
             return Err(Bad);
         }

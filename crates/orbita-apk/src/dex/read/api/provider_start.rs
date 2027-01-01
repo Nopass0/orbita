@@ -23,6 +23,13 @@ const ATTACH: &str = "(Landroid/content/Context;Landroid/content/pm/ProviderInfo
 const MAX_STRINGS: usize = 64;
 const MAX_FIELDS: usize = 32;
 const MAX_IMPORTS: usize = 8;
+const METHOD_SLOTS: usize = 22;
+
+fn provider_slots() -> Vec<Option<Method>> {
+    let mut methods = Vec::with_capacity(METHOD_SLOTS);
+    methods.resize_with(METHOD_SLOTS, || None);
+    methods
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Initial {
@@ -230,7 +237,7 @@ pub(crate) struct ProviderStart {
     owner: String,
     // DEX identities are never used as primary method slots.
     ids: [u16; 3],
-    methods: [Option<Method>; 18],
+    methods: Vec<Option<Method>>,
     #[cfg(any(test, feature = "startup-probe"))]
     pub(crate) following: Option<Following>,
     #[cfg(any(test, feature = "startup-probe"))]
@@ -308,7 +315,7 @@ impl ProviderStart {
         }
         let entries = [initializer, constructor, create];
         let mut total = 0;
-        let mut methods = core::array::from_fn(|_| None);
+        let mut methods = provider_slots();
         for (index, body) in entries.into_iter().enumerate() {
             let at = body.code_offset.ok_or(Bad)?;
             total += body.code_units;
@@ -430,6 +437,7 @@ impl ProviderStart {
                             !matches!(
                                 op,
                                 Op::Const(..)
+                                    | Op::Long(crate::dex::Long::Const(..))
                                     | Op::If { .. }
                                     | Op::Move(..)
                                     | Op::Literal {
@@ -567,8 +575,11 @@ impl ProviderStart {
         match (&self.binding, &self.cache) {
             (Some(_), Some(_)) if self.parser.as_ref().is_some_and(|p| p.root.is_some()) => {
                 match &self.following {
-                    Some(next) if next.counter.as_ref().is_some_and(|c| c.factory.is_some()) => {
+                    Some(next) if next.counter.as_ref().is_some_and(|c| c.profile.is_some()) => {
                         &self.methods
+                    }
+                    Some(next) if next.counter.as_ref().is_some_and(|c| c.factory.is_some()) => {
+                        &self.methods[..18]
                     }
                     Some(next) if next.counter.is_some() => &self.methods[..15],
                     Some(_) => &self.methods[..12],

@@ -200,7 +200,7 @@ impl ProviderStart {
             ty: 1,
             owner: "Llocal/Example;".into(),
             ids: [20, 21, 22],
-            methods: core::array::from_fn(|_| None),
+            methods: provider_slots(),
             binding: None,
             cache: None,
             parser: None,

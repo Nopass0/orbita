@@ -20,7 +20,7 @@ pub(super) struct Bodies {
     pub(super) methods: [Method; 3],
 }
 
-fn code<'a>(
+pub(super) fn code<'a>(
     d: &File<'a>,
     m: &DexMethod,
     params: usize,
@@ -164,7 +164,7 @@ impl Bodies {
     }
 }
 
-fn indexed_factory(
+pub(super) fn indexed_factory(
     d: &File<'_>,
     class: &DexClass,
     method: &DexMethod,

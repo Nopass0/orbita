@@ -49,6 +49,7 @@ pub(super) struct Instance {
     context: Option<(u32, String)>,
     waiting: Option<u16>,
     counter: Option<Box<counter::Progress>>,
+    finished: Option<bool>,
 }
 
 impl Instance {
@@ -206,6 +207,15 @@ impl Event<'_> {
 }
 
 impl State {
+    pub(in crate::activity::prologue) fn completed(&self) -> usize {
+        usize::from(self.initialized())
+            + usize::from(
+                self.following
+                    .as_ref()
+                    .is_some_and(|r| r.finished.is_some()),
+            )
+    }
+
     pub(super) fn report_following(&self, start: &ProviderStart, out: &mut String) -> Result<()> {
         let Some(link) = &start.following else {
             return (self.following.is_none() && self.calls[10..].iter().all(|v| *v == 0))
@@ -217,7 +227,8 @@ impl State {
         let (uid, authority) = receiver.context.as_ref().ok_or(Bad)?;
         if receiver.detached
             || !receiver.constructed
-            || receiver.waiting != Some(link.reference)
+            || !matches!((receiver.finished,receiver.waiting),(None,Some(id)) if id==link.reference)
+                && !matches!((receiver.finished, receiver.waiting), (Some(_), None))
             || self.calls[10..12].contains(&0)
             || self.attachment.as_ref().ok_or(Bad)?.uid != *uid
         {

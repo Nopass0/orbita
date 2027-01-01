@@ -53,8 +53,8 @@ pub(super) struct State {
     detached: bool,
     writes: usize,
     pull: events::Progress,
-    calls: [usize; 18],
-    steps: [usize; 18],
+    calls: [usize; 22],
+    steps: [usize; 22],
     following: Option<next::Instance>,
     canonical: Option<Value>,
     inserted: usize,
@@ -288,6 +288,13 @@ impl Event<'_> {
         let mut frame = Frame::from_methods(methods, index, params)?;
         let body = methods[index].as_ref().ok_or(Bad)?;
         if state.calls[index] != 0
+            && !(matches!(index, 15..=21)
+                && start
+                    .following
+                    .as_ref()
+                    .and_then(|f| f.counter.as_ref())
+                    .is_some_and(|c| c.profile.is_some())
+                && state.iterating())
             && !(matches!(index, 8 | 9)
                 && self
                     .provider_xml
@@ -310,7 +317,7 @@ impl Event<'_> {
             self.checked_context()?;
             let cost = budget - self.fuel;
             let changed = changed_registers(&prior, &frame.regs[..n]);
-            if matches!(index, 12..=17) {
+            if matches!(index, 12..=18 | 20 | 21) {
                 let counter = start
                     .following
                     .as_ref()
@@ -395,16 +402,15 @@ impl Event<'_> {
                     }
                 }
                 2 => state.created(op, &frame)?,
-                10 | 11 => {
-                    let next = start.following.as_ref().ok_or(Bad)?;
-                    let receiver = state.following.as_mut().ok_or(Bad)?;
-                    if index == 11 {
-                        receiver.callback(next, op, &frame, self.checked_context()?.source.uid)?;
-                        if next.counter.is_some() {
-                            self.enter_counter(state, start)?;
-                        }
+                11 => {
+                    if self.observer_service(state, start, op, &mut frame)? {
                         return Ok(());
                     }
+                    continue;
+                }
+                10 => {
+                    let next = start.following.as_ref().ok_or(Bad)?;
+                    let receiver = state.following.as_mut().ok_or(Bad)?;
                     if !receiver.construct(next, op, &mut frame)? {
                         continue;
                     }
@@ -419,6 +425,11 @@ impl Event<'_> {
                         return Ok(());
                     }
                     continue;
+                }
+                18..=21 => {
+                    if !self.profile_service(state, start, index, op, &mut frame)? {
+                        continue;
+                    }
                 }
                 15..=17 => {
                     if !self.index_service(state, start, index, op, &mut frame)? {

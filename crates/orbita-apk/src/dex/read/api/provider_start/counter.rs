@@ -6,6 +6,8 @@ use super::*;
 mod body;
 #[path = "indexed.rs"]
 mod indexed;
+#[path = "profile.rs"]
+mod profile;
 
 pub(crate) struct Layout {
     pub ty: u16,
@@ -23,6 +25,7 @@ pub(crate) struct Counter {
     pub name: String,
     pub target: u16,
     pub factory: Option<indexed::Factory>,
+    pub profile: Option<Box<profile::Profile>>,
     edges: early::Edges,
 }
 
@@ -43,6 +46,7 @@ pub(super) struct Draft {
     plan: Counter,
     methods: [Method; 3],
     factory: Option<Box<indexed::Bodies>>,
+    profile: Option<Box<profile::Draft>>,
 }
 
 impl FollowDraft {
@@ -91,12 +95,16 @@ impl Draft {
         let parent = src.parent(def, &link.class)?.ok_or(Bad)?;
         // A parent with executable initialization or static data is a
         // dependency of its own. Never skip it by walking up the chain.
-        if parent != OBJECT {
+        let base = if parent != OBJECT {
             let base = definition(&first, locate(&parent, true))?;
-            if !no_initializer(&local_class(&mut src, 1, base, &parent, OBJECT)?) {
+            let class = local_class(&mut src, 1, base, &parent, OBJECT)?;
+            if !no_initializer(&class) {
                 return Err(Error::Framework);
             }
-        }
+            Some((base, class))
+        } else {
+            None
+        };
         let class = local_class(&mut src, 1, def, &link.class, &parent)?;
         let (a, init) = initializer(&mut src, def, &class)?;
         let method = class.method(&link.name, "()I").ok_or(Bad)?;
@@ -137,7 +145,28 @@ impl Draft {
                 edges.trace(15 + i, &m.ops, (i == 0).then_some(16))?;
             }
         }
+        let profile = if let (Some(f), Some((base_def, base))) = (&factory, base) {
+            profile::Draft::capture(
+                &mut src,
+                (def, &class),
+                (base_def, &base),
+                &a,
+                &owner,
+                &sites,
+                &f.link,
+            )
+            .ok()
+            .map(Box::new)
+        } else {
+            None
+        };
+        if let Some(draft) = &profile {
+            for (slot, handler) in [(18, Some(16)), (20, None), (21, Some(9))] {
+                edges.trace(slot, &draft.methods[slot - 18].ops, handler)?;
+            }
+        }
         let plan = Counter {
+            profile: None,
             factory: None,
             layouts: [a, b],
             count: method.id,
@@ -151,6 +180,7 @@ impl Draft {
             plan,
             methods,
             factory,
+            profile,
         })
     }
 
@@ -182,6 +212,14 @@ impl Draft {
             start.methods[16] = Some(init);
             start.methods[17] = Some(config);
             plan.factory = Some(f.link);
+            if let Some(p) = self.profile {
+                let [factory, init, base, active] = p.methods;
+                start.methods[18] = Some(factory);
+                start.methods[19] = Some(init);
+                start.methods[20] = Some(base);
+                start.methods[21] = Some(active);
+                plan.profile = Some(Box::new(p.profile));
+            }
         }
         link.counter = Some(Box::new(plan));
     }

@@ -792,11 +792,8 @@ impl<'a> Event<'a> {
                         for (i, name) in names.iter().enumerate() {
                             let class = plan.loader()?.lookup(name)?.ok_or(Bad)?;
                             #[cfg(feature = "stream-launch")]
-                            let initialized = i == 0
-                                && self
-                                    .provider
-                                    .as_ref()
-                                    .is_some_and(|state| state.initialized());
+                            let initialized =
+                                self.provider.as_ref().is_some_and(|s| i < s.completed());
                             #[cfg(not(feature = "stream-launch"))]
                             let initialized = {
                                 let _ = i;
@@ -840,8 +837,9 @@ impl<'a> Event<'a> {
                             if !document.finished() || at != "after" {
                                 return Err(Bad);
                             }
-                            let remaining = names.len().checked_sub(1).ok_or(Bad)?;
-                            write!(out,"APK prologue providers={} initialized=1 pending={remaining}. No provider published or Activity.",names.len()).map_err(|_|Bad)?;
+                            let initialized = runtime.completed();
+                            let remaining = names.len().checked_sub(initialized).ok_or(Bad)?;
+                            write!(out,"APK prologue providers={} initialized={initialized} pending={remaining}. No provider published or Activity.",names.len()).map_err(|_|Bad)?;
                         } else {
                             write!(out,"APK prologue providers={} pending {at} attachInfo. No provider published or Activity.",names.len()).map_err(|_|Bad)?;
                         }

@@ -27,7 +27,7 @@ APK, CERT, PACKAGE = base["APK"], base["CERT"], base["PACKAGE"]
 MARKER = base["MARKER"]
 REFUSED = "refused File unavailable in this home"
 END = "providers=4 pending before Application.onCreate. No provider or Activity."
-ATTACHED = "providers=4 initialized=1 pending=3. No provider published or Activity."
+ATTACHED = "providers=4 initialized=2 pending=2. No provider published or Activity."
 UTILITY = base["UTILITY"]
 PROVIDERS = (
     (3, 1721, "Landroidx/core/content/FileProvider;"),
@@ -52,7 +52,7 @@ def counts(arm, providers=False):
     image = base["totals"](arm, True)[0]
     calls, steps = sum(m[3] for m in ROUTE), sum(m[4] for m in ROUTE)
     if providers:
-        return image + (9364 if arm else 6945), calls + 289, steps + 464
+        return image + (11124 if arm else 8258), calls + 548, steps + 812
     return image, calls, steps
 
 
@@ -78,7 +78,7 @@ def expected(arm, level, providers=False):
         "field=133 IS_VM_MULTIDEX_CAPABLE=Boolean(false)",
         f"factory returned={base['APP']} entered=13 completed=13 calls={calls} steps={steps} stores=10 code={size}",
         f"BaseContext bound uid=1000 bytes={APK[1]}",
-        *(f"{'initialized' if providers and i == 0 else 'pending'} provider={dex}/{ty} {name}"
+        *(f"{'initialized' if providers and i < 2 else 'pending'} provider={dex}/{ty} {name}"
           for i, (dex, ty, name) in enumerate(PROVIDERS)),
         f"provider info=3/1721 authority={PACKAGE}.provider exported=false grantUriPermissions=true metadata=1",
         f"provider info=4/5487 authority={PACKAGE}.notification_image_provider exported=false grantUriPermissions=true metadata=0",
@@ -105,16 +105,21 @@ def expected(arm, level, providers=False):
             "provider root=media android_path=/storage/sdcard0",
             "provider next=4/5487 init=29653 calls=11 steps=11 fields=3 uid=1000 "
             f"authority={PACKAGE}.notification_image_provider inherited_attach=true",
-            "provider onCreate=29661 calls=1 steps=2 invoking=4/31331 target=1/12747 "
+            "provider onCreate=29661 calls=3 steps=6 invoking=4/31331 target=1/12747 "
             "Lorg/telegram/messenger/UserConfig;->getActivatedAccountsCount()I",
             "provider class=1/3111 clinit=12740 calls=3 steps=4 field=2449 slots=4 integers=9",
-            "provider count=12747 calls=3 steps=7 invoking=1/9027 index=0 target=4/21186 "
+            "provider count=12747 calls=25 steps=49 invoking=1/9027 index=3 target=4/21186 "
             "Lorg/telegram/messenger/AccountInstance;->getInstance",
             "provider class=4/3617 clinit=21177 calls=3 steps=4 field=7258 slots=4 integers=0 invoking=4/21186",
-            "provider factory=21186 calls=12 steps=17 constructor=21178 calls=3 steps=3 "
-            "field=7259 index=0 monitor_held=false",
-            "provider invoking=1/9039 target=4/21198 getUserConfig calls=2 steps=2 "
-            "waiting=4/31335 target=1/12755 getInstance",
+            "provider factory=21186 calls=60 steps=84 constructor=21178 calls=12 steps=12 "
+            "field=7259 objects=4 hits=4 monitor_held=false",
+            "provider invoking=1/9039 target=4/21198 getUserConfig calls=16 steps=16 "
+            "invoking=4/31335 target=1/12755 getInstance",
+            "provider factory=12755 calls=48 steps=68 constructor=12741 calls=72 steps=92 "
+            "objects=4 monitor_held=false",
+            "provider base=9472 calls=24 steps=24 fields=51 index=793 instance=794",
+            "provider predicate=12766 isClientActivated calls=20 steps=28 lock=2502 field=2460 "
+            "checked=4 active=0 onCreate=29661 returned=true",
             ATTACHED,
         ]
     return rows + [
@@ -159,18 +164,22 @@ def validate(text, arm, level, providers=False):
     return {"architecture": "aarch64" if arm else "x86_64", "file_sha256": APK[2],
             "certificate_sha256": CERT, "ordinary_sdk": 0, "ordinary_exception": stream.CAUSE,
             "diagnostic_attach_api": level, "code_bytes": event[0], "calls": event[1], "steps": event[2],
-            "completed_methods": len(ROUTE) + (15 if providers else 0),
-            "pending_providers": len(PROVIDERS) - int(providers),
+            "completed_methods": len(ROUTE) + (22 if providers else 0),
+            "pending_providers": len(PROVIDERS) - (2 if providers else 0),
             "provider_xml": "res/xml/provider_paths.xml", "declared_roots": 4,
-            "provider_methods_compiled": 18 if providers else 3,
-            "provider_code_bytes": (9364 if arm else 6945) if providers else (568 if arm else 400),
+            "provider_methods_compiled": 22 if providers else 3,
+            "provider_code_bytes": (11124 if arm else 8258) if providers else (568 if arm else 400),
             "provider_invoked": providers, "provider_attached": providers, "provider_published": False, "provider_on_create": providers,
-            "provider_super_bound": providers, "pending_provider_method": 29661 if providers else None,
+            "provider_super_bound": providers, "pending_provider_method": None,
             "next_provider_constructed": providers,
             "next_provider_static_target": [1, 12747] if providers else None,
             "initialized_arrays": [[1, 2449, 4], [4, 7258, 4]] if providers else [],
             "indexed_constructor": [4, 21178, 0] if providers else None,
-            "pending_static_target": [1, 12755] if providers else None,
+            "indexed_instances": 4 if providers else 0, "indexed_hits": 4 if providers else 0,
+            "configuration_constructor": [1, 12741] if providers else None,
+            "checked_accounts": 4 if providers else 0, "active_accounts": 0 if providers else None,
+            "next_provider_on_create": True if providers else None,
+            "pending_static_target": None,
             "provider_path_built": providers,
             "provider_xml_returned": providers, "provider_xml_events": 12 if providers else 0,
             "provider_paths_added": 4 if providers else 0,
