@@ -360,6 +360,16 @@ impl Event<'_> {
                 if init
                     .bridges
                     .as_ref()
+                    .and_then(|v| v.get(current))
+                    .and_then(|b| b.deferred.as_ref())
+                    .and_then(|b| b.setup.as_ref())
+                    .is_some_and(|g| inside(g.slot, 5))
+                {
+                    return self.glyph_service(state, start, slot, op, frame);
+                }
+                if init
+                    .bridges
+                    .as_ref()
                     .and_then(|b| b.get(current))
                     .and_then(|b| b.deferred.as_ref())
                     .is_some_and(|b| inside(b.slot, 3))

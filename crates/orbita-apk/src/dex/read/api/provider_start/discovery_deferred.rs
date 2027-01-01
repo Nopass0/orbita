@@ -1,6 +1,8 @@
 //! A typed initializer gates its configuration on the SDK, constructs a
 //! loader from the application context and forwards it to a base class.
 use super::*;
+#[path = "discovery_glyph.rs"]
+mod glyph;
 
 const BOXED: &str = "Ljava/lang/Boolean;";
 const APP_CONTEXT: &str = "Landroid/content/Context;";
@@ -22,6 +24,7 @@ pub(crate) struct Binding {
     pub parent: u16,
     pub parent_type: String,
     pub signature: String,
+    pub setup: Option<glyph::Setup>,
 }
 
 fn allocation(c: &mut Cursor<'_>) -> Result<(u8, u16)> {
@@ -148,7 +151,7 @@ impl Binding {
         }
         let start = c.invoke(0x71, &[dst])?;
         let (_, local, service) = open(s, caller, start, true, locate)?;
-        accessible(
+        let initialize = accessible(
             &service,
             caller,
             start,
@@ -201,6 +204,19 @@ impl Binding {
             return Err(Bad);
         }
         c.ops.push(Op::Return(None));
+        let setup = glyph::Setup::capture(
+            s,
+            &base,
+            super_init,
+            &source,
+            object_init,
+            method,
+            setter,
+            initialize,
+            &service,
+            locate,
+        )
+        .ok();
         let bodies = [body, c.finish(2)?, loader_body];
         let mut classes = vec![local];
         for item in graph.draft.classes {
@@ -227,6 +243,7 @@ impl Binding {
             parent,
             parent_type,
             signature,
+            setup,
         })
     }
 
@@ -257,6 +274,12 @@ impl Binding {
         }
         self.slot = slot;
         start.methods.extend(bodies.map(Some));
+        if let Some(mut setup) = self.setup.take()
+            && let Some(extra) = setup.install(start, slot + 3, &mut edges, lookup)
+        {
+            self.allowance += extra;
+            self.setup = Some(setup);
+        }
         Some(edges)
     }
 }

@@ -17,6 +17,10 @@ enum Body {
     },
     Reference(AtomicUsize),
     Integer(AtomicI32),
+    ThreadLocal(BTreeMap<core::num::NonZeroU64, Value>),
+    TextPaint {
+        pixels: Option<u32>,
+    },
     Pool(fixed::Pool),
     Weak(Value),
     List(Vec<Value>),
@@ -117,6 +121,31 @@ impl Heap {
             partition: 192,
             ..Self::default()
         }
+    }
+    pub(super) fn empty_local(&self, id: u16, field: u16) -> Result<()> {
+        match &self.get(self.read(id, field)?)?.body {
+            Body::ThreadLocal(entries) if entries.is_empty() => Ok(()),
+            _ => Err(Bad),
+        }
+    }
+    pub(super) fn paint_size(&self, paint: Value) -> Result<u32> {
+        match self.get(paint)?.body {
+            Body::TextPaint { pixels: Some(bits) } => Ok(bits),
+            _ => Err(Bad),
+        }
+    }
+    pub(super) fn set_paint_size(&mut self, paint: Value, word: Value) -> Result<()> {
+        let Value::Int(word) = word else {
+            return Err(Bad);
+        };
+        if !(1..0x7f80_0000).contains(&word) {
+            return Err(Bad);
+        }
+        let Body::TextPaint { pixels } = &mut self.get_mut(paint)?.body else {
+            return Err(Bad);
+        };
+        *pixels = Some(word as u32);
+        Ok(())
     }
     pub(super) fn bind_application(
         &mut self,
@@ -275,6 +304,8 @@ impl Heap {
         }
         let body = match (name, own, params) {
             ("Ljava/lang/Object;", _, []) => Body::Instance,
+            ("Ljava/lang/ThreadLocal;", false, []) => Body::ThreadLocal(BTreeMap::new()),
+            ("Landroid/text/TextPaint;", false, []) => Body::TextPaint { pixels: None },
             ("Ljava/util/concurrent/atomic/AtomicInteger;", false, [Value::Int(n)]) => {
                 Body::Integer(AtomicI32::new(*n))
             }
@@ -370,6 +401,7 @@ impl Heap {
         }
         match &self.get(object)?.body {
             Body::Instance | Body::Constant { .. } => {}
+            Body::ThreadLocal(entries) if entries.is_empty() => {}
             Body::Array { length, items } if items.len() == *length => {}
             _ => return Err(Bad),
         }
@@ -430,6 +462,34 @@ impl Heap {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn provider_initialization_paint_and_thread_local_retain_distinct_native_state() {
+        let mut h = Heap::for_configuration();
+        h.enter(9, None).unwrap();
+        let local = h.allocate(7).unwrap();
+        assert!(h.publish(13, local).is_err());
+        h.platform(7, "Ljava/lang/ThreadLocal;", &[local]).unwrap();
+        h.publish(13, local).unwrap();
+        assert!(h.empty_local(9, 13).is_err());
+        h.finish(9).unwrap();
+        h.empty_local(9, 13).unwrap();
+        let paint = h.allocate(8).unwrap();
+        assert!(h.set_paint_size(paint, Value::Int(0x41200000)).is_err());
+        h.platform(8, "Landroid/text/TextPaint;", &[paint]).unwrap();
+        assert!(h.set_paint_size(local, Value::Int(0x41200000)).is_err());
+        assert!(h.paint_size(paint).is_err());
+        h.set_paint_size(paint, Value::Int(0x41200000)).unwrap();
+        for invalid in [
+            local,
+            Value::Int(0),
+            Value::Int(-1),
+            Value::Int(0x7f800000),
+            Value::Int(0x7fc00000),
+        ] {
+            assert!(h.set_paint_size(paint, invalid).is_err());
+            assert_eq!(h.paint_size(paint), Ok(0x41200000));
+        }
+    }
     #[test]
     fn provider_initialization_no_premature_singleton_or_cross_receiver_stores() {
         let mut h = Heap::default();

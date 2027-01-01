@@ -1,6 +1,8 @@
 //! Configuration objects stay private while the superclass is pending.
 //! The loader constructor must store the actual event Application.
 use super::*;
+#[path = "provider_discovery_glyph.rs"]
+mod glyph;
 
 #[derive(Default)]
 pub(super) struct Deferred {
@@ -11,6 +13,7 @@ pub(super) struct Deferred {
     loader: Option<Value>,
     returned: Option<Value>,
     super_call: Option<u16>,
+    glyph: glyph::Outcome,
 }
 
 impl Deferred {
@@ -107,7 +110,7 @@ impl Event<'_> {
             .and_then(|v| v.deferred.as_ref())
             .ok_or(Bad)?;
         let d = &mut r.probe.deferred;
-        if d.index != Some(current) || d.super_call.is_some() {
+        if d.index != Some(current) || d.glyph.requested.is_some() {
             return Err(Bad);
         }
         match (slot.checked_sub(b.slot).ok_or(Bad)?, op) {
@@ -257,7 +260,65 @@ impl Event<'_> {
                     frame.get(args[0])?,
                     frame.get(args[1])?,
                 )?;
-                r.waiting = Some(b.parent);
+                if let Some(g) = &b.setup {
+                    let actor = d.config.ok_or(Bad)?;
+                    let loader = d.loader.ok_or(Bad)?;
+                    d.heap.enter(b.parent, Some(actor))?;
+                    self.provider_frame(state, start, link.slot + g.slot, &[actor, loader])?;
+                } else {
+                    r.waiting = Some(b.parent);
+                    return Ok(true);
+                }
+            }
+            (
+                1,
+                Op::Invoke {
+                    target: Call::Local(id),
+                    argc: 2,
+                    args,
+                },
+            ) if b
+                .setup
+                .as_ref()
+                .is_some_and(|g| id == usize::from(g.setter_ref)) =>
+            {
+                let g = b.setup.as_ref().ok_or(Bad)?;
+                let actor = d.config.ok_or(Bad)?;
+                let flag = frame.get(args[1])?;
+                if frame.get(args[0])? != actor
+                    || flag != Value::Int(1)
+                    || d.heap.current(b.constructor)? != Some(actor)
+                {
+                    return Err(Bad);
+                }
+                self.provider_frame(state, start, link.slot + g.slot + 4, &[actor, flag])?;
+            }
+            (1, Op::Return(None))
+                if b.setup.is_some()
+                    && d.glyph.reference == d.config
+                    && d.glyph.built.is_none() =>
+            {
+                let actor = d.config.ok_or(Bad)?;
+                d.heap.finish(b.constructor)?;
+                d.glyph.built = Some(actor);
+                return Ok(true);
+            }
+            (
+                0,
+                Op::Invoke {
+                    target: Call::Local(id),
+                    argc: 1,
+                    args,
+                },
+            ) if b
+                .setup
+                .as_ref()
+                .is_some_and(|g| id == usize::from(g.initialize))
+                && d.glyph.built == Some(frame.get(args[0])?) =>
+            {
+                let g = b.setup.as_ref().ok_or(Bad)?;
+                d.glyph.requested = Some(g.initialize);
+                r.waiting = Some(d.configured(current, g.initialize, b.context)?);
                 return Ok(true);
             }
             _ => return Err(Error::Framework),
@@ -283,7 +344,9 @@ impl Runtime {
             .ok_or(Bad)?;
         let b = target.deferred.as_ref().ok_or(Bad)?;
         let d = &self.probe.deferred;
-        d.waiting(current, b.constructor, b.parent, b.context)?;
+        if b.setup.is_none() {
+            d.waiting(current, b.constructor, b.parent, b.context)?;
+        }
         let calls = self.calls.get(b.slot..b.slot + 3).ok_or(Bad)?;
         let steps = self.steps.get(b.slot..b.slot + 3).ok_or(Bad)?;
         if calls.contains(&0) || steps.contains(&0) {
@@ -292,6 +355,9 @@ impl Runtime {
         writeln!(out,"APK prologue provider deferred={}/{} calls={} steps={} sdk={} config={} constructor={} calls={} steps={}",link.file,target.target,calls[0],steps[0],d.level.ok_or(Bad)?,b.config,b.constructor,calls[1],steps[1]).map_err(|_|Bad)?;
         writeln!(out,"APK prologue provider loader={}/{} constructor={} calls={} steps={} getApplicationContext={} field={} returned=true",
             link.file,b.loader,b.create,calls[2],steps[2],b.application,b.context).map_err(|_|Bad)?;
+        if b.setup.is_some() {
+            return self.report_glyph(link, current, out);
+        }
         writeln!(
             out,
             "APK prologue provider waiting={}/{} {}-><init>{}",

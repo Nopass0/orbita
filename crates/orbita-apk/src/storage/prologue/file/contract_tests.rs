@@ -177,7 +177,7 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         let original=ordinary.native_image()?;
         let full=plan.native_image()?;
         assert_eq!(full.code(), original.code());
-        assert_eq!(initial.process_methods().len(),90);
+        assert_eq!(initial.process_methods().len(),95);
         let predicate=&initial.process_methods()[21].as_ref().unwrap().ops;
         let end=predicate.len()-3;
         assert!(crate::dex::bootstrap::ProviderStart::valid_return(21,predicate,end));
@@ -445,6 +445,21 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert!(!discovery.allows(87,1,3,3,1));
         assert!(discovery.allows(88,0,0,1,0));
         assert!(discovery.allows(89,3,3,1,0));
+        let glyph=deferred.setup.as_ref().expect("signed glyph checker and inherited setter");
+        assert_eq!((glyph.slot,glyph.strategy,glyph.checker,glyph.checker_field),(66,9199,2641,9197));
+        assert_eq!((glyph.clinit,glyph.check_init,glyph.local_field,glyph.paint_field),(18780,18781,9188,9187));
+        assert_eq!((glyph.guard,glyph.setter_ref,glyph.setter,glyph.initialize),(15374,18869,18810,18843));
+        assert_eq!((glyph.local,glyph.local_init,glyph.paint,glyph.paint_init,glyph.set_size),(0x21bf,0xf921,0x1fc,0xa25,0xa39));
+        assert_eq!(glyph.size_bits,0x41200000);
+        assert!(deferred.allowance<=64);
+        assert!(discovery.allows(90,1,2,2,1));
+        assert!(discovery.allows(91,0,0,1,0));
+        assert!(discovery.allows(92,4,5,2,2));
+        assert!(!discovery.allows(92,4,5,2,1));
+        assert!(discovery.allows(93,0,1,2,0));
+        assert!(discovery.allows(93,0,2,2,0));
+        assert!(!discovery.allows(93,0,1,1,0));
+        assert!(discovery.allows(94,1,1,1,0));
         assert_eq!((init.launch.remove,init.launch.put),(0xfc9a,0xfc35));
         assert!(discovery.allows(84,0,0,1,0));
         assert!(discovery.allows(84,1,1,1,0));
@@ -531,7 +546,7 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert_eq!(binding.strategy,12751);
         assert_eq!(binding.strategy_name,"getPathStrategy");
         assert_eq!(initial.create_id(),12757);
-        assert_eq!(full.code().len()-6561,26399);
+        assert_eq!(full.code().len()-6561,27060);
         assert_eq!(full.starts.load(Ordering::Relaxed),0);
         let (ids, pending)=initial.ids();
         assert_eq!(ids,[12742,12743]);
@@ -547,7 +562,7 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert!(plan.checked_attach_contract(19).is_err());
         assert!(ordinary.provider_target()?.is_some());
         assert_eq!(original.starts.load(Ordering::Relaxed),0);
-        std::println!("provider process has {} native bytes, ninety complete methods appended, no host entry",full.code().len());
+        std::println!("provider process has {} native bytes, ninety-five complete methods appended, no host entry",full.code().len());
         Ok((0,String::new()))
     }).unwrap();
     assert!(constructed);
