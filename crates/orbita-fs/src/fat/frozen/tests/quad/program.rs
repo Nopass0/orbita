@@ -75,6 +75,16 @@ fn program_quads_require_an_opted_in_handle_and_an_existing_verified_map() {
 
 #[test]
 fn checked_quad_never_exposes_a_partial_command_or_retries_after_io() {
+    checked_read(false);
+}
+
+#[cfg(feature = "protected-file-work")]
+#[test]
+fn overlapping_quad_runs_once_after_submission_and_never_on_early_refusal() {
+    checked_read(true);
+}
+
+fn checked_read(_overlap: bool) {
     use crate::{BlockSize, FsCapabilities, MemoryVolume, VolumeId};
 
     for (split, fail, replace) in [
@@ -114,6 +124,22 @@ fn checked_quad_never_exposes_a_partial_command_or_retries_after_io() {
         assert_eq!(events.body.load(Ordering::SeqCst), 0);
         events.fail.store(fail, Ordering::SeqCst);
         events.change.store(replace, Ordering::SeqCst);
+        #[cfg(feature = "protected-file-work")]
+        let result = if _overlap {
+            let never = &mut || panic!("work before a valid transfer");
+            assert_eq!(handle.try_read_quad_at_with_work(1, &mut dst, never), Ok(None));
+            assert_eq!(handle.try_read_quad_at_with_work(0, &mut dst[..WIDE / 2], never), Ok(None));
+            let mut calls = 0;
+            let result = handle.try_read_quad_at_with_work(0, &mut dst, &mut || {
+                calls += 1;
+                assert_eq!(events.body.load(Ordering::SeqCst), 1);
+            });
+            assert_eq!(calls, usize::from(!split && fail != 1));
+            result
+        } else {
+            handle.try_read_quad_at(0, &mut dst)
+        };
+        #[cfg(not(feature = "protected-file-work"))]
         let result = handle.try_read_quad_at(0, &mut dst);
         if split {
             assert_eq!(result, Ok(None));

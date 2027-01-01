@@ -225,6 +225,13 @@ impl<D: ReadPartition> FileSource for FatReadFile<D> {
         self.program_read::<1024>(offset, out, #[cfg(feature = "protected-file-work")] &mut || {})
     }
 
+    #[cfg(all(feature = "protected-file-quad", feature = "protected-file-work"))]
+    fn try_read_quad_at_with_work(
+        &self, offset: usize, out: &mut [u8], work: &mut dyn FnMut(),
+    ) -> Result<Option<usize>, FsError> {
+        self.program_read::<512>(offset, out, work)
+    }
+
     #[cfg(feature = "protected-file-work")]
     fn try_read_pair_at_with_work(
         &self, offset: usize, out: &mut [u8], work: &mut dyn FnMut(),

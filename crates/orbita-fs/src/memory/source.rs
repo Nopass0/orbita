@@ -73,6 +73,15 @@ pub trait FileSource: Send + Sync {
         Ok(None)
     }
 
+    /// As [Self::try_read_quad_at], with the same restrictions as
+    /// [Self::try_read_pair_at_with_work]. A backend may skip the work.
+    #[cfg(all(feature = "protected-file-quad", feature = "protected-file-work"))]
+    fn try_read_quad_at_with_work(
+        &self, offset: usize, out: &mut [u8], _work: &mut dyn FnMut(),
+    ) -> Result<Option<usize>, FsError> {
+        self.try_read_quad_at(offset, out)
+    }
+
     /// Read exactly 512 KiB from a validated run on the original version.
     /// Only a refusal before any I/O permits retrying with a smaller command.
     #[cfg(feature = "protected-file-512k")]
@@ -131,26 +140,25 @@ impl FileSource for CheckedSource {
 
     #[cfg(feature = "protected-file-pair")]
     fn try_read_pair_at(&self, offset: usize, out: &mut [u8]) -> Result<Option<usize>, FsError> {
-        self.checked_pair(offset, out, |source, dst| source.try_read_pair_at(offset, dst))
+        self.checked_window::<128>(offset, out, |source, dst| source.try_read_pair_at(offset, dst))
     }
 
     #[cfg(feature = "protected-file-quad")]
     fn try_read_quad_at(&self, offset: usize, out: &mut [u8]) -> Result<Option<usize>, FsError> {
-        self.checked_transfer(offset, out, |source, at, dst| {
-            if dst.len() != 256 << 10 || !at.is_multiple_of(512) {
-                return Ok(None);
-            }
-            source.try_read_quad_at(at, dst)
-        })
+        self.checked_window::<256>(offset, out, |source, dst| source.try_read_quad_at(offset, dst))
     }
 
     #[cfg(feature = "protected-file-512k")]
     fn try_read_512k_at(&self, offset: usize, out: &mut [u8]) -> Result<Option<usize>, FsError> {
-        self.checked_transfer(offset, out, |source, at, dst| {
-            if dst.len() != 512 << 10 || !at.is_multiple_of(512) {
-                return Ok(None);
-            }
-            source.try_read_512k_at(at, dst)
+        self.checked_window::<512>(offset, out, |source, dst| source.try_read_512k_at(offset, dst))
+    }
+
+    #[cfg(all(feature = "protected-file-quad", feature = "protected-file-work"))]
+    fn try_read_quad_at_with_work(
+        &self, offset: usize, out: &mut [u8], work: &mut dyn FnMut(),
+    ) -> Result<Option<usize>, FsError> {
+        self.checked_window::<256>(offset, out, |source, dst| {
+            source.try_read_quad_at_with_work(offset, dst, work)
         })
     }
 
@@ -158,7 +166,7 @@ impl FileSource for CheckedSource {
     fn try_read_pair_at_with_work(
         &self, offset: usize, out: &mut [u8], work: &mut dyn FnMut(),
     ) -> Result<Option<usize>, FsError> {
-        self.checked_pair(offset, out, |source, dst| {
+        self.checked_window::<128>(offset, out, |source, dst| {
             source.try_read_pair_at_with_work(offset, dst, work)
         })
     }
@@ -201,12 +209,12 @@ impl FileSource for CheckedSource {
 
 impl CheckedSource {
     #[cfg(feature = "protected-file-pair")]
-    fn checked_pair(
+    fn checked_window<const KIB: usize>(
         &self, offset: usize, out: &mut [u8],
         read: impl FnOnce(&dyn FileSource, &mut [u8]) -> Result<Option<usize>, FsError>,
     ) -> Result<Option<usize>, FsError> {
         self.checked_transfer(offset, out, |source, at, dst| {
-            if dst.len() != 128 << 10 || !at.is_multiple_of(512) {
+            if dst.len() != KIB << 10 || !at.is_multiple_of(512) {
                 return Ok(None);
             }
             read(source, dst)
