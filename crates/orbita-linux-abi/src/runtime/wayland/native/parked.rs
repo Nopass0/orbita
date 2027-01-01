@@ -242,6 +242,25 @@ impl ParkedDesktop {
             .map_err(WindowFailure::Client)
     }
 
+    /// Dispatch a private pointer departure under the same live grant
+    /// as ordinary frame input. No screen coordinates cross the boundary.
+    pub fn advance_pointer_leave(
+        &mut self,
+        fs: &mut MemoryVolume,
+        millis: u32,
+    ) -> Result<Step, WindowFailure> {
+        self.enter(fs, |app| {
+            if app.done.is_none() && app.closing.is_none()
+                && let Some(owner) = &app.shown
+            {
+                let display = app.machine.display.as_mut().ok_or("display closed")?;
+                display.pointer_leave(owner)?;
+            }
+            app.advance_canvas(&[], millis)
+        })?
+        .map_err(WindowFailure::Client)
+    }
+
     /// Display progress while the application is stopped between turns.
     /// 0 means unavailable, 1 before connection, 2 connected, 3 initial
     /// configure sent and 4 a nonempty buffer committed. None imply scanout.

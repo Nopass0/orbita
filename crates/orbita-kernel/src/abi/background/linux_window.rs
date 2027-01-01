@@ -248,10 +248,11 @@ fn show(source: &Source) -> Result<(), &'static str> {
         packet.extend_from_slice(text.as_bytes());
     }
     packet.push(0);
-    let view = NativeView::parse(&packet).ok_or("invalid display resources")?;
+    let mut view = NativeView::parse(&packet).ok_or("invalid display resources")?;
     if !view.interactive_frame() || !view.accepts_frame() {
         return Err("missing interactive frame");
     }
+    view.track_pointer_leave();
     port(|b| {
         b.mount(view);
         b.extended_input = true;
@@ -1060,7 +1061,7 @@ impl Session {
         let mut queued = None;
         #[cfg(feature = "desktop-usb-child-proof")]
         let mut proof_owner = None;
-        let event = BRIDGE
+        let packet = BRIDGE
             .lock()
             .as_mut()
             .and_then(|b| {
@@ -1073,7 +1074,8 @@ impl Session {
                     proof_owner = Some(b.owner);
                 }
                 b.take_event(now)
-            })
+            });
+        let event = packet
             .and_then(CanvasInput::decode)
             .unwrap_or(CanvasInput::Frame(PointerInput::Idle));
         #[cfg(feature = "test-kit")]
@@ -1118,10 +1120,17 @@ impl Session {
         }
         #[cfg(feature = "desktop-input-work")]
         let input_start = self.input_work.before(input_micros);
+        let mut advance = || {
+            if packet == Some(NativeView::POINTER_LEAVE) {
+                app.advance_pointer_leave(volume, 12)
+            } else {
+                app.advance_canvas(volume, core::slice::from_ref(&event), 12)
+            }
+        };
         #[cfg(feature = "test-kit")]
-        let step = self.launch.run(|| app.advance_canvas(volume, core::slice::from_ref(&event), 12));
+        let step = self.launch.run(&mut advance);
         #[cfg(not(feature = "test-kit"))]
-        let step = app.advance_canvas(volume, core::slice::from_ref(&event), 12);
+        let step = advance();
         #[cfg(feature = "desktop-usb-profile")]
         self.source.profile_turn(usb_turn);
         #[cfg(feature = "desktop-local-profile")]

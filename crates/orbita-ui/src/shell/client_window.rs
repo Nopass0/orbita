@@ -162,10 +162,14 @@ impl Window {
                 client.held = false;
                 client.last_pressure = None;
                 client.last = None;
+                if !active || !card.contains(ui.mouse) {
+                    v.leave_pointer();
+                }
             }
             return;
         }
         if !active {
+            v.leave_pointer();
             client.last = None;
             return;
         }
@@ -185,6 +189,7 @@ impl Window {
                 client.last_pressure = pressure;
             }
         } else {
+            v.leave_pointer();
             client.last = None;
         }
     }

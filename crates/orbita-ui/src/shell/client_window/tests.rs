@@ -2,6 +2,8 @@ use super::*;
 use crate::{Vec2, apps::native::NativeView, gfx::bitmap::BitmapWallpaper, system::DemoSystem};
 use alloc::{sync::Arc, vec, vec::Vec};
 
+mod pointer_leave;
+
 fn window() -> (Desktop, u64) {
     let mut d = Desktop::new(DemoSystem::boxed());
     d.frame(&crate::FrameInput {

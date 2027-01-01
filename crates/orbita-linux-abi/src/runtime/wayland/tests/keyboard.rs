@@ -149,6 +149,27 @@ fn shared_map_is_sealed_readable_after_close_and_independently_positioned() {
 }
 
 #[test]
+fn leaving_the_address_bar_retains_keyboard_focus_without_a_second_enter() {
+    let mut fs = Store::new();
+    let (mut m, stream, owner, _) = setup(&mut fs);
+    let _ = receive(&mut m, &stream, 13);
+    send(&stream, &[Word(14)], 12, 0);
+    output(&mut m, &stream);
+    let display = m.display.as_mut().unwrap();
+    display.focus_keys(&owner).unwrap();
+    assert!(display.pointer(&owner, 30, 40, pointer::Input::Move).unwrap());
+    output(&mut m, &stream);
+    m.display.as_mut().unwrap().pointer_leave(&owner).unwrap();
+    let departure = output(&mut m, &stream);
+    let (r, n) = Request::read(&departure).unwrap().unwrap();
+    assert_eq!((r.id, r.opcode, n), (14, 1, departure.len()));
+    assert!(m.display.as_mut().unwrap().keyboard(&owner, CanvasInput::Text('a')).unwrap());
+    let events = words(&output(&mut m, &stream));
+    assert!(events.iter().any(|(opcode, _)| *opcode == 3));
+    assert!(!events.iter().any(|(opcode, _)| matches!(opcode, 1 | 2)));
+}
+
+#[test]
 fn one_press_release_per_stroke_and_modifiers_clear_on_the_presented_surface_only() {
     let mut fs = Store::new();
     let (mut m, stream, owner, _) = setup(&mut fs);

@@ -69,6 +69,50 @@ impl Display {
         self.pointer(owner, x, y, Input::Click)
     }
 
+    // The shell sends a coordinate-free transition after the last
+    // release. Never clear keyboard focus or dismiss an xdg popup here.
+    #[cfg(not(feature = "tools"))]
+    pub(super) fn pointer_leave(&mut self, owner: &Rc<(u32, u32)>) -> Result<()> {
+        if !self.interactive {
+            return Ok(());
+        }
+        for client in &mut self.clients {
+            let Some(root) = client.surface_id(owner) else {
+                continue;
+            };
+            if client.grab.is_some() {
+                return Ok(());
+            }
+            let serial = client.next_serial();
+            for (&id, object) in &mut client.objects {
+                let Object::Pointer(pointer) = object else {
+                    continue;
+                };
+                let Some(target) = &pointer.focus else {
+                    continue;
+                };
+                let surface = if Rc::ptr_eq(owner, target) {
+                    root
+                } else if let Some(layer) = client.popups.iter().find(|layer| {
+                    Rc::ptr_eq(owner, &layer.root)
+                        && layer.image.as_ref().and_then(|image| image.owner.as_ref())
+                            .is_some_and(|token| Rc::ptr_eq(token, target))
+                }) {
+                    layer.base
+                } else {
+                    continue;
+                };
+                event(&mut client.output, id, 1, &[Word(serial), Word(surface)])?;
+                if pointer.version >= 5 {
+                    event(&mut client.output, id, 5, &[])?;
+                }
+                pointer.focus = None;
+            }
+            break;
+        }
+        Ok(())
+    }
+
     pub(super) fn pointer(
         &mut self,
         owner: &Rc<(u32, u32)>,

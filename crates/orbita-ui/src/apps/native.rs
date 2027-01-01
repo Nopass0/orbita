@@ -51,6 +51,17 @@ impl Resources {
     }
 }
 
+// Only the host-owned Wayland bridge opts in. An application packet
+// cannot enable this event, so existing canvas readers never see it.
+#[derive(Default, PartialEq, Eq)]
+enum Hover {
+    #[default]
+    Disabled,
+    Outside,
+    Inside,
+    Leaving,
+}
+
 /// Retained scene for one native window.
 #[derive(Default)]
 pub struct NativeView {
@@ -69,6 +80,7 @@ pub struct NativeView {
     focused: Option<usize>,
     context: context::State,
     events: VecDeque<WindowEvent>,
+    hover: Hover,
 }
 
 struct Node {
@@ -384,14 +396,46 @@ impl NativeView {
     /// Consume the oldest pending action. Canvases can queue up to 32 controls and 256 layout characters in order.
     pub fn take_action(&mut self) -> Option<u64> { self.take_client_event().map(|e| e.word) }
 
+    /// Private bridge event. No SDK action, pressure, text or clipboard
+    /// operation has this encoding. The event never carries a position.
+    pub const POINTER_LEAVE: u64 = 0x5750_0000_0000_0000;
+
+    /// Request boundary events for a kernel-hosted Wayland window only.
+    pub fn track_pointer_leave(&mut self) {
+        if self.interactive_frame() && self.hover == Hover::Disabled {
+            self.hover = Hover::Outside;
+        }
+    }
+
+    pub(crate) fn leave_pointer(&mut self) {
+        if self.hover == Hover::Inside {
+            self.hover = Hover::Leaving;
+        }
+        self.flush_leave();
+    }
+
+    fn flush_leave(&mut self) {
+        // Never displace the release of a drag. If all slots are busy,
+        // retry as soon as the mailbox has accepted the oldest event.
+        if self.hover == Hover::Leaving && !self.controls_full(31) {
+            self.events.push_back(Self::POINTER_LEAVE.into());
+            self.hover = Hover::Outside;
+        }
+    }
+
     /// Deliver one complete input operation to this window's mailbox.
-    pub fn take_client_event(&mut self) -> Option<WindowEvent> { self.events.pop_front() }
+    pub fn take_client_event(&mut self) -> Option<WindowEvent> {
+        let event = self.events.pop_front();
+        self.flush_leave();
+        event
+    }
 
     /// Hand off a pending action. Only opted-in canvases can supply a
     /// consecutive run of already translated keyboard text.
     pub fn poll_events(&mut self, mailbox: &mut crate::view_updates::Mailbox, input: Option<f64>) {
         if self.interactive_frame() {
             mailbox.poll_canvas(input, &mut self.events);
+            self.flush_leave();
         } else {
             mailbox.poll_client(input, || self.take_client_event());
         }
@@ -410,6 +454,11 @@ impl NativeView {
                                captured: bool, pressure: Option<u16>) -> bool {
         use orbita_abi::window::{CanvasInput, CanvasSample, FrameInput};
         if !self.interactive_frame() { return false; }
+        self.flush_leave();
+        // A saturated queue must not coalesce motion across a pending leave.
+        if self.hover == Hover::Leaving && matches!(event, FrameInput::Move { .. }) {
+            return false;
+        }
         let sample = CanvasSample { input: CanvasInput::Frame(event), pressure };
         let Some(word) = sample.encode() else { return false; };
         if matches!(event, FrameInput::Move { .. })
@@ -425,6 +474,11 @@ impl NativeView {
         }
         let limit = if matches!(event, FrameInput::Release { .. }) { 32 } else { 31 };
         if self.controls_full(limit) { return false; }
+        if self.hover == Hover::Outside
+            && matches!(event, FrameInput::Press { .. } | FrameInput::Move { .. })
+        {
+            self.hover = Hover::Inside;
+        }
         self.events.push_back(word.into());
         true
     }

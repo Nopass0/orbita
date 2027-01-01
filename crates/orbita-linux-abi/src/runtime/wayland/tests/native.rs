@@ -65,6 +65,32 @@ fn command(m: &mut Machine<'_>, owner: &Rc<(u32, u32)>) -> Option<WindowAction> 
         .command
 }
 
+#[cfg(not(feature = "tools"))]
+#[test]
+fn departure_waits_for_release_and_only_leaves_the_actual_presented_surface_once() {
+    let mut fs = Store::new();
+    let (mut m, stream, owner) = native(&mut fs);
+    press(&mut m, &stream, &owner);
+    m.display.as_mut().unwrap().pointer_leave(&owner).unwrap();
+    assert!(output(&mut m, &stream).is_empty());
+    assert!(m.display.as_mut().unwrap().pointer(&owner, 40, 8, Input::Release).unwrap());
+    assert!(!output(&mut m, &stream).is_empty());
+    m.display.as_mut().unwrap().pointer_leave(&Rc::new(*owner)).unwrap();
+    assert!(output(&mut m, &stream).is_empty());
+    m.display.as_mut().unwrap().pointer_leave(&owner).unwrap();
+    m.display.as_mut().unwrap().pointer_leave(&owner).unwrap();
+    let reply = output(&mut m, &stream);
+    let (mut r, n) = Request::read(&reply).unwrap().unwrap();
+    assert_eq!((r.id, r.opcode, n), (13, 1, reply.len()));
+    assert!(r.word().unwrap() > 0);
+    assert_eq!(r.word(), Ok(7));
+    r.done().unwrap();
+    assert!(m.display.as_mut().unwrap().pointer(&owner, 40, 8, Input::Move).unwrap());
+    let reply = output(&mut m, &stream);
+    let (r, _) = Request::read(&reply).unwrap().unwrap();
+    assert_eq!((r.id, r.opcode), (13, 0));
+}
+
 #[test]
 fn movement_is_bound_to_one_live_press_on_its_own_surface_and_seat() {
     let mut fs = Store::new();
