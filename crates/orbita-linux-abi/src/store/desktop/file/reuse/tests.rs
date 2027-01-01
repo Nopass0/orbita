@@ -57,6 +57,67 @@ fn hits_cross_arbitrary_transfer_boundaries_and_misses_read_the_original() {
     assert_eq!(raw.totals(), (3, 8));
 }
 
+#[cfg(feature = "source-tcp-cache")]
+#[test]
+fn complete_file_is_tied_to_its_source_and_owner_until_the_last_lease() {
+    let len = blocks::BLOCK + 131_072;
+    let raw = Synthetic::new(len);
+    let file: Arc<dyn FileSource> = raw.clone();
+    let other: Arc<dyn FileSource> = Synthetic::new(len);
+    let mut plan = Startup::new(&file, 64..128, 144..201, usize::MAX).unwrap();
+    plan.enable_blocks(MIN_FREE + len - 1);
+    assert!(!plan.has_blocks());
+    plan.enable_blocks(MIN_FREE + len);
+    assert!(plan.has_blocks());
+    plan.collect(0, &alloc::vec![3; len - 1]).unwrap();
+    assert!(!plan.matches(&file));
+    plan.collect(len - 1, &[4]).unwrap();
+    assert!(!plan.matches(&other));
+    assert!(plan.matches(&file));
+    let captured = Arc::new(plan);
+    let mut input = DesktopFile::open(file).unwrap();
+    input.startup = Some(Arc::downgrade(&captured));
+    assert_eq!(input.copy(len - 2..len).unwrap(), [3, 4]);
+    let at = blocks::BLOCK - 65_536;
+    #[cfg(feature = "source-r128")]
+    assert_eq!(
+        input.visit_primary_pair(at..at + 131_072, |_| Ok(())),
+        Ok(None)
+    );
+    assert_eq!(
+        input.copy(at..at + 131_072).unwrap(),
+        alloc::vec![3; 131_072]
+    );
+    assert_eq!(raw.totals(), (0, 0));
+    drop(captured);
+    input.copy(at..at + 64).unwrap();
+    assert_eq!(raw.totals(), (1, 64));
+
+    for kind in 0..3 {
+        let raw = Synthetic::new(1 << 20);
+        let file: Arc<dyn FileSource> = raw.clone();
+        let mut plan = Startup::new(&file, 64..128, 144..201, usize::MAX).unwrap();
+        plan.enable_blocks(usize::MAX);
+        plan.collect(0, &alloc::vec![6; 1 << 20]).unwrap();
+        let lease = Arc::new(plan);
+        let mut input = DesktopFile::open(file).unwrap();
+        input.startup = Some(Arc::downgrade(&lease));
+        assert_eq!(input.copy(0..1).unwrap(), [6]);
+        match kind {
+            0 => TEST_ROOT.set(Some(8192)),
+            1 => raw.len.store(2048, Relaxed),
+            _ => {
+                raw.fail.store(1, Relaxed);
+                assert!(raw.read_at(0, &mut [0]).is_err());
+                assert!(raw.range_failed());
+            }
+        }
+        assert_eq!(input.copy(0..1).err(), Some(IO));
+        assert_eq!(raw.totals(), (usize::from(kind == 2), 0));
+        TEST_ROOT.set(Some(4096));
+    }
+}
+
 #[test]
 fn cached_bytes_are_unavailable_after_owner_change_or_media_loss() {
     for kind in 0..3 {

@@ -69,9 +69,8 @@ impl DesktopFile {
         }
         #[cfg(feature = "source-tcp-reuse")]
         if let Some(data) = self.retained()
-            && let Some(hit) = data.get(&(offset..offset + out.len()))
+            && data.copy(offset, out)
         {
-            out.copy_from_slice(hit);
             if !self.authorized() {
                 out.fill(0);
                 return Err(IO);
@@ -158,13 +157,19 @@ impl DesktopFile {
             return Ok(None);
         }
         #[cfg(feature = "source-tcp-reuse")]
-        if let Some(data) = self.retained()
-            && let Some(hit) = data.get(&span)
-        {
-            if !self.authorized() {
-                return Err(IO);
+        if let Some(data) = self.retained() {
+            if let Some(hit) = data.get(&span) {
+                if !self.authorized() {
+                    return Err(IO);
+                }
+                return install(hit).map(Some);
             }
-            return install(hit).map(Some);
+            // Two ordinary faults can copy across a cache block boundary
+            // without issuing a second physical read of the program.
+            #[cfg(feature = "source-tcp-cache")]
+            if data.has_blocks() {
+                return Ok(None);
+            }
         }
         let mut bytes = self.scratch.take();
         if bytes.len() < WIDE {

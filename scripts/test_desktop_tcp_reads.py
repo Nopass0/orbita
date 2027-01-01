@@ -64,6 +64,29 @@ class Requests(unittest.TestCase):
             series.boot(options, "efi", "a"*64, "first-quad", True, cpus=2, scsi=True)
             self.assertIs(run.call_args.kwargs["usb_tcp_reads"], True)
 
+    def test_cache_measures_surplus_on_the_program_extent_and_rejects_partial_scans(self):
+        case = fixtures.Pairs()
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        case.check_full_smp(series.CACHE)
+        for name, policy, online in series.schedule(series.CACHE):
+            if online:
+                path = case.root / name / "results.json"
+                report = json.loads(path.read_text())
+                count = 1408 if policy == "quad" else 1066
+                report["runs"][0]["scsi"] = dict(
+                    commands=count+1600, program_commands=count, program_bytes=count << 18,
+                    program_64k=0, program_128k=0, program_256k=count)
+                path.write_text(json.dumps(report))
+        result = series.summary(case.root, case.hashes, series.CACHE, scsi=True)
+        self.assertEqual(result["paired_median"]["program_bytes_above_file_size"], -342 << 18)
+        self.assertEqual(result["paired_median"]["reopen_read_bytes"], 0)
+        report["runs"][0]["scsi"].update(commands=2650, program_commands=1050,
+                                          program_256k=1050, program_bytes=1050 << 18)
+        path.write_text(json.dumps(report))
+        with self.assertRaisesRegex(ValueError, "incomplete cold program read"):
+            series.summary(case.root, case.hashes, series.CACHE, scsi=True)
+
     def test_cpu_comparison_requires_256k_commands_in_both_images(self):
         case = fixtures.Pairs()
         case.setUp()

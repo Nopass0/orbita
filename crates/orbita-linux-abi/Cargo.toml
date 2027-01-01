@@ -79,6 +79,8 @@ source-tcp-pages = ["source-tcp-pair", "orbita-compat/source-verified-pair"]
 source-tcp-work = ["source-tcp-pair", "orbita-fs/protected-file-work"]
 # Keep bounded R/RW ranges only until the first frame of this admission.
 source-tcp-reuse = ["source-tcp-pair"]
+# Only in-memory bytes of this one admission, discarded at the first frame.
+source-tcp-cache = ["source-tcp-reuse", "source-tcp-quad"]
 source-r128-profile = ["launch-groups"]
 # Count issued groups independently of activation, without a PTE pass.
 launch-groups = ["launch-profile", "source-desktop-disk"]

@@ -184,6 +184,39 @@ fn admission_alone_can_publish_a_complete_window_and_never_carries_it_over() {
     }
 }
 
+#[cfg(feature = "source-tcp-cache")]
+#[test]
+fn complete_capture_can_be_abandoned_without_restarting_or_relaxing_admission() {
+    let _guard = SUCCESS.lock();
+    for pressure in [false, true] {
+        let disk = Program::new(Pair::Complete);
+        let file: Arc<dyn FileSource> = disk.clone();
+        let mut check = SourceTcp::new(&LOCAL, file.clone()).unwrap();
+        let mut capture = Startup::new(&file, 4..64, 80..144, usize::MAX).unwrap();
+        capture.enable_blocks(usize::MAX);
+        check.startup = Some(capture);
+        assert!(!check.advance(|| 0).unwrap());
+        assert!(!check.startup.as_ref().unwrap().matches(&file));
+        check.release_under_pressure(if pressure { 0 } else { usize::MAX });
+        assert!(check.advance(|| 0).unwrap());
+        let receipt = check.admit_capture("Local", &file).unwrap();
+        assert_eq!(receipt.is_some(), !pressure);
+        assert_eq!(disk.bytes.load(SeqCst), LOCAL.len);
+        let later = SourceTcp::new(&LOCAL, file.clone()).unwrap();
+        assert!(later.admit_capture("Local", &file).unwrap().is_none());
+    }
+    let corrupt = Arc::new(Disk { corrupt: true, ..Disk::default() });
+    let file: Arc<dyn FileSource> = corrupt.clone();
+    let mut check = SourceTcp::new(&LOCAL, file.clone()).unwrap();
+    let mut capture = Startup::new(&file, 4..64, 80..144, usize::MAX).unwrap();
+    capture.enable_blocks(usize::MAX);
+    check.startup = Some(capture);
+    assert!(!check.advance(|| 0).unwrap());
+    assert_eq!(check.advance(|| 0), Err(DENIED));
+    assert!(check.admit_capture("Local", &file).is_err());
+    assert_eq!(corrupt.reads.load(SeqCst), LOCAL.len);
+}
+
 #[cfg(feature = "source-tcp-reuse")]
 #[test]
 fn retained_prefixes_never_override_revocation_or_a_tail_digest_mismatch() {

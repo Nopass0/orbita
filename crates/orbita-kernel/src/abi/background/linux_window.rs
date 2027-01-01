@@ -892,6 +892,8 @@ impl Session {
                     }
                     #[cfg(feature = "desktop-usb-files")]
                     if let Admission::Tcp(check) = admission {
+                        #[cfg(feature = "desktop-tcp-cache")]
+                        check.release_under_pressure(crate::ALLOCATOR.stats().free_bytes);
                         let done = check.advance(crate::abi::foreign::source::micros)?;
                         let percent = check.percent();
                         let seconds = monotonic_ms().saturating_sub(self.started) / 1000;

@@ -4,8 +4,8 @@ use super::{Arc, FileSource, SourceTcp, Startup};
 use crate::runtime::console::linked::SourceWindow;
 
 impl SourceTcp {
-    /// Opt in to retaining bounded R and RW prefixes of this exact main
-    /// while checking its complete digest. No allocation or file access.
+    /// Plan reuse of bytes from this exact main during a full identity
+    /// check. Do not read or allocate file content on the UI thread.
     pub fn retain_startup(&mut self, program: &SourceWindow, free: usize) {
         if self.ready()
             || self.read != 0
@@ -19,6 +19,19 @@ impl SourceTcp {
         }
         if let Some((read, write)) = program.initial_ranges() {
             self.startup = Startup::new(&self.file, read, write, free);
+            #[cfg(feature = "source-tcp-cache")]
+            if let Some(cache) = &mut self.startup {
+                cache.enable_blocks(free);
+            }
+        }
+    }
+
+    /// Relinquish the uncommitted copy at a scheduling boundary. The
+    /// digest and its source position are independent of this optimization.
+    #[cfg(feature = "source-tcp-cache")]
+    pub fn release_under_pressure(&mut self, free: usize) {
+        if Startup::under_pressure(free) {
+            self.startup = None;
         }
     }
 
@@ -50,6 +63,18 @@ impl SourceTcp {
 #[test]
 #[ignore = "requires the original ORBITA_TELEGRAM_EXECUTABLE, read only"]
 fn one_pass_original_reuses_r_and_rw_without_launching_code() {
+    original(false);
+}
+
+#[cfg(all(test, feature = "source-r128", feature = "source-tcp-cache"))]
+#[test]
+#[ignore = "requires the original ORBITA_TELEGRAM_EXECUTABLE, read only"]
+fn one_pass_original_replays_every_byte_from_the_admitted_file() {
+    original(true);
+}
+
+#[cfg(all(test, feature = "source-r128"))]
+fn original(complete: bool) {
     use super::{CHUNK, PAIR};
     use crate::store::desktop::file::DesktopFile;
     use alloc::vec::Vec;
@@ -92,21 +117,40 @@ fn one_pass_original_reuses_r_and_rw_without_launching_code() {
     let ro = 0x9fdc000..0x9fdc000 + 0x5b83190;
     let rw = 0xfb5f1c0..0xfb5f1c0 + 0x7af800;
     check.startup = Startup::new(&source, ro.clone(), rw.clone(), usize::MAX);
+    #[cfg(feature = "source-tcp-cache")]
+    if complete {
+        check.startup.as_mut().unwrap().enable_blocks(usize::MAX);
+    }
     while !check.advance(|| 0).unwrap() {}
+    let verified = check.profile.digest;
     let captured = check.admit_capture("Telegram", &source).unwrap().unwrap();
     let mut mapped = DesktopFile::open(source).unwrap();
     mapped.startup = Some(Arc::downgrade(&captured));
 
     let mut digest = Sha256::new();
+    if complete {
+        // Exercise the full file, including the executable region and
+        // unaligned block boundaries. Stream disallows all second reads.
+        let mut at = 0;
+        while at < 279_234_536 {
+            let end = (at + CHUNK - 1).min(279_234_536);
+            digest.update(mapped.copy(at..end).unwrap());
+            at = end;
+        }
+        assert_eq!(digest.finalize_reset()[..], verified);
+    }
     for index in 0..128 {
         let at = ro.start + index * PAIR;
-        assert_eq!(
-            mapped.visit_primary_pair(at..at + PAIR, |data| {
+        let hit = mapped
+            .visit_primary_pair(at..at + PAIR, |data| {
                 digest.update(data);
                 Ok(())
-            }),
-            Ok(Some(()))
-        );
+            })
+            .unwrap();
+        if hit.is_none() {
+            assert!(complete);
+            digest.update(mapped.copy(at..at + PAIR).unwrap());
+        }
     }
     assert_eq!(
         digest.finalize_reset()[..],

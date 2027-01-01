@@ -220,6 +220,9 @@ class Pairs(unittest.TestCase):
     def test_cpu_admission_on_release_uses_two_cores_and_the_same_full_digest(self):
         self.check_full_smp(series.QUAD_CPU)
 
+    def test_cache_does_not_change_full_admission_or_offline_reopen(self):
+        self.check_full_smp(series.CACHE)
+
     def check_full_smp(self, policies):
         self.assertEqual(series.processor_count(policies), 2)
         self.assertFalse(set(policies) & series.PAGED)
@@ -520,7 +523,9 @@ class Pairs(unittest.TestCase):
         self.assertNotIn("desktop-tcp-quad", kernel[reference])
         self.assertRegex(build, r"cargo desktop-usb\n +cp target/x86_64-orbita-uefi/release/"
                          r"orbita-kernel\.efi target/desktop-files-tcp-quad\.efi\n")
-        self.assertNotIn("cargo desktop-usb --features desktop-tcp-", build)
+        self.assertEqual([line.split("cargo ", 1)[1] for line in build.splitlines()
+                          if "cargo desktop-usb --features desktop-tcp-" in line],
+                         ["desktop-usb --features desktop-tcp-cache"])
         self.assertIn("feature=quad", build)
         self.assertIn("--efi target/desktop-files-tcp-pair.efi --quad-efi target/desktop-files-tcp-quad.efi", trial)
         self.assertIn("policies=(pair quad)", trial)
@@ -530,6 +535,16 @@ class Pairs(unittest.TestCase):
         self.assertIn("--efi target/desktop-files-tcp-quad.efi --quad-cpu-efi "
                       "target/desktop-files-tcp-quadcpu.efi", trial)
         self.assertIn("policies=(quad quadcpu)", trial)
+        self.assertEqual([s for s in flow if "inputs.release_pair == 'files-tcp-cache'" in s],
+                         [build, trial, convert, failed, save])
+        self.assertNotIn("desktop-tcp-cache", kernel["desktop-usb-release"])
+        self.assertEqual(kernel["desktop-tcp-cache"], ["desktop-tcp-quad", "desktop-tcp-reuse",
+                                                       "orbita-linux-abi/source-tcp-cache"])
+        self.assertEqual(abi["source-tcp-cache"], ["source-tcp-reuse", "source-tcp-quad"])
+        self.assertIn("cargo desktop-usb --features desktop-tcp-cache", build)
+        self.assertIn("--efi target/desktop-files-tcp-quad.efi --cache-efi "
+                      "target/desktop-files-tcp-cache.efi", trial)
+        self.assertIn("policies=(quad cache)", trial)
         for feature in ("desktop-tcp-meter", "desktop-tcp-retain", "desktop-tcp-dispatch"):
             self.assertNotIn(feature, kernel["desktop-usb-release"])
         self.assertIn("--efi target/desktop-files-tcp-pages.efi --retain-efi target/desktop-files-tcp-retain.efi", trial)
@@ -558,6 +573,7 @@ class Pairs(unittest.TestCase):
                 self.assertIn("inputs.release_pair != 'files-tcp-cpu-smp'", group)
                 self.assertIn("inputs.release_pair != 'files-tcp-quad-smp'", group)
                 self.assertIn("inputs.release_pair != 'files-tcp-quad-cpu'", group)
+                self.assertIn("inputs.release_pair != 'files-tcp-cache'", group)
 
 
 if __name__ == "__main__":

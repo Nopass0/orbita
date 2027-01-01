@@ -152,6 +152,41 @@ fn long_writable_segment_streams_without_touching_full_rx_or_read_only_pages() {
     assert_eq!(vm.read(base + size - 1, 1).unwrap(), [0]);
 }
 
+#[cfg(feature = "source-tcp-cache")]
+#[test]
+fn checked_file_cache_does_not_grant_writable_text_or_share_private_writes() {
+    use crate::store::desktop::file::{DesktopFile, reuse::Startup};
+    use orbita_fs::FileSource;
+    let raw = Synthetic::new(1 << 20);
+    let file: Arc<dyn FileSource> = raw.clone();
+    let mut window = Startup::new(&file, spans()[1].4.clone(), spans()[2].4.clone(), usize::MAX).unwrap();
+    window.enable_blocks(usize::MAX);
+    window.collect(0, &source()).unwrap();
+    let captured = Arc::new(window);
+    let mut input = DesktopFile::open(file).unwrap();
+    input.startup = Some(Arc::downgrade(&captured));
+    let mut vm = Memory::default();
+    let base = vm.map_open_desktop_file(SIZE, input, spans().into_iter()).unwrap();
+    let (rx, ro, rw) = (base + 20 * PAGE, base + 42 * PAGE, base + 81 * PAGE + 448);
+    assert!(vm.fault_primary(rx, 20));
+    assert!(vm.executable_at(rx));
+    assert_eq!(vm.read(rx, 1).unwrap(), [21]);
+    assert!(vm.write(rx, b"x").is_err());
+    assert!(!vm.fault_primary(ro, 20));
+    assert!(vm.fault_primary(ro, 4));
+    assert!(!vm.executable_at(ro));
+    assert!(vm.write(ro, b"x").is_err());
+    assert_eq!(vm.read(rw, 1).unwrap(), [81]);
+    vm.write(rw, b"x").unwrap();
+    assert!(!vm.executable_at(rw));
+    assert_eq!(vm.read(rw, 1).unwrap(), b"x");
+    assert_eq!(raw.totals(), (0, 0));
+    drop(captured);
+    assert_eq!(vm.read(rx, 1).unwrap(), [21]);
+    assert!(vm.fault_primary(base + 77 * PAGE, 4));
+    assert!(raw.totals().0 > 0);
+}
+
 #[cfg(feature = "source-tcp-reuse")]
 #[test]
 fn retained_disk_ranges_populate_private_bytes_and_r_faults_without_seeding_rx() {

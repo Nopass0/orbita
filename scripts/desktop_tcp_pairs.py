@@ -26,8 +26,9 @@ VERIFIED = ("pair", "verified")
 CPU_SMP = ("pair", "cpu")
 QUAD_SMP = ("pair", "quad")
 QUAD_CPU = ("quad", "quadcpu")
-SMP = (CPU_SMP, QUAD_SMP, QUAD_CPU)
-SCSI = (QUAD_SMP, QUAD_CPU)
+CACHE = ("quad", "cache")
+SCSI = (QUAD_SMP, QUAD_CPU, CACHE)
+SMP = (CPU_SMP, *SCSI)
 RETAIN = ("pages", "retain")
 DISPATCH = ("pages", "dispatch")
 METERED = (RETAIN, DISPATCH)
@@ -177,9 +178,16 @@ def summary(root, hashes, policies=POLICIES, *, scsi=False):
             raise ValueError("unexpected or missing cold command profile")
         if scsi and online:
             values.update(reads.checked(first["scsi"], first["read_bytes"],
-                                        allow_quad=policy in QUAD_CPU))
-            if policies == QUAD_CPU and not values["scsi_program_256k"]:
+                                        allow_quad=policy != "pair"))
+            if policies in (QUAD_CPU, CACHE) and not values["scsi_program_256k"]:
                 raise ValueError("missing 256 KiB control or candidate reads")
+            if policies == CACHE:
+                # A reduction in device bytes is meaningful only after a
+                # complete check of the file, on the same physical extent.
+                extra = values["scsi_program_bytes"] - CLIENT["PROGRAM"][0]
+                if extra < 0:
+                    raise ValueError("incomplete cold program read")
+                values["program_bytes_above_file_size"] = extra
         if policies in METERED:
             cold = page_counters(first, cold=True)
             # Old runs predate these counters. Do not combine measurements
@@ -224,6 +232,8 @@ def summary(root, hashes, policies=POLICIES, *, scsi=False):
 def main():
     parser = tcp.arguments(__doc__)
     variant = parser.add_mutually_exclusive_group(required=True)
+    variant.add_argument("--cache-efi", type=Path,
+                         help="Reuse scanned bytes until the first frame, without a page table")
     variant.add_argument("--quad-cpu-efi", type=Path,
                          help="Compare CPU admission on two 256 KiB full-file scans")
     variant.add_argument("--quad-efi", type=Path, help="Compare 128 and 256 KiB scans on two CPUs")
@@ -241,7 +251,9 @@ def main():
     args = parser.parse_args()
     if args.cpu_accelerator != "kvm" or args.program.name != "Telegram":
         parser.error("requires KVM and the original Telegram")
-    if args.quad_cpu_efi is not None:
+    if args.cache_efi is not None:
+        policies, paths = CACHE, dict(quad=args.efi, cache=args.cache_efi)
+    elif args.quad_cpu_efi is not None:
         policies, paths = QUAD_CPU, dict(quad=args.efi, quadcpu=args.quad_cpu_efi)
     elif args.quad_efi is not None:
         policies, paths = QUAD_SMP, dict(pair=args.efi, quad=args.quad_efi)

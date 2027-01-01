@@ -165,6 +165,7 @@ desktop-tcp-dispatch = ["desktop-tcp-meter", "orbita-arch-x86_64/sha256-admissio
 desktop-tcp-work = ["desktop-tcp-pair", "orbita-linux-abi/source-tcp-work"]
 # One admission only. No permission or process is cached.
 desktop-tcp-reuse = ["desktop-tcp-pair", "orbita-linux-abi/source-tcp-reuse"]
+desktop-tcp-cache = ["desktop-tcp-quad", "desktop-tcp-reuse", "orbita-linux-abi/source-tcp-cache"]
 desktop-r128-profile = [
     "desktop-group-profile", "orbita-fs/protected-file-pair",
     "orbita-linux-abi/source-r128-profile",
