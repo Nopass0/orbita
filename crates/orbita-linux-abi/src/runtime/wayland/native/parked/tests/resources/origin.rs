@@ -136,10 +136,8 @@ fn verified_origin_module_maps_without_executing_code() {
 #[cfg(feature = "source-key-proof")]
 #[test]
 fn sampled_archive_delivery_neither_opens_data_nor_authorizes_altered_bytes() {
-    let (volume, mut fs, _, asset) = installed(
-        vec![0x41; LIBRARY_BYTES],
-        Some(vec![0x42; ARCHIVE_BYTES]),
-    );
+    let (volume, mut fs, _, asset) =
+        installed(vec![0x41; LIBRARY_BYTES], Some(vec![0x42; ARCHIVE_BYTES]));
     let asset = asset.unwrap();
     let mut m = Machine::new(&mut fs, false);
     m.resource_access = Some(Access::Volume(&volume));
@@ -171,6 +169,22 @@ fn exact_archive_bytes_reach_reads_and_read_only_mappings_without_running_script
     assert_eq!(asset.reads.load(Ordering::Relaxed), ARCHIVE_BYTES);
     assert_eq!(m.files(0, [fd, at, 97, 0, 0, 0]), Ok(97));
     assert_eq!(m.vm.read(at, 97).unwrap(), &asset.bytes[..97]);
+    // A single pread or read can exceed the ordinary scratch buffer.
+    // Check the cursor and the entire delivered range on the real archive.
+    let len = (1 << 20) + 117usize;
+    let dst = m.vm.allocate((1 << 20) + 4096, 4096, 3).unwrap() + 31;
+    let pos = 3742usize;
+    assert_eq!(
+        m.files(17, [fd, dst, len as u64, pos as u64, 0, 0]),
+        Ok(len as u64)
+    );
+    assert_eq!(m.vm.read(dst, len).unwrap(), &asset.bytes[pos..pos + len]);
+    assert_eq!(m.files(8, [fd, 0, 1, 0, 0, 0]), Ok(97));
+    assert_eq!(m.files(0, [fd, u64::MAX, len as u64, 0, 0, 0]), Err(14));
+    assert_eq!(m.files(8, [fd, 0, 1, 0, 0, 0]), Ok(97));
+    assert_eq!(m.files(0, [fd, dst, len as u64, 0, 0, 0]), Ok(len as u64));
+    assert_eq!(m.vm.read(dst, len).unwrap(), &asset.bytes[97..97 + len]);
+    assert_eq!(m.files(8, [fd, 0, 1, 0, 0, 0]), Ok(97 + len as u64));
     let page = ARCHIVE_BYTES & !4095;
     let tail = ARCHIVE_BYTES - page;
     let start = m.mmap([0, tail as u64, 1, 2, fd, page as u64]).unwrap();
@@ -178,7 +192,7 @@ fn exact_archive_bytes_reach_reads_and_read_only_mappings_without_running_script
     #[cfg(feature = "source-key-proof")]
     assert_eq!(
         m.fs.resources.as_ref().unwrap().archive_counts(),
-        [1, 97, tail as u64],
+        [1, 97 + 2 * len as u64, tail as u64],
     );
     assert!(m.mmap([0, 4096, 5, 2, fd, 0]).is_err());
     assert_eq!(m.fs.code_file(ARCHIVE_PATH, true).err(), Some(13));

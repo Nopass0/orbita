@@ -2,38 +2,54 @@
 //! No device call is made under a trap, and no pointer crosses a user entry.
 use super::{Bytes, Machine, Result};
 use crate::context::MAP_BASE;
-use alloc::vec::Vec;
 
 impl Machine<'_> {
     pub(super) fn demand_read(
-        &self,
+        &mut self,
         fd: i32,
+        at: u64,
         start: usize,
-        size: usize,
-    ) -> Result<Option<Vec<u8>>> {
+        requested: u64,
+    ) -> Result<Option<usize>> {
         if self.fs.pending.files.is_empty()
             && !cfg!(all(feature = "source-widget-file", not(target_os = "orbita")))
         {
             return Ok(None);
         }
         // read/pread already checked the descriptor mode, including O_PATH.
-        let d = self.fd(fd)?;
+        let d = self.fds.get(&fd).ok_or(9)?;
         if d.desktop.is_some() || d.proc_data.is_some() || d.memfd.is_some() || d.audio.is_some() {
             return Ok(None);
         }
         let key = d.current_path();
+        let size = requested.min(super::MAX_IO as u64) as usize;
         #[cfg(all(feature = "source-widget-file", not(target_os = "orbita")))]
         if let Some(resources) = &self.fs.resources
             && resources.is_widget(&key)
         {
-            return resources.widget_file(&self.fs, start, size).map(Some);
+            let bytes = resources.widget_file(&self.fs, start, size)?;
+            self.vm.write(at, &bytes)?;
+            return Ok(Some(bytes.len()));
         }
-        self.fs
-            .pending
-            .files
-            .get(key.as_ref())
-            .map(|f| f.read(start, size))
-            .transpose()
+        let Some(member) = self.fs.pending.files.get(key.as_ref()) else {
+            return Ok(None);
+        };
+        #[cfg(all(feature = "source-origin", not(target_os = "orbita")))]
+        if let Some(resources) = &self.fs.resources
+            && let Some(n) = resources.read_archive(
+                &self.fs,
+                self.resource_access.as_ref(),
+                &key,
+                member,
+                (start, requested),
+                |bytes| self.vm.write(at, bytes),
+            )?
+        {
+            return Ok(Some(n));
+        }
+        let bytes = member.read(start, size)?;
+        self.vm.write(at, &bytes)?;
+        Ok(Some(bytes.len()))
     }
 
     pub(in crate::runtime) fn demand_mapping(

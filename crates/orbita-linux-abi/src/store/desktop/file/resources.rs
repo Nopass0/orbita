@@ -7,7 +7,7 @@ use alloc::{format, rc::Rc, string::String, sync::Arc, vec::Vec};
 use core::{cell::{Cell, OnceCell}, ops::Range};
 use orbita_fs::{AccessRequest, FileSource, InodeId, MemoryVolume};
 
-#[cfg(feature = "source-resource-reuse")]
+#[cfg(any(feature = "source-resource-reuse", all(feature = "source-origin", not(feature = "tools"))))]
 mod reuse;
 #[cfg(feature = "source-resource-stats")]
 mod stats;

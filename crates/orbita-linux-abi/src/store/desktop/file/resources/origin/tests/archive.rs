@@ -159,6 +159,87 @@ fn the_short_last_page_is_mandatory_for_every_trusted_archive() {
     }
 }
 
+#[cfg(not(feature = "tools"))]
+#[test]
+fn one_verified_read_borrows_the_original_bytes_and_stops_exactly_at_eof() {
+    let (mut fs, payload, _, _) = setup(ARCHIVE_BYTES);
+    let store = install(&mut fs);
+    let bound = store.resources.as_ref().unwrap();
+    let reader = bound.readers.last().unwrap();
+    let member = &store.pending.files[ARCHIVE_GUEST];
+    let access = Access::Volume(&fs);
+    let read = |start, len, copy: &mut dyn FnMut(&[u8]) -> Result<()>| {
+        bound.read_archive(
+            &store,
+            Some(&access),
+            ARCHIVE_GUEST,
+            member,
+            (start, len),
+            copy,
+        )
+    };
+    let mut reject = |_: &[u8]| -> Result<()> { panic!("unexpected delivery") };
+    assert_eq!(read(0, 1, &mut reject), Err(DENIED));
+    assert_eq!(
+        bound.read_archive(&store, Some(&access), GUEST, member, (0, 1), reject),
+        Ok(None)
+    );
+    assert_eq!(payload.copied.load(Ordering::Relaxed), 0);
+
+    // Use a test-only digest. The installed production pin is unchanged.
+    let expected = Sha256::digest(vec![0x41; ARCHIVE_BYTES]).into();
+    let bytes = checked_archive(&reader.file, expected).unwrap();
+    reader
+        .archive
+        .as_ref()
+        .unwrap()
+        .bytes
+        .set(bytes.clone())
+        .ok()
+        .unwrap();
+    let foreign = Member::new(
+        ARCHIVE_GUEST.into(),
+        ARCHIVE_BYTES,
+        store.pending.owner.clone().unwrap(),
+    );
+    assert_eq!(
+        bound.read_archive(
+            &store,
+            Some(&access),
+            ARCHIVE_GUEST,
+            &foreign,
+            (0, 1),
+            reject
+        ),
+        Err(DENIED)
+    );
+    assert_eq!(
+        bound.read_archive(&store, None, ARCHIVE_GUEST, member, (0, 1), reject),
+        Err(DENIED)
+    );
+    let start = 3742;
+    assert_eq!(read(start, u64::MAX, &mut |_| Err(14)), Err(14));
+    assert_eq!(read(0, 0, &mut reject), Ok(Some(0)));
+    for offset in [ARCHIVE_BYTES, usize::MAX] {
+        assert_eq!(read(offset, u64::MAX, &mut reject), Ok(Some(0)));
+    }
+    for (pos, len, expected) in [(start, u64::MAX, ARCHIVE_BYTES - start), (11, 19, 19)] {
+        assert_eq!(
+            read(pos, len, &mut |src| {
+                assert!(core::ptr::eq(src, &bytes[pos..pos + expected]));
+                Ok(())
+            }),
+            Ok(Some(expected)),
+        );
+    }
+    #[cfg(feature = "source-outcome")]
+    assert_eq!(
+        reader.counts.get(),
+        [0, (ARCHIVE_BYTES - start + 19) as u64, 0]
+    );
+    assert_eq!(payload.copied.load(Ordering::Relaxed), ARCHIVE_BYTES);
+}
+
 #[test]
 fn prior_verification_cannot_outlive_the_owner_library_or_archive() {
     let expected = Sha256::digest(vec![0x41; ARCHIVE_BYTES]).into();
@@ -208,6 +289,21 @@ fn prior_verification_cannot_outlive_the_owner_library_or_archive() {
             _ => payload.revoked.store(true, Ordering::Relaxed),
         }
         assert!(open().is_err());
+        #[cfg(not(feature = "tools"))]
+        for start in [0, ARCHIVE_BYTES] {
+            assert!(
+                bound
+                    .read_archive(
+                        &store,
+                        Some(&access),
+                        ARCHIVE_GUEST,
+                        member,
+                        (start, 1),
+                        |_| panic!("revoked"),
+                    )
+                    .is_err()
+            );
+        }
         assert!(member.read(0, 1).is_err());
         assert!(member.pages(0, 1, 1).is_err());
         #[cfg(feature = "source-resource-reuse")]

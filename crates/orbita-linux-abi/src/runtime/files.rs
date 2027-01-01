@@ -723,34 +723,33 @@ impl Machine<'_> {
             return Err(9);
         }
         let start = pos.unwrap_or(f.offset.get());
-        let want = want.min(MAX_IO as u64) as usize;
+        let limit = want.min(MAX_IO as u64) as usize;
         let size = if let Some(file) = &f.desktop {
             // Borrow native bytes only until the checked copy to user memory.
             // Failed copies leave the shared cursor untouched.
-            let bytes = file.read(self.desktop_files.as_ref().ok_or(9)?, start as u64, want)
+            let bytes = file.read(self.desktop_files.as_ref().ok_or(9)?, start as u64, limit)
                 .map_err(desktop::errno)?;
             self.vm.write(at, bytes)?;
             bytes.len()
         } else {
             match f.path.as_str() {
                 "/dev/zero" | "/dev/urandom" | "/dev/random" => {
-                    let mut buf = vec![0; want];
+                    let mut buf = vec![0; limit];
                     if f.path != "/dev/zero" {
                         crate::entropy(&mut buf).map_err(|_| 5)?
                     }
                     self.vm.write(at, &buf)?;
-                    want
+                    limit
                 }
                 _ => {
                     #[cfg(all(feature = "demand-libraries", not(feature = "tools")))]
-                    let pending = self.demand_read(n, start, want)?;
+                    let pending = self.demand_read(n, at, start, want)?;
                     #[cfg(not(all(feature = "demand-libraries", not(feature = "tools"))))]
-                    let pending: Option<Vec<u8>> = None;
-                    if let Some(bytes) = pending {
-                        self.vm.write(at, &bytes)?;
-                        bytes.len()
+                    let pending: Option<usize> = None;
+                    if let Some(count) = pending {
+                        count
                     } else if let Some(file) = self.block_file(n) {
-                        let count = want.min(file.len().saturating_sub(start));
+                        let count = limit.min(file.len().saturating_sub(start));
                         if count != 0 {
                             self.vm.writable(at, count)?;
                         }
@@ -758,7 +757,7 @@ impl Machine<'_> {
                     } else {
                         let bytes = self.file_data(n)?;
                         let slice = bytes.get(start..).unwrap_or_default();
-                        let count = want.min(slice.len());
+                        let count = limit.min(slice.len());
                         self.vm.write(at, &slice[..count])?;
                         count
                     }

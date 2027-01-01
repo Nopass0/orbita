@@ -157,6 +157,40 @@ impl Plan {
 }
 
 impl Bound {
+    /// Copy directly from the already authenticated archive of this owner.
+    /// Other files still use their bounded reader. Never materialize an
+    /// intermediate allocation proportional to an unchecked user count.
+    #[cfg(not(feature = "tools"))]
+    pub(crate) fn read_archive(
+        &self,
+        store: &Store,
+        access: Option<&super::Access<'_>>,
+        key: &str,
+        member: &Member,
+        (start, requested): (usize, u64),
+        copy: impl FnOnce(&[u8]) -> Result<()>,
+    ) -> Result<Option<usize>> {
+        if key != ARCHIVE_GUEST {
+            return Ok(None);
+        }
+        let reader = self.bound_reader(store, access, key, member)?;
+        if reader.archive.is_none() || member.len != ARCHIVE_BYTES {
+            return Err(DENIED);
+        }
+        let data = reader.checked_bytes().ok_or(DENIED)?;
+        if data.len() != ARCHIVE_BYTES {
+            return Err(IO);
+        }
+        let rest = data.get(start..).unwrap_or_default();
+        let count = requested.min(rest.len() as u64) as usize;
+        if count != 0 {
+            copy(&rest[..count])?;
+            #[cfg(feature = "source-outcome")]
+            reader.count(1, count as u64);
+        }
+        Ok(Some(count))
+    }
+
     pub(crate) fn is_origin_module(&self, key: &str) -> bool {
         key == GUEST && self.plan.origin.is_some()
     }
