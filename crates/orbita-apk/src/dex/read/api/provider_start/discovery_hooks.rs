@@ -298,7 +298,7 @@ impl Draft {
         slot: usize,
         lookup: &impl Fn(&str) -> Option<(u16, u16, u32)>,
     ) -> Option<Binding> {
-        if slot + 4 > 92
+        if slot + 4 > Discovery::MAX_METHODS
             || [ATOMIC, APP, CALLBACK, ACTIVITY]
                 .iter()
                 .any(|s| lookup(s).is_some())

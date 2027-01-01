@@ -2745,7 +2745,15 @@ Telegram FOSS вызывается `LifecycleDispatcher.init(Context)`.
 [Код приложения](../crates/orbita-apk/src/activity/prologue/provider_discovery_wrap.rs)
 инициализирует два отдельных кэша, создаёт `FullLifecycleObserverAdapter`
 с исходным слушателем и пустой второй ссылкой и записывает оба поля
-готовой оболочки. Следующая операция — `FastSafeIterableMap.putIfAbsent`.
+готовой оболочки.
+[Связывание таблицы](../crates/orbita-apk/src/dex/read/api/provider_start/discovery_map.rs)
+проверяет виртуальный вызов `get` и унаследованный метод `put`.
+[Вставка](../crates/orbita-apk/src/activity/prologue/provider_discovery_map.rs)
+создаёт запись из исходного слушателя и готовой оболочки, увеличивает
+размер списка нативной инструкцией и сохраняет одну ссылку на запись
+в начале списка, в его конце и в индексе по ключу. Для данного класса
+слушателя проверено наследование сравнения по идентичности от `Object`.
+Следующий вызов — `LifecycleRegistry.calculateTargetState`.
 Загрузка шрифтов и проверка отдельных глифов здесь не запускались.
 Четвёртый `onCreate` ещё не вернул результат. До его завершения
 `Application.onCreate` и Activity не вызываются.

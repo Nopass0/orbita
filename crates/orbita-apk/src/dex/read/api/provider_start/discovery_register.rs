@@ -1,6 +1,8 @@
 //! Validate the complete signed registry insertion method, including
 //! reentrant registration, weak owner loss, upward dispatch and errors.
 use super::*;
+#[path = "discovery_map.rs"]
+mod append;
 #[path = "discovery_wrap.rs"]
 mod wrap;
 
@@ -18,6 +20,7 @@ pub(crate) struct Registration {
     pub owner: String,
     pub signature: String,
     pub wrap: Option<wrap::Wrap>,
+    pub append: Option<append::Append>,
 }
 
 fn reg(actual: u8, expected: u8) -> Result<()> {
@@ -164,8 +167,17 @@ fn failure(c: &mut Cursor<'_>, s: &mut Symbols<'_, '_>, field: u16) -> Result<()
 }
 
 impl Registration {
+    pub(crate) fn pending(&self) -> u16 {
+        self.wrap.as_ref().map_or(self.constructor, |w| {
+            self.append.as_ref().map_or(w.put, |a| a.calculate)
+        })
+    }
     pub(crate) fn owns(&self, slot: usize) -> bool {
         self.slot == slot
+            || self
+                .append
+                .as_ref()
+                .is_some_and(|a| (a.slot..a.slot + 4).contains(&slot))
             || self
                 .wrap
                 .as_ref()
@@ -178,6 +190,7 @@ impl Registration {
         action: &activation::Binding,
         listener: &str,
         types: &[Local],
+        identity: bool,
         locate: &impl Fn(&str) -> Option<usize>,
     ) -> Result<Self> {
         let guard = action.guard.as_ref().ok_or(Bad)?;
@@ -225,7 +238,7 @@ impl Registration {
         }
         read(&mut c, 0x54, 2, 10, movement.observer_map)?;
         let put = c.invoke(0x6e, &[2, 11, 1])?;
-        let (_, map_local, map) = open(s, owner, put, false, locate)?;
+        let (map_def, map_local, map) = open(s, owner, put, false, locate)?;
         if map_local.ty != movement.map {
             return Err(Bad);
         }
@@ -333,8 +346,15 @@ impl Registration {
             s, &class, def, init, &state, field, listener, types, &map, put, locate,
         )
         .ok();
+        let append = wrap.as_ref().filter(|_| identity).and_then(|w| {
+            append::Append::capture(
+                s, &map, map_def, put, sync.field, w.parent, owner, target, locate,
+            )
+            .ok()
+        });
         Ok(Self {
             wrap,
+            append,
             method: Some(c.finish(2)?),
             classes: [wrapper_local, map_local],
             slot: 0,
@@ -353,7 +373,7 @@ impl Registration {
         edges: &mut early::Edges,
         lookup: &impl Fn(&str) -> Option<(u16, u16, u32)>,
     ) -> Option<()> {
-        if slot >= 92
+        if slot >= Discovery::MAX_METHODS
             || [ILLEGAL, BUILDER, WEAK, ENUM]
                 .iter()
                 .any(|name| lookup(name).is_some())
@@ -374,6 +394,12 @@ impl Registration {
             && wrap.install(start, slot + 1, edges, lookup).is_some()
         {
             self.wrap = Some(wrap);
+        }
+        if let Some(mut append) = self.append.take()
+            && let Some(w) = self.wrap.as_ref()
+            && append.install(start, w.slot + 4, edges, lookup).is_some()
+        {
+            self.append = Some(append);
         }
         Some(())
     }

@@ -104,7 +104,7 @@ impl Registration {
         lookup: &impl Fn(&str) -> Option<(u16, u16, u32)>,
     ) -> Option<()> {
         let base = &self.base;
-        if slot >= 92
+        if slot >= Discovery::MAX_METHODS
             || first.parent != self.parent
             || first.register != self.register
             || !lookup(&base.owner).is_some_and(|(file, ty, flags)| {

@@ -214,7 +214,7 @@ impl Access {
         slot: usize,
         edges: &mut early::Edges,
     ) -> Option<usize> {
-        if slot + 2 > 92 {
+        if slot + 2 > Discovery::MAX_METHODS {
             return None;
         }
         let methods = self.methods.take()?;

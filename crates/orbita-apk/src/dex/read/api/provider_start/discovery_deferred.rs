@@ -300,7 +300,7 @@ impl Binding {
         lookup: &impl Fn(&str) -> Option<(u16, u16, u32)>,
     ) -> Option<early::Edges> {
         if self.sdk != sdk
-            || slot + 3 > 92
+            || slot + 3 > Discovery::MAX_METHODS
             || [BOXED, APP_CONTEXT, OBJECT]
                 .iter()
                 .any(|name| lookup(name).is_some())

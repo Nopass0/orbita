@@ -249,7 +249,7 @@ impl Binding {
         edges: &mut early::Edges,
         lookup: &impl Fn(&str) -> Option<(u16, u16, u32)>,
     ) -> Option<()> {
-        if slot >= 92 {
+        if slot >= Discovery::MAX_METHODS {
             return None;
         }
         let method = self.method.take()?;

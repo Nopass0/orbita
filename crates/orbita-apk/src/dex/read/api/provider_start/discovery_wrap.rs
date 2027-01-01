@@ -498,7 +498,7 @@ impl Wrap {
         edges: &mut early::Edges,
         lookup: &impl Fn(&str) -> Option<(u16, u16, u32)>,
     ) -> Option<()> {
-        if slot + 4 > 92
+        if slot + 4 > Discovery::MAX_METHODS
             || [MAP, LIST, TABLE, OBJECT, CLASS, CONSTRUCTOR]
                 .iter()
                 .any(|name| lookup(name).is_some())

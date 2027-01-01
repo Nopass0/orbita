@@ -234,6 +234,8 @@ impl Observer {
         let owner_id = owner_local.ty;
         let mut classes = vec![owner_local, registry_local, base_local];
         assignable(s, listener, parameter, &mut classes, locate)?;
+        let identity = listener.method("hashCode", "()I").is_none()
+            && listener.method("equals", "(Ljava/lang/Object;)Z").is_none();
         let registration = register::Registration::capture(
             s,
             &registry,
@@ -241,6 +243,7 @@ impl Observer {
             action,
             parameter,
             &classes,
+            identity,
             locate,
         )
         .ok();
@@ -272,7 +275,7 @@ impl Observer {
         edges: &mut early::Edges,
         lookup: &impl Fn(&str) -> Option<(u16, u16, u32)>,
     ) -> Option<()> {
-        if slot + 2 > 92
+        if slot + 2 > Discovery::MAX_METHODS
             || self.classes.iter().any(|item| {
                 !lookup(&item.owner).is_some_and(|(file, id, flags)| {
                     usize::from(file) == item.file && id == item.ty && flags as usize == item.access

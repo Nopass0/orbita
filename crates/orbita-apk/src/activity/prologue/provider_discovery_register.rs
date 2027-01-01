@@ -2,6 +2,8 @@
 //! executor has already completed class initialization, so the signed
 //! volatile getter can now take its warm branch.
 use super::*;
+#[path = "provider_discovery_map.rs"]
+mod append;
 #[path = "provider_discovery_wrap.rs"]
 mod wrap;
 
@@ -21,6 +23,14 @@ enum Stage {
     Wrapped,
     MapReady,
     Inserting,
+    Inserted,
+    Missing,
+    Weak,
+    ReadOwner,
+    Owner,
+    Counter,
+    Handling,
+    Calculating,
     Pending,
 }
 
@@ -32,6 +42,7 @@ pub(super) struct Registration {
     initial: Option<Value>,
     wrapper: Option<(Value, u16)>,
     wrap: wrap::Wrap,
+    append: append::Append,
 }
 
 impl Registration {
@@ -101,6 +112,13 @@ impl Event<'_> {
             .ok_or(Bad)?;
         let o = a.observer.as_ref().ok_or(Bad)?;
         let site = o.registration.as_ref().ok_or(Bad)?;
+        if site
+            .append
+            .as_ref()
+            .is_some_and(|a| (a.slot..a.slot + 4).contains(&slot))
+        {
+            return self.resume_map_service(state, start, slot, op, frame);
+        }
         if slot != site.slot && site.owns(slot) {
             return self.resume_wrap_service(state, start, slot, op, frame);
         }
@@ -112,6 +130,7 @@ impl Event<'_> {
             .and_then(|a| a.guard.as_ref())
             .ok_or(Bad)?;
         let transition = guard.transition.as_ref().ok_or(Bad)?;
+        let sync = transition.observers.as_ref().ok_or(Bad)?;
         let info = guard
             .selection
             .as_ref()
@@ -294,8 +313,105 @@ impl Event<'_> {
                     w.captures,
                 )?;
                 p.stage = Stage::Inserting;
+                if let Some(append) = site.append.as_ref() {
+                    let map = frame.get(args[0])?;
+                    p.append
+                        .begin(map, append.allowance, &mut self.capacity, &mut self.fuel)?;
+                    self.provider_frame(
+                        state,
+                        start,
+                        link.slot + append.slot,
+                        &[map, listener, object],
+                    )?;
+                    let p = &mut state
+                        .discovery
+                        .as_mut()
+                        .ok_or(Bad)?
+                        .probe
+                        .deferred
+                        .delay
+                        .observer
+                        .registration;
+                    frame.result = Some(p.append.result()?);
+                    p.advance(Stage::Inserting, Stage::Inserted)?;
+                } else {
+                    d.phase = Phase::Waiting;
+                    r.waiting = Some(w.put);
+                    return Ok(true);
+                }
+            }
+            Op::Result(dst) if matches!(p.stage, Stage::Inserted | Stage::ReadOwner) => {
+                let value = frame.result.take().ok_or(Bad)?;
+                frame.put(dst, value);
+            }
+            Op::Startup(StartupOp::Cast { object, interface })
+                if interface == site.wrapper && frame.get(object)? == Value::Int(0) =>
+            {
+                p.advance(Stage::Inserted, Stage::Missing)?;
+            }
+            Op::Startup(StartupOp::ReadMember {
+                dst,
+                receiver,
+                field,
+            }) if field == sync.weak && frame.get(receiver)? == registry => {
+                p.advance(Stage::Missing, Stage::Weak)?;
+                frame.put(dst, heap.value(registry, field)?);
+            }
+            Op::Invoke {
+                target: Call::Local(id),
+                argc: 1,
+                args,
+            } if id == usize::from(sync.get)
+                && frame.get(args[0])? == heap.value(registry, sync.weak)? =>
+            {
+                p.advance(Stage::Weak, Stage::ReadOwner)?;
+                let owner = heap.weak(frame.get(args[0])?)?;
+                if d.value != Some(owner) {
+                    return Err(Bad);
+                }
+                frame.result = Some(owner);
+            }
+            Op::Startup(StartupOp::Cast { object, interface })
+                if interface == sync.interface && d.value == Some(frame.get(object)?) =>
+            {
+                p.advance(Stage::ReadOwner, Stage::Owner)?;
+            }
+            Op::Startup(StartupOp::ReadMember {
+                dst,
+                receiver,
+                field,
+            }) if field == transition.counter && frame.get(receiver)? == registry => {
+                let count = heap.value(registry, field)?;
+                if count != Value::Int(0) {
+                    return Err(Bad);
+                }
+                p.advance(Stage::Owner, Stage::Counter)?;
+                frame.put(dst, count);
+            }
+            Op::Startup(StartupOp::ReadMember {
+                dst,
+                receiver,
+                field,
+            }) if field == transition.handling && frame.get(receiver)? == registry => {
+                let handling = heap.boolean(registry, field)?;
+                if handling {
+                    return Err(Bad);
+                }
+                p.advance(Stage::Counter, Stage::Handling)?;
+                frame.put(dst, Value::Int(i32::from(handling)));
+            }
+            Op::Invoke {
+                target: Call::Local(id),
+                argc: 2,
+                args,
+            } if frame.get(args[0])? == registry && frame.get(args[1])? == listener => {
+                let append = site.append.as_ref().ok_or(Bad)?;
+                if id != usize::from(append.calculate) {
+                    return Err(Bad);
+                }
+                p.advance(Stage::Handling, Stage::Calculating)?;
                 d.phase = Phase::Waiting;
-                r.waiting = Some(w.put);
+                r.waiting = Some(append.calculate);
                 return Ok(true);
             }
             _ => return Err(Error::Framework),
@@ -325,7 +441,7 @@ impl Runtime {
         let site = o.registration.as_ref().ok_or(Bad)?;
         let p = &self.probe.deferred.delay.observer.registration;
         if p.wrapper.ok_or(Bad)?.1 != site.wrapper
-            || self.waiting != Some(site.wrap.as_ref().map_or(site.constructor, |w| w.put))
+            || self.waiting != Some(site.pending())
             || p.initial.is_none()
             || self.probe.guard_owner.is_some()
         {

@@ -220,7 +220,7 @@ impl Binding {
         edges: &mut early::Edges,
         lookup: &impl Fn(&str) -> Option<(u16, u16, u32)>,
     ) -> Option<()> {
-        if slot + self.methods.len() > 92
+        if slot + self.methods.len() > Discovery::MAX_METHODS
             || [ILLEGAL_STATE, BUILDER, EXECUTOR]
                 .iter()
                 .any(|c| lookup(c).is_some())

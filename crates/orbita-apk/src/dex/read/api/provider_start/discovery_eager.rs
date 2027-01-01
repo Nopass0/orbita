@@ -292,7 +292,7 @@ impl Draft {
                 return;
             }
         }
-        if slot + 2 > 92 {
+        if slot + 2 > Discovery::MAX_METHODS {
             return;
         }
         self.link.slot = slot;

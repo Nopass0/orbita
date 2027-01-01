@@ -229,7 +229,7 @@ impl Draft {
         slot: usize,
         lookup: &impl Fn(&str) -> Option<(u16, u16, u32)>,
     ) -> Option<Binding> {
-        if slot + self.methods.len() > 92
+        if slot + self.methods.len() > Discovery::MAX_METHODS
             || PLATFORM.iter().any(|s| lookup(s).is_some())
             || self.classes.iter().any(|c| {
                 !lookup(&c.class.descriptor).is_some_and(|(f, t, v)| {

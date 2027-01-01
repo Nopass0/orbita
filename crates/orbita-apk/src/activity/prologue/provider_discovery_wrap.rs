@@ -367,7 +367,14 @@ impl Runtime {
         let w = site.wrap.as_ref().ok_or(Bad)?;
         let observer = &self.probe.deferred.delay.observer;
         let p = &observer.registration;
-        if self.waiting != Some(w.put) || p.stage != Stage::Inserting {
+        if self.waiting != Some(site.pending())
+            || p.stage
+                != if site.append.is_some() {
+                    Stage::Calculating
+                } else {
+                    Stage::Inserting
+                }
+        {
             return Err(Bad);
         }
         p.wrap.verify(
@@ -387,6 +394,9 @@ impl Runtime {
             link.file,site.constructor,calls[0],steps[0],w.clinit,calls[1],steps[1],w.caches[0],w.caches[1],w.factory,calls[2],steps[2],w.event,w.full).map_err(|_|Bad)?;
         writeln!(out,"APK prologue provider observer_adapter={}/{} ctor={} calls={} steps={} captures={},{} fields={},{}",
             link.file,w.adapter,w.constructor,calls[3],steps[3],w.captures[0],w.captures[1],w.fields[0],w.fields[1]).map_err(|_|Bad)?;
+        if site.append.is_some() {
+            return self.report_observer_map(link, current, out);
+        }
         writeln!(
             out,
             "APK prologue provider waiting={}/{} {}->{}{}",

@@ -128,9 +128,9 @@ fn component(s: &mut Symbols<'_, '_>, helper: &DexClass, id: u16) -> Result<(Met
 impl Delay {
     pub(crate) fn pending(&self) -> u16 {
         self.observer.as_ref().map_or(self.getter, |o| {
-            o.registration.as_ref().map_or(o.implementation, |site| {
-                site.wrap.as_ref().map_or(site.constructor, |w| w.put)
-            })
+            o.registration
+                .as_ref()
+                .map_or(o.implementation, |site| site.pending())
         })
     }
     pub(super) fn capture(
@@ -274,7 +274,7 @@ impl Delay {
         edges: &mut early::Edges,
         lookup: &impl Fn(&str) -> Option<(u16, u16, u32)>,
     ) -> Option<()> {
-        if slot + 3 > 92
+        if slot + 3 > Discovery::MAX_METHODS
             || [HASH_SET, TABLE].iter().any(|v| lookup(v).is_some())
             || self.classes.iter().any(|item| {
                 !lookup(&item.owner).is_some_and(|(file, id, flags)| {

@@ -362,7 +362,7 @@ impl Event<'_> {
                 r.probe.return_boolean(frame.get(src)?)?;
                 return Ok(true);
             }
-            (12..=91, _) => {
+            (12.., _) if slot < Discovery::MAX_METHODS => {
                 // Resolve the active initializer once per trap. All nested
                 // method ranges are assigned by the linker in this event.
                 let entry = init

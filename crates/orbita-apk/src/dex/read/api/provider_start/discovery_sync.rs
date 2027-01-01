@@ -198,7 +198,7 @@ impl Sync {
         lookup: &impl Fn(&str) -> Option<(u16, u16, u32)>,
     ) -> Option<usize> {
         let o = &self.observer;
-        if slot + 3 > 92
+        if slot + 3 > Discovery::MAX_METHODS
             || self.methods.len() != 3
             || lookup(ENTRY).is_some()
             || !lookup(&o.owner).is_some_and(|(f, t, v)| {

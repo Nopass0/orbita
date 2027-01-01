@@ -166,7 +166,7 @@ impl Arrays {
         slot: usize,
         edges: &mut early::Edges,
     ) -> Option<usize> {
-        if slot + 3 > 92 {
+        if slot + 3 > Discovery::MAX_METHODS {
             return None;
         }
         let methods = self.methods.take()?;

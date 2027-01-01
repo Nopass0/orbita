@@ -24,7 +24,7 @@ impl End {
         start: &mut ProviderStart,
         slot: usize,
     ) -> Option<early::Edges> {
-        if slot + 2 > 92 || self.slot.is_some() {
+        if slot + 2 > Discovery::MAX_METHODS || self.slot.is_some() {
             return None;
         }
         let methods = self.methods.take()?;

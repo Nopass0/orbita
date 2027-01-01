@@ -195,7 +195,7 @@ impl Binding {
         edges: &mut early::Edges,
         lookup: &impl Fn(&str) -> Option<(u16, u16, u32)>,
     ) -> Option<usize> {
-        if slot + self.methods.len() > 92
+        if slot + self.methods.len() > Discovery::MAX_METHODS
             || PLATFORM.iter().any(|p| lookup(p).is_some())
             || self.classes.iter().any(|c| {
                 !lookup(&c.owner).is_some_and(|(f, t, v)| {

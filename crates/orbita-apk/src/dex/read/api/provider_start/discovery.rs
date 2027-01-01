@@ -45,6 +45,8 @@ pub(crate) struct Discovery {
 }
 
 impl Discovery {
+    // One shared bound for linked bodies and their runtime counters.
+    pub(crate) const MAX_METHODS: usize = 128;
     pub(crate) fn check_class(&self, class: ClassLocation<'_>) -> Result<()> {
         if class.file != self.file
             || class.type_id != self.ty

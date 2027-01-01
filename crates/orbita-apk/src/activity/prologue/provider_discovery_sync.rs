@@ -213,13 +213,15 @@ impl Runtime {
         let heap = &self.probe.heap;
         let registry = update.registry.ok_or(Bad)?;
         let map = heap.member(registry, t.observer_map, t.map)?;
-        let count = heap.value(map, b.field)?;
-        let Value::Int(n) = count else {
+        let Value::Int(n) = sync.count.ok_or(Bad)? else {
             return Err(Bad);
         };
+        let expected = n
+            .checked_add(self.probe.deferred.inserted_since_sync(map)?)
+            .ok_or(Bad)?;
         if !sync.finished
             || !update.done
-            || sync.count != Some(count)
+            || heap.value(map, b.field)? != Value::Int(expected)
             || update.busy
             || update.waiting.is_some()
             || heap.boolean(registry, t.handling)?

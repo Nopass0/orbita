@@ -53,6 +53,7 @@ pub(super) struct Heap {
     statics: Vec<(u16, u16, Value)>,
     active: Vec<(u16, Option<Value>)>,
     initialized: Vec<u16>,
+    indexed: Option<(usize, Value, Value)>,
 }
 
 impl Heap {
@@ -72,6 +73,50 @@ impl Heap {
         self.items.get_mut(index).ok_or(Bad)
     }
 
+    // This path is linked only for an exact listener class whose
+    // ancestry uses Object identity for equality and hashing.
+    pub(super) fn lookup_key(&self, map: Value, key: Value) -> Result<Option<Value>> {
+        if !matches!(self.get(key)?.body, Body::Instance) {
+            return Err(Bad);
+        }
+        let Body::Map(pairs) = &self.get(map)?.body else {
+            return Err(Bad);
+        };
+        Ok(pairs
+            .iter()
+            .find(|&&(k, _)| k == key)
+            .map(|&(_, value)| value))
+    }
+    pub(super) fn insert_identity(&mut self, map: Value, key: Value, entry: Value) -> Result<()> {
+        if self.indexed.is_some()
+            || !self.active.is_empty()
+            || self.lookup_key(map, key)?.is_some()
+            || !matches!(self.get(entry)?.body, Body::Instance)
+        {
+            return Err(Bad);
+        }
+        let index = self.index(map)?;
+        let Body::Map(pairs) = &mut self.get_mut(map)?.body else {
+            return Err(Bad);
+        };
+        if !pairs.is_empty() {
+            return Err(Bad);
+        }
+        pairs.push((key, entry));
+        self.indexed = Some((index, key, entry));
+        Ok(())
+    }
+    pub(super) fn fresh_link(&mut self, map: Value, field: u16, entry: Value) -> Result<()> {
+        self.default_zero(map, field)?;
+        if !self.active.is_empty()
+            || map == entry
+            || !matches!(self.get(entry)?.body, Body::Instance)
+        {
+            return Err(Bad);
+        }
+        self.get_mut(map)?.fields.push((field, entry));
+        Ok(())
+    }
     pub(super) fn weak(&self, object: Value) -> Result<Value> {
         let Body::Weak(value) = self.get(object)?.body else {
             return Err(Bad);
@@ -568,6 +613,10 @@ impl Heap {
                 Body::Weak(target) if !matches!(self.get(*target)?.body, Body::Fresh) => {}
                 Body::List(items) if items.is_empty() => {}
                 Body::Map(pairs) | Body::WeakMap(pairs) if pairs.is_empty() => {}
+                Body::Map(pairs)
+                    if self.indexed.is_some_and(|(slot, key, item)| {
+                        index == slot && pairs.as_slice() == [(key, item)]
+                    }) => {}
                 Body::Array { length, items } if items.len() == *length => arrays += 1,
                 _ => return Err(Bad),
             }
@@ -638,6 +687,34 @@ mod tests {
             assert_eq!(h.paint_size(paint), Ok(0x41200000));
         }
     }
+    #[test]
+    fn provider_initialization_observer_keys_keep_identity_and_only_one_completed_entry() {
+        let mut h = Heap::default();
+        let list = h.allocate(10).unwrap();
+        let table = h.allocate(11).unwrap();
+        let first = h.allocate(12).unwrap();
+        let second = h.allocate(12).unwrap();
+        let entry = h.allocate(13).unwrap();
+        h.platform(10, "Ljava/lang/Object;", &[list]).unwrap();
+        h.platform(11, "Ljava/util/HashMap;", &[table]).unwrap();
+        assert!(h.lookup_key(table, first).is_err());
+        h.platform(12, "Ljava/lang/Object;", &[first]).unwrap();
+        h.platform(12, "Ljava/lang/Object;", &[second]).unwrap();
+        assert_eq!(h.lookup_key(table, first), Ok(None));
+        assert!(h.insert_identity(table, first, entry).is_err());
+        assert!(h.fresh_link(list, 3, entry).is_err());
+        h.platform(13, "Ljava/lang/Object;", &[entry]).unwrap();
+        h.fresh_link(list, 3, entry).unwrap();
+        assert!(h.fresh_link(list, 3, first).is_err());
+        h.fresh_link(list, 4, entry).unwrap();
+        h.insert_identity(table, first, entry).unwrap();
+        assert_eq!(h.lookup_key(table, first), Ok(Some(entry)));
+        assert_eq!(h.lookup_key(table, second), Ok(None));
+        assert!(h.insert_identity(table, first, entry).is_err());
+        assert_eq!(h.member(list, 3, 13), Ok(entry));
+        assert_eq!(h.member(list, 4, 13), Ok(entry));
+    }
+
     #[test]
     fn provider_initialization_no_premature_singleton_or_cross_receiver_stores() {
         let mut h = Heap::default();

@@ -380,7 +380,7 @@ impl Instance {
         edges: &mut early::Edges,
         lookup: &impl Fn(&str) -> Option<(u16, u16, u32)>,
     ) -> Option<usize> {
-        if slot >= 92
+        if slot >= Discovery::MAX_METHODS
             || [LOCK, API, HANDLER, LOOPER, SET, COLLECTION]
                 .iter()
                 .any(|name| lookup(name).is_some())

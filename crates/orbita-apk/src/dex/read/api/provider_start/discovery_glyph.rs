@@ -351,7 +351,7 @@ impl Setup {
         edges: &mut early::Edges,
         lookup: &impl Fn(&str) -> Option<(u16, u16, u32)>,
     ) -> Option<usize> {
-        if slot + 5 > 92
+        if slot + 5 > Discovery::MAX_METHODS
             || [LOCAL, PAINT, NPE, STRING]
                 .iter()
                 .any(|name| lookup(name).is_some())

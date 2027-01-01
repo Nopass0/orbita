@@ -336,7 +336,7 @@ impl Binding {
     ) -> Option<()> {
         let event = self.resolve(primary, lookup).ok()?;
         self.slot = slot + event.methods.len();
-        if self.slot + self.methods.len() > 92 {
+        if self.slot + self.methods.len() > Discovery::MAX_METHODS {
             return None;
         }
         for (i, m) in self.methods.iter().enumerate() {
@@ -366,7 +366,7 @@ impl Binding {
             let slot = registration.slot + 1;
             self.registration = Some(registration);
             if let Some(body) = self.accessor.take()
-                && slot < 92
+                && slot < Discovery::MAX_METHODS
                 && guard.allowance + body.ops.len() <= 256
                 && edges.trace(slot, &body.ops, None).is_ok()
             {

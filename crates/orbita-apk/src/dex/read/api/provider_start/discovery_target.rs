@@ -183,7 +183,7 @@ impl Binding {
     ) -> Option<usize> {
         if self.methods.len() != 4
             || self.values.len() != 2
-            || slot + 4 > 92
+            || slot + 4 > Discovery::MAX_METHODS
             || [MISSING, BAD_ARGUMENT]
                 .iter()
                 .any(|name| lookup(name).is_some())
