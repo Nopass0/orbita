@@ -258,7 +258,12 @@ impl Runtime {
             .checked_sub(1)
             .ok_or(Bad)?;
         if self.waiting != Some(site.pending())
-            || p.stage != Stage::Dispatching
+            || p.stage
+                != if p.dispatch.returned() {
+                    Stage::Dispatched
+                } else {
+                    Stage::Dispatching
+                }
             || p.push.parent != p.initial
             || heap.only_parent(parents)? != p.initial.ok_or(Bad)?
             || x.rise.cases.get(case) != Some(&Some(field))

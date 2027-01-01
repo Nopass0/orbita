@@ -52,6 +52,7 @@ enum Stage {
     Selecting,
     Selected,
     Dispatching,
+    Dispatched,
     Pending,
 }
 
@@ -139,9 +140,7 @@ impl Event<'_> {
         if site.push.is_some()
             && site.dispatch.as_ref().is_some_and(|x| {
                 slot == x.slot
-                    || x.callback
-                        .as_ref()
-                        .is_some_and(|c| (c.slot..c.slot + 2).contains(&slot))
+                    || x.callback.as_ref().is_some_and(|c| c.owns(slot))
                     || (r.probe.deferred.delay.observer.registration.stage == Stage::Dispatching
                         && site.target.as_ref().is_some_and(|b| slot == b.slot + 3))
             })
@@ -667,7 +666,16 @@ impl Event<'_> {
                             frame.get(args[2])?,
                         ],
                     )?;
-                    if state.discovery.as_ref().ok_or(Bad)?.waiting != Some(site.pending()) {
+                    let r = state.discovery.as_mut().ok_or(Bad)?;
+                    if x.callback.as_ref().is_some_and(|c| c.forward.is_some()) {
+                        let p = &mut r.probe.deferred.delay.observer.registration;
+                        if r.waiting.is_some() || !p.dispatch.returned() {
+                            return Err(Bad);
+                        }
+                        p.advance(Stage::Dispatching, Stage::Dispatched)?;
+                        return Ok(false);
+                    }
+                    if r.waiting != Some(site.pending()) {
                         return Err(Bad);
                     }
                 } else {
@@ -677,6 +685,18 @@ impl Event<'_> {
                 return Ok(true);
             }
 
+            Op::Invoke {
+                target: Call::Local(id),
+                argc: 1,
+                args,
+            } if id == usize::from(site.pop)
+                && frame.get(args[0])? == registry
+                && p.stage == Stage::Dispatched =>
+            {
+                d.phase = Phase::Waiting;
+                r.waiting = Some(site.pop);
+                return Ok(true);
+            }
             _ => return Err(Error::Framework),
         }
         Ok(false)

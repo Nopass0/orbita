@@ -21,6 +21,8 @@ pub(crate) struct Registration {
     pub slot: usize,
     pub allowance: usize,
     pub label: u16,
+    pub pop: u16,
+    pub pop_name: String,
     pub wrapper: u16,
     pub constructor: u16,
     pub owner: String,
@@ -183,7 +185,13 @@ impl Registration {
                 self.target.as_ref().map_or(a.calculate, |t| {
                     self.push.as_ref().map_or(t.push, |p| {
                         self.dispatch.as_ref().map_or(p.dispatch, |d| {
-                            d.callback.as_ref().map_or(d.target, |c| c.target)
+                            d.callback.as_ref().map_or(d.target, |c| {
+                                if c.forward.is_some() {
+                                    self.pop
+                                } else {
+                                    c.target
+                                }
+                            })
                         })
                     })
                 })
@@ -194,10 +202,7 @@ impl Registration {
         self.slot == slot
             || (self.push.is_some()
                 && self.dispatch.as_ref().is_some_and(|d| {
-                    d.slot == slot
-                        || d.callback
-                            .as_ref()
-                            .is_some_and(|c| (c.slot..c.slot + 2).contains(&slot))
+                    d.slot == slot || d.callback.as_ref().is_some_and(|c| c.owns(slot))
                 }))
             || self
                 .push
@@ -360,7 +365,8 @@ impl Registration {
         {
             return Err(Bad);
         }
-        private(&mut c, owner, &[10], "()V")?;
+        let pop = private(&mut c, owner, &[10], "()V")?;
+        let pop_name = declared(owner, pop, &[2])?.name.clone();
         if c.invoke(0x70, &[10, 11])? != target {
             return Err(Bad);
         }
@@ -438,6 +444,8 @@ impl Registration {
             slot: 0,
             allowance: 0,
             label,
+            pop,
+            pop_name,
             wrapper,
             constructor,
             owner: class.descriptor.clone(),

@@ -18,6 +18,9 @@ enum Step {
     Written,
     Callback,
     Pending,
+    Notified,
+    Committed,
+    Returned,
 }
 
 #[derive(Default)]
@@ -30,6 +33,19 @@ pub(super) struct Dispatch {
     listener: callback::Listener,
 }
 impl Dispatch {
+    pub(super) fn final_state(&self, initial: Value) -> Result<Value> {
+        if self.step == Step::Returned {
+            if !self.listener.complete() || self.result != Some(initial) {
+                return Err(Bad);
+            }
+            self.selected.ok_or(Bad)
+        } else {
+            Ok(initial)
+        }
+    }
+    pub(super) fn returned(&self) -> bool {
+        self.step == Step::Returned
+    }
     fn advance(&mut self, from: Step, to: Step) -> Result<()> {
         if self.step != from {
             return Err(Bad);
@@ -84,10 +100,7 @@ impl Event<'_> {
         let w = site.wrap.as_ref().ok_or(Bad)?;
         let b = site.target.as_ref().ok_or(Bad)?;
         let x = site.dispatch.as_ref().ok_or(Bad)?;
-        if x.callback
-            .as_ref()
-            .is_some_and(|c| (c.slot..c.slot + 2).contains(&slot))
-        {
+        if x.callback.as_ref().is_some_and(|c| c.owns(slot)) {
             return self.resume_callback_service(state, start, slot, op, frame);
         }
         let guard = init
@@ -260,13 +273,38 @@ impl Event<'_> {
                             frame.get(args[2])?,
                         ],
                     )?;
-                    if state.discovery.as_ref().ok_or(Bad)?.waiting != Some(site.pending()) {
+                    let r = state.discovery.as_mut().ok_or(Bad)?;
+                    if c.forward.is_some() {
+                        let p = &mut r.probe.deferred.delay.observer.registration.dispatch;
+                        if r.waiting.is_some() || !p.listener.complete() {
+                            return Err(Bad);
+                        }
+                        p.advance(Step::Pending, Step::Notified)?;
+                        return Ok(false);
+                    }
+                    if r.waiting != Some(site.pending()) {
                         return Err(Bad);
                     }
                 } else {
                     d.phase = Phase::Waiting;
                     r.waiting = Some(x.target);
                 }
+                return Ok(true);
+            }
+            Op::Field {
+                store: true,
+                actor,
+                register,
+                field,
+            } if frame.get(actor)? == wrapper
+                && field == w.fields[1]
+                && p.selected == Some(frame.get(register)?) =>
+            {
+                p.advance(Step::Notified, Step::Committed)?;
+                heap.replace(wrapper, field, p.result.ok_or(Bad)?, frame.get(register)?)?;
+            }
+            Op::Return(None) if p.selected == Some(heap.value(wrapper, w.fields[1])?) => {
+                p.advance(Step::Committed, Step::Returned)?;
                 return Ok(true);
             }
             _ => return Err(Error::Framework),
@@ -321,7 +359,12 @@ impl Runtime {
         if self.waiting != Some(site.pending())
             || calls == 0
             || steps == 0
-            || p.step != Step::Pending
+            || p.step
+                != if x.callback.as_ref().is_some_and(|c| c.forward.is_some()) {
+                    Step::Returned
+                } else {
+                    Step::Pending
+                }
             || p.callback != Some(reg.wrap.adapter()?)
             || p.difference != Some(difference)
             || difference < 0

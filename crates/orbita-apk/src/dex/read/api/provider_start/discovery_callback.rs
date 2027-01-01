@@ -1,11 +1,14 @@
 //! The adapter's listener interface has a separate event switch. Bind
 //! the declaration and the captured listener's override for every arm.
 use super::*;
+#[path = "discovery_forward.rs"]
+mod forward;
 
 const INVALID_EVENT: &str = "Ljava/lang/IllegalArgumentException;";
 
 pub(crate) struct Arm {
     pub interface: u16,
+    draft: Option<forward::Forward>,
     pub target: u16,
     pub name: String,
     pub signature: String,
@@ -19,6 +22,7 @@ pub(crate) struct Callback {
     pub owner: String,
     pub branches: Vec<Option<Arm>>,
     pub expected: usize,
+    pub forward: Option<forward::Forward>,
     pub target: u16,
 }
 
@@ -46,6 +50,13 @@ fn invalid_event(s: &mut Symbols<'_, '_>, c: &mut Cursor<'_>) -> Result<()> {
 }
 
 impl Callback {
+    pub(crate) fn owns(&self, slot: usize) -> bool {
+        (self.slot..self.slot + 2).contains(&slot)
+            || self
+                .forward
+                .as_ref()
+                .is_some_and(|f| (f.slot..f.slot + 2).contains(&slot))
+    }
     pub(super) fn capture(
         s: &mut Symbols<'_, '_>,
         adapter: &DexClass,
@@ -125,6 +136,7 @@ impl Callback {
                 Arm {
                     interface,
                     target: target.id,
+                    draft: forward::Forward::capture(s, listener, target, &full, locate).ok(),
                     name: target.name.clone(),
                     signature: target.signature.clone(),
                 },
@@ -177,6 +189,7 @@ impl Callback {
             owner: listener.descriptor.clone(),
             branches,
             expected: 0,
+            forward: None,
             target: 0,
         })
     }
@@ -234,6 +247,15 @@ impl Callback {
         edges.trace(slot + 1, &init.ops, None).ok()?;
         self.slot = slot;
         start.methods.extend([Some(callback), Some(init)]);
+        for (i, branch) in self.branches.iter_mut().enumerate() {
+            if let Some(mut f) = branch.as_mut().and_then(|arm| arm.draft.take())
+                && i == self.expected
+                && let Some(extra) = f.install(start, slot + 2, edges, lookup)
+            {
+                self.allowance += extra;
+                self.forward = Some(f);
+            }
+        }
         Some(())
     }
 }

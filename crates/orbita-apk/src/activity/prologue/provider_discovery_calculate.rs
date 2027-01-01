@@ -459,7 +459,7 @@ impl Runtime {
             || heap.value(
                 p.wrapper.ok_or(Bad)?.0,
                 site.wrap.as_ref().ok_or(Bad)?.fields[1],
-            )? != initial
+            )? != p.dispatch.final_state(initial)?
         {
             return Err(Bad);
         }

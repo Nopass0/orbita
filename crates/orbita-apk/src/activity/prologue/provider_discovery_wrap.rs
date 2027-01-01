@@ -378,7 +378,7 @@ impl Runtime {
             &self.probe.heap,
             p.wrapper.ok_or(Bad)?.0,
             observer.listener()?,
-            p.initial.ok_or(Bad)?,
+            p.dispatch.final_state(p.initial.ok_or(Bad)?)?,
             w.fields,
             w.captures,
         )?;
