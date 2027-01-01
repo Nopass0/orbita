@@ -367,13 +367,10 @@ impl Runtime {
         let w = site.wrap.as_ref().ok_or(Bad)?;
         let observer = &self.probe.deferred.delay.observer;
         let p = &observer.registration;
+        // Each continuation checks its own terminal stage. A linked
+        // insertion also validates the entry, its index and all later calls.
         if self.waiting != Some(site.pending())
-            || p.stage
-                != if site.append.is_some() {
-                    Stage::Calculating
-                } else {
-                    Stage::Inserting
-                }
+            || (site.append.is_none() && p.stage != Stage::Inserting)
         {
             return Err(Bad);
         }

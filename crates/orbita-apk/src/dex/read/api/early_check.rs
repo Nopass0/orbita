@@ -849,7 +849,7 @@ fn scalar(op: Op) -> bool {
             }
             | Op::Literal {
                 operation: 0,
-                right: 1,
+                right: -1 | 1,
                 ..
             }
     )

@@ -4,6 +4,8 @@
 use super::*;
 #[path = "provider_discovery_map.rs"]
 mod append;
+#[path = "provider_discovery_calculate.rs"]
+mod calculate;
 #[path = "provider_discovery_wrap.rs"]
 mod wrap;
 
@@ -31,6 +33,16 @@ enum Stage {
     Counter,
     Handling,
     Calculating,
+    Calculated,
+    Counting,
+    Counted,
+    Start,
+    Ordered,
+    Search,
+    Rechecking,
+    Contained,
+    BeforePush,
+    Pushing,
     Pending,
 }
 
@@ -43,6 +55,7 @@ pub(super) struct Registration {
     wrapper: Option<(Value, u16)>,
     wrap: wrap::Wrap,
     append: append::Append,
+    target: calculate::Target,
 }
 
 impl Registration {
@@ -112,6 +125,13 @@ impl Event<'_> {
             .ok_or(Bad)?;
         let o = a.observer.as_ref().ok_or(Bad)?;
         let site = o.registration.as_ref().ok_or(Bad)?;
+        if site
+            .target
+            .as_ref()
+            .is_some_and(|t| (t.slot..t.slot + 4).contains(&slot))
+        {
+            return self.resume_target_service(state, start, slot, op, frame);
+        }
         if site
             .append
             .as_ref()
@@ -286,7 +306,11 @@ impl Event<'_> {
                 receiver,
                 field,
             }) if field == transition.observer_map && frame.get(receiver)? == registry => {
-                p.advance(Stage::Wrapped, Stage::MapReady)?;
+                p.stage = match p.stage {
+                    Stage::Wrapped => Stage::MapReady,
+                    Stage::Ordered => Stage::Search,
+                    _ => return Err(Bad),
+                };
                 frame.put(dst, heap.member(registry, field, transition.map)?);
             }
             Op::Invoke {
@@ -340,7 +364,16 @@ impl Event<'_> {
                     return Ok(true);
                 }
             }
-            Op::Result(dst) if matches!(p.stage, Stage::Inserted | Stage::ReadOwner) => {
+            Op::Result(dst)
+                if matches!(
+                    p.stage,
+                    Stage::Inserted
+                        | Stage::ReadOwner
+                        | Stage::Calculated
+                        | Stage::Ordered
+                        | Stage::Contained
+                ) =>
+            {
                 let value = frame.result.take().ok_or(Bad)?;
                 frame.put(dst, value);
             }
@@ -385,7 +418,11 @@ impl Event<'_> {
                 if count != Value::Int(0) {
                     return Err(Bad);
                 }
-                p.advance(Stage::Owner, Stage::Counter)?;
+                p.stage = match p.stage {
+                    Stage::Owner => Stage::Counter,
+                    Stage::Calculated => Stage::Counting,
+                    _ => return Err(Bad),
+                };
                 frame.put(dst, count);
             }
             Op::Startup(StartupOp::ReadMember {
@@ -410,10 +447,125 @@ impl Event<'_> {
                     return Err(Bad);
                 }
                 p.advance(Stage::Handling, Stage::Calculating)?;
+                if let Some(b) = site.target.as_ref() {
+                    p.target
+                        .begin(b.allowance, &mut self.capacity, &mut self.fuel)?;
+                    self.provider_frame(state, start, link.slot + b.slot, &[registry, listener])?;
+                    let p = &mut state
+                        .discovery
+                        .as_mut()
+                        .ok_or(Bad)?
+                        .probe
+                        .deferred
+                        .delay
+                        .observer
+                        .registration;
+                    frame.result = Some(p.target.returned()?);
+                    p.advance(Stage::Calculating, Stage::Calculated)?;
+                } else {
+                    d.phase = Phase::Waiting;
+                    r.waiting = Some(append.calculate);
+                    return Ok(true);
+                }
+            }
+            Op::Field {
+                store: true,
+                actor,
+                register,
+                field,
+            } if field == transition.counter
+                && frame.get(actor)? == registry
+                && frame.get(register)? == Value::Int(1) =>
+            {
+                p.advance(Stage::Counting, Stage::Counted)?;
+                heap.replace(registry, field, Value::Int(0), frame.get(register)?)?;
+            }
+            Op::Startup(StartupOp::ReadMember {
+                dst,
+                receiver,
+                field,
+            }) if site.wrap.as_ref().is_some_and(|w| w.fields[1] == field)
+                && frame.get(receiver)? == p.wrapper.ok_or(Bad)?.0 =>
+            {
+                let initial = heap.value(frame.get(receiver)?, field)?;
+                if p.initial != Some(initial) {
+                    return Err(Bad);
+                }
+                p.stage = match p.stage {
+                    Stage::Counted => Stage::Start,
+                    Stage::Contained => Stage::BeforePush,
+                    _ => return Err(Bad),
+                };
+                frame.put(dst, initial);
+            }
+            Op::Invoke {
+                target: Call::Local(id),
+                argc: 2,
+                args,
+            } if site
+                .target
+                .as_ref()
+                .is_some_and(|b| id == usize::from(b.compare))
+                && p.initial == Some(frame.get(args[0])?)
+                && frame.get(args[1])? == p.target.returned()? =>
+            {
+                p.advance(Stage::Start, Stage::Ordered)?;
+                let difference = r
+                    .probe
+                    .selection
+                    .compare_states(frame.get(args[0])?, frame.get(args[1])?)?;
+                frame.result = Some(p.target.compared(difference)?);
+            }
+            Op::Invoke {
+                target: Call::Local(id),
+                argc: 2,
+                args,
+            } if site
+                .target
+                .as_ref()
+                .is_some_and(|b| id == usize::from(b.contains))
+                && frame.get(args[0])?
+                    == heap.member(registry, transition.observer_map, transition.map)?
+                && frame.get(args[1])? == listener =>
+            {
+                p.advance(Stage::Search, Stage::Rechecking)?;
+                p.target.ask_again()?;
+                let b = site.target.as_ref().ok_or(Bad)?;
+                self.provider_frame(
+                    state,
+                    start,
+                    link.slot + b.slot + 2,
+                    &[frame.get(args[0])?, listener],
+                )?;
+                let p = &mut state
+                    .discovery
+                    .as_mut()
+                    .ok_or(Bad)?
+                    .probe
+                    .deferred
+                    .delay
+                    .observer
+                    .registration;
+                frame.result = Some(p.target.taken()?);
+                p.advance(Stage::Rechecking, Stage::Contained)?;
+            }
+            Op::Invoke {
+                target: Call::Local(id),
+                argc: 2,
+                args,
+            } if site
+                .target
+                .as_ref()
+                .is_some_and(|b| id == usize::from(b.push))
+                && frame.get(args[0])? == registry
+                && p.initial == Some(frame.get(args[1])?) =>
+            {
+                p.advance(Stage::BeforePush, Stage::Pushing)?;
                 d.phase = Phase::Waiting;
-                r.waiting = Some(append.calculate);
+                r.waiting = Some(site.target.as_ref().ok_or(Bad)?.push);
                 return Ok(true);
             }
+
             _ => return Err(Error::Framework),
         }
         Ok(false)

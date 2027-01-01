@@ -44,6 +44,20 @@ impl Selection {
             .ok_or(Bad)?;
         Ok(Value::Int(n as i32))
     }
+    // Enum.compareTo compares ordinals only within the declaring enum.
+    // Use the actual signed State.values() result retained by the switch.
+    pub(super) fn compare_states(&self, left: Value, right: Value) -> Result<i32> {
+        if !self.ready {
+            return Err(Bad);
+        }
+        let Value::Int(l) = self.ordinal(1, left)? else {
+            return Err(Bad);
+        };
+        let Value::Int(r) = self.ordinal(1, right)? else {
+            return Err(Bad);
+        };
+        l.checked_sub(r).ok_or(Bad)
+    }
     fn take(&mut self, expected: Value) -> Result<Value> {
         self.returned.take().filter(|&v| v == expected).ok_or(Bad)
     }
@@ -344,5 +358,27 @@ impl Runtime {
             guard.update_signature.escape_default()
         )
         .map_err(|_| Bad)
+    }
+}
+
+#[cfg(test)]
+mod state_tests {
+    use super::*;
+    #[test]
+    fn provider_initialization_state_comparison_uses_the_state_enum_and_ordinal_difference() {
+        let mut s = Selection::default();
+        let a = Value::Object(301);
+        let b = Value::Object(300);
+        let c = Value::Object(302);
+        let event = Value::Object(303);
+        s.arrays[1].values = alloc::vec![c, a, b];
+        s.arrays[0].values = alloc::vec![event];
+        assert!(s.compare_states(a, b).is_err());
+        s.ready = true;
+        assert_eq!(s.compare_states(c, b), Ok(-2));
+        assert_eq!(s.compare_states(a, c), Ok(1));
+        assert_eq!(s.compare_states(b, b), Ok(0));
+        assert!(s.compare_states(event, c).is_err());
+        assert!(s.compare_states(a, Value::Int(0)).is_err());
     }
 }

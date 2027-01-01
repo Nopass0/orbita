@@ -441,7 +441,7 @@ impl ProviderStart {
                                     }
                                     | Op::Literal {
                                         operation: 0,
-                                        right: 1,
+                                        right: -1 | 1,
                                         ..
                                     }
                                     | Op::Goto(_)

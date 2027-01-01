@@ -117,6 +117,12 @@ impl Heap {
         self.get_mut(map)?.fields.push((field, entry));
         Ok(())
     }
+    pub(super) fn list_is_empty(&self, object: Value) -> Result<bool> {
+        let Body::List(items) = &self.get(object)?.body else {
+            return Err(Bad);
+        };
+        Ok(items.is_empty())
+    }
     pub(super) fn weak(&self, object: Value) -> Result<Value> {
         let Body::Weak(value) = self.get(object)?.body else {
             return Err(Bad);

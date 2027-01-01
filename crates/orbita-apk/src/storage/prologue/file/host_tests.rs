@@ -13,16 +13,18 @@ fn checked(plan: &Bootstrap, ordinary: bool) -> Result<(u32, String)> {
     }
     let code = plan.native_image()?.code().len();
     assert!(text.contains(&alloc::format!(
-        "entered=13 completed=13 calls=1535 steps=2006 stores=10 code={code}"
+        "entered=13 completed=13 calls=1576 steps=2061 stores=10 code={code}"
     )));
     assert!(text.contains("defer_resume=3/18884 calls=11 steps=11 component=24718 calls=3 steps=3 query=24715 calls=7 steps=8"));
     assert!(text.contains(
-        "provider waiting=3/21422 Landroidx/lifecycle/LifecycleRegistry;->calculateTargetState"
+        "provider waiting=3/21434 Landroidx/lifecycle/LifecycleRegistry;->pushParentState"
     ));
     assert!(
         text.contains("provider observer_map=3/10297 calls=7 steps=9 lookup=10293 calls=5 steps=5")
     );
     assert!(text.contains("provider observer_insert=3/10296 inherited=10336 calls=8 steps=10 entry=1324 ctor=10306 calls=4 steps=4"));
+    assert!(text.contains("provider observer_target=3/21422 calls=12 steps=18"));
+    assert!(text.contains("provider observer_previous=3/10289 calls=8 steps=9"));
     assert!(text.contains("providers=4 initialized=3 pending=1"));
     Ok((status, text))
 }

@@ -74,6 +74,12 @@ impl Append {
     fn entry(&self) -> Result<Value> {
         self.entry.ok_or(Bad)
     }
+    pub(super) fn indexed(&self, map: Value, table: Value) -> Result<Value> {
+        if self.result()? != Value::Int(0) || self.map != Some(map) || self.table()? != table {
+            return Err(Bad);
+        }
+        self.entry()
+    }
     pub(super) fn result(&self) -> Result<Value> {
         if self.step != Progress::Done {
             return Err(Bad);
@@ -452,8 +458,8 @@ impl Runtime {
         let m = &p.append;
         let key = observer.listener()?;
         let heap = &self.probe.heap;
-        if self.waiting != Some(a.calculate)
-            || p.stage != Stage::Calculating
+        if self.waiting != Some(site.pending())
+            || (site.target.is_none() && p.stage != Stage::Calculating)
             || m.result()? != Value::Int(0)
             || heap.lookup_key(m.table()?, key)? != Some(m.entry()?)
         {
@@ -473,6 +479,9 @@ impl Runtime {
         };
         writeln!(out,"APK prologue provider observer_insert={}/{} inherited={} calls={} steps={} entry={} ctor={} calls={} steps={} fields={},{} links={},{} count={}",
             link.file,a.insert,a.inherited,calls[2],steps[2],a.entry,a.constructor,calls[3],steps[3],a.key,a.value,a.first,a.last,count).map_err(|_|Bad)?;
+        if site.target.is_some() {
+            return self.report_observer_target(link, current, out);
+        }
         writeln!(
             out,
             "APK prologue provider waiting={}/{} {}->{}{}",

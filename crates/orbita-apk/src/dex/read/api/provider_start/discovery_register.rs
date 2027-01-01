@@ -3,6 +3,8 @@
 use super::*;
 #[path = "discovery_map.rs"]
 mod append;
+#[path = "discovery_calculate.rs"]
+mod calculate;
 #[path = "discovery_wrap.rs"]
 mod wrap;
 
@@ -21,6 +23,7 @@ pub(crate) struct Registration {
     pub signature: String,
     pub wrap: Option<wrap::Wrap>,
     pub append: Option<append::Append>,
+    pub target: Option<calculate::Target>,
 }
 
 fn reg(actual: u8, expected: u8) -> Result<()> {
@@ -169,11 +172,17 @@ fn failure(c: &mut Cursor<'_>, s: &mut Symbols<'_, '_>, field: u16) -> Result<()
 impl Registration {
     pub(crate) fn pending(&self) -> u16 {
         self.wrap.as_ref().map_or(self.constructor, |w| {
-            self.append.as_ref().map_or(w.put, |a| a.calculate)
+            self.append.as_ref().map_or(w.put, |a| {
+                self.target.as_ref().map_or(a.calculate, |t| t.push)
+            })
         })
     }
     pub(crate) fn owns(&self, slot: usize) -> bool {
         self.slot == slot
+            || self
+                .target
+                .as_ref()
+                .is_some_and(|t| (t.slot..t.slot + 4).contains(&slot))
             || self
                 .append
                 .as_ref()
@@ -227,7 +236,8 @@ impl Registration {
         let (def, wrapper_local, class) = open(s, owner, constructor, true, locate)?;
         let init = declared(&class, constructor, &[0x10000, 0x10001, 0x10004])?;
         let row = Table::read(s.d, 80, 8)?.at(movement.state as usize)?;
-        let state = s.ty(s.d.u16(row + 2)?)?;
+        let state_id = u16::try_from(s.d.u16(row + 2)?).map_err(|_| Bad)?;
+        let state = s.ty(usize::from(state_id))?;
         if wrapper_local.ty != wrapper
             || !class.interfaces.is_empty()
             || class.static_fields != 0
@@ -287,7 +297,8 @@ impl Registration {
         let (dst, field) = c.member(0x54, 1)?;
         reg(dst, 7)?;
         instance::Fields::read(s, &class, def)?.take(s, field, 0, &state)?;
-        c.public_call(s, 0x6e, &[7, 6], &state, "compareTo", "(Ljava/lang/Enum;)I")?;
+        let compare =
+            c.public_call(s, 0x6e, &[7, 6], &state, "compareTo", "(Ljava/lang/Enum;)I")?;
         reg(c.local(0xa)?, 7)?;
         c.ops.push(Op::Result(7));
         let reached = c.branch(0x3b, 7)?;
@@ -298,7 +309,7 @@ impl Registration {
         c.ops.push(Op::Result(7));
         let removed = c.branch(0x38, 7)?;
         read(&mut c, 0x54, 7, 1, field)?;
-        private(&mut c, owner, &[10, 7], &alloc::format!("({state})V"))?;
+        let push = private(&mut c, owner, &[10, 7], &alloc::format!("({state})V"))?;
         read(&mut c, 0x54, 7, 1, field)?;
         let up = c.invoke(0x71, &[7])?;
         let (name, signature) = s.signature(s.methods.at(up as usize)?)?;
@@ -352,9 +363,31 @@ impl Registration {
             )
             .ok()
         });
+        let target = append.as_ref().and_then(|a| {
+            calculate::Target::capture(
+                s,
+                owner,
+                &map,
+                a,
+                [
+                    movement.state,
+                    movement.observer_map,
+                    state_id,
+                    compare,
+                    has,
+                    push,
+                ],
+                wrapper,
+                field,
+                &state,
+                locate,
+            )
+            .ok()
+        });
         Ok(Self {
             wrap,
             append,
+            target,
             method: Some(c.finish(2)?),
             classes: [wrapper_local, map_local],
             slot: 0,
@@ -400,6 +433,12 @@ impl Registration {
             && append.install(start, w.slot + 4, edges, lookup).is_some()
         {
             self.append = Some(append);
+        }
+        if let Some(mut target) = self.target.take()
+            && let Some(a) = self.append.as_ref()
+            && target.install(start, a.slot + 4, edges, lookup).is_some()
+        {
+            self.target = Some(target);
         }
         Some(())
     }

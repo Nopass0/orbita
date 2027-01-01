@@ -274,7 +274,7 @@ class Prologue(unittest.TestCase):
         stream = probe["apk_foss_stream"]
         for arm in (False, True):
             code, calls, steps = totals = stream.installed_totals(arm)
-            self.assertEqual(totals, (56904 if arm else 41490, 1535, 2006))
+            self.assertEqual(totals, (58464 if arm else 42671, 1576, 2061))
             boot = trace(arm)[:1 + int(arm)]
             records = boot + ["APK stream Install elapsed_ms=Some(100) result=Ok(None)"]
             for pid in (7, 8):
@@ -297,7 +297,7 @@ class Prologue(unittest.TestCase):
                     with self.assertRaises(RuntimeError):
                         stream.trace("\n".join(changed), arm, totals, 4)
             for old, new in (("Install", "Remove"), ("Some(3)", "None"), ("count: 1", "count: 4"),
-                             ("calls=1535 steps=2006", "calls=88 steps=113"), ("calls=", "lost="),
+                             ("calls=1576 steps=2061", "calls=88 steps=113"), ("calls=", "lost="),
                              (stream.PENDING, 'Ok(Some(Exception { method: 779, unit: 139, message: "SDK 0" }))')):
                 with self.assertRaises(RuntimeError):
                     stream.trace(text.replace(old, new), arm, totals, 4)
