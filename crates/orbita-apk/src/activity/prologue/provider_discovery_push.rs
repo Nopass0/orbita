@@ -257,7 +257,7 @@ impl Runtime {
             .map_err(|_| Bad)?
             .checked_sub(1)
             .ok_or(Bad)?;
-        if self.waiting != Some(x.dispatch)
+        if self.waiting != Some(site.pending())
             || p.stage != Stage::Dispatching
             || p.push.parent != p.initial
             || heap.only_parent(parents)? != p.initial.ok_or(Bad)?
@@ -274,6 +274,9 @@ impl Runtime {
         }
         writeln!(out,"APK prologue provider observer_push={}/{} calls={} steps={} add={} up_ref={}/{} target=1/{} calls={} steps={} selector={} ordinal={} key={} event={}",
             link.file,b.push,calls[0],steps[0],x.add,link.file,x.up,x.rise.method,calls[1],steps[1],x.rise.selector,x.rise.ordinal,key,field).map_err(|_|Bad)?;
+        if site.dispatch.is_some() {
+            return self.report_observer_dispatch(link, current, out);
+        }
         writeln!(
             out,
             "APK prologue provider waiting={}/{} {}->{}{}",

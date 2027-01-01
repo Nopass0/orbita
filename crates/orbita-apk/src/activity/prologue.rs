@@ -942,7 +942,7 @@ pub(crate) fn test_pinned_event(plan: &Bootstrap, ordinary: bool) -> Result<(u32
     );
     let (status, report, stop) = result?;
     assert_eq!(stop, Some(StreamStop::Providers { count: 1 }));
-    assert_eq!(worker.position().0, 1589);
+    assert_eq!(worker.position().0, 1606);
     Ok((status, report))
 }
 

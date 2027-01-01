@@ -6,6 +6,8 @@ use super::*;
 mod append;
 #[path = "provider_discovery_calculate.rs"]
 mod calculate;
+#[path = "provider_discovery_dispatch.rs"]
+mod dispatch;
 #[path = "provider_discovery_push.rs"]
 mod push;
 #[path = "provider_discovery_wrap.rs"]
@@ -64,6 +66,7 @@ pub(super) struct Registration {
     append: append::Append,
     target: calculate::Target,
     push: push::Push,
+    dispatch: dispatch::Dispatch,
 }
 
 impl Registration {
@@ -133,6 +136,15 @@ impl Event<'_> {
             .ok_or(Bad)?;
         let o = a.observer.as_ref().ok_or(Bad)?;
         let site = o.registration.as_ref().ok_or(Bad)?;
+        if site.push.is_some()
+            && site.dispatch.as_ref().is_some_and(|x| {
+                slot == x.slot
+                    || (r.probe.deferred.delay.observer.registration.stage == Stage::Dispatching
+                        && site.target.as_ref().is_some_and(|b| slot == b.slot + 3))
+            })
+        {
+            return self.resume_dispatch_service(state, start, slot, op, frame);
+        }
         if site
             .push
             .as_ref()
@@ -639,8 +651,26 @@ impl Event<'_> {
                 && p.push.event()? == frame.get(args[2])? =>
             {
                 p.advance(Stage::Selected, Stage::Dispatching)?;
-                d.phase = Phase::Waiting;
-                r.waiting = Some(site.push.as_ref().ok_or(Bad)?.dispatch);
+                if let Some(x) = site.dispatch.as_ref() {
+                    p.dispatch
+                        .start(x.allowance, &mut self.capacity, &mut self.fuel)?;
+                    self.provider_frame(
+                        state,
+                        start,
+                        link.slot + x.slot,
+                        &[
+                            frame.get(args[0])?,
+                            frame.get(args[1])?,
+                            frame.get(args[2])?,
+                        ],
+                    )?;
+                    if state.discovery.as_ref().ok_or(Bad)?.waiting != Some(site.pending()) {
+                        return Err(Bad);
+                    }
+                } else {
+                    d.phase = Phase::Waiting;
+                    r.waiting = Some(site.push.as_ref().ok_or(Bad)?.dispatch);
+                }
                 return Ok(true);
             }
 

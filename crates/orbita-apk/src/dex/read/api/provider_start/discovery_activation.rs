@@ -459,6 +459,19 @@ impl Discovery {
                         {
                             registration.push =
                                 ascending.install(start, t.slot + 4, &mut edges, rise);
+                            if let Some(mut dispatch) = registration.dispatch.take()
+                                && registration.push.is_some()
+                                && dispatch
+                                    .install(
+                                        start,
+                                        t.slot + 6,
+                                        &mut edges,
+                                        [selection.slot, t.slot + 3],
+                                    )
+                                    .is_some()
+                            {
+                                registration.dispatch = Some(dispatch);
+                            }
                         }
                         self.extensions.push((slot, edges));
                         result.deferred = Some(config);

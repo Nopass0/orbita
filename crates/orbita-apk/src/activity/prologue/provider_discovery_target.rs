@@ -20,6 +20,7 @@ pub(super) struct Selection {
     key: Option<i32>,
     selected: Option<(u16, Value)>,
     returned: Option<Value>,
+    suspended: Option<(Value, i32, (u16, Value))>,
 }
 
 impl Selection {
@@ -67,6 +68,34 @@ impl Selection {
         }
         self.selected.map(|(_, object)| object).ok_or(Bad)
     }
+    // A second getTargetState reuses the already published tables.
+    // Keep the original event receipt distinct from the fresh return.
+    pub(super) fn begin_dispatch(&mut self, event: Value) -> Result<()> {
+        if self.suspended.is_some() || self.returned.is_some() || !self.ready {
+            return Err(Bad);
+        }
+        self.ordinal(0, event)?;
+        self.suspended = Some((
+            self.event.ok_or(Bad)?,
+            self.key.ok_or(Bad)?,
+            self.selected.ok_or(Bad)?,
+        ));
+        self.event = Some(event);
+        self.key = None;
+        self.selected = None;
+        Ok(())
+    }
+    pub(super) fn finish_dispatch(&mut self, event: Value) -> Result<Value> {
+        if self.event != Some(event) || self.suspended.is_none() {
+            return Err(Bad);
+        }
+        let returned = self.result()?;
+        let (original, key, selected) = self.suspended.take().ok_or(Bad)?;
+        self.event = Some(original);
+        self.key = Some(key);
+        self.selected = Some(selected);
+        Ok(returned)
+    }
     pub(super) fn result(&mut self) -> Result<Value> {
         self.take(self.selected()?)
     }
@@ -89,7 +118,10 @@ impl Event<'_> {
             .and_then(|b| b.initialize.as_ref())
             .ok_or(Bad)?;
         let r = state.discovery.as_mut().ok_or(Bad)?;
-        let current = r.probe.current(r.bundle.selected.ok_or(Bad)?);
+        let current = r
+            .probe
+            .guard_owner
+            .unwrap_or(r.probe.current(r.bundle.selected.ok_or(Bad)?));
         let b = init
             .eager
             .iter()
@@ -122,6 +154,21 @@ impl Event<'_> {
                     return Err(Bad);
                 }
                 frame.put(dst, probe.read_map(0)?);
+            }
+            (
+                0,
+                Op::Startup(StartupOp::ReadStatic {
+                    dst,
+                    field,
+                    opcode: 0x62,
+                }),
+            ) if frame.ip == 1
+                && field == b.selector
+                && target.ready
+                && target.suspended.is_some()
+                && r.probe.guard_owner.is_some() =>
+            {
+                frame.put(dst, r.probe.read_map(0)?);
             }
             (
                 0,
@@ -364,6 +411,35 @@ impl Runtime {
 #[cfg(test)]
 mod state_tests {
     use super::*;
+    #[test]
+    fn provider_initialization_reused_selector_keeps_first_event_and_requires_another_return() {
+        let old_event = Value::Object(71);
+        let new_event = Value::Object(72);
+        let old_state = Value::Object(81);
+        let new_state = Value::Object(82);
+        let mut s = Selection {
+            ready: true,
+            event: Some(old_event),
+            key: Some(1),
+            selected: Some((11, old_state)),
+            ..Default::default()
+        };
+        s.arrays[0].values = alloc::vec![old_event, new_event];
+        assert!(s.begin_dispatch(old_state).is_err());
+        s.begin_dispatch(new_event).unwrap();
+        assert!(s.begin_dispatch(new_event).is_err());
+        assert!(s.finish_dispatch(new_event).is_err());
+        s.key = Some(2);
+        s.selected = Some((12, new_state));
+        assert!(s.finish_dispatch(new_event).is_err());
+        s.returned = Some(new_state);
+        assert!(s.finish_dispatch(old_event).is_err());
+        assert_eq!(s.finish_dispatch(new_event), Ok(new_state));
+        assert_eq!(s.selected(), Ok(old_state));
+        assert_eq!((s.event, s.key), (Some(old_event), Some(1)));
+        assert!(s.finish_dispatch(new_event).is_err());
+    }
+
     #[test]
     fn provider_initialization_state_comparison_uses_the_state_enum_and_ordinal_difference() {
         let mut s = Selection::default();

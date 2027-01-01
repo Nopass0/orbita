@@ -2763,9 +2763,13 @@ Telegram FOSS вызывается `LifecycleDispatcher.init(Context)`.
 [метод из первичного DEX](../crates/orbita-apk/src/dex/read/api/provider_start/discovery_rise.rs)
 выполняет подписанный `packed-switch` по уже инициализированной
 таблице состояний. По фактическому индексу `INITIALIZED` выбран
-`ON_CREATE`. До передачи события наблюдателю исполнение доходит
-[в вызове](../crates/orbita-apk/src/activity/prologue/provider_discovery_push.rs)
-`ObserverWithState.dispatchEvent`.
+`ON_CREATE`. Для этого события
+[оболочка](../crates/orbita-apk/src/activity/prologue/provider_discovery_dispatch.rs)
+снова вызывает подписанный `getTargetState` с уже опубликованной
+таблицей и получает отдельный результат. Теперь у `min` оба
+аргумента заданы, и метод сравнивает их порядковые номера.
+Перед вызовом `FullLifecycleObserverAdapter.onStateChanged` проверены
+получатель из поля оболочки, владелец и само событие.
 Загрузка шрифтов и проверка отдельных глифов здесь не запускались.
 Четвёртый `onCreate` ещё не вернул результат. До его завершения
 `Application.onCreate` и Activity не вызываются.

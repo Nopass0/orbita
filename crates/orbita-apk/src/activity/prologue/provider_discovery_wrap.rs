@@ -31,7 +31,7 @@ pub(super) struct Wrap {
 }
 
 impl Wrap {
-    fn adapter(&self) -> Result<Value> {
+    pub(super) fn adapter(&self) -> Result<Value> {
         self.adapter.ok_or(Bad)
     }
     fn advance(&mut self, from: Step, to: Step) -> Result<()> {

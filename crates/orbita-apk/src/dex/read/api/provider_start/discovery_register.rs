@@ -5,6 +5,8 @@ use super::*;
 mod append;
 #[path = "discovery_calculate.rs"]
 mod calculate;
+#[path = "discovery_dispatch.rs"]
+mod dispatch;
 #[path = "discovery_push.rs"]
 mod push;
 #[path = "discovery_wrap.rs"]
@@ -28,6 +30,7 @@ pub(crate) struct Registration {
     pub target: Option<calculate::Target>,
     pub ascending: Option<push::Draft>,
     pub push: Option<push::Binding>,
+    pub dispatch: Option<dispatch::Dispatch>,
 }
 
 fn reg(actual: u8, expected: u8) -> Result<()> {
@@ -178,13 +181,16 @@ impl Registration {
         self.wrap.as_ref().map_or(self.constructor, |w| {
             self.append.as_ref().map_or(w.put, |a| {
                 self.target.as_ref().map_or(a.calculate, |t| {
-                    self.push.as_ref().map_or(t.push, |p| p.dispatch)
+                    self.push.as_ref().map_or(t.push, |p| {
+                        self.dispatch.as_ref().map_or(p.dispatch, |d| d.target)
+                    })
                 })
             })
         })
     }
     pub(crate) fn owns(&self, slot: usize) -> bool {
         self.slot == slot
+            || (self.push.is_some() && self.dispatch.as_ref().is_some_and(|d| d.slot == slot))
             || self
                 .push
                 .as_ref()
@@ -397,11 +403,15 @@ impl Registration {
         let ascending = target.as_ref().and_then(|t| {
             push::Draft::capture(s, owner, t, up, name, signature.descriptor, callback).ok()
         });
+        let dispatch = wrap.as_ref().zip(target.as_ref()).and_then(|(w, t)| {
+            dispatch::Dispatch::capture(s, &class, callback, guard.getter, w, t.lower, locate).ok()
+        });
         Ok(Self {
             wrap,
             append,
             target,
             ascending,
+            dispatch,
             push: None,
             method: Some(c.finish(2)?),
             classes: [wrapper_local, map_local],
