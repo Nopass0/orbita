@@ -178,8 +178,19 @@ impl super::Events {
         };
         map.borrow()
             .iter()
-            .filter(|(_, watch)| watch.mask & IN != 0 && watch.last & IN == 0)
-            .filter_map(|(&fd, _)| self.timer_wake(fd, now))
+            .filter(|(_, watch)| watch.mask & IN != 0)
+            .filter_map(|(&fd, watch)| {
+                let Source::Timer(timer) = self.0.get(&fd)? else {
+                    return None;
+                };
+                let timer = timer.borrow();
+                // poll(epoll) only observes the queue. A previously delivered
+                // edge can still be latched after rearming through a duplicate.
+                if watch.last & IN != 0 && watch.generation.0 == timer.epoch {
+                    return None;
+                }
+                timer.wake_at(now)
+            })
             .min()
     }
 }
@@ -321,6 +332,42 @@ mod tests {
         put(&mut m.vm, p + 16, 0).unwrap();
         assert_eq!(m.event_syscall(286, [fd, 0, p, 0, 0, 0]), Ok(0));
         assert_eq!(m.events.poll_wake(&m.vm, wait, now), None);
+    }
+
+    #[test]
+    fn a_rearmed_timer_restores_the_wakeup_of_an_edge_but_not_a_one_shot() {
+        use super::super::{EDGE, ONESHOT, Waiting};
+        for (mode, enabled) in [(EDGE, true), (EDGE | ONESHOT, false)] {
+            let (mut m, p) = fixture();
+            m.start = Instant::now().checked_sub(Duration::from_secs(2)).unwrap();
+            let ep = m.event_syscall(291, [0; 6]).unwrap();
+            let fd = m.event_syscall(283, [1, 0, 0, 0, 0, 0]).unwrap();
+            let alias = m.files(32, [fd, 0, 0, 0, 0, 0]).unwrap();
+            m.vm.put(p + 48, u64::from(IN | mode)).unwrap();
+            assert_eq!(m.event_syscall(233, [ep, 1, fd, p + 48, 0, 0]), Ok(0));
+            m.vm.put(p + 72, ep | (u64::from(IN) << 32)).unwrap();
+            put(&mut m.vm, p + 16, 1).unwrap();
+            assert_eq!(m.event_syscall(286, [fd, ABSTIME, p, 0, 0, 0]), Ok(0));
+            assert_eq!(m.event_syscall(232, [ep, p + 96, 1, 0, 0, 0]), Ok(1));
+            let wait = Waiting {
+                ep: -1,
+                address: p + 72,
+                count: 1,
+                deadline: None,
+            };
+            let now = Instant::now();
+            assert_eq!(m.events.poll_wake(&m.vm, wait, now), None);
+            put(&mut m.vm, p + 16, 300 * SECOND).unwrap();
+            assert_eq!(m.event_syscall(286, [alias, 0, p, 0, 0, 0]), Ok(0));
+            assert_eq!(m.event_syscall(7, [p + 72, 1, 0, 0, 0, 0]), Ok(0));
+            let next = enabled.then_some(now + Duration::from_millis(8));
+            assert_eq!(m.events.poll_wake(&m.vm, wait, now), next);
+            let inner = Waiting {
+                ep: ep as i32,
+                ..wait
+            };
+            assert_eq!(m.events.poll_wake(&m.vm, inner, now), next);
+        }
     }
 
     #[test]
