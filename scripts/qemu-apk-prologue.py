@@ -20,6 +20,7 @@ import apk_foss_stream
 import arm_fixture
 import check_android_native
 import gui_fixture
+import web_recording
 
 HERE = Path(__file__).resolve().parent
 release = runpy.run_path(str(HERE / "qemu-apk-release.py"))
@@ -382,6 +383,17 @@ def check(args, apk):
 
     def run(qmp, out, root, verifier):
         phone = android["Phone"](qmp, out, root)
+        if args.record_stream:
+            # The first scanout is already in portrait mode. Keep all QMP
+            # users on the same lock until the last status is on screen.
+            with web_recording.recording(qmp, out, gui_fixture.gui["read_ppm"],
+                                         portrait=True, limit_s=600) as channel:
+                phone.qmp = channel
+                key, command, _, _ = gui_fixture.actions(channel, out, root, verifier, "prologue")
+                disk = android["Disk"](root, verifier)
+                review(phone, key, command, disk.read, root / "disk.img")
+            require(not channel.truncated, "incomplete Phone recording")
+            return
         key, command, _, _ = gui_fixture.actions(qmp, out, root, verifier, "prologue")
         if args.review or args.stream_launch:
             disk = android["Disk"](root, verifier)
@@ -406,11 +418,16 @@ def main():
                         help="require measured APK review and signed DEX source counts on x86 or ARM64")
     parser.add_argument("--check-scan", action="store_true",
                         help="require measured x86 v2 review and the expected CPU path for --stream-launch")
+    parser.add_argument("--record-stream", action="store_true",
+                        help="capture a separate offline four-CPU KVM run of the pinned APK")
     parser.add_argument("--check-parallel-hashes", action="store_true",
                         help="require both full hash jobs on distinct spare APs with --stream-launch --cpus 4")
     parser.add_argument("--frozen-home", action="store_true",
                         help="use a fixed read-only ARM64 home and check sector counters")
     args = release["parse"](parser)
+    if args.record_stream and (not args.check_parallel_hashes or args.cpu_accelerator != "kvm"
+                               or not args.apk or args.download):
+        parser.error("--record-stream requires the verified local --apk and --check-parallel-hashes on KVM")
     if args.release_card and (not args.stream_launch or args.check_input or args.check_scan
                               or args.check_parallel_hashes or args.verify_only):
         parser.error("--release-card requires --stream-launch without diagnostic switches")

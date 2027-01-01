@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -75,7 +76,43 @@ def check_native(apk):
     print("PHONE_FOSS_HOST_PASS", flush=True)
 
 
-def run(out, *, host=False):
+def validate_capture(movie):
+    """Accept a single silent video with decoded portrait frames and a bounded duration."""
+    if movie.is_symlink() or not movie.is_file() or not 0 < movie.stat().st_size <= 48 << 20:
+        raise ValueError("missing or oversized Phone movie")
+    cmd = ["ffprobe", "-v", "error", "-count_frames", "-show_entries",
+           "stream=codec_type,codec_name,width,height,avg_frame_rate,nb_read_frames",
+           "-of", "json", str(movie)]
+    streams = json.loads(subprocess.run(cmd, check=True, capture_output=True, timeout=120).stdout)["streams"]
+    expected = dict(codec_type="video", codec_name="h264", width=480, height=1040, avg_frame_rate="4/1")
+    if len(streams) != 1:
+        raise ValueError("unexpected stream count")
+    frames = streams[0].pop("nb_read_frames", "")
+    if (streams[0] != expected or not isinstance(frames, str) or not frames.isdecimal()
+            or not 4 <= int(frames) <= 2400):
+        raise ValueError("unexpected Phone video format or length")
+
+
+def trace_identity(data):
+    return tuple(data[k] for k in ("code_bytes", "calls", "steps", "attach_api"))
+
+
+def video_run(apk, work, out, expected):
+    """No recording or transcoding is run alongside the three measurement boots."""
+    raw = work / "replay"
+    subprocess.run(command("four", apk, raw) + ["--record-stream"], check=True, timeout=900)
+    if trace_identity(read_case("four", raw)) != expected:
+        raise ValueError("recording changed the executed path")
+    movie = raw / "navigation.mp4"
+    validate_capture(movie)
+    target = out / "recording"
+    target.mkdir()
+    with movie.open("rb") as src, (target / "open.mp4").open("xb") as dest:
+        shutil.copyfileobj(src, dest)
+    print("PHONE_FOSS_REPLAY_PASS", flush=True)
+
+
+def run(out, *, host=False, record=False):
     out.mkdir(parents=True)
     with tempfile.TemporaryDirectory(prefix="orbita-phone-foss-") as folder:
         work = Path(folder)
@@ -92,7 +129,7 @@ def run(out, *, host=False):
                 subprocess.run(command(name, apk, raw), check=True, timeout=900)
                 data = read_case(name, raw)
                 if name != "providers":
-                    trace = tuple(data[k] for k in ("code_bytes", "calls", "steps", "attach_api"))
+                    trace = trace_identity(data)
                     if expected is not None and trace != expected:
                         raise ValueError("parallel scan changed the executed path")
                     expected = trace
@@ -103,6 +140,8 @@ def run(out, *, host=False):
             report = {"cpus": cpus, "accelerator": "kvm", "network": False, "guest": data}
             (dest / "report.json").write_text(json.dumps(report, indent=2) + "\n")
             print(f"PHONE_FOSS_STAGE_PASS {name} cpus={cpus} activity=false", flush=True)
+        if record:
+            video_run(apk, work, out, expected)
 
 
 if __name__ == "__main__":
@@ -110,5 +149,7 @@ if __name__ == "__main__":
     parser.add_argument("--download", required=True, action="store_true", help="obtain the pinned upstream APK")
     parser.add_argument("--check-native", action="store_true",
                         help="first run the pinned x86-64 host test with a test service return")
+    parser.add_argument("--record", action="store_true",
+                        help="make a fourth, separately recorded KVM boot after the measurements")
     args = parser.parse_args()
-    run(Path("target/phone-foss"), host=args.check_native)
+    run(Path("target/phone-foss"), host=args.check_native, record=args.record)

@@ -22,7 +22,7 @@ jobs:
         run: |
           sudo apt-get -o Acquire::Retries=2 update
           sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends \
-            qemu-system-x86 ovmf acl dosfstools mtools python3-pil python3-yaml
+            qemu-system-x86 ovmf acl dosfstools mtools python3-pil python3-yaml ffmpeg
           bash scripts/qemu-ci-cpu.sh kvm
       - name: Test the measurements and build the OrbitaFS verifier
         run: |
@@ -51,7 +51,7 @@ jobs:
           exec /usr/bin/qemu-system-x86_64 "$@"
           SH
           chmod 700 "$QEMU_BIN"
-          /usr/bin/python3 -B scripts/phone_foss_ci.py --download --check-native
+          /usr/bin/python3 -B scripts/phone_foss_ci.py --download --check-native --record
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: ${{ !cancelled() && (steps.guests.outcome == 'success' || steps.guests.outcome == 'failure') }}
         with:
@@ -59,6 +59,7 @@ jobs:
           path: |
             target/phone-foss/*/report.json
             target/phone-foss/*/*.png
+            target/phone-foss/recording/open.mp4
           retention-days: 1
           compression-level: 0
           if-no-files-found: warn

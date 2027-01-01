@@ -586,6 +586,19 @@ class Prologue(unittest.TestCase):
                     probe["main"]()
                 run.assert_not_called()
 
+    def test_recording_is_limited_to_local_pinned_four_cpu_launches_on_kvm(self):
+        common = ["prologue", "--out", "unused", "--stream-launch", "--record-stream"]
+        mode = ["--cpus", "4", "--check-parallel-hashes"]
+        for flags in (["--apk", "file", "--cpu-accelerator", "kvm"],
+                      ["--apk", "file", "--cpu-accelerator", "tcg", *mode],
+                      ["--download", "--cpu-accelerator", "kvm", *mode],
+                      ["--apk", "file", "--verify-only", "--cpu-accelerator", "kvm", *mode]):
+            with patch.object(sys, "argv", common + flags), patch.object(sys, "stderr", new_callable=StringIO), \
+                    patch.object(probe["subprocess"], "run") as run:
+                with self.assertRaises(SystemExit):
+                    probe["main"]()
+                run.assert_not_called()
+
     def test_check_scan_only_accepts_the_x86_stream_scenario(self):
         for flags in ([], ["--review"], ["--stream-launch", "--arm"]):
             argv = ["prologue", "--out", "unused", "--check-scan", "--download", *flags]
