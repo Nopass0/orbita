@@ -23,7 +23,7 @@ const DENIED: &str = "network application identity unavailable";
 const CHUNK: usize = 64 << 10;
 #[cfg(feature = "source-tcp-pair")]
 const PAIR: usize = 2 * CHUNK;
-#[cfg(all(feature = "source-tcp-quad", not(feature = "source-tcp-work")))]
+#[cfg(feature = "source-tcp-quad")]
 const QUAD: usize = 2 * PAIR;
 #[cfg(all(feature = "source-tcp-512k", not(feature = "source-tcp-work")))]
 const HALF_MIB: usize = 2 * QUAD;
@@ -173,16 +173,20 @@ impl SourceTcp {
     }
 
     fn reserve_buffer(&mut self) -> Result<(), &'static str> {
-        // Overlap owns two independent pair buffers. Leave it unchanged
-        // if both experiments are requested in a single build.
+        // Overlap is bounded to two 256 KiB buffers, even in a build
+        // that also enables the independent 512 KiB transfer experiment.
         #[cfg(all(feature = "source-tcp-512k", not(feature = "source-tcp-work")))]
         if self.profile.len >= HALF_MIB && self.buffer.try_reserve_exact(HALF_MIB).is_ok() {
             self.buffer.resize(HALF_MIB, 0);
             return Ok(());
         }
-        #[cfg(all(feature = "source-tcp-quad", not(feature = "source-tcp-work")))]
+        #[cfg(feature = "source-tcp-quad")]
         if self.profile.len >= QUAD && self.buffer.try_reserve_exact(QUAD).is_ok() {
             self.buffer.resize(QUAD, 0);
+            #[cfg(feature = "source-tcp-work")]
+            if self.profile.len >= QUAD + PAIR {
+                self.prior.reserve(QUAD);
+            }
             return Ok(());
         }
         // Failure to get the optional second half does not disqualify a
@@ -192,7 +196,7 @@ impl SourceTcp {
             self.buffer.resize(PAIR, 0);
             #[cfg(feature = "source-tcp-work")]
             if self.profile.len >= 2 * PAIR {
-                self.prior.reserve();
+                self.prior.reserve(PAIR);
             }
             return Ok(());
         }
@@ -213,9 +217,18 @@ impl SourceTcp {
                 _ => return Err(DENIED),
             }
         }
-        #[cfg(all(feature = "source-tcp-quad", not(feature = "source-tcp-work")))]
+        #[cfg(feature = "source-tcp-quad")]
         if remaining >= QUAD && self.buffer.len() >= QUAD {
-            match self.file.try_read_quad_at(self.read, &mut self.buffer[..QUAD]) {
+            #[cfg(feature = "source-tcp-work")]
+            let result = self.prior.read(
+                self.file.as_ref(),
+                self.read,
+                &mut self.buffer[..QUAD],
+                &mut self.hash,
+            );
+            #[cfg(not(feature = "source-tcp-work"))]
+            let result = self.file.try_read_quad_at(self.read, &mut self.buffer[..QUAD]);
+            match result {
                 Ok(Some(QUAD)) => return Ok(QUAD),
                 Ok(None) if self.source_live() => {}
                 _ => return Err(DENIED),
@@ -227,7 +240,7 @@ impl SourceTcp {
             let result = self.prior.read(
                 self.file.as_ref(),
                 self.read,
-                &mut self.buffer,
+                &mut self.buffer[..PAIR],
                 &mut self.hash,
             );
             #[cfg(not(feature = "source-tcp-work"))]

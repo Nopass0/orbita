@@ -33,8 +33,9 @@ ARCHIVE = ("cache", "archive")
 REOPEN = ("cache", "reopen")
 MEMORY = ("cache", "memory")
 BURST = ("cache", "burst")
+QUAD_WORK = ("cache", "quadwork")
 PROGRESS = ("cache", "progress")
-SCSI = (QUAD_SMP, QUAD_CPU, CACHE, WIDE, BALANCE, PROGRESS, REOPEN, ARCHIVE, MEMORY, BURST)
+SCSI = (QUAD_SMP, QUAD_CPU, CACHE, WIDE, BALANCE, PROGRESS, REOPEN, ARCHIVE, MEMORY, BURST, QUAD_WORK)
 SMP = (CPU_SMP, *SCSI)
 RETAIN = ("pages", "retain")
 DISPATCH = ("pages", "dispatch")
@@ -231,7 +232,7 @@ def summary(root, hashes, policies=POLICIES, *, scsi=False, activity=False, prom
             if online:
                 values.update(times[0])
                 values.update({"reopen_" + k: v for k, v in times[1].items()})
-        if policies == BURST:
+        if policies in (BURST, QUAD_WORK):
             for index, row in enumerate(report["runs"]):
                 start = tcp.profile.check(row.get("guest_start"), row["pid"], 1, CLIENT["SYSTEM"][0])
                 work = work_counters(row, start) if activity else None
@@ -247,14 +248,14 @@ def summary(root, hashes, policies=POLICIES, *, scsi=False, activity=False, prom
             values.update(reads.checked(first["scsi"], first["read_bytes"],
                                         allow_quad=policy != "pair", allow_wide=policy == "wide",
                                         archive=archive_plan(policies, policy)))
-            if policies in (QUAD_CPU, CACHE, BALANCE, PROGRESS, REOPEN, ARCHIVE, MEMORY, BURST) and not values["scsi_program_256k"]:
+            if policies in (QUAD_CPU, CACHE, BALANCE, PROGRESS, REOPEN, ARCHIVE, MEMORY, BURST, QUAD_WORK) and not values["scsi_program_256k"]:
                 raise ValueError("missing 256 KiB control or candidate reads")
             if policies == WIDE:
                 if policy == "cache" and not values["scsi_program_256k"]:
                     raise ValueError("missing 256 KiB control reads")
                 if policy == "wide" and not values["scsi_program_512k"]:
                     raise ValueError("missing 512 KiB candidate reads")
-            if policies in (CACHE, WIDE, BALANCE, PROGRESS, REOPEN, ARCHIVE, MEMORY, BURST):
+            if policies in (CACHE, WIDE, BALANCE, PROGRESS, REOPEN, ARCHIVE, MEMORY, BURST, QUAD_WORK):
                 # A reduction in device bytes is meaningful only after a
                 # complete check of the file, on the same physical extent.
                 extra = values["scsi_program_bytes"] - CLIENT["PROGRAM"][0]
@@ -305,6 +306,8 @@ def summary(root, hashes, policies=POLICIES, *, scsi=False, activity=False, prom
 def main():
     parser = tcp.arguments(__doc__)
     variant = parser.add_mutually_exclusive_group(required=True)
+    variant.add_argument("--quad-work-efi", type=Path,
+                         help="overlap SHA-256 of the previous block with the current 256 KiB command")
     variant.add_argument("--burst-efi", type=Path,
                          help="compare 1 and 4 MiB admission turns at the same time limit")
     variant.add_argument("--memory-efi", type=Path,
@@ -344,6 +347,8 @@ def main():
         parser.error("--measure-work requires --burst-efi")
     if args.burst_efi is not None:
         policies, paths = BURST, dict(cache=args.efi, burst=args.burst_efi)
+    elif args.quad_work_efi is not None:
+        policies, paths = QUAD_WORK, dict(cache=args.efi, quadwork=args.quad_work_efi)
     elif args.memory_efi is not None:
         policies, paths = MEMORY, dict(cache=args.efi, memory=args.memory_efi)
     elif args.archive_efi is not None:

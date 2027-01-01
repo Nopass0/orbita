@@ -2,6 +2,9 @@
 //! as skipped and repeated updates. The final 13 bytes are not padding.
 use super::*;
 
+#[cfg(feature = "source-tcp-quad")]
+mod quad;
+
 static ORDERED: Profile = Profile {
     path: "/programs/Local",
     title: "Local",

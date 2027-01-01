@@ -102,6 +102,20 @@ fn original(complete: bool) {
             Ok(out.len())
         }
 
+        #[cfg(all(feature = "source-tcp-quad", feature = "source-tcp-work"))]
+        fn try_read_quad_at(&self, at: usize, out: &mut [u8]) -> Result<Option<usize>, FsError> {
+            assert_eq!(out.len(), super::QUAD);
+            self.read_at(at, out).map(Some)
+        }
+
+        #[cfg(all(feature = "source-tcp-quad", feature = "source-tcp-work"))]
+        fn try_read_quad_at_with_work(
+            &self, at: usize, out: &mut [u8], work: &mut dyn FnMut(),
+        ) -> Result<Option<usize>, FsError> {
+            work();
+            self.try_read_quad_at(at, out)
+        }
+
         fn try_read_pair_at(&self, at: usize, out: &mut [u8]) -> Result<Option<usize>, FsError> {
             assert_eq!(out.len(), PAIR);
             self.read_at(at, out).map(Some)
@@ -122,6 +136,12 @@ fn original(complete: bool) {
         check.startup.as_mut().unwrap().enable_blocks(usize::MAX);
     }
     while !check.advance(|| 0).unwrap() {}
+    #[cfg(all(feature = "source-tcp-quad", feature = "source-tcp-work"))]
+    {
+        // 266 complete turns of four commands. Only a previous command
+        // may overlap. The last quad and 51,176-byte tail finish inline.
+        assert_eq!(check.prior.active_bytes, 266 * 3 * super::QUAD);
+    }
     let verified = check.profile.digest;
     let captured = check.admit_capture("Telegram", &source).unwrap().unwrap();
     let mut mapped = DesktopFile::open(source).unwrap();

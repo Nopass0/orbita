@@ -314,6 +314,21 @@ class Pairs(unittest.TestCase):
                     summary()
             path.write_text(saved)
 
+    def test_overlapping_quads_retain_the_full_scan_and_verify_both_start_profiles(self):
+        self.check_cache_control(series.QUAD_WORK)
+        stats = series.summary(self.root, self.hashes, series.QUAD_WORK, scsi=True)
+        self.assertEqual(stats["paired_median"]["client_recheck_us"], 0)
+        self.assertEqual(stats["policy_median"]["quadwork"]["reopen_client_submitted_us"], 11)
+        for name, index in (("cancel-quadwork", 0), ("third-cache", 0), ("first-quadwork", 1)):
+            path = self.root / name / "results.json"
+            saved = path.read_text()
+            report = json.loads(saved)
+            del report["runs"][index]["guest_start"]
+            path.write_text(json.dumps(report))
+            with self.assertRaises(ValueError):
+                series.summary(self.root, self.hashes, series.QUAD_WORK, scsi=True)
+            path.write_text(saved)
+
     def test_memory_only_widening_keeps_the_full_256k_program_scan_in_both_images(self):
         self.check_cache_control(series.MEMORY)
 
@@ -428,7 +443,7 @@ class Pairs(unittest.TestCase):
         for sample, policy, online in series.schedule(policies):
             report = self.record(sample, policy, online)
             report["topology"] = cases.topology(2)
-            if policies == series.BURST:
+            if policies in (series.BURST, series.QUAD_WORK):
                 for row in report["runs"]:
                     start = dict.fromkeys(series.tcp.profile.FIELDS, 1)
                     start.update(pid=row["pid"], system_bytes=CLIENT["SYSTEM"][0], transfer_us=0,
@@ -660,7 +675,7 @@ class Pairs(unittest.TestCase):
         self.assertEqual(modes, {"files-tcp-" + m for m in (
             "pair", "work", "hold", "reuse", "pages", "retain", "dispatch", "verified",
             "cpu-smp", "quad-smp", "quad-cpu", "cache", "512k", "balance", "progress",
-            "archive", "burst", "memory", "reopen",
+            "archive", "burst", "memory", "reopen", "quad-work",
         )})
         for mode in sorted(modes):
             self.assertIn("== " + mode + " ", build)
@@ -684,6 +699,11 @@ class Pairs(unittest.TestCase):
         self.assertIn("cargo desktop-usb-tcp128 --features desktop-usb-hold", build)
         self.assertIn("--efi target/desktop-files-tcp-pair.efi --hold-efi target/desktop-files-tcp-hold.efi", trial)
         self.assertIn("policies=(pair hold)", trial)
+        self.assertIn("--quad-work-efi target/desktop-files-tcp-quadwork.efi", trial)
+        self.assertIn("policies=(cache quadwork)", trial)
+        self.assertIn("cargo desktop-usb --features desktop-usb-profile,desktop-tcp-work", build)
+        self.assertIn("protected-file-quad,protected-file-work", build)
+        self.assertIn("source-tcp-cache,source-tcp-work", build)
         self.assertNotIn("desktop-usb-work", kernel["desktop-usb-release"])
         self.assertIn("cargo desktop-usb --features desktop-usb-work\n", build)
         self.assertIn("cargo desktop-usb --features desktop-tcp-burst,desktop-usb-work\n", build)
