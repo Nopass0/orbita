@@ -10,7 +10,7 @@ struct Summary<T> {
     ip: [u64; 5],
     archive: [u64; 3],
     missing: [u16; 4],
-    messages: Option<([u32; 6], [u32; 3])>,
+    messages: Option<([u32; 6], [u32; 6])>,
     queues: crate::runtime::unix::observed::Queues,
     watchers: crate::runtime::unix::observed::Watchers,
 }
@@ -83,12 +83,14 @@ impl<T: Display> Display for Summary<T> {
             "{} services={requests}/{live}/{partial}/{pending}/{streams}/{datagrams}/{attempts}/{open_error}/{connect_error}/{opens}/{read}/{mapped}/{a}/{b}/{c}/{d}",
             self.activity
         )?;
-        if let Some(([writes, complete, topics, joined, more, clipped], [plain, lines, markers])) =
-            self.messages
+        if let Some((
+            [writes, complete, topics, joined, more, clipped],
+            [reasons, categories, skipped, plain, lines, markers],
+        )) = self.messages
         {
             write!(
                 f,
-                "/{}/{writes}/{complete}/{topics}/{joined}/{more}/{clipped}/{plain}/{lines}/{markers}/{}",
+                "/{}/{reasons}/{categories}/{skipped}/{writes}/{complete}/{topics}/{joined}/{more}/{clipped}/{plain}/{lines}/{markers}/{}",
                 self.watchers, self.queues
             )?;
         }
@@ -299,7 +301,8 @@ mod tests {
         for (fd, line) in [
             (alias, b"Starting app.\n".as_slice()),
             (alias, b"blackbox: private-52834\n"),
-            (1, b"Starting updater.\n"),
+            (alias, b"private-52834\nStarting app.\n"),
+            (1, b"[ERROR:native_library.cc:7] Permission denied\n"),
         ] {
             m.vm.write(p, line).unwrap();
             let args = [fd, p, line.len() as u64, 0, 0, 0];
@@ -317,11 +320,14 @@ mod tests {
         }
         assert_eq!(
             m.capture.as_ref().unwrap().diagnostic(),
-            ["stderr  Starting updater."]
+            ["stderr  [ERROR:native_library.cc:7] Permission denied"]
         );
         for _ in 0..2 {
             let report = sample(&m).to_string();
-            assert!(report.ends_with("/1/1/0/0/0/0/2/2/33/0/0/0/0/0/0/0/0/0"));
+            assert!(
+                report.ends_with("/8/256/8/1/1/268435456/0/0/0/3/2/33/0/0/0/0/0/0/0/0/0"),
+                "{report}"
+            );
             assert!(!report.contains("private") && !report.contains("52834"));
         }
     }

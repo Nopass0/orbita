@@ -65,11 +65,25 @@ fn header(line: &str) -> Option<(&'static str, &str, &str)> {
 }
 
 #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(any(feature = "tools", target_os = "orbita"))))]
-pub(super) fn startup(line: &str) -> Tag {
+pub(super) fn startup(line: &str, details: &mut [u32; 2]) -> Tag {
     let Some((level, source, msg)) = parse_header(line, true) else {
         return Tag::Opaque;
     };
-    Tag::Log(level, domain(source), reason(msg))
+    // Share the last-error vocabulary, retaining neither the text nor
+    // which application call produced a category. A FATAL has its own
+    // vocabulary and cannot supply an ERROR topic.
+    let why = reason(msg);
+    if matches!(level, "Error" | "Fatal")
+        && let Some(index) = super::REASONS.iter().position(|&r| r == why)
+    {
+        details[0] |= 1 << index;
+    }
+    if level == "Error"
+        && let code @ 32..=63 = error::classify(source, msg)
+    {
+        details[1] |= 1 << (code - 32);
+    }
+    Tag::Log(level, domain(source), why)
 }
 
 fn parse_header(line: &str, allow_pid_only: bool) -> Option<(&'static str, &str, &str)> {

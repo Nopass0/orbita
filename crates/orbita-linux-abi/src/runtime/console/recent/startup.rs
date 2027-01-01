@@ -5,7 +5,7 @@ use super::{WINDOW_TAIL, record};
 
 // Bit positions are shared with scripts/desktop_origin_progress.py. Treat
 // strings as untrusted diagnostic labels, never as a success or failure code.
-fn topics(data: &[u8]) -> u32 {
+fn classify(data: &[u8], details: &mut [u32; 2]) -> u32 {
     let Ok(text) = core::str::from_utf8(data) else {
         return 0;
     };
@@ -48,7 +48,7 @@ fn topics(data: &[u8]) -> u32 {
         s if s.starts_with("TypeError: ") => 9,
         s if s.starts_with("RangeError: ") => 10,
         s if flags == 0 && s.starts_with('[') => {
-            match record::startup(s) {
+            match record::startup(s, details) {
                 record::Tag::Log("Error" | "Fatal", domain, _) => match domain {
                     "V8" => 11,
                     "Wayland" => 12,
@@ -81,6 +81,7 @@ fn topics(data: &[u8]) -> u32 {
 
 pub(super) fn accept(
     totals: &mut [u32; 6],
+    details: &mut [u32; 2],
     partial: &mut Option<(u64, usize)>,
     tid: u64,
     tail: &[u8],
@@ -115,13 +116,41 @@ pub(super) fn accept(
     }
     let counter = if joined { 3 } else { 1 };
     totals[counter] = totals[counter].saturating_add(1);
-    totals[counter + 1] |= topics(record);
+    totals[counter + 1] |= classify(record, details);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::runtime::console::{Capture, Channel};
+
+    fn topics(data: &[u8]) -> u32 {
+        classify(data, &mut [0; 2])
+    }
+
+    #[test]
+    fn library_categories_require_an_attributed_chromium_error() {
+        let mut c = Capture {
+            window: true,
+            startup_messages: Some([0; 6]),
+            ..Default::default()
+        };
+        let denied = b"[ERROR:native_library.cc:12] Permission denied\n";
+        write(&mut c, 2, 7, denied, true);
+        write(&mut c, 1, 7, denied, false);
+        write(&mut c, 1, 7, b"[WARNING:native_library.cc:12] Permission denied\n", true);
+        write(&mut c, 1, 7, b"private\n[ERROR:native_library.cc:12] Permission denied\n", true);
+        write(&mut c, 1, 7, b"[ERROR:private.cc:12] hidden\x1b[0m\n", true);
+        assert_eq!(c.recent.details, [0; 2]);
+        write(&mut c, 1, 7, denied, true);
+        assert_eq!(c.recent.details, [1 << 3, 1 << 8]);
+        write(&mut c, 1, 9, b"[42:0101/042345.1:ERROR:private.cc:9] hidden: cannot open ", true);
+        assert_eq!(c.recent.details, [1 << 3, 1 << 8]);
+        write(&mut c, 1, 9, b"shared object file: No such file or directory\n", true);
+        assert_eq!(c.recent.details, [(1 << 3) | 1, (1 << 8) | (1 << 2)]);
+        write(&mut c, 1, 9, b"[FATAL:native_library.cc:17] Invalid argument\n", true);
+        assert_eq!(c.recent.details, [(1 << 3) | 1 | (1 << 5), (1 << 8) | (1 << 2)]);
+    }
 
     #[test]
     fn only_one_header_or_an_exact_main_process_prologue_may_classify_a_write() {

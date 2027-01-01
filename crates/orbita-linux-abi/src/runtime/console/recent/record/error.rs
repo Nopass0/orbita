@@ -18,6 +18,10 @@ pub(in crate::runtime::console::recent) fn error_topic(data: &[u8]) -> u8 {
         return 0;
     };
 
+    classify(source, message)
+}
+
+pub(super) fn classify(source: &str, message: &str) -> u8 {
     // Exact linker diagnostics, anchored at the beginning or after a colon.
     // Never interpret a header embedded in the message as another writer.
     if !message.starts_with('[') {

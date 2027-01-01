@@ -273,6 +273,37 @@ class ChildReport(unittest.TestCase):
             report.startup(prefix.format(4) + "1/0/0/0/0/0/0/0/1" + remaining[:-1] + "1", job)
         self.assertEqual(len(job["startup"]), 3)
 
+    def test_log_categories_require_complete_records_and_never_carry_client_text(self):
+        prefix = ("usb-loading: pid=2 turns={} calls=30 timers=0 unsupported=0 children=0 clients=0"
+                  " protocol=0 commits=0 read=0 mapped=0 phase=1 free_bytes=32 free_blocks=2 used_frames=3"
+                  " origin=1/0/0 waits=2/1/0/0/1/0/0/0/0/0/0/0/1 seen=11 leader=1"
+                  " recent=1/1/0/1 errors=- files=- services=" + "0/" * 25)
+        suffix = "/0" * 9
+        job = dict(pid=2, mapping_ms=0)
+        report.startup(prefix.format(0) + "0/" * 11 + "0" + suffix, job)
+        first = "1/1/268435456/0/0/0/2/1/32"
+        report.startup(prefix.format(1) + "8/256/8/" + first + suffix, job)
+        last = "3/1/268435456/1/268435456/0/3/2/33"
+        report.startup(prefix.format(2) + "9/260/8/" + last + suffix, job)
+        details = job["startup"][-1]["activity"]["services"]
+        self.assertEqual(details["stderr"]["reasons"], ["Missing", "Denied"])
+        self.assertEqual(details["stderr"]["error_topics"], ["SharedObjectOpen", "NativeLibrary"])
+        self.assertEqual(details["console"]["unclassified"], ["multiple_lines"])
+        self.assertEqual(details["console"]["markers"], ["starting_app", "blackbox_prefix"])
+        for invalid in ("9/260/0/", "9/260/9/", "9/261/8/", "1/260/8/", "9/256/8/",
+                        "9/260/private/", "9/260/8/0/", "", "9/260/"):
+            with self.subTest(value=invalid), self.assertRaises(ValueError):
+                report.startup(prefix.format(3) + invalid + last + suffix, job)
+        for invalid in ("0/256/8/", "8/256/0/", "8/256/256/", "8/1048576/8/", "524288/256/8/",
+                        "8/260/8/", "9/256/8/"):
+            with self.subTest(value=invalid), self.assertRaises(ValueError):
+                report.startup(prefix.format(0) + invalid + first + suffix, dict(pid=2, mapping_ms=0))
+        for non_error in ("0", "536870912", "1073741824", "8"):
+            with self.assertRaises(ValueError):
+                report.startup(prefix.format(0) + "8/256/8/" + first.replace("268435456", non_error)
+                               + suffix, dict(pid=2, mapping_ms=0))
+        self.assertEqual(len(job["startup"]), 3)
+
     def test_primary_poll_interests_omit_numbers_and_only_count_enabled_slots(self):
         base = ("usb-loading: pid=2 turns=0 calls=3 timers=0 unsupported=0 children=0 clients=0"
                 " protocol=0 commits=0 read=0 mapped=0 phase=1 free_bytes=32 free_blocks=2 used_frames=3"

@@ -8,6 +8,13 @@ mod record;
 #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(any(feature = "tools", target_os = "orbita"))))]
 mod startup;
 
+#[cfg(all(feature = "source-outcome", not(feature = "tools")))]
+const REASONS: &[&str] = &[
+    "Missing", "Gone", "NotDirectory", "Denied", "Forbidden", "Invalid", "Descriptor",
+    "FileLimit", "Storage", "Allocation", "Unsupported", "Refused", "Reset", "Pipe",
+    "Retry", "Connect", "Timeout", "Check", "Other",
+];
+
 #[derive(Default)]
 pub(super) struct Recent {
     pending: usize,
@@ -17,6 +24,8 @@ pub(super) struct Recent {
     #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(any(feature = "tools", target_os = "orbita"))))]
     // Only the writer and an extent in the existing bounded stderr tail.
     partial: Option<(u64, usize)>,
+    #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(any(feature = "tools", target_os = "orbita"))))]
+    details: [u32; 2],
 }
 
 struct Writer {
@@ -51,8 +60,10 @@ impl Capture {
     }
 
     #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(any(feature = "tools", target_os = "orbita"))))]
-    pub(in crate::runtime) fn console_counts(&self) -> [u32; 3] {
-        self.plain.totals
+    pub(in crate::runtime) fn console_counts(&self) -> [u32; 6] {
+        let [writes, lines, topics] = self.plain.totals;
+        let [reasons, categories] = self.recent.details;
+        [reasons, categories, u32::from(self.plain.ignored), writes, lines, topics]
     }
 
     pub(in crate::runtime) fn begin_call(&mut self) {
@@ -104,7 +115,7 @@ impl Capture {
             r.latest = true;
             #[cfg(all(feature = "source-key-proof", feature = "source-origin", not(any(feature = "tools", target_os = "orbita"))))]
             if pid == 1 && let Some(totals) = &mut self.startup_messages {
-                startup::accept(totals, &mut r.partial, tid, &self.err, len, r.joined);
+                startup::accept(totals, &mut r.details, &mut r.partial, tid, &self.err, len, r.joined);
             }
         }
     }
@@ -135,11 +146,7 @@ impl Capture {
             "Renderer", "Network", "V8", "Wayland", "Base", "Browser", "Component", "Media",
             "Service", "Ui", "Other",
         ]);
-        let reason = code(reason, &[
-            "Missing", "Gone", "NotDirectory", "Denied", "Forbidden", "Invalid", "Descriptor",
-            "FileLimit", "Storage", "Allocation", "Unsupported", "Refused", "Reset", "Pipe",
-            "Retry", "Connect", "Timeout", "Check", "Other",
-        ]);
+        let reason = code(reason, REASONS);
         match (level, domain, reason) {
             (Some(l), Some(d), Some(r)) => {
                 let topic = match l {

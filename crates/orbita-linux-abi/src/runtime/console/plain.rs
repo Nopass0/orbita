@@ -8,6 +8,8 @@ pub(super) struct Plain {
     len: usize,
     topic: Option<u32>,
     continuation: bool,
+    skipped: u8,
+    pub(super) ignored: u8,
 }
 
 // One bounded, printable ASCII line in one segment. Never classify a
@@ -32,6 +34,27 @@ fn topic(bytes: &[u8]) -> Option<u32> {
     })
 }
 
+// One coarse reason per otherwise unclassified ordinary write. A shape
+// never authorizes a second pass over embedded lines or longer fragments.
+fn rejected(data: &[u8]) -> u8 {
+    if data.len() > WINDOW_TAIL {
+        return 1;
+    }
+    let Some(body) = data.strip_suffix(b"\n") else {
+        return 2;
+    };
+    let body = body.strip_suffix(b"\r").unwrap_or(body);
+    if body.is_empty() {
+        4
+    } else if body.contains(&b'\n') {
+        8
+    } else if !body.is_ascii() {
+        16
+    } else {
+        32
+    }
+}
+
 impl Plain {
     pub(super) fn begin(&mut self) {
         self.len = 0;
@@ -42,10 +65,18 @@ impl Plain {
         if data.is_empty() {
             return;
         }
-        self.topic = if self.len == 0 && !self.continuation {
-            topic(data)
-        } else {
+        self.topic = if self.len != 0 {
+            self.skipped = 128;
             None
+        } else if self.continuation {
+            self.skipped = 64;
+            None
+        } else {
+            let marker = topic(data);
+            if marker.is_none() {
+                self.skipped = rejected(data);
+            }
+            marker
         };
         self.len = self.len.saturating_add(data.len());
         self.continuation = !data.ends_with(b"\n");
@@ -60,6 +91,8 @@ impl Plain {
         if let Some(mask) = self.topic {
             self.totals[1] = self.totals[1].saturating_add(1);
             self.totals[2] |= mask;
+        } else {
+            self.ignored |= self.skipped;
         }
     }
 }
@@ -67,6 +100,40 @@ impl Plain {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_shape_of_an_unclassified_write_survives() {
+        for (parts, expected) in [
+            (&[b"\r\n".as_slice()][..], 4),
+            (&[b"private\nStarting app.\n".as_slice()][..], 8),
+            (&[b"blackbox: \xff\n".as_slice()][..], 16),
+            (&[b"blackbox: \x1b[0m\n".as_slice()][..], 32),
+            (&[b"Starting ".as_slice(), b"app.\n"][..], 128),
+        ] {
+            let mut out = Plain::default();
+            for (pid, ok) in [(2, true), (1, false), (1, true)] {
+                out.begin();
+                for bytes in parts {
+                    out.accept(bytes);
+                }
+                out.finish(pid, 20, if ok { Ok(out.len as u64) } else { Err(5) });
+                assert_eq!(out.ignored, if pid == 1 && ok { expected } else { 0 });
+            }
+            assert_eq!(out.totals, [1, 0, 0]);
+        }
+        let mut out = Plain::default();
+        for bytes in [
+            b"part".as_slice(),
+            b"Starting app.\n",
+            &[b'X'; WINDOW_TAIL + 1],
+        ] {
+            out.begin();
+            out.accept(bytes);
+            out.finish(1, 1, Ok(bytes.len() as u64));
+        }
+        assert_eq!(out.ignored, 1 | 2 | 64);
+        assert_eq!(out.totals, [3, 0, 0]);
+    }
 
     #[test]
     fn console_hints_require_one_complete_bounded_line() {

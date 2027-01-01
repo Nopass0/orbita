@@ -138,6 +138,40 @@ def _reply_queues(values, clients, live, main):
                 main_poll_readers=watching, unread_in_main_poll=pending)
 
 
+SKIPPED_CONSOLE = ("oversized", "no_newline", "blank", "multiple_lines",
+                   "non_ascii", "controls", "continued", "multiple_segments")
+
+
+def _log_details(values, services, previous):
+    # A single complete Chromium header supplies one reason, and at most
+    # one ERROR topic. These sets do not associate topics with individual
+    # reasons. Keep incomplete ordinary writes out of the marker vocabulary.
+    def labels(bits, kinds, before, delta):
+        if bits >= (1 << len(kinds)):
+            raise ValueError("unknown startup log category")
+        names = [name for i, name in enumerate(kinds) if bits & (1 << i)]
+        if not set(before) <= set(names) or len(names) - len(before) > delta:
+            raise ValueError("inconsistent startup log history")
+        return names
+
+    err, out = services["stderr"], services["console"]
+    old = previous.get("stderr", {})
+    last = previous.get("console", {})
+    reasons, topics, shapes = values
+    complete = err["complete"] + err["reassembled"]
+    delta = complete - old.get("complete", 0) - old.get("reassembled", 0)
+    skipped = out["writes"] - out["lines"]
+    added = skipped - last.get("writes", 0) + last.get("lines", 0)
+    headers = set(TOPICS[11:] + MORE_TOPICS[:-2])
+    found = headers.intersection(err["topics"] + err["reassembled_topics"])
+    if bool(reasons) != bool(found) or topics and not reasons or bool(shapes) != bool(skipped):
+        raise ValueError("unattributed startup log category")
+    err["reasons"] = labels(reasons, detail.REASONS[1:], old.get("reasons", []), delta)
+    categories = [detail.ERROR_TOPICS[i] for i in range(32, max(detail.ERROR_TOPICS) + 1)]
+    err["error_topics"] = labels(topics, categories, old.get("error_topics", []), delta)
+    out["unclassified"] = labels(shapes, SKIPPED_CONSOLE, last.get("unclassified", []), added)
+
+
 def _display_watchers(values, queues):
     # Rows describe sockets still awaiting a client read. Counts can fall as
     # connections drain. Different aliases can be armed and disabled together.
@@ -155,7 +189,7 @@ def _display_watchers(values, queues):
 
 def services(value, fields, prior):
     """A read-only family snapshot. Counts can outlive the original group."""
-    if len(value) > 340:
+    if len(value) > 360:
         raise ValueError("oversized service history")
     (requests, live, partial, pending, streams, datagrams, connects, open_error, connect_error,
      opens, read, mapped, a, b, c, d, *messages) = map(detail.number, value.split("/"))
@@ -173,9 +207,11 @@ def services(value, fields, prior):
                   ip=dict(streams=streams, datagrams=datagrams, connects=connects,
                           open_error=open_error, connect_error=connect_error),
                   archive=dict(opens=opens, read=read, mapped=mapped), unsupported_numbers=missing)
-    observations = None
-    if len(messages) == 27:
+    observations = details = None
+    if len(messages) in (27, 30):
         observations, messages = messages[:9], messages[9:]
+        if len(messages) == 21:
+            details, messages = messages[:3], messages[3:]
     console = None
     if len(messages) == 18:
         console = messages[6:9]
@@ -197,8 +233,12 @@ def services(value, fields, prior):
         result["console"] = _console(console, fields, result["stderr"], prior.get("services", {}))
     if observations is not None:
         result["wayland"].update(_display_watchers(observations, result["wayland"]))
+    if details is not None:
+        _log_details(details, result, prior.get("services", {}))
     if "services" in prior:
         old = prior["services"]
+        if ("reasons" in old.get("stderr", {})) != (details is not None):
+            raise ValueError("mixed startup log formats")
         if ("unread_installed" in old["wayland"]) != (observations is not None):
             raise ValueError("mixed display registration formats")
         if ("console" in old) != ("console" in result):
