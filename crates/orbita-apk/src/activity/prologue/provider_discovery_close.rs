@@ -34,7 +34,34 @@ impl Lookup {
         self.closing = Closing::Requested;
         Ok(())
     }
+    pub(super) fn request_finish(&mut self, name: &str) -> Result<()> {
+        if self.closing != Closing::Idle
+            || self.reading
+            || self.pending.is_some()
+            || !self.children.is_empty()
+            || self.closed.is_empty()
+            || self.section.as_ref().map(|s| s.name.as_str()) != Some(name)
+            || self.startup_end.is_some()
+            || !self.enabled(APP_TAG)
+        {
+            return Err(Bad);
+        }
+        self.closing = Closing::Requested;
+        Ok(())
+    }
     fn close(&mut self, step: usize) -> Result<()> {
+        if self.children.is_empty() {
+            if self.closing != Closing::Entered
+                || self.startup_end.is_some()
+                || self.section.as_ref().is_none_or(|s| s.started >= step)
+                || self.closed.last().is_none_or(|s| s.ended >= step)
+            {
+                return Err(Bad);
+            }
+            self.startup_end = Some(step);
+            self.closing = Closing::Popped;
+            return Ok(());
+        }
         if self.closing != Closing::Entered
             || self.closed.len() >= MAX_ACTIVE
             || self.children.last().is_none_or(|s| s.started >= step)
@@ -149,6 +176,35 @@ impl Event<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn provider_initialization_outer_trace_waits_for_the_last_child_and_wrapper() {
+        let mut trace = Lookup::default();
+        trace.tag = Some((1, "Trace".into()));
+        trace.level = Some(19);
+        trace.label = true;
+        trace.begin(LABEL, "Startup", 7).unwrap();
+        assert!(trace.request_finish("Startup").is_err());
+        trace.request_child("First").unwrap();
+        trace.begin(CHILD_LABEL, "", 11).unwrap();
+        assert!(trace.request_finish("Startup").is_err());
+        trace.request_end(1, "First").unwrap();
+        trace.closing = Closing::Entered;
+        trace.close(15).unwrap();
+        assert!(trace.request_finish("Startup").is_err());
+        trace.closing = Closing::Idle;
+        assert!(trace.request_finish("Other").is_err());
+        trace.request_finish("Startup").unwrap();
+        assert!(trace.close(16).is_err());
+        trace.closing = Closing::Entered;
+        assert!(trace.close(15).is_err());
+        trace.close(16).unwrap();
+        assert!(trace.ended().is_err());
+        trace.closing = Closing::Idle;
+        assert!(trace.request_finish("Startup").is_err());
+        assert!(trace.request_child("Other").is_err());
+        trace.returned = true;
+        assert_eq!(trace.ended(), Ok(16));
+    }
     #[test]
     fn provider_initialization_trace_end_must_close_the_matching_innermost_section_once() {
         let mut trace = Lookup::default();

@@ -458,7 +458,7 @@ impl Runtime {
         let m = &p.append;
         let key = observer.listener()?;
         let heap = &self.probe.heap;
-        if self.waiting != Some(site.pending())
+        if !self.boundary(site.pending())
             || (site.target.is_none() && p.stage != Stage::Calculating)
             || m.result()? != Value::Int(0)
             || heap.lookup_key(m.table()?, key)? != Some(m.entry()?)

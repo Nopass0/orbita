@@ -69,6 +69,7 @@ pub(super) struct Walk {
     // definition. Classes with an executable initializer cannot link here.
     initialized: BTreeSet<usize>,
     pub(super) selected: Option<usize>,
+    pub(super) finished: bool,
 }
 
 impl Walk {
@@ -292,8 +293,14 @@ impl Event<'_> {
                         && b.visiting.is_some() =>
                     {
                         let index = b.class(frame.get(args[1])?, found)?;
-                        if b.selected.replace(index).is_some() {
-                            return Err(Bad);
+                        if b.selected.is_none() {
+                            b.selected = Some(index);
+                        } else {
+                            if !b.visiting.as_ref().is_some_and(BTreeSet::is_empty) {
+                                return Err(Bad);
+                            }
+                            r.probe
+                                .revisit(index, r.helper.resolved.as_ref().ok_or(Bad)?)?;
                         }
                         if bundle.initialize.is_some() {
                             self.provider_frame(
@@ -302,6 +309,12 @@ impl Event<'_> {
                                 link.slot + 9,
                                 &[HELPER, token(index)?, VISITING],
                             )?;
+                            let r = state.discovery.as_ref().ok_or(Bad)?;
+                            if r.waiting.is_none() {
+                                r.probe
+                                    .walked(index, r.helper.resolved.as_ref().ok_or(Bad)?)?;
+                                return Ok(false);
+                            }
                         } else {
                             r.waiting = Some(id);
                         }
@@ -311,6 +324,19 @@ impl Event<'_> {
                 };
                 frame.result = Some(result);
             }
+            Op::Return(None)
+                if !b.finished
+                    && !b.iter.as_ref().ok_or(Bad)?.has_next(CLASSES)?
+                    && b.visiting.as_ref().is_some_and(BTreeSet::is_empty)
+                    && r.waiting.is_none() =>
+            {
+                r.probe.exhausted(
+                    r.helper.discovered.as_ref().ok_or(Bad)?,
+                    r.helper.resolved.as_ref().ok_or(Bad)?,
+                )?;
+                b.finished = true;
+                return Ok(true);
+            }
             _ => return Err(Error::Framework),
         }
         Ok(false)
@@ -318,7 +344,11 @@ impl Event<'_> {
 }
 
 impl Runtime {
-    pub(super) fn report_bundle(&self, link: &Discovery, out: &mut dyn core::fmt::Write) -> Result<()> {
+    pub(super) fn report_bundle(
+        &self,
+        link: &Discovery,
+        out: &mut dyn core::fmt::Write,
+    ) -> Result<()> {
         let trace = link.trace.as_ref().ok_or(Bad)?;
         let Some(bundle) = &trace.bundle else {
             return (self.calls[8] == 0 && self.helper.bound(link)?)
@@ -364,7 +394,9 @@ impl Runtime {
             )
             .map_err(|_| Bad)?;
         }
-        let action = if bundle.initialize.is_some() {
+        let action = if b.finished {
+            "returned"
+        } else if bundle.initialize.is_some() {
             "invoking"
         } else {
             "waiting"

@@ -15,6 +15,21 @@ const PARAMS: Value = Value::Object(usize::MAX - 86);
 const ARGS: Value = Value::Object(usize::MAX - 87);
 const LONG: Value = Value::Object(usize::MAX - 88);
 const BOOLEAN: Value = Value::Object(usize::MAX - 89);
+const FALSE: Value = Value::Object(usize::MAX - 716);
+
+// Java Boolean.valueOf and the reflective return share the same
+// immutable boxed references for the lifetime of this event.
+pub(super) fn boolean(value: bool) -> Value {
+    if value { BOOLEAN } else { FALSE }
+}
+pub(super) fn value_of(primitive: Value) -> Result<Value> {
+    match primitive {
+        Value::Int(0) => Ok(boolean(false)),
+        Value::Int(1) => Ok(boolean(true)),
+        _ => Err(Bad),
+    }
+}
+
 const NULL: Value = Value::Int(0);
 
 #[derive(Default)]
@@ -110,8 +125,9 @@ impl Reflection {
         {
             return Err(Bad);
         }
-        self.boolean = Some(trace.enabled(self.long.ok_or(Bad)?));
-        Ok(BOOLEAN)
+        let value = trace.enabled(self.long.ok_or(Bad)?);
+        self.boolean = Some(value);
+        Ok(boolean(value))
     }
 }
 
@@ -207,8 +223,7 @@ impl Event<'_> {
             }
             Op::Startup(StartupOp::Cast { object, interface })
                 if interface == binding.boolean
-                    && frame.get(object)? == BOOLEAN
-                    && r.boolean.is_some() => {}
+                    && Some(frame.get(object)?) == r.boolean.map(boolean) => {}
             Op::Invoke {
                 target: Call::Local(id),
                 argc,
@@ -233,7 +248,7 @@ impl Event<'_> {
                     3 if id == binding.invoke && p.cached == Some(METHOD) => {
                         r.invoke(get(0)?, get(1)?, get(2)?, &runtime.trace)?
                     }
-                    1 if id == binding.unbox && get(0)? == BOOLEAN => {
+                    1 if id == binding.unbox && Some(get(0)?) == r.boolean.map(boolean) => {
                         Value::Int(i32::from(r.boolean.ok_or(Bad)?))
                     }
                     _ => return Err(Error::Framework),
@@ -249,6 +264,15 @@ impl Event<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn provider_initialization_boolean_reuses_only_the_two_boxed_values() {
+        assert_eq!(value_of(Value::Int(1)), Ok(BOOLEAN));
+        assert_eq!(value_of(Value::Int(0)), Ok(FALSE));
+        assert_ne!(BOOLEAN, FALSE);
+        assert!(value_of(Value::Int(2)).is_err());
+        assert!(value_of(Value::Int(-1)).is_err());
+        assert!(value_of(BOOLEAN).is_err());
+    }
     #[test]
     fn provider_initialization_trace_rejects_forged_members_mixed_arrays_and_non_static_receiver() {
         let mut r = Reflection::default();
@@ -271,7 +295,7 @@ mod tests {
         assert!(r.invoke(METHOD, TRACE, ARGS, &trace).is_err());
         assert!(r.invoke(FIELD, NULL, ARGS, &trace).is_err());
         assert!(r.invoke(METHOD, NULL, PARAMS, &trace).is_err());
-        assert_eq!(r.invoke(METHOD, NULL, ARGS, &trace), Ok(BOOLEAN));
+        assert_eq!(r.invoke(METHOD, NULL, ARGS, &trace), Ok(FALSE));
         assert_eq!(r.boolean, Some(false));
         assert!(r.reenter(Some(NULL), Some(APP_TAG)).is_err());
         assert!(r.reenter(Some(METHOD), Some(APP_TAG + 1)).is_err());
@@ -282,6 +306,6 @@ mod tests {
         assert_eq!(r.array(METHOD, Value::Int(1)), Ok(ARGS));
         r.long = Some(APP_TAG);
         r.put(ARGS, NULL, LONG).unwrap();
-        assert_eq!(r.invoke(METHOD, NULL, ARGS, &trace), Ok(BOOLEAN));
+        assert_eq!(r.invoke(METHOD, NULL, ARGS, &trace), Ok(FALSE));
     }
 }

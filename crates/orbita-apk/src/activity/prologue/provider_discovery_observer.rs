@@ -315,7 +315,7 @@ impl Runtime {
             .verify_registry(self.probe.deferred.pending_delay()?, registry)?;
         let calls = self.calls.get(o.slot..o.slot + 2).ok_or(Bad)?;
         let steps = self.steps.get(o.slot..o.slot + 2).ok_or(Bad)?;
-        if calls.contains(&0) || steps.contains(&0) || self.waiting != Some(a.pending()) {
+        if calls.contains(&0) || steps.contains(&0) || !self.boundary(a.pending()) {
             return Err(Bad);
         }
         writeln!(out,"APK prologue provider registry_get={}/{} target={} calls={} steps={} field={} listener={} ctor={} calls={} steps={} captures={},{} add={}",

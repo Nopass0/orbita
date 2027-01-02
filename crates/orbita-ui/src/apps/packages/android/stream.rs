@@ -323,6 +323,9 @@ impl Status<'_> {
             Some(StreamStop::Providers { .. }) => {
                 l.text("Нужен запуск провайдеров", "Providers required")
             }
+            Some(StreamStop::ProvidersComplete { .. }) => {
+                l.text("Провайдеры завершили запуск", "Providers finished startup")
+            }
             Some(StreamStop::Created) => l.text("onCreate завершён", "onCreate returned"),
             Some(StreamStop::Dependency { .. }) => {
                 l.text("Нет реализации метода", "Method unavailable")
@@ -376,6 +379,7 @@ impl Status<'_> {
         let detail = match stop {
             StreamStop::Attached | StreamStop::Created => return rows,
             StreamStop::Providers { count } => format!("ContentProvider × {count}"),
+            StreamStop::ProvidersComplete { count } => format!("onCreate × {count}"),
             StreamStop::Dependency {
                 method,
                 owner,
@@ -448,6 +452,34 @@ impl Card {
         }
         Ok(false)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn provider_returns_keep_the_application_and_activity_boundary_visible() {
+    let stop = StreamStop::ProvidersComplete { count: 4 };
+    let status = Status {
+        registered: true,
+        deleting: false,
+        stopped: Some(&stop),
+    };
+    assert_eq!(
+        status.heading(Language::Russian),
+        "Провайдеры завершили запуск"
+    );
+    assert_eq!(
+        status.heading(Language::English),
+        "Providers finished startup"
+    );
+    assert_eq!(status.details(32), ["onCreate × 4"]);
+    assert_eq!(
+        status.note(Language::Russian, Color::WHITE, Color::BLACK).1,
+        "До Activity не дошли"
+    );
+    assert_eq!(
+        status.note(Language::English, Color::WHITE, Color::BLACK).1,
+        "Activity was not reached"
+    );
 }
 
 #[cfg(test)]

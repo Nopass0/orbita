@@ -23,6 +23,8 @@ mod objects;
 mod pool;
 #[path = "provider_discovery_reflection.rs"]
 mod reflection;
+#[path = "provider_discovery_revisit.rs"]
+mod revisit;
 #[path = "provider_discovery_switch.rs"]
 mod switch;
 #[path = "provider_discovery_sync.rs"]
@@ -57,6 +59,8 @@ struct Completed {
 #[derive(Default)]
 pub(super) struct Probe {
     completed: Vec<Completed>,
+    root: Option<(usize, Value)>,
+    revisits: Vec<revisit::Revisit>,
     parents: Vec<Parent>,
     cached: Option<Value>,
     tag: Option<i64>,
@@ -120,6 +124,22 @@ impl Probe {
             .ok_or(Bad)
     }
     fn resume(&mut self, current: usize, value: Value) -> Result<()> {
+        if self.parents.is_empty() {
+            if self.root.is_some()
+                || self.raised.is_some()
+                || self.returns.is_some()
+                || !self.receiver.inserted()
+                || self
+                    .receiver
+                    .publication
+                    .value(delegates::Passed::Inserted)?
+                    != value
+            {
+                return Err(Bad);
+            }
+            self.root = Some((current, value));
+            return Ok(());
+        }
         if self.raised.is_some()
             || self.returns.is_some()
             || self
@@ -186,7 +206,8 @@ impl Probe {
     fn load(&mut self) -> Result<Value> {
         if self.raised.is_some()
             || (self.caught.is_some()
-                && (self.parents.is_empty() || self.cached != Some(reflection::METHOD)))
+                && ((self.parents.is_empty() && !self.revisiting())
+                    || self.cached != Some(reflection::METHOD)))
         {
             return Err(Bad);
         }
@@ -286,7 +307,8 @@ impl Event<'_> {
                 && ((r.calls[9] == 1 && r.calls[10] == 0)
                     || (!r.probe.parents.is_empty()
                         && !r.probe.receiver.started()
-                        && r.probe.handled(guard.service, guard.handler))) =>
+                        && r.probe.handled(guard.service, guard.handler))
+                    || (r.probe.revisiting() && r.probe.handled(guard.service, guard.handler))) =>
             {
                 self.provider_frame(state, start, link.slot + 10, &[])?;
                 if init.reflect.is_none() {
@@ -516,6 +538,7 @@ impl Event<'_> {
                 }
                 return Err(Error::Framework);
             }
+            (9, _) if r.probe.revisiting() => return self.revisit_service(state, start, op, frame),
             (9, _) if init.delegates.is_some() && r.probe.receiver.started() => {
                 return self.delegate_call(state, start, op, frame);
             }

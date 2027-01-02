@@ -209,6 +209,7 @@ impl Event<'_> {
 impl State {
     pub(in crate::activity::prologue) fn completed(&self) -> usize {
         self.plain.iter().filter(|row| row.completed()).count()
+            + usize::from(self.discovery.as_ref().is_some_and(|r| r.completed()))
             + usize::from(self.initialized())
             + usize::from(
                 self.following
@@ -217,7 +218,11 @@ impl State {
             )
     }
 
-    pub(super) fn report_following(&self, start: &ProviderStart, out: &mut dyn core::fmt::Write) -> Result<()> {
+    pub(super) fn report_following(
+        &self,
+        start: &ProviderStart,
+        out: &mut dyn core::fmt::Write,
+    ) -> Result<()> {
         let Some(link) = &start.following else {
             return (self.following.is_none() && self.calls[10..].iter().all(|v| *v == 0))
                 .then_some(())

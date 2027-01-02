@@ -39,7 +39,13 @@ pub enum StreamStop {
         /// instance without publishing or authorizing any provider.
         count: usize,
     },
-    /// The entire onCreate callback returned. No Activity has been entered.
+    /// Every declared provider callback returned. No provider was
+    /// published and Application.onCreate is still outside the contract.
+    ProvidersComplete {
+        /// Number of actual onCreate returns verified for this event.
+        count: usize,
+    },
+    /// The entire Application.onCreate callback returned. No Activity has been entered.
     Created,
     /// The verified code reached a method with no executable binding.
     Dependency {
@@ -82,7 +88,7 @@ enum Phase {
     Bound,
     Utility,
     Attached,
-    ProvidersPending,
+    ProvidersChecked,
     CreationPending,
     Creating,
     SuperCreated,
@@ -799,7 +805,7 @@ impl<'a> Event<'a> {
                 (Phase::Attached, _) => {
                     out.push_str("APK prologue attachBaseContext returned. No installation, permissions or Activity.");
                 }
-                (Phase::ProvidersPending, _) => {
+                (Phase::ProvidersChecked, _) => {
                     let names = &attach.lifecycle.as_ref().ok_or(Bad)?.providers;
                     #[cfg(any(test, feature = "startup-probe"))]
                     if attach.contract.is_some() {
@@ -941,8 +947,8 @@ pub(crate) fn test_pinned_event(plan: &Bootstrap, ordinary: bool) -> Result<(u32
         worker.position()
     );
     let (status, report, stop) = result?;
-    assert_eq!(stop, Some(StreamStop::Providers { count: 1 }));
-    assert_eq!(worker.position().0, 1744);
+    assert_eq!(stop, Some(StreamStop::ProvidersComplete { count: 4 }));
+    assert_eq!(worker.position(), (1820, Some((42, 14))));
     Ok((status, report))
 }
 

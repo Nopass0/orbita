@@ -18,7 +18,9 @@ impl Event<'_> {
         if !lifecycle.providers.is_empty() {
             let count = lifecycle.providers.len();
             #[cfg(feature = "stream-launch")]
-            let count = if self.installed_contract.or(attach.contract)
+            let count = if self
+                .installed_contract
+                .or(attach.contract)
                 .is_some_and(|contract| contract.construct_provider)
             {
                 let target = self.plan.provider_target()?.ok_or(Bad)?;
@@ -38,7 +40,14 @@ impl Event<'_> {
             } else {
                 count
             };
-            self.phase = Phase::ProvidersPending;
+            self.phase = Phase::ProvidersChecked;
+            if count == 0 {
+                // The installed attach contract never grants entry to
+                // Application.onCreate, even once all providers returned.
+                return Ok(StreamStop::ProvidersComplete {
+                    count: lifecycle.providers.len(),
+                });
+            }
             return Ok(StreamStop::Providers { count });
         }
         // An attach contract alone never grants authority to enter

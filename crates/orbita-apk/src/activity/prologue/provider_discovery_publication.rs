@@ -30,6 +30,19 @@ impl Publication {
         self.phase = Passed::Loaded;
         Ok(())
     }
+    // Unlike the lifecycle singleton, this result comes directly
+    // from the typed initializer. It still has to cross its bridge.
+    pub(in super::super) fn typed_boolean(&mut self, object: Value) -> Result<()> {
+        if self.phase != Passed::Empty
+            || self.object.is_some()
+            || ![reflection::boolean(true), reflection::boolean(false)].contains(&object)
+        {
+            return Err(Bad);
+        }
+        self.object = Some(object);
+        self.phase = Passed::Typed;
+        Ok(())
+    }
     pub(in super::super) fn value(&self, required: Passed) -> Result<Value> {
         if self.phase != required {
             return Err(Bad);
@@ -159,6 +172,26 @@ impl Runtime {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn provider_initialization_boxed_result_must_cross_the_erased_return() {
+        let mut pass = Publication::default();
+        let value = reflection::boolean(true);
+        assert!(pass.typed_boolean(Value::Int(1)).is_err());
+        pass.typed_boolean(value).unwrap();
+        let mut visiting = BTreeSet::from([0]);
+        assert!(pass.remove(&mut visiting, 0, token(0).unwrap()).is_err());
+        assert!(
+            pass.returned(reflection::boolean(false), Passed::Typed)
+                .is_err()
+        );
+        pass.returned(value, Passed::Typed).unwrap();
+        pass.remove(&mut visiting, 0, token(0).unwrap()).unwrap();
+        let mut resolved = BTreeMap::new();
+        pass.insert(&mut resolved, 0, token(0).unwrap(), value)
+            .unwrap();
+        assert_eq!(pass.confirm(&resolved, 0), Ok(value));
+    }
+
     #[test]
     fn provider_initialization_exact_owner_crosses_both_returns_before_publication() {
         let mut pass = Publication::default();

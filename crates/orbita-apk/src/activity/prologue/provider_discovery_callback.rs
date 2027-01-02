@@ -423,7 +423,7 @@ impl Runtime {
         let arm = c.branches.get(key).and_then(|a| a.as_ref()).ok_or(Bad)?;
         let calls = self.calls.get(c.slot..c.slot + 2).ok_or(Bad)?;
         let steps = self.steps.get(c.slot..c.slot + 2).ok_or(Bad)?;
-        if self.waiting != Some(site.pending())
+        if !self.boundary(site.pending())
             || arm.target != c.target
             || key != c.expected
             || p.step
@@ -449,7 +449,7 @@ impl Runtime {
             let w = site.wrap.as_ref().ok_or(Bad)?;
             let field = w.fields[1];
             let heap = &self.probe.heap;
-            if self.waiting != Some(site.pending())
+            if !self.boundary(site.pending())
                 || reg.stage
                     != if site
                         .cleanup
@@ -489,7 +489,7 @@ impl Runtime {
                     || reg.first.is_none()
                     || !reg.target.caught_up()
                     || reg.target.returned()? != value
-                    || self.waiting != Some(site.pending())
+                    || !self.boundary(site.pending())
                 {
                     return Err(Bad);
                 }
@@ -500,7 +500,7 @@ impl Runtime {
                     let calls = self.calls.get(scan.slot..scan.slot + 3).ok_or(Bad)?;
                     let steps = self.steps.get(scan.slot..scan.slot + 3).ok_or(Bad)?;
                     if !reg.returned()
-                        || self.waiting != Some(scan.boxed)
+                        || !self.boundary(scan.boxed)
                         || calls.contains(&0)
                         || steps.contains(&0)
                     {
@@ -508,7 +508,13 @@ impl Runtime {
                     }
                     writeln!(out,"APK prologue provider observer_sync={}/{} observers={} eldest={} inherited={} calls={} steps={} newest={} inherited={} calls={} steps={} get_value={} target={} calls={} steps={}",
                         link.file,cleanup.sync,count,scan.sites[0],scan.declared[0],calls[0],steps[0],scan.sites[1],scan.declared[1],calls[1],steps[1],scan.sites[2],scan.declared[2],calls[2],steps[2]).map_err(|_|Bad)?;
-                    return writeln!(out,"APK prologue provider waiting={}/{} Ljava/lang/Boolean;->valueOf(Z)Ljava/lang/Boolean;",link.file,scan.boxed).map_err(|_|Bad);
+                    let (method, value) = self.boxed.ok_or(Bad)?;
+                    if method != scan.boxed
+                        || ![reflection::boolean(true), reflection::boolean(false)].contains(&value)
+                    {
+                        return Err(Bad);
+                    }
+                    return writeln!(out,"APK prologue provider boxed={}/{} Ljava/lang/Boolean;->valueOf(Z)Ljava/lang/Boolean; result={}",link.file,method,value==reflection::boolean(true)).map_err(|_|Bad);
                 }
                 return writeln!(
                     out,

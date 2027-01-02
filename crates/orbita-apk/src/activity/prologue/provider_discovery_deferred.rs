@@ -126,25 +126,39 @@ impl Event<'_> {
             let i = b.instance.as_ref().ok_or(Bad)?;
             let f = b.factory.as_ref().ok_or(Bad)?;
             if d.delay.delayed() {
-                let Op::Invoke {
-                    target: Call::Local(id),
-                    argc: 1,
-                    args,
-                } = op
-                else {
-                    return Err(Bad);
-                };
                 if slot != b.slot
-                    || id != usize::from(b.boxed)
-                    || frame.get(args[0])? != Value::Int(1)
                     || b.resume.as_ref().map(|a| a.pending()) != Some(b.boxed)
                     || r.waiting.is_some()
                 {
                     return Err(Bad);
                 }
-                d.delay.awaiting_box()?;
-                r.waiting = Some(b.boxed);
-                return Ok(true);
+                match op {
+                    Op::Invoke {
+                        target: Call::Local(id),
+                        argc: 1,
+                        args,
+                    } if id == usize::from(b.boxed) && r.boxed.is_none() => {
+                        let value = reflection::value_of(frame.get(args[0])?)?;
+                        r.boxed = Some((b.boxed, value));
+                        frame.result = Some(value);
+                    }
+                    Op::Result(dst) => {
+                        let value = frame.result.take().ok_or(Bad)?;
+                        if r.boxed != Some((b.boxed, value)) {
+                            return Err(Bad);
+                        }
+                        frame.put(dst, value);
+                    }
+                    Op::Return(Some(src)) if r.boxed == Some((b.boxed, frame.get(src)?)) => {
+                        r.probe
+                            .receiver
+                            .publication
+                            .typed_boolean(frame.get(src)?)?;
+                        return Ok(true);
+                    }
+                    _ => return Err(Bad),
+                }
+                return Ok(false);
             }
             let Op::Invoke {
                 target: Call::Local(id),

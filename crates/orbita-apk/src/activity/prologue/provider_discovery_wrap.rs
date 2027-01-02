@@ -369,8 +369,7 @@ impl Runtime {
         let p = &observer.registration;
         // Each continuation checks its own terminal stage. A linked
         // insertion also validates the entry, its index and all later calls.
-        if self.waiting != Some(site.pending())
-            || (site.append.is_none() && p.stage != Stage::Inserting)
+        if !self.boundary(site.pending()) || (site.append.is_none() && p.stage != Stage::Inserting)
         {
             return Err(Bad);
         }

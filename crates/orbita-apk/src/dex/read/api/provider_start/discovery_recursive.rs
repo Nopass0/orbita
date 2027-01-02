@@ -17,6 +17,7 @@ pub(crate) struct Launch {
     pub create: u16,
     pub remove: u16,
     pub put: u16,
+    pub get: u16,
 }
 
 impl Cursor<'_> {
@@ -312,7 +313,7 @@ pub(super) fn read(
     c.class_error(symbols, error)?;
     c.target(hit)?;
     let table = c.member_at(layout.map, &[])?;
-    c.public_call(
+    let get = c.public_call(
         symbols,
         0x72,
         &[table, class],
@@ -389,6 +390,7 @@ pub(super) fn read(
             create,
             remove,
             put,
+            get,
         },
     ))
 }

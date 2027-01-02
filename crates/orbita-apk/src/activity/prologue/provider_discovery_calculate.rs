@@ -460,7 +460,7 @@ impl Runtime {
         let result = first.returned()?;
         let initial = p.initial.ok_or(Bad)?;
         let difference = self.probe.selection.compare_states(initial, result)?;
-        if self.waiting != Some(site.pending())
+        if !self.boundary(site.pending())
             || (site.push.is_none()
                 && (p.stage != Stage::Pushing || !heap.list_is_empty(parents)?))
             || first.parents != Some(parents)

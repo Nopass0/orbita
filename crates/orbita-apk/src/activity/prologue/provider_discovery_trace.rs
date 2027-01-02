@@ -26,6 +26,8 @@ pub(super) struct Lookup {
     children: Vec<Section>,
     closed: Vec<Interval>,
     closing: Closing,
+    startup_end: Option<usize>,
+    returned: bool,
     pending: Option<String>,
     reading: bool,
     label: bool,
@@ -37,6 +39,20 @@ pub(super) struct Lookup {
 }
 
 impl Lookup {
+    pub(super) fn finished(&self) -> bool {
+        self.returned
+            && self.startup_end.is_some()
+            && self.closing == Closing::Idle
+            && self.children.is_empty()
+            && !self.reading
+            && self.pending.is_none()
+    }
+    pub(super) fn ended(&self) -> Result<usize> {
+        if !self.finished() {
+            return Err(Bad);
+        }
+        self.startup_end.ok_or(Bad)
+    }
     // The provider contract collects APP sections in this event only.
     // The same tag governs direct sections and reflective queries.
     pub(super) fn enabled(&self, tag: i64) -> bool {
@@ -49,6 +65,7 @@ impl Lookup {
     }
     pub(super) fn request_child(&mut self, name: &str) -> Result<()> {
         if self.pending.is_some()
+            || self.startup_end.is_some()
             || self.closing != Closing::Idle
             || self.children.len() >= MAX_ACTIVE
             || self.section.is_none()
@@ -74,6 +91,9 @@ impl Lookup {
         }
     }
     fn begin(&mut self, label: Value, name: &str, step: usize) -> Result<()> {
+        if self.startup_end.is_some() {
+            return Err(Bad);
+        }
         if label == CHILD_LABEL {
             if !self.enabled(APP_TAG)
                 || self.children.len() >= MAX_ACTIVE
@@ -149,7 +169,10 @@ impl Event<'_> {
         let trace = link.trace.as_ref().ok_or(Bad)?;
         let sites = &trace.lookup;
         let r = state.discovery.as_mut().ok_or(Bad)?;
-        if !r.looked_up || !r.helper.connected(link)? || (slot == 5 && !r.helper.bound(link)?) {
+        if !r.looked_up
+            || !r.helper.connected(link)?
+            || (slot == 5 && !r.bundle.finished && !r.helper.bound(link)?)
+        {
             return Err(Bad);
         }
         let lookup = &mut r.trace;
@@ -373,9 +396,39 @@ impl Event<'_> {
                     r.bundle
                         .open(&mut self.capacity, &mut self.fuel, metadata.len())?;
                     self.provider_frame(state, start, link.slot + 8, &[HELPER, BUNDLE])?;
+                    let r = state.discovery.as_ref().ok_or(Bad)?;
+                    if r.waiting.is_none() {
+                        return r.bundle.finished.then_some(false).ok_or(Bad);
+                    }
                 } else {
                     r.waiting = Some(sites.target);
                 }
+                return Ok(true);
+            }
+            (
+                5,
+                Op::Invoke {
+                    target: Call::Local(id),
+                    argc: 0,
+                    ..
+                },
+            ) if id == usize::from(sites.end) && r.bundle.finished => {
+                lookup.request_finish(&sites.section)?;
+                let slot = trace
+                    .begin
+                    .closing
+                    .as_ref()
+                    .and_then(|c| c.slot)
+                    .ok_or(Bad)?;
+                self.provider_frame(state, start, link.slot + slot, &[])?;
+            }
+            (5, Op::Return(None))
+                if r.bundle.finished
+                    && lookup.startup_end.is_some()
+                    && lookup.closing == Closing::Idle
+                    && !lookup.returned =>
+            {
+                lookup.returned = true;
                 return Ok(true);
             }
             (5, Op::Result(dst)) => {
@@ -415,12 +468,19 @@ impl Runtime {
             if section.name != trace.lookup.section || self.calls[7] == 0 || level < 18 {
                 return Err(Bad);
             }
-            writeln!(out,"APK prologue provider trace={} calls={} steps={} sdk={} bridge={} calls={} steps={} section={} started_step={} end_pending={}",
+            let ending = if active.finished() {
+                "end"
+            } else {
+                "end_pending"
+            };
+            writeln!(out,"APK prologue provider trace={} calls={} steps={} sdk={} bridge={} calls={} steps={} section={} started_step={} {ending}={}",
                 trace.lookup.begin,self.calls[6],self.steps[6],level,trace.begin.api,self.calls[7],self.steps[7],section.name.escape_default(),section.started,trace.lookup.end).map_err(|_|Bad)?;
         } else if level >= 18 || self.calls[7] != 0 {
             return Err(Bad);
         }
-        let action = if trace.bundle.is_some() {
+        let action = if active.finished() {
+            "returned"
+        } else if trace.bundle.is_some() {
             "invoking"
         } else {
             "waiting"

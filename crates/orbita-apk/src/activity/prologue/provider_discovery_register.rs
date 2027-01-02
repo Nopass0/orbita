@@ -845,7 +845,7 @@ impl Runtime {
         let site = o.registration.as_ref().ok_or(Bad)?;
         let p = &self.probe.deferred.delay.observer.registration;
         if p.wrapper.ok_or(Bad)?.1 != site.wrapper
-            || self.waiting != Some(site.pending())
+            || !self.boundary(site.pending())
             || p.initial.is_none()
             || self.probe.guard_owner.is_some()
         {

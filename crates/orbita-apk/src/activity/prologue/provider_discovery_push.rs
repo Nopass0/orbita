@@ -257,7 +257,7 @@ impl Runtime {
             .map_err(|_| Bad)?
             .checked_sub(1)
             .ok_or(Bad)?;
-        if self.waiting != Some(site.pending())
+        if !self.boundary(site.pending())
             || p.stage
                 != if site
                     .cleanup

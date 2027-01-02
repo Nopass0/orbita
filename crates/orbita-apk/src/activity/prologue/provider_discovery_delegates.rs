@@ -263,8 +263,14 @@ impl Event<'_> {
                     link.slot + deferred.slot,
                     &[object, Value::Application],
                 )?;
-                if state.discovery.as_ref().ok_or(Bad)?.waiting.is_none() {
-                    return Err(Bad);
+                let r = state.discovery.as_ref().ok_or(Bad)?;
+                if r.waiting.is_none() {
+                    let value = r.probe.receiver.publication.value(Passed::Typed)?;
+                    if r.boxed != Some((deferred.boxed, value)) {
+                        return Err(Bad);
+                    }
+                    frame.result = Some(value);
+                    return Ok(false);
                 }
             } else {
                 r.waiting = Some(bridge.target);

@@ -666,7 +666,15 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert!(discovery.allows(103,19,19,1,0));
         assert!(discovery.allows(104,10,10,1,0));
         assert!(!discovery.allows(104,9,10,2,0));
-        assert_eq!((init.launch.remove,init.launch.put),(0xfc9a,0xfc35));
+        assert_eq!((init.launch.remove,init.launch.put,init.launch.get),(0xfc9a,0xfc35,0xfc31));
+        // The cached branch must still read the map, call get, copy
+        // its exact return and execute both trace wrappers.
+        assert!(discovery.allows(33,13,54,2,0));
+        assert!(!discovery.allows(33,13,55,2,0));
+        assert!(discovery.allows(33,57,59,3,16));
+        assert!(!discovery.allows(33,57,59,3,32));
+        assert!(discovery.allows(25,9,14,4,2));
+        assert!(!discovery.allows(25,9,14,4,4));
         assert!(discovery.allows(84,0,0,1,0));
         assert!(discovery.allows(84,1,1,1,0));
         assert!(!discovery.allows(84,0,1,2,0));

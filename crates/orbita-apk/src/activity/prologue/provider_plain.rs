@@ -80,7 +80,10 @@ impl Instance {
         }
         Ok(&context.authority)
     }
-    fn created(&mut self, value: Value) -> Result<()> {
+    pub(super) fn result(&self) -> Result<bool> {
+        self.result.ok_or(Bad)
+    }
+    pub(super) fn created(&mut self, value: Value) -> Result<()> {
         if !self.constructed || self.detached || self.context.is_none() || self.result.is_some() {
             return Err(Bad);
         }
@@ -175,7 +178,11 @@ impl State {
         row.steps[phase] += cost;
         Ok(done)
     }
-    pub(super) fn report_plain(&self, start: &ProviderStart, out: &mut dyn core::fmt::Write) -> Result<()> {
+    pub(super) fn report_plain(
+        &self,
+        start: &ProviderStart,
+        out: &mut dyn core::fmt::Write,
+    ) -> Result<()> {
         if self.plain.len() != start.plain.len() {
             return Err(Bad);
         }

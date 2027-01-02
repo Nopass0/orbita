@@ -48,9 +48,6 @@ impl Delay {
     pub(super) fn delayed(&self) -> bool {
         self.phase == Phase::Delayed
     }
-    pub(super) fn awaiting_box(&mut self) -> Result<()> {
-        self.advance(Phase::Delayed, Phase::Waiting)
-    }
     pub(super) fn start(
         &mut self,
         child: usize,
@@ -131,7 +128,11 @@ impl Deferred {
         self.delay.phase == Phase::Borrowing
     }
     pub(in super::super) fn pending_delay(&self) -> Result<Value> {
-        self.delay.result(Phase::Waiting)
+        if self.delay.delayed() {
+            self.delay.result(Phase::Delayed)
+        } else {
+            self.delay.result(Phase::Waiting)
+        }
     }
 }
 
@@ -400,7 +401,7 @@ impl Runtime {
         let i = b.instance.as_ref().ok_or(Bad)?;
         let a = b.resume.as_ref().ok_or(Bad)?;
         let value = self.probe.deferred.pending_delay()?;
-        if self.waiting != Some(a.pending())
+        if !self.boundary(a.pending())
             || !self.helper.connected(link)?
             || self.helper.resolved.as_ref().and_then(|m| m.get(&a.child)) != Some(&value)
         {

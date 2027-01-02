@@ -356,7 +356,7 @@ impl Runtime {
         let selector = guard.selection.as_ref().ok_or(Bad)?;
         let calls = *self.calls.get(x.slot).ok_or(Bad)?;
         let steps = *self.steps.get(x.slot).ok_or(Bad)?;
-        if self.waiting != Some(site.pending())
+        if !self.boundary(site.pending())
             || calls == 0
             || steps == 0
             || p.step
