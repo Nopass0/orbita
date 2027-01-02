@@ -1774,6 +1774,83 @@ mod tests {
     }
 
     #[test]
+    fn runtime_processors_require_exact_owner_static_getter_and_virtual_receiver() {
+        let owner = "Ljava/lang/Runtime;";
+        let lookup = |owner: &str, name: &str, desc: &str| {
+            Target::framework(
+                owner,
+                false,
+                name,
+                &Proto {
+                    descriptor: desc.into(),
+                    count: 0,
+                },
+            )
+        };
+        let get = lookup(owner, "getRuntime", "()Ljava/lang/Runtime;").unwrap();
+        let count = lookup(owner, "availableProcessors", "()I").unwrap();
+        assert!(get.is_static && get.returns && get.argc == 0);
+        assert!(!count.is_static && count.returns && count.argc == 1);
+        assert!(lookup("Ldev/sample/Runtime;", "availableProcessors", "()I").is_err());
+        assert!(lookup(owner, "availableProcessors", "()J").is_err());
+        assert!(lookup(owner, "getRuntime", "()Ljava/lang/Object;").is_err());
+        let methods = [
+            Ref {
+                class: 1,
+                name: 0,
+                signature: 0,
+            },
+            Ref {
+                class: 1,
+                name: 1,
+                signature: 1,
+            },
+        ];
+        let resolve = |words: &[u16]| {
+            typed(
+                words,
+                &[],
+                &methods,
+                &[get, count],
+                &[],
+                &[Widths::default(); 2],
+                Some(false),
+            )
+        };
+        let code = [0x0071, 0, 0, 0x010c, 0x106e, 1, 1, 0x000a, 0x000f];
+        let ops = resolve(&code).unwrap();
+        assert!(matches!(
+            ops.as_slice(),
+            [
+                Op::Invoke {
+                    target: Call::GetRuntime,
+                    argc: 0,
+                    ..
+                },
+                Op::Result(1),
+                Op::Invoke {
+                    target: Call::AvailableProcessors,
+                    argc: 1,
+                    ..
+                },
+                Op::Result(0),
+                Op::Return(Some(0))
+            ]
+        ));
+        for (i, word) in [
+            (0, 0x006e),
+            (4, 0x1071),
+            (4, 0x006e),
+            (4, 0x206e),
+            (7, 0x000b),
+        ] {
+            let mut bad = code;
+            bad[i] = word;
+            assert!(resolve(&bad).is_err());
+        }
+    }
+
+    #[test]
     fn clocks_require_exact_static_targets_and_a_wide_result() {
         use crate::native::Clock::*;
         let system = "Ljava/lang/System;";

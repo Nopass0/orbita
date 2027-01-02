@@ -1,6 +1,6 @@
-//! Closed, signed primary-DEX prologue. The manifest supplies the owners.
-//! Every callable method has a checked declaration and a complete body in
-//! this DEX. There is no fallback to another DEX, a stub or a host method.
+//! A signed startup graph begins in the manifest's primary DEX.
+//! Every executable method has a checked declaration and a complete
+//! body in its own authenticated module. A bare reference never suffices.
 use super::*;
 use crate::SignatureError;
 use alloc::vec;

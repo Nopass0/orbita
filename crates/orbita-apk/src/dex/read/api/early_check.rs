@@ -830,7 +830,10 @@ impl Edges {
                         }
                         writes |= 1u64 << dst;
                     }
-                    if let Op::Long(crate::dex::Long::Math(1, dst, _, _)) = op {
+                    if let Op::Long(
+                        crate::dex::Long::Math(1, dst, _, _) | crate::dex::Long::FromInt(dst, _),
+                    ) = op
+                    {
                         if usize::from(dst) + 1 >= MAX_REGISTERS {
                             return Err(Bad);
                         }
@@ -852,14 +855,19 @@ fn scalar(op: Op) -> bool {
     matches!(
         op,
         Op::Nop
-            | Op::Long(crate::dex::Long::Math(1, ..))
+            | Op::Long(crate::dex::Long::Math(1, ..) | crate::dex::Long::FromInt(..))
             | Op::Move(..)
             | Op::Const(..)
             | Op::Goto(_)
             | Op::If { .. }
             | Op::Case { .. }
             | Op::Math {
-                operation: 0 | 1,
+                operation: 0 | 1 | 5,
+                ..
+            }
+            | Op::Literal {
+                operation: 1,
+                right: 31,
                 ..
             }
             | Op::Literal {

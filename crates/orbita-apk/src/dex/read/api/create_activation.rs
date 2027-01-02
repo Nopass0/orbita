@@ -4,6 +4,8 @@
 use super::*;
 use crate::dex::StartupOp;
 
+#[path = "create_map_init.rs"]
+mod map_init;
 const FORMAT: &str = "Ljava/text/Format;";
 const MAP: &str = "Ljava/util/concurrent/ConcurrentMap;";
 const ABSTRACT_MAP: &str = "Ljava/util/AbstractMap;";
@@ -71,11 +73,17 @@ struct Factory {
     methods: Vec<u16>,
     entries: [Entry; 2],
 }
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub(crate) struct Map {
+    pub init: Option<map_init::Link>,
     pub definition: Definition,
     pub constructor: u16,
     owner: String,
+}
+impl Map {
+    pub(crate) fn key(&self) -> usize {
+        (usize::from(self.definition.0) << 16) | usize::from(self.definition.2)
+    }
 }
 pub(crate) struct Plan {
     pub entries: [Entry; 2],
@@ -93,10 +101,21 @@ impl Plan {
             edges.trace(init.key(), &method.ops, None)?;
             methods.push(Some(method));
         }
+        if let Some(init) = &self.map.init {
+            let method = init.method();
+            edges.trace(self.map.key(), &method.ops, Some(init.handler))?;
+            methods.push(Some(method));
+        }
         Ok(())
     }
     pub(super) fn validate(&self, loader: &SignedClassPath, source: Definition) -> Result<()> {
-        if self.source != source
+        if let Some(init) = &self.map.init {
+            init.validate(loader, self.map.definition, &self.map.owner)?;
+        }
+        if self.map.constructor == self.map.definition.2
+            || (self.entries[1].definition.0 == self.map.definition.0
+                && self.entries[1].constructor != self.map.constructor)
+            || self.source != source
             || self.entries[0].definition.0 != source.0
             || self.entries[0].definition.1 != source.1
             || [FORMAT, MAP, ABSTRACT_MAP, OBJECT]
@@ -258,7 +277,9 @@ fn map(d: &File<'_>, def: usize, owner: &str, file: usize, work: &mut usize) -> 
     {
         return Err(Bad);
     }
+    let init_body = map_init::link(d, def, &class, &mut symbols).ok();
     Ok(Map {
+        init: init_body,
         definition: (
             u16::try_from(file).map_err(|_| Bad)?,
             u16::try_from(d.word(def)?).map_err(|_| Bad)?,
@@ -392,7 +413,7 @@ fn decode(
     }
     let field = d.u16(p + 8)? as u16;
     let ty = u16::try_from(d.word(def)?).map_err(|_| Bad)?;
-    let mut fields = static_values(s, def, class, ty, (start, end))?;
+    let mut fields = static_values(s, def, class, ty, (start, end), false)?;
     let kind = fields.remove(&field).ok_or(Bad)?;
     if kind.1 != 0x1a || kind.2 != StaticValue::Null {
         return Err(Bad);
@@ -429,6 +450,7 @@ fn static_values(
     class: &DexClass,
     owner: u16,
     code: (usize, usize),
+    arithmetic: bool,
 ) -> Result<BTreeMap<u16, (u16, usize, StaticValue)>> {
     let d = s.d;
     let table = Table::read(d, 80, 8)?;
@@ -460,7 +482,7 @@ fn static_values(
         let access = d.leb(&mut pos)?;
         let row = table.at(value_id)?;
         if d.u16(row)? != usize::from(owner)
-            || !matches!(access, 0x18 | 0x19 | 0x1a)
+            || !(matches!(access, 0x18 | 0x19 | 0x1a) || (arithmetic && access == 0x0a))
             || !valid_identifier(&s.symbol(d.word(row + 4)?)?)
         {
             return Err(Bad);
@@ -478,7 +500,26 @@ fn static_values(
         let value = match desc.as_str() {
             "I" => StaticValue::Int(signed(d, &mut p, tag, 4, 4)? as i32),
             "J" => StaticValue::Long(signed(d, &mut p, tag, 6, 8)?),
-            name if valid_class(name) && matches!(tag, None | Some(0x1e)) => StaticValue::Null,
+            // Float constants retain their exact high-order IEEE bits. The
+            // declared type ID remains attached to the slot during linking.
+            "F" if arithmetic => {
+                let mut bits = [0u8; 4];
+                if let Some(t) = tag {
+                    let n = usize::from(t >> 5) + 1;
+                    if t & 31 != 0x10 || n > 4 {
+                        return Err(Bad);
+                    }
+                    bits[4 - n..].copy_from_slice(d.at(p, n)?);
+                    p += n;
+                }
+                StaticValue::Int(i32::from_le_bytes(bits))
+            }
+            name if (valid_class(name)
+                || (arithmetic && name.strip_prefix('[').is_some_and(valid_class)))
+                && matches!(tag, None | Some(0x1e)) =>
+            {
+                StaticValue::Null
+            }
             _ => return Err(Bad),
         };
         fields.insert(

@@ -18,6 +18,12 @@ use orbita_ui::gfx::soft::RasterScratch;
 static TEAM: Team<RasterScratch> = Team::new();
 static ONLINE: AtomicU8 = AtomicU8::new(0);
 
+/// The boot CPU is always present. Count only secondary CPUs which
+/// acknowledged their startup, including a late acknowledgement.
+pub(super) fn online_cores() -> u32 {
+    1 + ONLINE.load(Acquire).count_ones()
+}
+
 unsafe extern "C" {
     fn secondary_entry();
 }

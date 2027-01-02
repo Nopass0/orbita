@@ -37,6 +37,12 @@ impl Event<'_> {
                 .iter()
                 .flat_map(|a| a.entries.iter().map(|e| e.key())),
         )
+        .chain(
+            d.activation
+                .iter()
+                .filter(|a| a.map.init.is_some())
+                .map(|a| a.map.key()),
+        )
         .position(|m| m == id)
         .ok_or(Bad)?
             + 3;
@@ -86,6 +92,10 @@ impl Active<'_> {
         let writes = changed_registers(&self.prior, &frame.regs[..count]);
         let cost = before.checked_sub(event.fuel).ok_or(Bad)?;
         if frame.result.is_some()
+            != matches!(
+                method.ops.get(frame.ip),
+                Some(Op::Result(_) | Op::WideResult(_))
+            )
             || !self
                 .body
                 .delivery

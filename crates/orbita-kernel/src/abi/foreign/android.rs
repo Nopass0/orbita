@@ -159,6 +159,10 @@ impl Executor for Event {
         core::num::NonZeroU64::new(self.pid.into())
     }
 
+    fn available_processors(&self) -> Option<core::num::NonZeroU32> {
+        core::num::NonZeroU32::new(orbita_arch_x86_64::smp_ap::online_cores())
+    }
+
     fn clock_ns(&self, source: native::Clock) -> Option<u64> {
         match source {
             native::Clock::Unix => super::desktop::wall_ns()

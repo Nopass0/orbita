@@ -28,10 +28,10 @@ def lines(arm, level, providers=False):
     records = ["Orbita Phone ARM64 EL1", probe["arm_fixture"].READY] if arm else ["UEFI entry reached"]
     records += [
         "APK stream Install elapsed_ms=Some(100) result=Ok(None)",
-        event(arm, 7, (71876 if arm else 52312, 1891, 2485)),
+        event(arm, 7, (74464 if arm else 54176, 1917, 2517)),
         "APK stream Open elapsed_ms=Some(3) result=Ok(Some(ApplicationEntered { providers: 4, method: 9446, pending: 12856 }))",
         "APK prologue refused File unavailable in this home",
-        event(arm, 8, (71876 if arm else 52312, 1891, 2485) if providers else (8932 if arm else 6561, 88, 113)),
+        event(arm, 8, (74464 if arm else 54176, 1917, 2517) if providers else (8932 if arm else 6561, 88, 113)),
     ]
     expected = probe["expected"](arm, level, providers, sample=4_294_967_298 if providers else None)
     return records + ["APK prologue " + line for line in expected]
@@ -49,6 +49,26 @@ class Contract(unittest.TestCase):
                 sample([line.format(value)])
         with self.assertRaises(RuntimeError):
             sample([line.format(0)]*2)
+
+    def test_map_cpu_sample_matches_the_configured_guest(self):
+        for arm in (False, True):
+            start = 1 if arm else 2
+            rows = lines(arm, 19, True)
+            log = "\n".join(rows)
+            original = f"cpus={start} field=951"
+            self.assertEqual(log.count(original), 1)
+            for cpus in (1, 2, 3, 4):
+                updated = log.replace(original, f"cpus={cpus} field=951")
+                result = probe["validate"](updated, arm, 19, True, cpus=cpus)
+                self.assertEqual(result["available_processors"], cpus)
+                with self.assertRaises(RuntimeError):
+                    probe["validate"](updated, arm, 19, True, cpus=cpus % 4 + 1)
+            for wrong in ("0", "-1", "+1", "01", "1.0", " 1", "2147483648"):
+                with self.assertRaises(RuntimeError):
+                    probe["validate"](log.replace(original, f"cpus={wrong} field=951"), arm, 19, True)
+            row = next(r for r in rows if " map_init " in r)
+            with self.assertRaises(RuntimeError):
+                probe["validate"](log + "\n" + row, arm, 19, True)
 
     def test_disk_after_attach_has_only_the_original_signed_binding(self):
         check = probe["base"]["check_installation"]
@@ -114,7 +134,7 @@ class Contract(unittest.TestCase):
                 text = "\n".join(lines(arm, level, True))
                 with redirect_stdout(StringIO()):
                     result = probe["validate"](text, arm, level, True)
-                self.assertEqual(result["entered_methods"], 157)
+                self.assertEqual(result["entered_methods"], 158)
                 self.assertEqual(result["completed_methods"], 149)
                 self.assertIs(result["application_on_create_entered"], True)
                 self.assertIs(result["application_on_create_returned"], False)
@@ -144,15 +164,20 @@ class Contract(unittest.TestCase):
                 self.assertEqual(result["log_init_targets"], [[4, 32927], [4, 32910], [4, 22324]])
                 self.assertEqual(result["format_initializers"], [[4, 32905], [4, 33086]])
                 self.assertEqual(result["format_initializer_bytes"], 256 if arm else 184)
-                self.assertEqual(result["format_pending_initializer"], [2, 4126])
+                self.assertEqual(result["map_initializer"], [2, 4126])
+                self.assertEqual(result["map_initializer_bytes"], 2588 if arm else 1864)
+                self.assertEqual(result["available_processors"], 1 if arm else 2)
+                self.assertEqual(result["map_cpu_field"], [2, 951])
+                self.assertEqual(result["map_serial_fields"], 3)
+                self.assertEqual(result["map_pending_method"], [2, 4234])
                 self.assertEqual(result["application_clock"], [1, 345])
                 self.assertEqual(result["application_elapsed_realtime_ms"], 4_294_967_298)
                 self.assertEqual(result["application_time_field"], 791)
                 self.assertEqual(result["settings_initializer_bytes"], 1116 if arm else 850)
                 self.assertEqual(result["settings_stores"], 12)
                 self.assertEqual(result["settings_context_reads"], 2)
-                self.assertEqual(result["calls"], 1891)
-                self.assertEqual(result["steps"], 2485)
+                self.assertEqual(result["calls"], 1917)
+                self.assertEqual(result["steps"], 2517)
                 self.assertEqual(result["provider_code_bytes"], 53676 if arm else 39120)
                 self.assertTrue(result["provider_invoked"])
                 self.assertTrue(result["provider_attached"])
@@ -312,7 +337,7 @@ class Contract(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     probe["validate"](text, arm, level)
                 for a, b in [
-                    ("calls=1891", "calls=673"), ("steps=2485", "steps=968"),
+                    ("calls=1917", "calls=673"), ("steps=2517", "steps=968"),
                     ("next=4/5487", "next=4/6279"), ("fields=3 uid=1000", "fields=2 uid=1000"),
                     ("inherited_attach=true", "inherited_attach=false"), ("init=29653", "init=29661"),
                     ("onCreate=29661", "onCreate=12757"), ("invoking=4/31331", "invoking=1/31331"),
@@ -515,7 +540,7 @@ class Contract(unittest.TestCase):
                     ("native=13016", "native=13009"), ("completed=false", "completed=true"),
                     ("field=774 applicationLoaderInstance=Application", "field=774 applicationLoaderInstance=Null"),
                     ("field=771 applicationContext=Application", "field=771 applicationContext=Null"),
-                    ("entered=23 completed=15", "entered=23 completed=14"),
+                    ("entered=24 completed=15", "entered=24 completed=14"),
                     ("Application entered=1/9446", "Application entered=1/9447"),
                     ("calls=17 steps=20 completed=false", "calls=6 steps=8 completed=false"),
                     ("getter=9425 super=41", "getter=9424 super=41"),
@@ -562,7 +587,14 @@ class Contract(unittest.TestCase):
                     ("fields=6 request=6145", "fields=5 request=6145"),
                     ("parent=4/33086", "parent=4/33087"),
                     ("fields=2 request=969", "fields=2 request=369"),
-                    ("waiting=2/4126", "waiting=4/4126"),
+                    ("target=2/4126", "target=4/4126"),
+                    ("map_init entered=2/4126", "map_init returned=2/4126"),
+                    ("runtime=9360", "runtime=9359"),
+                    ("processors=9359", "processors=9360"),
+                    ("field=951", "field=955"),
+                    ("ints=4 array=967", "ints=3 array=968"),
+                    ("records=3 calls=26", "records=2 calls=26"),
+                    ("waiting=2/4234", "waiting=4/4234"),
                     ("getSharedPreferences(Ljava/lang/String;I)", "getSharedPreferences(Ljava/lang/String;J)"),
                     ("startup_ended_step=2384", "startup_ended_step=0"), (";->valueOf(Z)", ";->valueOf(I)"),
                     ("discoverAndInitialize()V", "onCreate()Z"),
@@ -637,7 +669,7 @@ class Contract(unittest.TestCase):
                 ("text_defaults=11", "text_defaults=10"), ("ops=19", "ops=18"),
                 ("pending attachInfo=12745", "attached"), ("no entry", "started"),
                 ("calls=88", "calls=87"), ("steps=113", "steps=112"),
-                ("calls=1891", "calls=88"), ("steps=2485", "steps=113"),
+                ("calls=1917", "calls=88"), ("steps=2517", "steps=113"),
                 ("ApplicationEntered { providers: 4, method: 9446, pending: 12856 }", "Providers { count: 4 }"),
                 (probe["CERT"], "0"*64), (probe["APK"][2], "1"*64),
                 ("ApplicationEntered { providers: 4, method: 9446, pending: 12856 }", "ProvidersComplete { count: 4 }"),

@@ -73,6 +73,7 @@ pub use network::Network;
 mod picker_tests;
 mod platform;
 mod power;
+mod processors;
 mod time;
 pub use power::{Battery, BatteryStatus};
 pub(crate) mod preferences;
@@ -418,6 +419,11 @@ enum Value {
     WebSettings(usize),
     WebClient,
     Listener(u8),
+    JavaRuntime,
+    #[cfg(feature = "stream-launch")]
+    StreamField(u8),
+    #[cfg(feature = "stream-launch")]
+    StreamArray,
     MainLooper,
     NewHandler(u32),
     Handler(u32),
@@ -2365,6 +2371,10 @@ impl State {
                         }
                         Call::Looper(op) => {
                             frame.result = self.looper_call(p, op, params, budget, frame)?;
+                            None
+                        }
+                        Call::GetRuntime | Call::AvailableProcessors => {
+                            frame.result = Some(budget.runtime_call(target, params)?);
                             None
                         }
                         Call::Millis(source) | Call::Nanos(source) => {

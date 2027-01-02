@@ -21,7 +21,11 @@ impl Progress {
     }
     pub(super) fn total_calls(&self) -> Result<usize> {
         self.calls
-            .checked_add(self.chain.as_ref().map_or(0, |c| c.calls))
+            .checked_add(
+                self.chain
+                    .as_ref()
+                    .map_or(0, activation::Chain::total_calls),
+            )
             .ok_or(Bad)
     }
     pub(super) fn validate(&self, body: &Inherited) -> Result<usize> {

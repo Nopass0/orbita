@@ -4,6 +4,9 @@
 use super::*;
 use alloc::collections::BTreeMap;
 
+#[path = "opening_map_init.rs"]
+mod map_init;
+
 type Definition = (u16, u16, u16);
 
 struct Started {
@@ -17,10 +20,14 @@ pub(super) struct Chain {
     steps: usize,
     started: Vec<Started>,
     pending: Option<Definition>,
+    map: Option<map_init::State>,
 }
 impl Chain {
     pub(super) fn entered(&self) -> usize {
-        self.started.len()
+        self.started.len() + usize::from(self.map.is_some())
+    }
+    pub(super) fn total_calls(&self) -> usize {
+        self.calls + self.map.as_ref().map_or(0, |s| s.calls)
     }
     pub(super) fn validate(&self, body: &Inherited) -> Result<()> {
         let plan = body.delivery.activation.as_ref().ok_or(Bad)?;
@@ -28,8 +35,12 @@ impl Chain {
             || self.steps < self.calls
             || self.started.len() != plan.entries.len()
             || self.pending != Some(plan.map.definition)
+            || self.map.is_some() != plan.map.init.is_some()
         {
             return Err(Bad);
+        }
+        if let Some(state) = &self.map {
+            state.validate(body)?
         }
         for (active, link) in self.started.iter().zip(&plan.entries) {
             if active.method != link.definition
@@ -48,9 +59,13 @@ impl Chain {
             return Err(Bad);
         };
         let map = self.pending.ok_or(Bad)?;
-        writeln!(out,"APK prologue format_init entered={}/{} fields={} request={} parent={}/{} fields={} request={} calls={} steps={} waiting={}/{}",
+        writeln!(out,"APK prologue format_init entered={}/{} fields={} request={} parent={}/{} fields={} request={} calls={} steps={} target={}/{}",
             format.method.0,format.method.2,format.fields.len(),format.request,cache.method.0,cache.method.2,cache.fields.len(),
-            cache.request,self.calls,self.steps,map.0,map.2).map_err(|_|Bad)
+            cache.request,self.calls,self.steps,map.0,map.2).map_err(|_|Bad)?;
+        if let Some(state) = &self.map {
+            state.report(body, out)?
+        }
+        Ok(())
     }
 }
 
@@ -81,6 +96,9 @@ impl Event<'_> {
             });
         }
         run.pending = Some(plan.map.definition);
+        if plan.map.init.is_some() {
+            run.map = Some(self.start_map(body, app)?)
+        }
         run.validate(body)?;
         Ok(run)
     }

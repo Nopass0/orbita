@@ -94,6 +94,12 @@ pub trait Executor {
         None
     }
 
+    /// Number of processors available to this event. Missing platform
+    /// information cannot be replaced by the host's processor count.
+    fn available_processors(&self) -> Option<core::num::NonZeroU32> {
+        None
+    }
+
     /// Sample the requested native clock in nanoseconds. An unavailable
     /// source must fail the service, never supply a guessed timestamp.
     fn clock_ns(&self, _source: Clock) -> Option<u64> {

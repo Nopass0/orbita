@@ -209,6 +209,10 @@ impl Executor for Event {
         primary().then_some(self.thread)
     }
 
+    fn available_processors(&self) -> Option<core::num::NonZeroU32> {
+        core::num::NonZeroU32::new(super::smp::online_cores())
+    }
+
     fn clock_ns(&self, source: native::Clock) -> Option<u64> {
         super::time::android_ns(source)
     }

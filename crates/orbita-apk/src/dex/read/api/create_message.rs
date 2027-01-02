@@ -104,7 +104,9 @@ impl Inherited {
             Some(pair)
                 if d.staged.is_empty()
                     && self.methods.len()
-                        == 8 + d.activation.as_ref().map_or(0, |plan| plan.entries.len())
+                        == 8 + d.activation.as_ref().map_or(0, |plan| {
+                            plan.entries.len() + usize::from(plan.map.init.is_some())
+                        })
                     && d.configure.bound == Some(d.configure.resolve(loader)?)
                     && d.resolve(loader)? == pair
                     && d.writer != d.queue
@@ -169,6 +171,10 @@ impl Inherited {
                     .is_err()
             );
         }
+    }
+    #[cfg(all(test, any(unix, windows)))]
+    pub(crate) fn map_size(&self) -> (usize, usize) {
+        Self::generated(self.methods[10].as_ref().unwrap())
     }
     #[cfg(all(test, any(unix, windows)))]
     pub(crate) fn activation_sizes(&self) -> [(usize, usize); 2] {

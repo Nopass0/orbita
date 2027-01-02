@@ -383,6 +383,8 @@ impl Inherited {
                         | Op::Const(..)
                         | Op::Move(..)
                         | Op::Long(..)
+                        | Op::Literal { .. }
+                        | Op::Math { .. }
                 )
             })
             .collect();

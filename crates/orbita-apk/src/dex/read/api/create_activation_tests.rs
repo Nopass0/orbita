@@ -6,6 +6,7 @@ use std::io::{Read, Seek, SeekFrom};
 #[derive(Default)]
 struct Modules {
     files: usize,
+    map: Vec<u8>,
     bytes: Vec<u8>,
 }
 
@@ -22,6 +23,9 @@ impl crate::signature::ModuleReview for Modules {
             return Err(Error::Multidex);
         }
         self.files = file;
+        if file == 2 {
+            self.map.extend_from_slice(data);
+        }
         if file == 4 {
             self.bytes.extend_from_slice(data);
         }
@@ -59,6 +63,77 @@ fn verified_foss_initializer_bodies_reject_wrong_cross_file_calls() {
         "fb5b1608985fc70c1fc8ab24cf632701f770460c720bc18e3502ddff3065bd44"
     );
     assert_eq!(review.files, 6);
+
+    fn check_map(bytes: &[u8]) -> Result<map_init::Link> {
+        let d = File(bytes);
+        let mut work = 512 * 1024;
+        let mut symbols = Symbols::checked(&d, &mut work)?;
+        let (def, class) = lookup(&mut symbols, 2, 369)?;
+        map_init::link(&d, def, &class, &mut symbols)
+    }
+    let mut map = review.map;
+    let plan = check_map(&map).unwrap();
+    assert_eq!(
+        (plan.runtime, plan.processors, plan.pending),
+        (9360, 9359, 4234)
+    );
+    assert_eq!(
+        plan.initial.get(&944),
+        Some(&StaticValue::Int(0.75f32.to_bits() as i32))
+    );
+    assert_eq!(plan.initial.get(&950), Some(&StaticValue::Int(-1)));
+    assert_eq!(plan.initial.get(&951), Some(&StaticValue::Int(0)));
+    assert_eq!(plan.initial.get(&967), Some(&StaticValue::Null));
+    for (unit, other) in [
+        (3, 951u16),
+        (12, 9359),
+        (13, 1),
+        (15, 0x1071),
+        (16, 9360),
+        (17, 1),
+        (18, 0x000c),
+        (20, 955),
+        (21, 0x4012),
+        (23, 0x564),
+        (25, 0x490),
+        (27, 0x563),
+        (31, 9359),
+        (32, 0x0213),
+        (35, 0x0201),
+        (39, 951),
+        (45, 0x0212),
+        (61, 959),
+        (63, 9360),
+        (66, 0x0067),
+        (71, 0x1b0d),
+        (73, 9359),
+        (77, 9360),
+        (119, 0x171),
+        (125, 0x020c),
+        (133, 0x564),
+        (135, 0x2766),
+        (138, 0x4482),
+        (149, 11),
+        (155, 0x1e04),
+        (165, 0x2465),
+        (168, 0x010d),
+        (172, 0x2463),
+        (174, 0x0027),
+    ] {
+        let at = 0x78dbc + 16 + 2 * unit;
+        let old = [map[at], map[at + 1]];
+        assert_ne!(old, other.to_le_bytes());
+        map[at..at + 2].copy_from_slice(&other.to_le_bytes());
+        assert!(check_map(&map).is_err(), "accepted map unit {unit}");
+        map[at..at + 2].copy_from_slice(&old);
+    }
+    for delta in [0usize, 2, 4, 6, 12, 366, 368, 372, 374, 376, 377, 378, 380] {
+        let at = 0x78dbc + delta;
+        map[at] ^= 1;
+        assert!(check_map(&map).is_err(), "accepted map metadata {delta}");
+        map[at] ^= 1;
+    }
+    assert!(check_map(&map).is_ok());
 
     fn check(bytes: &[u8]) -> Result<Factory> {
         let d = File(bytes);

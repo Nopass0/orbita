@@ -244,6 +244,11 @@ fn signed_host_elapsed_time_keeps_both_words_and_rejects_bad_samples() {
 }
 
 impl Executor for Worker {
+    fn available_processors(&self) -> Option<core::num::NonZeroU32> {
+        // The child inherits this runner's CPU affinity and cgroup.
+        let count = std::thread::available_parallelism().ok()?.get();
+        core::num::NonZeroU32::new(u32::try_from(count).ok()?)
+    }
     fn clock_ns(&self, source: Clock) -> Option<u64> {
         match source {
             Clock::Elapsed => boot_time_ns(&fs::read_to_string("/proc/uptime").ok()?),
