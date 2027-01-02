@@ -291,7 +291,8 @@ def check_files_history(log, *, copied=False, utf8=False, cancel=False):
 
 
 def exercise(qmp, out, root, verifier, *, launcher=False, wizard=False, x86=False, direct=False,
-             document=None, from_files=False, utf8=False, cancel=False):
+             document=None, from_files=False, utf8=False, cancel=False,
+             document_program="viewer.exe", finish_document=None):
     serial = root / "serial.log"
     key, _, capture, persisted = actions(qmp, out, root, verifier, "window")
     gui["wait_ready"](serial, "software", 120)
@@ -364,7 +365,7 @@ def exercise(qmp, out, root, verifier, *, launcher=False, wizard=False, x86=Fals
             home = capture("document-files")
             key("ctrl", "f")
             key("ctrl", "a")
-            type_text("viewer.exe")
+            type_text(document_program)
             selected = capture("document-selected")
             require(changed(home, selected, (682, 295, 1312, 723)) > 0.005,
                     "no selected executable in Files")
@@ -373,7 +374,7 @@ def exercise(qmp, out, root, verifier, *, launcher=False, wizard=False, x86=Fals
             capture("document-review")
             check_files_history(serial.read_text(errors="replace"))
         else:
-            open_review("viewer.exe", "document")
+            open_review(document_program, "document")
         check_dialog(serial.read_text(errors="replace"), [])
         # The review is the second window in both cases. Place Files at
         # the same final coordinates regardless of the launch route.
@@ -401,6 +402,10 @@ def exercise(qmp, out, root, verifier, *, launcher=False, wizard=False, x86=Fals
         # A separate foreground click authorizes this single version.
         touch(qmp, 1624, 755)
         prompt = capture("document-prompt")
+        if finish_document is not None:
+            # The upstream reader uses the same drop and review workflow.
+            # It reports its result inside the window, without stdout.
+            return finish_document(qmp, serial, capture, persisted, prompt)
         log = serial.read_text(errors="replace")
         check_document_calls(log, pending=True, utf8=utf8, cancel=cancel)
         touch(qmp, 1425 if cancel else 1640, button_row(prompt, (1597, 532, 1701, 717)))

@@ -357,6 +357,7 @@ fn main() {
             || action.starts_with("import-wintls=")
             || action.starts_with("seed-win-document=")
             || action.starts_with("seed-win-document-utf8=")
+            || action.starts_with("seed-shutter=")
             || action.starts_with("seed-files-nroff=")
             || action.starts_with("seed-files-xxd=")
             || action.starts_with("seed-launcher=")
@@ -379,6 +380,8 @@ fn main() {
                 &[("gunzip", b"\x7fELF"), ("sample.gz", b"\x1f\x8b"), ("xxd.exe", b"MZ"), ("source.hex", b"4f7262697461")]
             } else if kind == "seed-wizard" {
                 &[("nsis.exe", b"MZ")]
+            } else if kind == "seed-shutter" {
+                &[("shuttercount.exe", b"MZ"), ("drop/DSC 0123.jpg", b"\xff\xd8")]
             } else if kind == "seed-files-nroff" {
                 &[("nroff.exe", b"MZ"), ("0-vimtutor.1", b".TH VIMTUTOR 1 "), ("zzout.txt", b"Ready")]
             } else if kind == "seed-files-xxd" {
