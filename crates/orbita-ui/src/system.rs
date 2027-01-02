@@ -784,6 +784,15 @@ pub trait SystemPort {
     fn compat_save(&mut self, _target: orbita_compat::Destination, _text: &str) -> Result<(), orbita_compat::Error> {
         Err(orbita_compat::Error::Storage)
     }
+    /// Observe the transition from a confirmed Win64 snapshot to Running.
+    #[cfg(feature = "test-win-input")]
+    fn win_input_approved(&mut self, _window: u64, _sequence: u64) {}
+    /// Bind the next call to this visible invocation in the same window.
+    #[cfg(feature = "test-win-input")]
+    fn win_input_poll(&mut self, _window: u64, _sequence: u64) {}
+    /// The output panel has emitted its drawing commands for this layout.
+    #[cfg(feature = "test-win-input")]
+    fn win_input_drawn(&mut self, _window: u64, _sequence: u64) {}
     /// Schedule one confirmed text-only program in private virtual memory.
     fn compat_run(&mut self, task: orbita_compat::Task)
         -> ThumbnailRequest<Result<orbita_compat::Output, orbita_compat::Error>>

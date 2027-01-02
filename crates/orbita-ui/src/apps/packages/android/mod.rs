@@ -416,6 +416,10 @@ impl Android {
                 panel,
                 compat::Panel::Read(_) | compat::Panel::Checking(_) | compat::Panel::Running(_)
             ) {
+                #[cfg(feature = "test-win-input")]
+                if cx.focused && matches!(panel, compat::Panel::Running(_)) {
+                    cx.sys.win_input_poll(cx.wid, self.sequence);
+                }
                 match panel.poll(cx.sys, cx.ui.now) {
                     Poll::Ready(next) => {
                         self.set(Page::Console(next));
@@ -843,7 +847,15 @@ impl Android {
                 if let Page::Console(compat::Panel::Review(program)) = &self.page
                     && let Some(next) = program.start(cx.sys)
                 {
+                    #[cfg(feature = "test-win-input")]
+                    let win64 = matches!(program, compat::Reviewed::Binary { info, .. }
+                        if info.platform == orbita_compat::Platform::Windows
+                            && info.bits == 64 && !info.requires_window());
                     self.set(Page::Console(next));
+                    #[cfg(feature = "test-win-input")]
+                    if win64 && matches!(self.page, Page::Console(compat::Panel::Running(_))) {
+                        cx.sys.win_input_approved(cx.wid, self.sequence);
+                    }
                     self.armed_at = f64::INFINITY;
                     cx.ui.focus = None;
                     cx.ui.hide_keyboard = true;
@@ -1208,6 +1220,10 @@ impl Android {
         }
         if let Some(action) = event {
             self.event(cx, action)
+        }
+        #[cfg(feature = "test-win-input")]
+        if cx.focused && matches!(self.page, Page::Console(compat::Panel::Done(_))) {
+            cx.sys.win_input_drawn(cx.wid, self.sequence);
         }
         Frame::Rendered
     }

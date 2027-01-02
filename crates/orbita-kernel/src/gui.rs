@@ -26,6 +26,8 @@ mod button_turn;
 pub(crate) mod telegram_log;
 #[cfg(feature = "test-kit")]
 pub(crate) mod between;
+#[cfg(feature = "test-win-input")]
+mod win_input;
 #[cfg(feature = "test-kit")]
 use between::{charge, Part};
 mod vulkan;
@@ -99,6 +101,8 @@ pub(crate) struct KernelRefs {
 
 /// [`SystemPort`] ядра: shell, файлы, сеть, часы RTC.
 struct KernelPort {
+    #[cfg(feature = "test-win-input")]
+    win_input: Rc<win_input::Probe>,
     #[cfg(feature = "test-android-bootstrap")]
     apk_probe: orbita_apk::storage::ProbeSession,
     #[cfg(feature = "test-source-return")]
@@ -655,10 +659,31 @@ impl SystemPort for KernelPort {
         destination.commit(unsafe { &mut *self.k.fs }, text)
     }
 
+    #[cfg(feature = "test-win-input")]
+    fn win_input_approved(&mut self, window: u64, sequence: u64) {
+        self.win_input.approve(window, sequence, now_s());
+    }
+
+    #[cfg(feature = "test-win-input")]
+    fn win_input_poll(&mut self, window: u64, sequence: u64) {
+        self.win_input.poll(window, sequence);
+    }
+
+    #[cfg(feature = "test-win-input")]
+    fn win_input_drawn(&mut self, window: u64, sequence: u64) {
+        self.win_input.drawn(window, sequence, now_s());
+    }
+
     fn compat_run(&mut self, task: orbita_compat::Task)
         -> orbita_ui::system::ThumbnailRequest<Result<orbita_compat::Output, orbita_compat::Error>>
     {
+        #[cfg(feature = "test-win-input")]
+        let begin = now_s();
         let result = crate::abi::foreign::reviewed(&task);
+        #[cfg(feature = "test-win-input")]
+        self.win_input.complete(begin, now_s(), result.as_ref().is_ok_and(|out| {
+            out.code == 0 && out.instructions == 0 && out.stderr.is_empty() && !out.stdout.is_empty()
+        }));
         orbita_ui::system::ThumbnailRequest::Ready(Some(result))
     }
 
@@ -1632,6 +1657,15 @@ pub(crate) fn unix_time() -> Option<u64> {
 
 // ------------------------------------------------------------------ время
 
+#[cfg(feature = "test-win-input")]
+fn win_visible(desktop: &Desktop, id: u64) -> bool {
+    // AppCx carries the application key. Desktop.focused holds the raw window id.
+    !desktop.sign_in_active() && desktop.focused.is_some_and(|focused| {
+        orbita_ui::shell::win_key(focused, 0) == id
+            && desktop.windows.iter().any(|w| w.id == focused && !w.minimized && !w.closing)
+    })
+}
+
 static TSC_HZ: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
 /// Монотонное время в секундах по откалиброванному TSC.
@@ -2119,6 +2153,8 @@ pub(crate) fn run(
         renderer: String::from(if direct {"CPU · Vulkan scanout"} else {"программный (CPU)"}),
         hostname: String::from("orbita"),
     };
+    #[cfg(feature = "test-win-input")]
+    let win_input = Rc::new(win_input::Probe::default());
     #[cfg(feature = "test-source-input")]
     let input_probe = Rc::new(crate::hosts::InputProbe::default());
     let port = KernelPort {
@@ -2126,6 +2162,8 @@ pub(crate) fn run(
         apk_probe: Default::default(),
         #[cfg(feature = "test-source-input")]
         input_probe: input_probe.clone(),
+        #[cfg(feature = "test-win-input")]
+        win_input: win_input.clone(),
         #[cfg(feature = "test-source-return")]
         terminal: Default::default(),
         k, vpn_name: None, debug_usb, next_report: 0, devices: devices::PlatformDevices::new(serial, battery),
@@ -2361,6 +2399,10 @@ pub(crate) fn run(
                     timings.presented(stamp, submitted);
                     #[cfg(feature = "test-kit")]
                     between::presented(stamp, submitted);
+                    #[cfg(feature = "test-win-input")]
+                    if let Some(record) = win_input.presented(stamp.started(), submitted, |id| win_visible(&desktop, id)) {
+                        orbita_platform::log_line_fmt(format_args!("{record}"));
+                    }
                     #[cfg(feature = "test-source-input")]
                     if let Some(record) = input_probe.presented(stamp.started(), submitted) {
                         orbita_platform::terminal_record_fmt(format_args!("{record}"));
@@ -2784,6 +2826,15 @@ pub(crate) fn run(
             }
             continue;
         }
+        #[cfg(feature = "test-win-input")]
+        let win_release = pointer.and_then(|(mouse, buttons, w, h, pressure)| {
+            (input.mouse.is_some() && mouse == input.mouse && (w, h) == (width, height)
+                && buttons == MouseButtons::LEFT && input.buttons.0 == 0
+                && pressure == input.pen_pressure && input.pen_pressure.is_none() && input.touches.is_empty()
+                && !keyboard_input && input.keys.is_empty() && input.text.is_empty()
+                && input.wheel.x == 0. && input.wheel.y == 0. && !desktop.sign_in_active())
+                .then(|| (input.time, now()))
+        });
         #[cfg(feature = "test-kit")]
         charge(Part::Pointer);
         // No desktop borrow survives across the native quantum.
@@ -2926,7 +2977,11 @@ pub(crate) fn run(
         between::input(frame_input);
         #[cfg(feature = "test-source-input")]
         input_probe.record(enter_poll, stamp.started());
+        #[cfg(feature = "test-win-input")]
+        win_input.frame(stamp.started(), win_release);
         desktop.frame(&input);
+        #[cfg(feature = "test-win-input")]
+        win_input.finish(|id| win_visible(&desktop, id));
         #[cfg(feature = "test-kit")]
         between::input(None);
         if canvas_active {
@@ -3105,6 +3160,10 @@ pub(crate) fn run(
             timings.presented(stamp, t2);
             #[cfg(feature = "test-kit")]
             between::presented(stamp, t2);
+            #[cfg(feature = "test-win-input")]
+            if let Some(record) = win_input.presented(stamp.started(), t2, |id| win_visible(&desktop, id)) {
+                orbita_platform::log_line_fmt(format_args!("{record}"));
+            }
             #[cfg(feature = "test-source-input")]
             if let Some(record) = input_probe.presented(stamp.started(), t2) {
                 orbita_platform::terminal_record_fmt(format_args!("{record}"));

@@ -24,6 +24,8 @@ test-v8-inline-url = ["test-v8-pulse", "v8-inline-url"]
 web-request-profile = ["web-timing"]
 # Hardware inspector and test shortcuts for the disposable USB image only.
 test-kit = []
+# Correlate a Win64 review with its own foreground output frame.
+test-win-input = ["test-kit", "system"]
 # Explicit user gestures on literal home executables. No loader at listing time.
 source-window = ["system", "orbita-compat/source-plan"]
 source-desktop = ["source-window", "orbita-compat/source-desktop"]

@@ -439,6 +439,8 @@ test-v2-stack = ["test-v2-stack-profile", "command-stack"]
 test-win-bss = ["test-v2-stack"]
 # Compare Win64 foreground launches with a separately owned page-table root.
 test-win-root = ["test-v2-root", "test-v2-stack"]
+# Observe only explicitly approved foreground Win64 console output.
+test-win-input = ["test-kit", "orbita-ui/test-win-input"]
 # One 13-page initial stack for ordinary direct x64 commands.
 test-v2-stack-extent = ["test-v2-stack", "test-v2-buffers"]
 # Update the existing per-source digest while the next FAT batch is in flight.
