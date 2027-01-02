@@ -37,12 +37,7 @@ impl Event<'_> {
                 .iter()
                 .flat_map(|a| a.entries.iter().map(|e| e.key())),
         )
-        .chain(
-            d.activation
-                .iter()
-                .filter(|a| a.map.init.is_some())
-                .map(|a| a.map.key()),
-        )
+        .chain(d.activation.iter().flat_map(|a| a.map.keys()))
         .position(|m| m == id)
         .ok_or(Bad)?
             + 3;

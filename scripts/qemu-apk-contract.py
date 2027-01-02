@@ -53,7 +53,11 @@ def counts(arm, providers=False):
     image = base["totals"](arm, True)[0]
     calls, steps = sum(m[3] for m in ROUTE), sum(m[4] for m in ROUTE)
     if providers:
-        return image + (53676 + 3632 + 1116 + 136 + 628 + 972 + 2528 + 256 + 2588 if arm else 39120 + 2573 + 850 + 106 + 447 + 723 + 1748 + 184 + 1864), calls + 1829, steps + 2404
+        provider = 53676 if arm else 39120
+        application = 3632 + 1116 if arm else 2573 + 850
+        logger = 136 + 628 + 972 + 2528 if arm else 106 + 447 + 723 + 1748
+        formatter = 256 + 2588 + 1452 if arm else 184 + 1864 + 1062
+        return image + provider + application + logger + formatter, calls + 1849, steps + 2427
     return image, calls, steps
 
 
@@ -103,7 +107,7 @@ def expected(arm, level, providers=False, *, sample=None, processors=None):
         "Log.i MultiDex install done",
         "field=141 installedApk=Set(size=1)",
         "field=133 IS_VM_MULTIDEX_CAPABLE=Boolean(false)",
-        f"factory returned={base['APP']} entered={24 if providers else 13} completed={15 if providers else 13} calls={calls} steps={steps} stores={13 if providers else 10} code={size}",
+        f"factory returned={base['APP']} entered={27 if providers else 13} completed={18 if providers else 13} calls={calls} steps={steps} stores={13 if providers else 10} code={size}",
         f"BaseContext bound uid=1000 bytes={APK[1]}",
         *(f"{'initialized' if providers else 'pending'} provider={dex}/{ty} {name}"
           for dex, ty, name in PROVIDERS),
@@ -274,7 +278,8 @@ def expected(arm, level, providers=False, *, sample=None, processors=None):
             "waiting=1/12856 factory=4/32927 format=4/32910 queue=4/22324",
             "format_init entered=4/32905 fields=6 request=6145 parent=4/33086 fields=2 request=969 calls=2 steps=2 target=2/4126",
             f"map_init entered=2/4126 runtime=9360 processors=9359 cpus={processors} field=951 ints=4 array=967 "
-            "records=3 calls=26 steps=32 waiting=2/4234",
+            "records=3 calls=31 steps=37 waiting=2/9294",
+            "atomic returned=2/4233 initializer=2/4226 getter=2/4234 member=975 destination=959 calls=15 steps=18",
             ATTACHED,
         ]
     return rows + [
@@ -327,8 +332,8 @@ def validate(text, arm, level, providers=False, *, cpus=None):
             "ordinary_initialized_providers": len(PROVIDERS), "ordinary_pending_providers": 0,
             "ordinary_guest_open_ms": timings[1],
             "diagnostic_attach_api": level, "code_bytes": event[0], "calls": event[1], "steps": event[2],
-            "entered_methods": len(ROUTE) + (145 if providers else 0),
-            "completed_methods": len(ROUTE) + (136 if providers else 0),
+            "entered_methods": len(ROUTE) + (148 if providers else 0),
+            "completed_methods": len(ROUTE) + (139 if providers else 0),
             "initialized_providers": len(PROVIDERS) if providers else 0,
             "pending_providers": 0 if providers else len(PROVIDERS),
             "provider_xml": "res/xml/provider_paths.xml", "declared_roots": 4,
@@ -508,7 +513,11 @@ def validate(text, arm, level, providers=False, *, cpus=None):
             "map_initializer_bytes": (2588 if arm else 1864) if providers else None,
             "available_processors": processors, "map_cpu_field": [2, 951] if providers else None,
             "map_serial_fields": 3 if providers else 0,
-            "map_pending_method": [2, 4234] if providers else None,
+            "atomic_returns": [[2, 4233], [2, 4226], [2, 4234]] if providers else [],
+            "atomic_bytes": (1452 if arm else 1062) if providers else None,
+            "atomic_field": [2, 975] if providers else None,
+            "map_atomic_field": [2, 959] if providers else None,
+            "map_pending_method": [2, 9294] if providers else None,
             "application_clock": [1, 345] if providers else None,
             "application_elapsed_realtime_ms": sample, "application_time_field": 791 if providers else None,
             "settings_initializer_bytes": (1116 if arm else 850) if providers else None,

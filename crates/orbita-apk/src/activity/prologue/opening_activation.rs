@@ -23,11 +23,14 @@ pub(super) struct Chain {
     map: Option<map_init::State>,
 }
 impl Chain {
+    pub(super) fn completed(&self) -> usize {
+        self.map.as_ref().map_or(0, map_init::State::completed)
+    }
     pub(super) fn entered(&self) -> usize {
-        self.started.len() + usize::from(self.map.is_some())
+        self.started.len() + usize::from(self.map.is_some()) + self.completed()
     }
     pub(super) fn total_calls(&self) -> usize {
-        self.calls + self.map.as_ref().map_or(0, |s| s.calls)
+        self.calls + self.map.as_ref().map_or(0, map_init::State::total_calls)
     }
     pub(super) fn validate(&self, body: &Inherited) -> Result<()> {
         let plan = body.delivery.activation.as_ref().ok_or(Bad)?;

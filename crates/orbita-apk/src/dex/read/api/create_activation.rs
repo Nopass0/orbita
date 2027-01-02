@@ -81,6 +81,14 @@ pub(crate) struct Map {
     owner: String,
 }
 impl Map {
+    pub(crate) fn keys(&self) -> impl Iterator<Item = usize> + '_ {
+        self.init.iter().map(|_| self.key()).chain(
+            self.init
+                .iter()
+                .filter_map(|m| m.accessor.as_ref())
+                .flat_map(|a| a.keys()),
+        )
+    }
     pub(crate) fn key(&self) -> usize {
         (usize::from(self.definition.0) << 16) | usize::from(self.definition.2)
     }
@@ -105,6 +113,9 @@ impl Plan {
             let method = init.method();
             edges.trace(self.map.key(), &method.ops, Some(init.handler))?;
             methods.push(Some(method));
+            if let Some(access) = &init.accessor {
+                access.append(methods, edges)?
+            }
         }
         Ok(())
     }

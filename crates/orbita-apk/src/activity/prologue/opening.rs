@@ -70,6 +70,14 @@ impl Opening {
             )
             .ok_or(Bad)
     }
+    pub(super) fn completed(&self) -> usize {
+        usize::from(self.settings.is_some())
+            + usize::from(self.logger.is_some())
+            + self
+                .construction
+                .as_ref()
+                .map_or(0, singleton::Construction::completed)
+    }
     pub(super) fn entered(&self) -> usize {
         3 + 2 * usize::from(self.forwarded.is_some())
             + self

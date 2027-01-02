@@ -4,6 +4,8 @@
 use super::*;
 use crate::activity::processors::service;
 use alloc::collections::BTreeSet;
+#[path = "opening_map_access.rs"]
+mod accessor;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Cell {
@@ -26,9 +28,27 @@ pub(super) struct State {
     runtime: Option<Value>,
     cpus: Option<i32>,
     pending: Option<usize>,
+    access: Option<accessor::Access>,
 }
 
 impl State {
+    pub(super) fn completed(&self) -> usize {
+        self.access.as_ref().map_or(0, accessor::Access::completed)
+    }
+    pub(super) fn total_calls(&self) -> usize {
+        self.calls + self.access.as_ref().map_or(0, |a| a.calls)
+    }
+    fn integers(&self) -> usize {
+        self.written
+            .iter()
+            .filter(|id| {
+                matches!(
+                    self.fields.get(*id),
+                    Some(Cell::Initial(StaticValue::Int(_)))
+                )
+            })
+            .count()
+    }
     fn record(&self, handle: Value) -> Result<&Record> {
         let Value::StreamField(index) = handle else {
             return Err(Bad);
@@ -65,7 +85,7 @@ impl State {
                     Cell::Initial(StaticValue::Int(_))
                 ) | (
                     Cell::Initial(StaticValue::Null),
-                    Cell::Reference(Value::StreamArray)
+                    Cell::Reference(Value::StreamArray | Value::AtomicAccessor)
                 )
             )
         {
@@ -78,13 +98,26 @@ impl State {
         let map = &body.delivery.activation.as_ref().ok_or(Bad)?.map;
         let link = map.init.as_ref().ok_or(Bad)?;
         let cpus = self.cpus.ok_or(Bad)?;
+        let wait = match (&self.access, &link.accessor) {
+            (Some(access), Some(plan)) => {
+                if self.fields.get(&link.local_access)
+                    != Some(&Cell::Reference(access.validate(body)?))
+                {
+                    return Err(Bad);
+                }
+                plan.declared
+            }
+            (None, None) => link.pending,
+            _ => return Err(Bad),
+        };
         if self.calls == 0
             || self.steps < self.calls
-            || self.pending != Some(link.pending)
+            || self.pending != Some(wait)
             || self.runtime != Some(Value::JavaRuntime)
             || cpus <= 0
             || self.fields.len() != link.initial.len()
-            || self.written.len() != 5
+            || self.written.len() != 5 + usize::from(self.access.is_some())
+            || self.integers() != 4
             || self.fields.get(&link.cpu_field) != Some(&Cell::Initial(StaticValue::Int(cpus)))
             || self.fields.get(&link.array_field) != Some(&Cell::Reference(Value::StreamArray))
             || self.records.len() != 3
@@ -109,8 +142,12 @@ impl State {
         let link = map.init.as_ref().ok_or(Bad)?;
         let (file, _, method) = map.definition;
         writeln!(out,"APK prologue map_init entered={}/{} runtime={} processors={} cpus={} field={} ints={} array={} records={} calls={} steps={} waiting={}/{}",
-          file,method,link.runtime,link.processors,self.cpus.ok_or(Bad)?,link.cpu_field,self.written.len()-1,link.array_field,
-          self.records.len(),self.calls,self.steps,file,self.pending.ok_or(Bad)?).map_err(|_|Bad)
+          file,method,link.runtime,link.processors,self.cpus.ok_or(Bad)?,link.cpu_field,self.integers(),link.array_field,
+          self.records.len(),self.calls,self.steps,file,self.pending.ok_or(Bad)?).map_err(|_|Bad)?;
+        if let Some(access) = &self.access {
+            access.report(body, out)?
+        }
+        Ok(())
     }
 }
 
@@ -133,6 +170,7 @@ impl Event<'_> {
             runtime: None,
             cpus: None,
             pending: None,
+            access: None,
         };
         loop {
             let (op, cost) = active.step(self)?;
@@ -263,7 +301,36 @@ impl Event<'_> {
                     target: Call::Local(id),
                     argc: 0,
                     ..
-                } if id == link.pending => {
+                } if id == link.pending && run.access.is_none() => {
+                    if link.accessor.is_none() {
+                        run.pending = Some(id);
+                        break;
+                    }
+                    let access = self.start_access(body, app)?;
+                    frame.result = Some(access.validate(body)?);
+                    run.access = Some(access);
+                }
+                Op::Startup(StartupOp::Store {
+                    src,
+                    field,
+                    opcode: 0x69,
+                }) if field == link.local_access
+                    && run.access.is_some()
+                    && frame.get(src)? == Value::AtomicAccessor =>
+                {
+                    run.write(field, Cell::Reference(frame.get(src)?))?;
+                }
+                Op::Class(dst, ty) if ty == link.owner_kind() && run.access.is_some() => {
+                    frame.put(dst, Value::Class(ty))
+                }
+                Op::Invoke {
+                    target: Call::Local(id),
+                    args,
+                    argc: 2,
+                } if link.accessor.as_ref().is_some_and(|a| a.declared == id)
+                    && frame.get(args[0])? == Value::Class(link.owner_kind())
+                    && matches!(frame.get(args[1])?, Value::String(_)) =>
+                {
                     run.pending = Some(id);
                     break;
                 }

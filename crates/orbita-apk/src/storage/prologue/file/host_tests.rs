@@ -13,7 +13,7 @@ fn checked(plan: &Bootstrap, ordinary: bool) -> Result<(u32, String)> {
     }
     let code = plan.native_image()?.code().len();
     assert!(text.contains(&alloc::format!(
-        "entered=24 completed=15 calls=1917 steps=2517 stores=13 code={code}"
+        "entered=27 completed=18 calls=1937 steps=2540 stores=13 code={code}"
     )));
     assert!(text.contains("defer_resume=3/18884 calls=12 steps=12 component=24718 calls=3 steps=3 query=24715 calls=7 steps=8"));
     assert!(text.contains(
@@ -52,7 +52,8 @@ fn checked(plan: &Bootstrap, ordinary: bool) -> Result<(u32, String)> {
     assert!(text.contains("log_init entered=1/9916 flag=964 ready=false locale=221 pattern=14074 calls=6 steps=7 waiting=1/12856 factory=4/32927 format=4/32910 queue=4/22324"));
     assert!(text.contains("format_init entered=4/32905 fields=6 request=6145 parent=4/33086 fields=2 request=969 calls=2 steps=2 target=2/4126"));
     let available = std::thread::available_parallelism().unwrap().get();
-    assert!(text.contains(&alloc::format!("map_init entered=2/4126 runtime=9360 processors=9359 cpus={available} field=951 ints=4 array=967 records=3 calls=26 steps=32 waiting=2/4234")));
+    assert!(text.contains(&alloc::format!("map_init entered=2/4126 runtime=9360 processors=9359 cpus={available} field=951 ints=4 array=967 records=3 calls=31 steps=37 waiting=2/9294")));
+    assert!(text.contains("atomic returned=2/4233 initializer=2/4226 getter=2/4234 member=975 destination=959 calls=15 steps=18"));
     assert!(text.contains("field=774 applicationLoaderInstance=Application"));
     assert!(text.contains("field=771 applicationContext=Application"));
     assert!(text.contains("Application linked=1/9446 units=273 ops=126 handlers=4 imports=28 literals=8 loader=12133 native=13016"));

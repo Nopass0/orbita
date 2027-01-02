@@ -73,6 +73,54 @@ fn verified_foss_initializer_bodies_reject_wrong_cross_file_calls() {
     }
     let mut map = review.map;
     let plan = check_map(&map).unwrap();
+    let access = plan.accessor.as_ref().expect("helper linked");
+    assert_eq!(access.keys(), [4226, 4233, 4234].map(|n| (2 << 16) | n));
+    for (start, units) in [
+        (
+            0x7a8d0,
+            &[
+                0usize, 1, 2, 3, 4, 6, 7, 8, 10, 12, 14, 16, 18, 19, 21, 25, 27,
+            ][..],
+        ),
+        (
+            0x7a7bc,
+            &[
+                0, 1, 3, 4, 5, 6, 8, 9, 11, 13, 17, 19, 21, 23, 27, 31, 33, 37, 39, 43, 46, 47, 49,
+                53, 55, 56, 57,
+            ][..],
+        ),
+        (0x7a8b8, &[0, 1, 2][..]),
+    ] {
+        for unit in units {
+            let pos = start + 16 + 2 * unit;
+            map[pos] ^= 1;
+            let changed = check_map(&map);
+            assert!(
+                changed.is_err() || changed.unwrap().accessor.is_none(),
+                "accepted {start:#x} at {unit}"
+            );
+            map[pos] ^= 1;
+        }
+        for offset in [0, 2, 4, 6, 12] {
+            map[start + offset] ^= 1;
+            assert!(
+                check_map(&map).ok().is_none_or(|m| m.accessor.is_none()),
+                "accepted {start:#x} header {offset}"
+            );
+            map[start + offset] ^= 1;
+        }
+    }
+    for table in [0x7a8d0 + 16 + 56, 0x7a7bc + 16 + 116] {
+        for delta in [0, 4, 6, 8, 9, 10, 12] {
+            map[table + delta] ^= 1;
+            assert!(
+                check_map(&map).ok().is_none_or(|m| m.accessor.is_none()),
+                "accepted {table:#x} handler {delta}"
+            );
+            map[table + delta] ^= 1;
+        }
+    }
+    assert!(check_map(&map).unwrap().accessor.is_some());
     assert_eq!(
         (plan.runtime, plan.processors, plan.pending),
         (9360, 9359, 4234)

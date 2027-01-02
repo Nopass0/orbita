@@ -424,6 +424,10 @@ enum Value {
     StreamField(u8),
     #[cfg(feature = "stream-launch")]
     StreamArray,
+    #[cfg(feature = "stream-launch")]
+    AtomicField,
+    #[cfg(feature = "stream-launch")]
+    AtomicAccessor,
     MainLooper,
     NewHandler(u32),
     Handler(u32),

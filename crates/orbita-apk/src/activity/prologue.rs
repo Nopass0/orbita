@@ -688,7 +688,7 @@ impl<'a> Event<'a> {
                 return Err(Bad);
             }
             run.validate(body, self.provider.as_ref().ok_or(Bad)?.completed())?;
-            completed + 2
+            completed + run.completed()
         } else {
             completed
         };
@@ -1004,7 +1004,7 @@ pub(crate) fn test_pinned_event(plan: &Bootstrap, ordinary: bool) -> Result<(u32
             pending: 12856
         })
     );
-    assert_eq!(worker.position(), (1917, Some((161, 31))));
+    assert_eq!(worker.position(), (1937, Some((161, 36))));
     Ok((status, report))
 }
 

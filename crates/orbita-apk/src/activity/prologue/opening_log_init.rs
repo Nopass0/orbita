@@ -16,6 +16,9 @@ pub(super) struct Progress {
 }
 
 impl Progress {
+    pub(super) fn completed(&self) -> usize {
+        self.chain.as_ref().map_or(0, activation::Chain::completed)
+    }
     pub(super) fn extra_entries(&self) -> usize {
         self.chain.as_ref().map_or(0, activation::Chain::entered)
     }

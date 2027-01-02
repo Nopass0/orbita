@@ -35,6 +35,11 @@ pub(super) struct Construction {
     configured: Option<initialization::Progress>,
 }
 impl Construction {
+    pub(super) fn completed(&self) -> usize {
+        self.configured
+            .as_ref()
+            .map_or(0, initialization::Progress::completed)
+    }
     pub(super) fn extra_entries(&self) -> usize {
         self.configured
             .as_ref()

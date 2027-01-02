@@ -4,6 +4,8 @@
 use super::*;
 use crate::dex::{ClassId, Long};
 
+#[path = "create_map_access.rs"]
+mod accessor;
 const RUNTIME: &str = "Ljava/lang/Runtime;";
 const STREAM: &str = "Ljava/io/ObjectStreamField;";
 const SERIES: &str = "[Ljava/io/ObjectStreamField;";
@@ -31,6 +33,8 @@ pub(crate) struct Link {
     pub primitive: u16,
     pub stream: u16,
     pub pending: usize,
+    pub accessor: Option<accessor::Plan>,
+    pub local_access: u16,
     pub labels: BTreeMap<u16, String>,
     pub initial: BTreeMap<u16, StaticValue>,
     owners: BTreeMap<u16, String>,
@@ -53,6 +57,9 @@ impl Link {
             || !matches!(self.initial.get(&self.cpu_field), Some(StaticValue::Int(_)))
         {
             return Err(Bad);
+        }
+        if let Some(access) = &self.accessor {
+            access.validate(loader, self, definition.0)?
         }
         // The array descriptors and their component classes use different
         // type indices. Resolve the component definitions independently.
@@ -83,6 +90,9 @@ impl Link {
             }
         }
         Ok(())
+    }
+    pub(crate) fn owner_kind(&self) -> ClassId {
+        SELF
     }
     pub(crate) fn serialized_kind(&self, index: usize) -> Result<ClassId> {
         match index {
@@ -404,7 +414,7 @@ pub(super) fn link(
     let method = c.symbols.methods.at(File(c.code).u16(2 * c.pc + 2)?)?;
     let helper = c.symbols.d.u16(method)?;
     let (name, proto) = c.symbols.signature(method)?;
-    let (_, helper_class) = lookup(c.symbols, class.file, helper as u16)?;
+    let (helper_def, helper_class) = lookup(c.symbols, class.file, helper as u16)?;
     let target = helper_class.method(&name, &proto.descriptor).ok_or(Bad)?;
     if target.access != 9
         || !target.direct
@@ -425,9 +435,10 @@ pub(super) fn link(
     if pending != usize::from(target.id) {
         return Err(Bad);
     }
+    let accessor = accessor::link(&mut c, helper_def, &helper_class, target, (at, end)).ok();
     c.owners.insert(helper as u16, helper_class.descriptor);
     c.fixed(0x000c, Op::Result(0))?;
-    c.store(0, 0x69, ACCESS, 0x1a)?;
+    let local_access = c.store(0, 0x69, ACCESS, 0x1a)?;
     c.class(1, SELF, &class.descriptor)?;
     for desc in ["I", "I", "J", "I"] {
         c.reflected(ty, 2, desc)?
@@ -531,6 +542,8 @@ pub(super) fn link(
         array_field,
         handler,
         pending,
+        accessor,
+        local_access,
         primitive: primitive.ok_or(Bad)?,
         constructor: constructor.ok_or(Bad)?,
         stream: stream.ok_or(Bad)?,
