@@ -1769,7 +1769,7 @@ fn execute(
         if !reader_root::idle() {
             return Err("run: private reader did not retire".into());
         }
-        #[cfg(feature = "desktop-usb-profile")]
+        #[cfg(all(feature = "desktop-source-reader-root", feature = "desktop-usb-profile"))]
         if status == 0 && let Some(queue) = records.as_deref_mut() {
             queue.private_reader = Some(pid);
         }
