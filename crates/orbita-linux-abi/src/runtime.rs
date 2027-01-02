@@ -50,6 +50,7 @@ pub mod driver;
 mod events;
 mod files;
 mod ip;
+mod limits;
 mod locks;
 #[cfg(test)]
 mod memory_advice;
@@ -733,25 +734,6 @@ impl<'a> Machine<'a> {
         self.vm.write(addr, &buf)?;
         Ok(0)
     }
-    fn limit(&mut self, which: u64, set: u64, get: u64) -> Result<u64> {
-        let limit = self.limits.get_mut(which as usize).ok_or(22)?;
-        if get != 0 {
-            self.vm.put(get, limit.0)?;
-            self.vm.put(get + 8, limit.1)?;
-        }
-        if set != 0 {
-            let soft = self.vm.word(set)?;
-            let hard = self.vm.word(set + 8)?;
-            if soft > hard {
-                return Err(22);
-            }
-            if hard > limit.1 {
-                return Err(1);
-            }
-            *limit = (soft, hard);
-        }
-        Ok(0)
-    }
     // Direct unit-test calls use the same policy check, without scheduler
     // side effects. Both hardware entry points go through dispatch.
     #[cfg(test)]
@@ -872,12 +854,14 @@ impl<'a> Machine<'a> {
             }
             63 => self.utsname(a),
             96 => self.clock(0, a, true),
-            97 => self.limit(a, 0, b),
+            97 => self.limit(a as u32, None, Some(b)),
             #[cfg(not(feature = "tools"))]
             98 => self.getrusage(a, b),
             99 => self.sysinfo(a),
-            160 => self.limit(a, b, 0),
-            302 if a == 0 || a == self.family.local_pid() => self.limit(b, c, d),
+            160 => self.limit(a as u32, Some(b), None),
+            302 if a == 0 || a == self.family.local_pid() => {
+                self.limit(b as u32, (c != 0).then_some(c), (d != 0).then_some(d))
+            }
             125 | 126 => self.capabilities(r.rax == 126, a, b),
             140 | 141 | 143 | 145 | 204 => self.scheduling(r.rax, args),
             102 | 104..=108 | 115..=120 => self.credentials(r.rax, args),
