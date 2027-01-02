@@ -32,6 +32,7 @@ mod proc_tasks;
 pub(super) mod native;
 mod range;
 mod root;
+mod sync;
 mod timestamps;
 mod unread;
 mod write_input;
@@ -1437,24 +1438,7 @@ impl Machine<'_> {
                     result => result,
                 }
             }
-            // The private overlay is immediately visible to all branches.
-            // There is no backing device to flush or host file to sync.
-            74 | 75 => {
-                if let Some(file) = self.fd(fd)?.desktop.clone() {
-                    if self.fd(fd)?.status() & 0x20_0000 != 0 {
-                        return Err(9);
-                    }
-                    return file.flush(self.desktop_files.as_mut().ok_or(9)?)
-                        .map(|_| 0).map_err(desktop::errno);
-                }
-                let path = self.fd(fd)?.current_path();
-                if self.fs.has_file(path.as_ref()) || self.fs.dirs.contains(path.as_ref())
-                {
-                    Ok(0)
-                } else {
-                    Err(22)
-                }
-            }
+            74 | 75 => self.sync_file(fd),
             // fallocate(fd, mode, offset, len). Chrome and SQLite reserve
             // large cache files before mapping them. Reserving capacity once
             // avoids glibc's fallback of one pread/pwrite pair per block.
