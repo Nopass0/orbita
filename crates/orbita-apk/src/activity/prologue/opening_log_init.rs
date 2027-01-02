@@ -75,7 +75,7 @@ impl Event<'_> {
         let plan = &d.configure;
         let mut active = self.enter_linked(body, app, d.initialize, &[receiver])?;
         let mut run = Progress::default();
-        loop {
+        let params = loop {
             let (op, cost) = active.step(self)?;
             run.calls += 1;
             run.steps += cost;
@@ -125,13 +125,13 @@ impl Event<'_> {
                 {
                     run.pattern = Some(plan.pattern);
                     run.pending = Some(id);
-                    break;
+                    break [frame.get(args[0])?, frame.get(args[1])?];
                 }
                 _ => return Err(Bad),
             }
-        }
+        };
         if d.activation.is_some() {
-            run.chain = Some(self.activate_format(body, app)?);
+            run.chain = Some(self.activate_format(body, app, params)?);
         }
         run.validate(body)?;
         Ok(run)

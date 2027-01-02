@@ -6,6 +6,8 @@ use crate::dex::StartupOp;
 
 #[path = "create_cache_ctor.rs"]
 mod cache;
+#[path = "create_formatter.rs"]
+mod formatter;
 #[path = "create_map_init.rs"]
 mod map_init;
 const FORMAT: &str = "Ljava/text/Format;";
@@ -106,6 +108,7 @@ impl Body {
 #[derive(Clone)]
 struct Factory {
     cache: Option<cache::Constructors>,
+    dispatch: Option<formatter::Dispatch>,
     methods: Vec<u16>,
     entries: [Entry; 2],
 }
@@ -142,6 +145,7 @@ pub(crate) struct Plan {
     pub entries: [Entry; 2],
     pub map: Map,
     pub cache: Option<cache::Constructors>,
+    pub dispatch: Option<formatter::Dispatch>,
     pub source: Definition,
 }
 impl Plan {
@@ -151,6 +155,7 @@ impl Plan {
             .map(|e| e.key())
             .chain(self.map.keys())
             .chain(self.cache.iter().flat_map(|c| c.keys()))
+            .chain(self.dispatch.iter().flat_map(|m| m.keys()))
     }
     pub(super) fn append(
         &self,
@@ -176,6 +181,9 @@ impl Plan {
         if let Some(cache) = &self.cache {
             cache.append(methods, edges)?
         }
+        if let Some(dispatch) = &self.dispatch {
+            dispatch.append(methods, edges)?
+        }
         Ok(())
     }
     pub(super) fn validate(&self, loader: &SignedClassPath, source: Definition) -> Result<()> {
@@ -194,6 +202,13 @@ impl Plan {
             {
                 return Err(Bad);
             }
+        }
+        if let Some(dispatch) = &self.dispatch {
+            dispatch.validate(self, loader)?
+        }
+        let mut distinct = BTreeSet::new();
+        if self.keys().any(|key| !distinct.insert(key)) {
+            return Err(Bad);
         }
         if self.map.constructor == self.map.definition.2
             || (self.entries[1].definition.0 == self.map.definition.0
@@ -308,6 +323,9 @@ impl Catalog {
                 .cache
                 .clone()
                 .filter(|_| map.init.as_ref().is_some_and(|i| i.build.is_some())),
+            dispatch: factory.dispatch.clone().filter(|d| {
+                d.factory.id == source.2 && map.init.as_ref().is_some_and(|i| i.build.is_some())
+            }),
             map: map.clone(),
             source,
         };
@@ -429,7 +447,14 @@ fn factory(d: &File<'_>, def: usize, class: &DexClass, work: &mut usize) -> Resu
         return Err(Bad);
     }
     let cache = cache::link(&mut s, &child, &base, base_at, &outer, &inner).ok();
+    let dispatch = match (&cache, methods.as_slice()) {
+        (Some(cache), [id]) => {
+            formatter::link(&mut s, class, &child, &base, &outer, cache, *id).ok()
+        }
+        _ => None,
+    };
     Ok(Factory {
+        dispatch,
         cache,
         methods,
         entries: [outer, inner],

@@ -13,7 +13,7 @@ fn checked(plan: &Bootstrap, ordinary: bool) -> Result<(u32, String)> {
     }
     let code = plan.native_image()?.code().len();
     assert!(text.contains(&alloc::format!(
-        "entered=33 completed=27 calls=2001 steps=2656 stores=13 code={code}"
+        "entered=35 completed=27 calls=2004 steps=2662 stores=13 code={code}"
     )));
     assert!(text.contains("defer_resume=3/18884 calls=12 steps=12 component=24718 calls=3 steps=3 query=24715 calls=7 steps=8"));
     assert!(text.contains(
@@ -60,6 +60,8 @@ fn checked(plan: &Bootstrap, ordinary: bool) -> Result<(u32, String)> {
     assert!(text.contains("cache_class returned=4/33086 field=43014 next_allocation=4/6145"));
     assert!(text.contains("cache_object allocated=4/6145 parent=4/33087 returned=4/32902 base=5617 member=43015 map=2/4128 capacity=7 control=16 calls=13 steps=36"));
     assert!(text.contains("format_class returned=4/32905 field=42934 next_call=4/32927"));
+    assert!(text.contains("format_call entered=4/32927 cache=42934 virtual=4/33093 pattern=14074 locale=221 calls=3 steps=6 waiting=4/6455 Ljava/util/TimeZone;->getDefault()Ljava/util/TimeZone;"));
+    assert!(text.contains("format_bindings dex=4 locale=6384 key=6174 ctor=33083 get=6521 create=33088 bridge=32903 put=6522"));
     assert!(text.contains("field=774 applicationLoaderInstance=Application"));
     assert!(text.contains("field=771 applicationContext=Application"));
     assert!(text.contains("Application linked=1/9446 units=273 ops=126 handlers=4 imports=28 literals=8 loader=12133 native=13016"));

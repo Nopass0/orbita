@@ -226,6 +226,8 @@ fn verified_foss_initializer_bodies_reject_wrong_cross_file_calls() {
         factory(&d, def, &class, &mut work)
     }
     let report = check(&review.bytes).unwrap();
+    let call = report.dispatch.as_ref().expect("formatter dispatch");
+    assert_eq!(call.keys(), [32927, 33093].map(|n| (4 << 16) | n));
     let cache = report.cache.as_ref().expect("cache constructors");
     assert_eq!(cache.keys(), [32902, 33087].map(|n| (4 << 16) | n));
     let [outer, inner] = report.entries;
@@ -234,6 +236,21 @@ fn verified_foss_initializer_bodies_reject_wrong_cross_file_calls() {
     assert_eq!(inner.defaults.get(&43013), Some(&StaticValue::Int(-1)));
     assert_eq!(inner.code.capacity, Some((1, 7)));
     let mut copied = review.bytes;
+    for (start, units) in [(0x3e1164, 10), (0x3e3bac, 65)] {
+        for offset in (0..units)
+            .filter(|&unit| unit != 60)
+            .map(|i| 16 + 2 * i)
+            .chain([0, 2, 4, 6, 12])
+        {
+            copied[start + offset] ^= 1;
+            assert!(
+                check(&copied).ok().is_none_or(|p| p.dispatch.is_none()),
+                "accepted formatter {start:#x} at {offset}"
+            );
+            copied[start + offset] ^= 1;
+        }
+    }
+    assert!(check(&copied).unwrap().dispatch.is_some());
     for (start, units) in [(0x3e0d30, 4), (0x3e3c88, 12)] {
         for offset in (0..units).map(|i| 16 + 2 * i).chain([0, 2, 4, 6, 12]) {
             copied[start + offset] ^= 1;

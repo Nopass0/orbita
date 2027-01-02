@@ -8,6 +8,8 @@ use alloc::collections::BTreeMap;
 mod cache;
 #[path = "opening_map_ctor.rs"]
 mod constructor;
+#[path = "opening_formatter.rs"]
+mod formatter;
 #[path = "opening_map_init.rs"]
 mod map_init;
 use map_init::Cell;
@@ -35,6 +37,7 @@ pub(super) struct Chain {
     map: Option<map_init::State>,
     requested: Option<Requested>,
     instance: Option<cache::Instance>,
+    call: Option<formatter::Formatting>,
 }
 impl Chain {
     fn constructor(&self) -> Option<&constructor::Construction> {
@@ -50,6 +53,7 @@ impl Chain {
     }
     pub(super) fn entered(&self) -> usize {
         self.started.len()
+            + self.call.as_ref().map_or(0, |f| f.entered.len())
             + self.instance.as_ref().map_or(0, cache::Instance::completed)
             + self.map.as_ref().map_or(0, map_init::State::entered)
             + self
@@ -58,6 +62,7 @@ impl Chain {
     }
     pub(super) fn total_calls(&self) -> usize {
         self.calls
+            + self.call.as_ref().map_or(0, |f| f.calls)
             + self.map.as_ref().map_or(0, map_init::State::total_calls)
             + self.constructor().map_or(0, |s| s.calls)
             + self
@@ -105,6 +110,12 @@ impl Chain {
             }
             (_, None) if self.map.as_ref().is_none_or(|m| m.returned.is_none()) => {}
             _ => return Err(Bad),
+        }
+        if self.call.is_some() != plan.dispatch.is_some() {
+            return Err(Bad);
+        }
+        if let Some(call) = &self.call {
+            call.validate(body, self)?
         }
         if self.instance.is_some() != plan.cache.is_some() {
             return Err(Bad);
@@ -180,7 +191,10 @@ impl Chain {
                         plan.source.0,
                         plan.source.2
                     )
-                    .map_err(|_| Bad)?
+                    .map_err(|_| Bad)?;
+                    if let Some(call) = &self.call {
+                        call.report(body, out)?
+                    }
                 }
             } else {
                 let (file, ty, method) = request.constructor;
@@ -278,7 +292,12 @@ impl Event<'_> {
         run.map = Some(state);
         Ok(())
     }
-    pub(super) fn activate_format(&mut self, body: &Inherited, app: usize) -> Result<Chain> {
+    pub(super) fn activate_format(
+        &mut self,
+        body: &Inherited,
+        app: usize,
+        params: [Value; 2],
+    ) -> Result<Chain> {
         let plan = body.delivery.activation.as_ref().ok_or(Bad)?;
         let mut run = Chain::default();
         let mut outer = None;
@@ -314,6 +333,9 @@ impl Event<'_> {
         if plan.cache.is_some() {
             let (mut active, dst) = outer.ok_or(Bad)?;
             self.create_cache(body, app, &mut run, &mut active, dst)?
+        }
+        if plan.dispatch.is_some() {
+            run.call = Some(self.call_formatter(body, app, &run, params)?)
         }
         run.validate(body)?;
         Ok(run)

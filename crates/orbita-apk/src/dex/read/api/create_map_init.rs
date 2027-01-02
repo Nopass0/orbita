@@ -207,7 +207,31 @@ impl Decoder<'_, '_, '_> {
         self.ops.push(op);
         Ok(())
     }
-    fn label(&mut self, dst: u8) -> Result<u16> {
+    pub(super) fn next_signature(&mut self) -> Result<(String, String)> {
+        let row = self
+            .symbols
+            .methods
+            .at(File(self.code).u16(2 * self.pc + 2)?)?;
+        let (name, proto) = self.symbols.signature(row)?;
+        Ok((name, proto.descriptor))
+    }
+    pub(super) fn type_word(&mut self) -> Result<String> {
+        let index = self.word()?;
+        self.symbols.ty(usize::from(index))
+    }
+    pub(super) fn cast(&mut self, reg: u8, expected: &str) -> Result<u16> {
+        self.require(u16::from_le_bytes([0x1f, reg]))?;
+        let interface = self.word()?;
+        if self.symbols.ty(usize::from(interface))? != expected {
+            return Err(Bad);
+        }
+        self.emit(Op::Startup(StartupOp::Cast {
+            object: reg,
+            interface,
+        }));
+        Ok(interface)
+    }
+    pub(super) fn label(&mut self, dst: u8) -> Result<u16> {
         self.require(u16::from_le_bytes([0x1a, dst]))?;
         let key = self.word()?;
         let label = self.symbols.symbol(usize::from(key))?;
