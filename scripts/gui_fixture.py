@@ -119,6 +119,13 @@ def cpu_args(accel):
     raise ValueError("unsupported CPU accelerator")
 
 
+def recheck_kvm(accel, index):
+    """A fresh KVM device can replace the first one between two boots."""
+    if index and accel == "kvm":
+        check = Path(__file__).resolve().with_name("qemu-ci-cpu.sh")
+        subprocess.run(["bash", check, "kvm"], check=True)
+
+
 def graphics_qemu_args(graphics, *, windows=None):
     """Return a portable QEMU graphics prefix for the requested device.
 
@@ -289,6 +296,7 @@ def run(args, exercise, *, seed=None, devices=(), network=False, graphics=None, 
                 net = ["-netdev", f"socket,id=link,fd={fd}", "-device", "e1000,netdev=link"]
                 inherited = {"pass_fds": (fd,)}
                 scenario = partial(scenario, counters=totals)
+            recheck_kvm(getattr(args, "cpu_accelerator", "tcg"), index)
             with subprocess.Popen([*command, *net, *tail], cwd=root, stdin=subprocess.PIPE,
                                   stdout=subprocess.PIPE, **inherited) as vm:
                 try:

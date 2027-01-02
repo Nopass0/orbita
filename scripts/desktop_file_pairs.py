@@ -83,6 +83,9 @@ def measure(args):
 
     rows = [(n, m, boot(n, m)) for n, order in enumerate(ORDERS, 1) for m in order]
     comparison = summary(rows)
+    # Preserve the completed cold measurements independently. Never claim
+    # a successful reboot or publish comparison.json before both readers.
+    (out / "cold.json").write_text(json.dumps(comparison, indent=2) + "\n")
     for mode in MODES:
         if "LinuxReader" not in boot("growth", mode, probe=True):
             raise ValueError("missing independent reader after reboot")

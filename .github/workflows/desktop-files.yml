@@ -50,7 +50,9 @@ jobs:
         if: always()
         run: |
           shopt -s nullglob
-          for image in target/file-proof/*/*.ppm; do
+          # Retain the first pair, both growth probes and all
+          # failure frames. JSON and serial logs cover every process.
+          for image in target/file-proof/{1-*,growth-*}/*.ppm target/file-proof/[234]-*/failure.ppm; do
             ffmpeg -nostdin -v error -i "$image" -frames:v 1 -update 1 "${image%.ppm}.png"
           done
       - name: Keep results from completed processes

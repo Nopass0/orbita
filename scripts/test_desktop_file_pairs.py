@@ -1,7 +1,29 @@
 """Check sample identity, matching and cold-process timing summaries."""
+from argparse import Namespace
+import json
+from pathlib import Path
+import tempfile
+import subprocess
 import unittest
+from unittest.mock import patch
 
-from desktop_file_pairs import ORDERS, summary
+import gui_fixture
+
+from desktop_file_pairs import ORDERS, measure, summary
+
+
+class Boot(unittest.TestCase):
+    @patch("gui_fixture.subprocess.run")
+    def test_recheck_kvm_before_second_guest_only(self, run):
+        gui_fixture.recheck_kvm("tcg", 1)
+        gui_fixture.recheck_kvm("kvm", 0)
+        run.assert_not_called()
+        gui_fixture.recheck_kvm("kvm", 1)
+        check = Path(gui_fixture.__file__).resolve().with_name("qemu-ci-cpu.sh")
+        run.assert_called_once_with(["bash", check, "kvm"], check=True)
+        run.side_effect = subprocess.CalledProcessError(1, "kvm")
+        with self.assertRaises(subprocess.CalledProcessError):
+            gui_fixture.recheck_kvm("kvm", 1)
 
 
 class ColdPairs(unittest.TestCase):
@@ -17,6 +39,33 @@ class ColdPairs(unittest.TestCase):
                                direct=True, source="/pkg/winhome.exe",
                                sent_arguments=[f"{len(self.rows):016x}", "two words", "two\twords", ""])
                 self.rows.append((n, mode, dict(Linux=dict(common, calls=13), Windows=windows)))
+
+    def test_interrupted_reboot_preserves_timings_but_not_full_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            args = Namespace(out=root / "report")
+            for key in ("eager", "demand", "plain", "probe"):
+                path = root / key
+                path.write_text(key)
+                setattr(args, key, path)
+            rows = iter(self.rows)
+
+            def guest(command, **kwargs):
+                if command[0] == "bash":
+                    return
+                if "--reboot" in command:
+                    raise subprocess.CalledProcessError(1, command)
+                n, mode, result = next(rows)
+                dest = command[command.index("--out") + 1]
+                self.assertEqual(dest.name, f"{n}-{mode}")
+                dest.mkdir()
+                (dest / "desktop-files.json").write_text(json.dumps(result))
+
+            with patch("desktop_file_pairs.subprocess.run", side_effect=guest):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    measure(args)
+            self.assertEqual(json.loads((args.out / "cold.json").read_text()), summary(self.rows))
+            self.assertFalse((args.out / "comparison.json").exists())
 
     def test_sign_and_pairing(self):
         result = summary(self.rows)
