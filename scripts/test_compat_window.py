@@ -57,6 +57,31 @@ class WindowFixture(unittest.TestCase):
             with self.subTest(log=wrong), self.assertRaises(RuntimeError):
                 check(wrong, pending=False)
 
+    def test_document_volume_must_be_mounted_before_opening_files(self):
+        check = window["check_document_boot"]
+        mounted = "Orbita OS: orbitafs medium=unknown capacity=15 MiB 955 KiB\r\n"
+        check(mounted)
+        for value in ["", "Orbita OS: persistent disk unavailable",
+                      "usb: RAM only: protected USB source", mounted + "usb: RAM only: ambiguous USB storage"]:
+            with self.subTest(log=value), self.assertRaisesRegex(RuntimeError, "seeded OrbitaFS disk"):
+                check(value)
+
+    def test_files_approval_precedes_the_program_and_the_terminal(self):
+        check = window["check_files_history"]
+        terminal = "desktop: builtin terminal opened window=3\r\n"
+        script = "shell-clock: report\r\n"
+        app = ("native: Windows dialog parked pid=7 calls=43 saved_bytes=4096\r\n"
+               "native: Windows dialog resumed pid=7 calls=43\r\n"
+               "native: Windows ring3 pid=7 calls=52 exit=0 load_ms=1 run_ms=2 unknown=0\r\n")
+        check("Orbita OS: UEFI entry reached\r\n")
+        check(app + terminal, copied=True)
+        for log in [terminal, script, app, "native: ORBIMG console bytes=17\r\n"]:
+            with self.subTest(before=log), self.assertRaises(RuntimeError):
+                check(log)
+        for log in [app, terminal + app, script + app + terminal, app + script + terminal]:
+            with self.subTest(after=log), self.assertRaises(RuntimeError):
+                check(log, copied=True)
+
     def test_direct_win64_commands_and_source_integrity(self):
         from hashlib import sha256
 

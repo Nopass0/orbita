@@ -6,6 +6,8 @@ W64DevKit launcher in --launcher mode, or the verified NSIS GUI preview in
 --wizard mode. Use --direct to request the Win64 review from a literal
 file command with no preliminary guest inspection or import. --document
 builds a Win64 GUI reader, drops a file and checks its reply after resume.
+--document-files opens that same executable directly in Files and launches
+the terminal only after the reader has completed, to verify its output.
 No host program runs guest code.
 """
 from hashlib import sha256
@@ -247,12 +249,42 @@ def check_document_calls(log, *, pending):
     require(calls == expected, f"unexpected shared reader calls {calls!r}")
 
 
+def check_document_boot(log):
+    """This scenario seeds a separate OrbitaFS disk, not a protected Live USB."""
+    require("Orbita OS: persistent disk unavailable" not in log
+            and "usb: RAM only:" not in log
+            and "Orbita OS: orbitafs medium=" in log,
+            "document test needs the seeded OrbitaFS disk, use a desktop test-kit EFI without Live USB")
+
+
+def check_files_history(log, *, copied=False):
+    """There must be no terminal or other program behind a launch from Files."""
+    events = [line for line in log.splitlines()
+              if line.startswith(("desktop: builtin terminal", "native:", "shell-clock:"))]
+    if copied:
+        check_document_calls(log, pending=False)
+        require(len(events) >= 4 and events[3].startswith("desktop: builtin terminal opened "),
+                f"terminal was not opened after the document reader {events!r}")
+        events = events[:3]
+        require(all(line.startswith("native: Windows ") for line in events),
+                f"unexpected activity before the document reader {events!r}")
+    else:
+        require(not events, f"unexpected activity before approval in Files {events!r}")
+
+
 def exercise(qmp, out, root, verifier, *, launcher=False, wizard=False, x86=False, direct=False,
-             document=None):
+             document=None, from_files=False):
     serial = root / "serial.log"
     key, _, capture, persisted = actions(qmp, out, root, verifier, "window")
     gui["wait_ready"](serial, "software", 120)
-    key("ctrl", "alt", "t")
+    if document is not None:
+        check_document_boot(serial.read_text(errors="replace"))
+    if from_files:
+        require(document is not None and direct, "Files requires an original document reader")
+        move_pointer(qmp, 1770, 120)
+        key("ctrl", "shift", "n")
+    else:
+        key("ctrl", "alt", "t")
     gui["wait_for_gui_cycles"](serial, 2)
 
     def type_text(text):
@@ -310,20 +342,44 @@ def exercise(qmp, out, root, verifier, *, launcher=False, wizard=False, x86=Fals
             settle()
 
         require(direct, "the document test requires an original Win64 executable")
-        open_review("viewer.exe", "document")
+        if from_files:
+            home = capture("document-files")
+            key("ctrl", "f")
+            key("ctrl", "a")
+            type_text("viewer.exe")
+            selected = capture("document-selected")
+            require(changed(home, selected, (682, 295, 1312, 723)) > 0.005,
+                    "no selected executable in Files")
+            check_files_history(serial.read_text(errors="replace"))
+            key("ret")
+            capture("document-review")
+            check_files_history(serial.read_text(errors="replace"))
+        else:
+            open_review("viewer.exe", "document")
         check_dialog(serial.read_text(errors="replace"), [])
-        # Keep the terminal reachable between Files and the review. The
-        # first tile is source.txt, followed by the unshared sibling.
+        # The review is the second window in both cases. Place Files at
+        # the same final coordinates regardless of the launch route.
         drag((932, 278), (1532, 278))
-        touch(qmp, 760, 490)
-        settle()
-        command("open files /home/user/drop")
-        drag((678, 305), (222, 305))
+        if from_files:
+            drag((614, 249), (222, 305))
+            key("ctrl", "f")
+            key("ctrl", "a")
+            type_text("drop")
+            capture("document-folder")
+            key("ret")
+            settle()
+        else:
+            touch(qmp, 760, 490)
+            settle()
+            command("open files /home/user/drop")
+            drag((678, 305), (222, 305))
         ready = capture("document-windows")
         drag((350, 394), (1532, 546), hover=True)
         offer = capture("document-approval")
         require(changed(ready, offer, (1272, 641, 1804, 727)) > 0.002, "no document caption")
         check_dialog(serial.read_text(errors="replace"), [])
+        if from_files:
+            check_files_history(serial.read_text(errors="replace"))
         # A separate foreground click authorizes this single version.
         touch(qmp, 1624, 755)
         prompt = capture("document-prompt")
@@ -335,8 +391,13 @@ def exercise(qmp, out, root, verifier, *, launcher=False, wizard=False, x86=Fals
         check_document_calls(serial.read_text(errors="replace"), pending=False)
         touch(qmp, 1560, 755)
         settle()
-        touch(qmp, 1060, 490)
-        settle()
+        if from_files:
+            key("ctrl", "alt", "t")
+            settle()
+            check_files_history(serial.read_text(errors="replace"), copied=True)
+        else:
+            touch(qmp, 1060, 490)
+            settle()
         type_text("echo ")
         key("ctrl", "v")
         command(" > approved")
@@ -344,6 +405,8 @@ def exercise(qmp, out, root, verifier, *, launcher=False, wizard=False, x86=Fals
         capture("document-verified")
         check_document_calls(serial.read_text(errors="replace"), pending=False)
         verify_guest(serial)
+        if from_files:
+            print("FILES_WIN64_DOCUMENT_PASS", document, flush=True)
         print("DIRECT_WIN64_DOCUMENT_PASS", document, flush=True)
         return
     if wizard:
@@ -434,6 +497,8 @@ if __name__ == "__main__":
     profile = parser.add_mutually_exclusive_group()
     profile.add_argument("--document", action="store_true",
                          help="drop a file into a direct GUI review, requires x86_64-pc-windows-msvc")
+    profile.add_argument("--document-files", action="store_true",
+                         help="open the Win64 document reader directly from Files before terminal use")
     profile.add_argument("--x86", action="store_true", help="use the same Rust dialog for 32-bit Windows")
     profile.add_argument("--wizard", type=Path, help="NSIS preview PE from build-compat-nsis.py")
     profile.add_argument("--launcher", type=Path, help="verified upstream w64devkit.exe, requires tesseract-ocr-eng")
@@ -441,11 +506,13 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.x86 and args.direct:
         parser.error("--direct requires a Win64 image")
-    if args.document:
+    if args.document_files and args.direct:
+        parser.error("--document-files opens the program without a terminal command")
+    if args.document or args.document_files:
         with TemporaryDirectory(prefix="orbita-win-document-") as temp:
             work = Path(temp).resolve()
             digest = prepare_document(work)
-            run(args, lambda *a: exercise(*a, direct=True, document=digest),
+            run(args, lambda *a: exercise(*a, direct=True, document=digest, from_files=args.document_files),
                 cpus=2, seed="seed-win-document=" + str(work))
     elif args.wizard:
         with TemporaryDirectory(prefix="orbita-nsis-") as temp:

@@ -1260,15 +1260,29 @@ sequenceDiagram
 
 [Стенд](../scripts/qemu-compat-window.py) собирает исходный
 [просмотрщик](../crates/orbita-compat/tests/examples/viewer.rs)
-для `x86_64-pc-windows-msvc`. Параметр `--document` запускает
-`viewer.exe` на Orbita. До нажатия «Запустить» пользователь
-перетаскивает `source.txt` из «Файлов» в карточку программы.
-Дополнительная установка Windows-программы не требуется.
+для `x86_64-pc-windows-msvc`. Оба сценария используют один исходный
+`viewer.exe` и отдельный тестовый диск OrbitaFS. Для этого нужна
+настольная сборка `test-kit` с обычным подключением диска. В режиме
+Live USB без постоянного тома этот диск недоступен. Стенд проверяет
+подключение до первого ввода.
+
+- `--document` открывает карточку командой `run viewer.exe`.
+- `--document-files` открывает «Файлы» сочетанием Ctrl+Shift+N, находит
+  `viewer.exe` через Ctrl+F и открывает его клавишей Enter. Терминал
+  появляется после завершения программы для сверки скопированного
+  результата. Стенд проверяет этот порядок по журналу ядра.
+
+В обоих сценариях до нажатия «Запустить» пользователь перетаскивает
+`source.txt` из «Файлов» в карточку программы. Дополнительная установка
+Windows-программы не требуется.
 
 ~~~sh
 python3 scripts/qemu-compat-window.py --document \
   --efi "$DESKTOP_EFI" --pkg "$PKG" --verifier "$VERIFIER" \
   --out target/window-document
+python3 scripts/qemu-compat-window.py --document-files \
+  --efi "$DESKTOP_EFI" --pkg "$PKG" --verifier "$VERIFIER" \
+  --out target/window-files
 ~~~
 
 Программа открывает выбранный файл через `CreateFileW` и читает
