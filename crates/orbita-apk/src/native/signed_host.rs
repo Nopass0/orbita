@@ -205,7 +205,52 @@ impl Worker {
     }
 }
 
+// This Linux-only opt-in harness samples elapsed boot time, including
+// suspend, from the OS. Do not substitute wall time when it is missing.
+fn boot_time_ns(value: &str) -> Option<u64> {
+    let (sec, fraction) = value.split_ascii_whitespace().next()?.split_once('.')?;
+    if sec.is_empty()
+        || !sec.bytes().all(|b| b.is_ascii_digit())
+        || !(1..=9).contains(&fraction.len())
+        || !fraction.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    sec.parse::<u64>()
+        .ok()?
+        .checked_mul(1_000_000_000)?
+        .checked_add(fraction.parse::<u64>().ok()? * 10u64.pow(9 - fraction.len() as u32))
+}
+
+#[test]
+fn signed_host_elapsed_time_keeps_both_words_and_rejects_bad_samples() {
+    assert_eq!(
+        boot_time_ns("4294967.298 100.21\n"),
+        Some(4_294_967_298_000_000)
+    );
+    assert_eq!(boot_time_ns("12.34 90.12"), Some(12_340_000_000));
+    for text in [
+        "",
+        "-4.00",
+        "1.",
+        ".0",
+        "12",
+        "12.0012345678",
+        "0.+2",
+        "18446744074.00",
+    ] {
+        assert_eq!(boot_time_ns(text), None);
+    }
+}
+
 impl Executor for Worker {
+    fn clock_ns(&self, source: Clock) -> Option<u64> {
+        match source {
+            Clock::Elapsed => boot_time_ns(&fs::read_to_string("/proc/uptime").ok()?),
+            _ => None,
+        }
+    }
+
     fn thread_id(&self) -> Option<NonZeroU64> {
         NonZeroU64::new(u64::from(self.child.id()))
     }

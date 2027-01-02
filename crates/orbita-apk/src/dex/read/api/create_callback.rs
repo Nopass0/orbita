@@ -208,6 +208,26 @@ impl Cursor<'_, '_> {
         let builder = self.builder()?;
         let first_clock = self.mark();
         let (clock, high) = self.clock()?;
+        let start = self.store(clock, 0x68, "J", 9)?;
+        let append_time = self.platform(
+            BUILDER,
+            "append",
+            &[builder, clock, high],
+            "(J)Ljava/lang/StringBuilder;",
+        )?;
+        let logger = self.log(builder)?;
+        let init = self
+            .class(logger.owner)?
+            .method("<clinit>", "()V")
+            .ok_or(Bad)?;
+        if !init.direct
+            || init.access != 0x10008
+            || init.code_offset.is_none()
+            || init.code_units == 0
+        {
+            return Err(Bad);
+        }
+        let log_initializer = init.id;
         // Keep the exact allocate, constructor, label, append and clock
         // imports checked above. The platform overloads are not interchangeable.
         let [
@@ -226,12 +246,29 @@ impl Cursor<'_, '_> {
                 ..
             },
             Op::WideResult(_),
+            Op::Startup(StartupOp::Store { opcode: 0x68, .. }),
+            Op::Invoke { argc: 3, .. },
+            Op::Invoke {
+                target: Call::Local(finish),
+                argc: 1,
+                ..
+            },
+            Op::Result(_),
+            Op::Invoke { argc: 1, .. },
         ] = self.ops.get(intro.op..).ok_or(Bad)?
         else {
             return Err(Bad);
         };
         let setup = Setup {
             log: InitialLog {
+                start,
+                append_time: usize::from(append_time.method),
+                finish: *finish,
+                owner: logger.owner,
+                level: usize::from(logger.method),
+                initializer: log_initializer,
+                call_site: self.ops.len().checked_sub(1).ok_or(Bad)?,
+                call_unit: self.pc.checked_sub(3).ok_or(Bad)?,
                 builder: *kind,
                 constructor: *ctor,
                 literal: *literal,
@@ -250,14 +287,7 @@ impl Cursor<'_, '_> {
             site: access.op,
             unit: access.pc,
         };
-        let start = self.store(clock, 0x68, "J", 9)?;
-        self.platform(
-            BUILDER,
-            "append",
-            &[builder, clock, high],
-            "(J)Ljava/lang/StringBuilder;",
-        )?;
-        let logger = self.log(builder)?;
+
         let first = self.mark();
         let builder = self.builder()?;
         let info = self.package(context, zero)?;

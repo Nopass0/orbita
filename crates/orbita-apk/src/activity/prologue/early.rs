@@ -124,6 +124,25 @@ impl Runtime {
         }
     }
 
+    #[cfg(feature = "stream-launch")]
+    pub(super) fn finish_builder(&mut self, early: &Early, receiver: Value) -> Result<Value> {
+        match self.invoke(early, Service::Text, &[receiver])? {
+            Output::Value(Some(v @ Value::NewString(_))) => Ok(v),
+            _ => Err(Bad),
+        }
+    }
+
+    #[cfg(feature = "stream-launch")]
+    pub(super) fn generated_string(&self, value: Value) -> Result<&str> {
+        let Value::NewString(index) = value else {
+            return Err(Bad);
+        };
+        self.strings
+            .get(usize::from(index))
+            .map(String::as_str)
+            .ok_or(Bad)
+    }
+
     pub(super) fn append(&mut self, receiver: Value, text: &str) -> Result<Value> {
         let Object::Builder(builder) = self.object(receiver)? else {
             return Err(Bad);

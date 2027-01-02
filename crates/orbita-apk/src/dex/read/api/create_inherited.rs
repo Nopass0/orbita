@@ -78,6 +78,14 @@ struct Bindings {
 }
 
 pub(crate) struct InitialLog {
+    pub start: u16,
+    pub append_time: usize,
+    pub finish: usize,
+    pub level: usize,
+    pub owner: u16,
+    pub initializer: u16,
+    pub call_unit: usize,
+    pub call_site: usize,
     pub builder: u16,
     pub constructor: usize,
     pub literal: u16,
@@ -240,6 +248,13 @@ impl Inherited {
             .map(String::as_str)
             .ok_or(Bad)
     }
+    pub(crate) fn logging_owner(&self) -> Result<&str> {
+        self.names
+            .owners
+            .get(&self.setup.log.owner)
+            .map(String::as_str)
+            .ok_or(Bad)
+    }
     pub(crate) fn settings_owner(&self) -> Result<&str> {
         self.names
             .owners
@@ -253,7 +268,10 @@ impl Inherited {
             || self.body()?.ops.is_empty()
             || self.holder()?.ops.is_empty()
             || self.initial_text()?.is_empty()
-            || self.setup.log.site >= self.body()?.ops.len()
+            || self.setup.log.site >= self.setup.log.call_site
+            || self.setup.log.call_site >= self.body()?.ops.len()
+            || self.setup.log.call_unit >= self.units
+            || self.setup.log.unit >= self.setup.log.call_unit
             || self.setup.log.unit >= self.units
             || self.settings.units == 0
             || self.settings.open == self.settings.query

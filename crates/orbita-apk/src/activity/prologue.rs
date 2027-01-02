@@ -1000,10 +1000,10 @@ pub(crate) fn test_pinned_event(plan: &Bootstrap, ordinary: bool) -> Result<(u32
         Some(StreamStop::ApplicationEntered {
             providers: 4,
             method: 9446,
-            pending: 345
+            pending: 9897
         })
     );
-    assert_eq!(worker.position(), (1853, Some((151, 14))));
+    assert_eq!(worker.position(), (1859, Some((151, 20))));
     Ok((status, report))
 }
 

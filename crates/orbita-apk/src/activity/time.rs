@@ -23,10 +23,16 @@ impl Budget {
             let _ = source;
             None
         };
-        let ns = now.ok_or(Error::Framework)?;
-        let value = if millis { ns / 1_000_000 } else { ns };
-        Ok(Value::Long(i64::try_from(value).map_err(|_| Bad)?))
+        sample(now, millis)
     }
+}
+
+// The installed prologue uses the same conversion as Activity calls.
+// A failed native read must never become zero or a previous sample.
+pub(super) fn sample(now: Option<u64>, millis: bool) -> Result<Value> {
+    let ns = now.ok_or(Error::Framework)?;
+    let value = if millis { ns / 1_000_000 } else { ns };
+    Ok(Value::Long(i64::try_from(value).map_err(|_| Bad)?))
 }
 
 #[cfg(test)]

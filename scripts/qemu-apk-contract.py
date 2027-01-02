@@ -3,12 +3,14 @@
 The ordinary Phone card must verify every provider's onCreate return.
 The separate diagnostic selects an attach contract. Without --providers
 it stops before any provider. With --providers it must also complete all
-four callbacks. Neither contract enters Application.onCreate or Activity.
+four callbacks, resume Application.onCreate after the settings initializer
+and store the OS clock sample. No Activity is entered.
 """
 from functools import partial
 import hashlib
 import json
 from pathlib import Path
+import re
 import runpy
 import subprocess
 import tempfile
@@ -51,11 +53,22 @@ def counts(arm, providers=False):
     image = base["totals"](arm, True)[0]
     calls, steps = sum(m[3] for m in ROUTE), sum(m[4] for m in ROUTE)
     if providers:
-        return image + (53676 + 3632 + 1116 if arm else 39120 + 2573 + 850), calls + 1765, steps + 2325
+        return image + (53676 + 3632 + 1116 if arm else 39120 + 2573 + 850), calls + 1771, steps + 2331
     return image, calls, steps
 
 
-def expected(arm, level, providers=False):
+def clock_sample(rows):
+    """Accept only one decimal Java long representable by a u64 nanosecond clock."""
+    samples = [m[1] for row in rows
+               if (m := re.fullmatch(r"field=791 startTime=Long\((0|[1-9][0-9]{0,13})\)", row))]
+    require(len(samples) == 1, "missing or duplicate application clock")
+    value = int(samples[0])
+    require(value <= (2**64-1)//1_000_000, "clock overflow")
+    return value
+
+
+def expected(arm, level, providers=False, *, sample=None):
+    require((sample is not None) == providers, "unexpected application clock")
     size, calls, steps = counts(arm, providers)
     rows = [
         *base["expected"](arm, True)[:4],
@@ -64,7 +77,7 @@ def expected(arm, level, providers=False):
         "interface=Landroidx/core/app/CoreComponentFactory$CompatWrapped; getter=696 implemented=false",
         *("field=" + item for item in base["STORES"]),
         *(["field=774 applicationLoaderInstance=Application",
-           "field=771 applicationContext=Application"] if providers else []),
+           "field=771 applicationContext=Application", f"field=791 startTime=Long({sample})"] if providers else []),
         f"diagnostic attach API={level} minSdk=19 platform_sdk=0 sdk_reads={17 if providers else 3}",
         "diagnostic monitor_held=false",
         f"ApplicationInfo.sourceDir=/data/app/{PACKAGE}/base.apk",
@@ -77,7 +90,7 @@ def expected(arm, level, providers=False):
         "Log.i MultiDex install done",
         "field=141 installedApk=Set(size=1)",
         "field=133 IS_VM_MULTIDEX_CAPABLE=Boolean(false)",
-        f"factory returned={base['APP']} entered={15 if providers else 13} completed={14 if providers else 13} calls={calls} steps={steps} stores={12 if providers else 10} code={size}",
+        f"factory returned={base['APP']} entered={15 if providers else 13} completed={14 if providers else 13} calls={calls} steps={steps} stores={13 if providers else 10} code={size}",
         f"BaseContext bound uid=1000 bytes={APK[1]}",
         *(f"{'initialized' if providers else 'pending'} provider={dex}/{ty} {name}"
           for dex, ty, name in PROVIDERS),
@@ -231,13 +244,15 @@ def expected(arm, level, providers=False):
             "provider boxed=3/63365 Ljava/lang/Boolean;->valueOf(Z)Ljava/lang/Boolean; result=true",
             "provider returned=3/24726 result=true cache_get=64561 hits=1 cached=2 visiting=0 startup_ended_step=2384",
             "Application linked=1/9446 units=273 ops=126 handlers=4 imports=28 literals=8 loader=12133 native=13016",
-            "Application entered=1/9446 calls=11 steps=14 completed=false providers=4 receiver=774 context=771 "
+            "Application entered=1/9446 calls=17 steps=20 completed=false providers=4 receiver=774 context=771 "
             "getter=9425 super=41 field=802 unit=13 initialized=1/9492 Lorg/telegram/messenger/BuildVars;-><clinit>()V",
             "settings returned=1/9492 units=71 ops=39 calls=22 steps=32 stores=12 cells=11 "
             "context=771 reads=2 mode=0 opened=1/105 boolean=1/148 queries=0 "
             "Landroid/content/Context;->getSharedPreferences(Ljava/lang/String;I)Landroid/content/SharedPreferences;",
             "Application resumed=1/9446 builder=923 ctor=1203 append=1215 unit=28 "
-            "waiting=1/345 Landroid/os/SystemClock;->elapsedRealtime()J",
+            "clock=1/345 Landroid/os/SystemClock;->elapsedRealtime()J",
+            f"Application clock_ms={sample} field=791 append_long=1211 text=1233 invoke=1/9902 unit=41 "
+            "waiting=1/9897 Lorg/telegram/messenger/FileLog;-><clinit>()V",
             ATTACHED,
         ]
     return rows + [
@@ -276,7 +291,8 @@ def validate(text, arm, level, providers=False):
             require(event is not None, "diagnostic before native entry")
             rows.append(line.split(MARKER, 1)[1].rstrip())
     require(event == counts(arm, providers), f"unexpected service accounting {event}")
-    require(rows == expected(arm, level, providers), f"unexpected diagnostic report {rows}")
+    sample = clock_sample(rows) if providers else None
+    require(rows == expected(arm, level, providers, sample=sample), f"unexpected diagnostic report {rows}")
     if arm:
         arm_fixture.check_native(text)
     return {"architecture": "aarch64" if arm else "x86_64", "file_sha256": APK[2],
@@ -438,11 +454,13 @@ def validate(text, arm, level, providers=False):
             "application_on_create_entered": providers, "application_on_create_returned": False,
             "ordinary_application_on_create_entered": True, "ordinary_application_on_create_returned": False,
             "application_callback_bytes": (3632 if arm else 2573) if providers else None,
-            "application_pending_method": [1, 345] if providers else None,
+            "application_pending_method": [1, 9897] if providers else None,
             "settings_initializer": [1, 9492] if providers else None,
             "settings_initializer_returned": providers,
             "settings_open": [1, 105] if providers else None, "settings_boolean_queries": 0,
             "application_resumed": providers,
+            "application_clock": [1, 345] if providers else None,
+            "application_elapsed_realtime_ms": sample, "application_time_field": 791 if providers else None,
             "settings_initializer_bytes": (1116 if arm else 850) if providers else None,
             "settings_context_reads": 2 if providers else 0,
             "settings_stores": 12 if providers else 0,

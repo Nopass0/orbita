@@ -22,6 +22,12 @@ enum Progress {
     Constructed,
     Loaded,
     Appended,
+    Sampled,
+    Paired,
+    Stored,
+    Formatted,
+    ReturningText,
+    Message,
     Waiting,
 }
 
@@ -32,6 +38,7 @@ pub(super) struct Opening {
     steps: usize,
     last: Option<usize>,
     waiting: Option<usize>,
+    sample: Option<i64>,
     providers: usize,
     settings: Option<settings::Initialization>,
 }
@@ -55,9 +62,10 @@ impl Opening {
             || self.providers != providers
             || self.calls == 0
             || self.calls > self.steps
-            || self.last != Some(body.setup.log.site)
+            || self.last != Some(body.setup.log.call_site)
             || self.state != Progress::Waiting
-            || self.waiting != Some(body.setup.log.clock)
+            || self.waiting != Some(usize::from(body.setup.log.initializer))
+            || self.sample.is_none_or(|n| n < 0)
         {
             return Err(Bad);
         }
@@ -69,8 +77,10 @@ impl Opening {
             body.method,self.calls,self.steps,self.providers,setup.receiver,setup.context,setup.getter,setup.parent,setup.flag,setup.unit,setup.initializer,body.settings_owner()?.escape_default()).map_err(|_|Bad)?;
         self.settings.as_ref().ok_or(Bad)?.report(body, out)?;
         let log = &body.setup.log;
-        writeln!(out,"APK prologue Application resumed=1/{} builder={} ctor={} append={} unit={} waiting=1/{} Landroid/os/SystemClock;->elapsedRealtime()J",
-            body.method,log.builder,log.constructor,log.append,log.unit,self.waiting.ok_or(Bad)?).map_err(|_|Bad)
+        writeln!(out,"APK prologue Application resumed=1/{} builder={} ctor={} append={} unit={} clock=1/{} Landroid/os/SystemClock;->elapsedRealtime()J",
+            body.method,log.builder,log.constructor,log.append,log.unit,log.clock).map_err(|_|Bad)?;
+        writeln!(out,"APK prologue Application clock_ms={} field={} append_long={} text={} invoke=1/{} unit={} waiting=1/{} {}-><clinit>()V",
+            self.sample.ok_or(Bad)?,log.start,log.append_time,log.finish,log.level,log.call_unit,self.waiting.ok_or(Bad)?,body.logging_owner()?.escape_default()).map_err(|_|Bad)
     }
 }
 
@@ -157,7 +167,7 @@ impl Event<'_> {
             run.calls += 1;
             run.steps += cost;
             frame.ip += 1;
-            if frame.result.is_some() != matches!(op, Op::Result(_)) {
+            if frame.result.is_some() != matches!(op, Op::Result(_) | Op::WideResult(_)) {
                 return Err(Bad);
             }
             match op {
@@ -197,7 +207,11 @@ impl Event<'_> {
                     }
                 }
                 Op::Result(dst) => {
-                    run.advance(Progress::GotContext, Progress::Moved)?;
+                    if run.state == Progress::ReturningText {
+                        run.advance(Progress::ReturningText, Progress::Message)?;
+                    } else {
+                        run.advance(Progress::GotContext, Progress::Moved)?;
+                    }
                     let value = frame.result.take().ok_or(Bad)?;
                     frame.put(dst, value);
                 }
@@ -263,8 +277,93 @@ impl Event<'_> {
                     argc: 0,
                     ..
                 } if id == log.clock && run.last == Some(log.site) => {
-                    run.advance(Progress::Appended, Progress::Waiting)?;
-                    run.waiting = Some(id);
+                    run.advance(Progress::Appended, Progress::Sampled)?;
+                    let sample = crate::activity::time::sample(
+                        self.executor.clock_ns(crate::dex::Clock::Elapsed),
+                        true,
+                    )?;
+                    let Value::Long(ms) = sample else {
+                        return Err(Bad);
+                    };
+                    if run.sample.replace(ms).is_some() {
+                        return Err(Bad);
+                    }
+                    frame.result = Some(sample);
+                }
+                Op::WideResult(dst) => {
+                    run.advance(Progress::Sampled, Progress::Paired)?;
+                    let Some(Value::Long(ms)) = frame.result.take() else {
+                        return Err(Bad);
+                    };
+                    if run.sample != Some(ms) {
+                        return Err(Bad);
+                    }
+                    frame.put_long(dst, ms)?;
+                }
+                Op::Startup(StartupOp::Store {
+                    field,
+                    src,
+                    opcode: 0x68,
+                }) if field == log.start => {
+                    run.advance(Progress::Paired, Progress::Stored)?;
+                    if Some(frame.long(src)?) != run.sample {
+                        return Err(Bad);
+                    }
+                    self.store(callback.owner_type, &frame, src, field, 0x68)?;
+                }
+                Op::Invoke {
+                    target: Call::Local(id),
+                    argc: 3,
+                    args,
+                } if id == log.append_time => {
+                    run.advance(Progress::Stored, Progress::Formatted)?;
+                    let value = frame.long(args[1])?;
+                    if args[1].checked_add(1) != Some(args[2]) || Some(value) != run.sample {
+                        return Err(Bad);
+                    }
+                    let receiver = frame.get(args[0])?;
+                    if self
+                        .early
+                        .as_mut()
+                        .ok_or(Bad)?
+                        .append(receiver, &alloc::format!("{value}"))?
+                        != receiver
+                    {
+                        return Err(Bad);
+                    }
+                }
+                Op::Invoke {
+                    target: Call::Local(id),
+                    argc: 1,
+                    args,
+                } if id == log.finish => {
+                    run.advance(Progress::Formatted, Progress::ReturningText)?;
+                    frame.result =
+                        Some(self.early.as_mut().ok_or(Bad)?.finish_builder(
+                            plan.early.as_ref().ok_or(Bad)?,
+                            frame.get(args[0])?,
+                        )?);
+                }
+                Op::Invoke {
+                    target: Call::Local(id),
+                    argc: 1,
+                    args,
+                } if id == log.level && run.last == Some(log.call_site) => {
+                    run.advance(Progress::Message, Progress::Waiting)?;
+                    let text = self
+                        .early
+                        .as_ref()
+                        .ok_or(Bad)?
+                        .generated_string(frame.get(args[0])?)?;
+                    if text.strip_prefix(body.initial_text()?)
+                        != Some(alloc::format!("{}", run.sample.ok_or(Bad)?).as_str())
+                    {
+                        return Err(Bad);
+                    }
+                    self.checked_context()?
+                        .loader
+                        .primary_class(body.logging_owner()?, usize::from(log.owner))?;
+                    run.waiting = Some(usize::from(log.initializer));
                     run.validate(body, count)?;
                     if self.phase != Phase::SuperCreated {
                         return Err(Bad);
@@ -273,7 +372,7 @@ impl Event<'_> {
                     return Ok(Some(StreamStop::ApplicationEntered {
                         providers: count,
                         method: body.method,
-                        pending: id,
+                        pending: usize::from(log.initializer),
                     }));
                 }
                 _ => return Err(Error::Framework),
