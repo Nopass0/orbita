@@ -286,7 +286,7 @@ test-source-desktop = [
 # The pinned source reader may use a private supervisor-only APP chain.
 test-source-direct-root = ["test-source-plan"]
 # A missing or invalid worker must not enable an in-kernel JavaScript VM.
-default = ["v8-browser", "v8-inline-url", "desktop-screenshots", "package-pipeline"]
+default = ["v8-browser", "v8-inline-url", "desktop-screenshots", "package-pipeline", "command-stack"]
 # Compare vector state on identical cold boots before selecting a release default.
 test-avx = ["test-kit"]
 # Use one AHCI block per command to compare with ordinary two-CPU boots.
@@ -433,8 +433,8 @@ desktop-settings-smoke = []
 desktop-images-smoke = []
 native-lifecycle-trace = []
 # Standalone system installed by Orbita Setup, bound to the actual boot ESP.
-installed = ["desktop-screenshots"]
-live-usb = ["screenshot-notice-open-pilot"]
+installed = ["desktop-screenshots", "command-stack"]
+live-usb = ["screenshot-notice-open-pilot", "command-stack"]
 # Bind the optional desktop volume at boot. Read it only after activation.
 live-telegram = ["live-usb"]
 live-usb-ram-only = ["live-usb"]

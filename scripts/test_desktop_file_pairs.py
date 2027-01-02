@@ -3,6 +3,7 @@ from argparse import Namespace
 import json
 from pathlib import Path
 import tempfile
+import tomllib
 import subprocess
 import unittest
 from unittest.mock import patch
@@ -10,6 +11,33 @@ from unittest.mock import patch
 import gui_fixture
 
 from desktop_file_pairs import ORDERS, measure, summary
+
+
+class StackProfiles(unittest.TestCase):
+    def test_release_boot_paths_and_paired_control(self):
+        root = Path(__file__).resolve().parents[1]
+        with (root / "crates/orbita-kernel/Cargo.toml").open("rb") as source:
+            features = tomllib.load(source)["features"]
+
+        def enabled(name):
+            result = set()
+            pending = [name]
+            while pending:
+                item = pending.pop()
+                if item not in result:
+                    pending.extend(features.get(item, []))
+                    result.add(item)
+            return result
+
+        for mode in ("default", "installed", "live-usb-ram-only", "desktop-usb-release", "live-telegram"):
+            with self.subTest(mode=mode):
+                active = enabled(mode)
+                self.assertIn("command-stack", active)
+                self.assertIn("orbita-arch-x86_64/stack-stop", active)
+                self.assertFalse(active & {"test-v2-stack-profile", "test-kit"})
+        self.assertNotIn("command-stack", enabled("test-v2-stack-profile"))
+        self.assertIn("command-stack", enabled("test-v2-stack"))
+        self.assertIn("test-v2-stack-profile", enabled("test-v2-stack"))
 
 
 class Boot(unittest.TestCase):
