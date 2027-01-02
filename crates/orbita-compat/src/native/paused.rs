@@ -142,4 +142,81 @@ mod tests {
             Err(Error::Address)
         );
     }
+
+    #[test]
+    fn dialog_capture_skips_uncommitted_pages_and_restores_only_live_application_bytes() {
+        struct Data {
+            base: u64,
+            pages: Vec<u8>,
+            other: Vec<u8>,
+        }
+        impl Host for Data {
+            fn read(&self, at: u64, n: usize) -> Option<&[u8]> {
+                if at < self.base {
+                    return self.other.get(..n);
+                }
+                let offset = (at - self.base) as usize;
+                if n != SIZE || !matches!(offset / SIZE, 1 | 3) {
+                    return None;
+                }
+                self.pages.get(offset..)?.get(..n)
+            }
+            fn write(&mut self, at: u64, bytes: &[u8]) -> bool {
+                if at < self.base {
+                    return bytes == ZERO;
+                }
+                let offset = (at - self.base) as usize;
+                assert_eq!(bytes.len(), SIZE);
+                assert!(matches!(offset / SIZE, 1 | 3));
+                self.pages[offset..offset + SIZE].copy_from_slice(bytes);
+                true
+            }
+            fn nanos(&self) -> u64 {
+                0
+            }
+            fn unix(&self) -> Option<u64> {
+                None
+            }
+            fn random(&mut self, _: &mut [u8]) -> bool {
+                false
+            }
+        }
+        for ia32 in [true, false] {
+            let image = if ia32 {
+                include_bytes!("../../tests/examples/window32.exe").as_slice()
+            } else {
+                include_bytes!("../../tests/examples/window.exe").as_slice()
+            };
+            let task = crate::Task::new("window.exe", image.to_vec(), &[])
+                .unwrap()
+                .with_window()
+                .unwrap();
+            let program = if ia32 {
+                task.native_ia32()
+            } else {
+                task.native_window()
+            }
+            .unwrap()
+            .unwrap();
+            let mut heap = WinHeap::for_program(&program);
+            let base = heap.reserve(5 * PAGE).unwrap();
+            let mut host = Data {
+                base,
+                pages: vec![0; 5 * SIZE],
+                other: vec![0; STACK_SIZE as usize],
+            };
+            for i in [1, 3] {
+                heap.commit(base + i * PAGE, PAGE, |_, _| true).unwrap();
+                host.pages[i as usize * SIZE + 9] = i as u8;
+            }
+            let saved = SavedPages::capture(&program, &heap, &host).unwrap();
+            assert_eq!(saved.bytes(), 2 * SIZE);
+            host.pages.fill(0);
+            saved.restore(&mut host).unwrap();
+            assert_eq!(host.pages[SIZE + 9], 1);
+            assert_eq!(host.pages[3 * SIZE + 9], 3);
+            assert_eq!(heap.commit(base, 5 * PAGE, |_, _| true), Ok(base));
+            assert!(heap.allows(base, 5 * SIZE));
+        }
+    }
 }

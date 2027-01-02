@@ -25,6 +25,15 @@ pub trait Host: Send {
     fn allocate(&mut self, _length: u64) -> Option<u64> {
         None
     }
+    /// Reserve a private address range without installing any pages.
+    fn reserve_windows(&mut self, _length: u64) -> Option<u64> {
+        None
+    }
+    /// Commit only missing pages from one reservation and preserve existing
+    /// bytes. An invalid interval returns the Windows address error.
+    fn commit_windows(&mut self, _address: u64, _length: u64) -> Result<u64, crate::Error> {
+        Err(crate::Error::Service)
+    }
     /// Release a previous whole allocation of this process.
     fn release(&mut self, _address: u64) -> bool {
         false

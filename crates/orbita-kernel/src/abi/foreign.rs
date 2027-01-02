@@ -225,6 +225,25 @@ impl Host for Memory {
         })
     }
 
+    fn reserve_windows(&mut self, length: u64) -> Option<u64> {
+        self.windows.reserve(length)
+    }
+
+    fn commit_windows(&mut self, address: u64, length: u64) -> Result<u64, orbita_compat::Error> {
+        let root = self.root;
+        let mut changed = false;
+        let base = self.windows.commit(address, length, |at, size| {
+            changed = true;
+            map(root, at, size, 0, &[], 3).is_ok()
+        })?;
+        if changed {
+            // SAFETY: this blocked private root owns every newly mapped
+            // interval. One invalidation covers all gaps in the request.
+            unsafe { paging_setup::switch_cr3(root) };
+        }
+        Ok(base)
+    }
+
     fn release(&mut self, address: u64) -> bool {
         self.windows.release(address, |base, length| {
             let mut cursor = 0;

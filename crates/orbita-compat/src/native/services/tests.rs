@@ -9,6 +9,8 @@ use alloc::vec;
 // Four private low pages, the last followed by a guard. Count allocations
 // to detect reinitialization of the C runtime between calls.
 struct User {
+    windows: crate::native::WinHeap,
+    installed: Vec<(u64, u64)>,
     data: Vec<u8>,
     allocations: usize,
     release_attempts: usize,
@@ -23,6 +25,8 @@ impl User {
         Self {
             data: vec![0; 4 * PAGE as usize],
             allocations: 0,
+            windows: crate::native::WinHeap::default(),
+            installed: Vec::new(),
             release_attempts: 0,
             can_release: false,
             now: 0,
@@ -40,9 +44,21 @@ impl Host for User {
         self.allocations += 1;
         Some(LOW)
     }
+    fn reserve_windows(&mut self, length: u64) -> Option<u64> {
+        self.windows.reserve(length)
+    }
+    fn commit_windows(&mut self, address: u64, length: u64) -> Result<u64> {
+        self.windows.commit(address, length, |p, n| {
+            self.installed.push((p, n));
+            true
+        })
+    }
     fn release(&mut self, base: u64) -> bool {
         self.release_attempts += 1;
-        if !self.can_release || base != LOW || self.allocations != 1 {
+        if base != LOW {
+            return self.windows.release(base, |_, _| true);
+        }
+        if !self.can_release || self.allocations != 1 {
             return false;
         }
         self.allocations = 0;
@@ -608,6 +624,66 @@ fn both_windows_abis_can_retry_a_declined_allocation() {
         assert_eq!(host.read(count, 4), Some(b"keep".as_slice()));
         assert_eq!(host.allocations, 1);
         assert!(engine.finish(0).is_ok());
+    }
+}
+
+#[test]
+fn both_abis_preserve_full_reservation_and_commit_arguments_and_last_error() {
+    use WinCall::{Allocate, LastError, Release, SetError};
+    let imports = [Allocate, LastError, Release, SetError];
+    for ia32 in [true, false] {
+        let mut host = User::new();
+        if ia32 {
+            let image = include_bytes!("../../../tests/examples/hello32.exe");
+            let task = Task::new("hello.exe", image.to_vec(), &[]).unwrap();
+            host.windows =
+                crate::native::WinHeap::for_program(&task.native_ia32().unwrap().unwrap());
+        }
+        let stack = Stack::windows(b"split.exe\0", &imports).unwrap();
+        let mut engine = Services::windows(&stack, None, &imports, None).unwrap();
+        let mut invoke = |call, args: &[u64]| invoke_abi(&mut engine, &mut host, ia32, call, args);
+        let high = 1u64 << 32;
+        let size = if ia32 { high - 1 } else { high + 1 };
+        let null = Action::Resume(0);
+        for flags in [0x2000, 0x1000] {
+            assert_eq!(invoke(Allocate, &[0, 0, flags, 4]), null);
+            assert_eq!(invoke(LastError, &[]), Action::Resume(87));
+        }
+        assert_eq!(invoke(Allocate, &[0, size, 0x2000, 4]), null);
+        assert_eq!(invoke(LastError, &[]), Action::Resume(8));
+        assert_eq!(invoke(SetError, &[0xabcd]), null);
+        let Action::Resume(a) = invoke(Allocate, &[0, 3 * PAGE, high | 0x2000, high | 4]) else {
+            panic!()
+        };
+        assert_eq!(
+            a,
+            if ia32 {
+                64 << 20
+            } else {
+                crate::native::BASE + (64 << 20)
+            }
+        );
+        assert_eq!(invoke(LastError, &[]), Action::Resume(0xabcd));
+        for (p, n) in [(a - 1, 2), (a, size), (a + 3 * PAGE - 1, 2)] {
+            assert_eq!(invoke(Allocate, &[p, n, 0x1000, 4]), null);
+            assert_eq!(invoke(LastError, &[]), Action::Resume(487));
+        }
+        if !ia32 {
+            assert_eq!(invoke(Allocate, &[u64::from(a as u32), 1, 0x1000, 4]), null);
+            assert_eq!(invoke(LastError, &[]), Action::Resume(487));
+        }
+        let unaligned = [a + 2 * PAGE - 1, 2, high | 0x1000, high | 4];
+        for _ in 0..2 {
+            assert_eq!(invoke(Allocate, &unaligned), Action::Resume(a + PAGE));
+        }
+        assert_eq!(invoke(Release, &[a + PAGE, 0, 0x8000]), null);
+        assert_eq!(invoke(LastError, &[]), Action::Resume(487));
+        assert_eq!(invoke(Release, &[a, 0, 0x8000]), Action::Resume(1));
+        assert_eq!(invoke(Allocate, &unaligned), null);
+        assert_eq!(invoke(LastError, &[]), Action::Resume(487));
+        assert_eq!(host.installed, [(a + PAGE, 2 * PAGE)]);
+        assert!(host.windows.blocks().next().is_none());
+        assert!(!engine.failed());
     }
 }
 

@@ -1,5 +1,7 @@
 //! Virtual ranges backed by owned Rust vectors or one checked, stopped
 //! address space. Writes cannot target code or read-only data.
+mod reservation;
+pub(crate) use reservation::Reservation;
 mod sparse;
 mod stack;
 use super::{Error, Result};
@@ -185,6 +187,23 @@ impl<'a> Memory<'a> {
             return false;
         };
         self.sparse.release(internal)
+    }
+
+    pub fn virtual_reserve(&mut self, length: u64) -> Result<u64> {
+        if let Some(host) = self.native.as_mut() {
+            return host.reserve_windows(length).ok_or(Error::Limit);
+        }
+        let base = self.sparse.reserve_empty(length)?;
+        Ok(self.external(base))
+    }
+
+    pub fn virtual_commit(&mut self, address: u64, length: u64) -> Result<u64> {
+        if let Some(host) = self.native.as_mut() {
+            return host.commit_windows(address, length);
+        }
+        let address = self.internal(address)?;
+        let base = self.sparse.commit(address, length)?;
+        Ok(self.external(base))
     }
 
     pub fn virtual_alloc(&mut self, length: u64) -> Result<u64> {

@@ -654,12 +654,26 @@ impl Console {
             Api::MultiByteToWideChar | Api::WideCharToMultiByte => self.convert(mem, api, args, sp),
             // The address and SIZE_T are pointer-sized. Only the two DWORD
             // flags ignore the high halves of Win64 argument registers.
-            Api::VirtualAlloc if a == 0 && c as u32 == 0x3000 && d as u32 == 4 => {
+            Api::VirtualAlloc if d as u32 == 4 => {
+                const COMMIT: u32 = 0x1000;
+                const RESERVE: u32 = 0x2000;
+                const BOTH: u32 = COMMIT | RESERVE;
+                let flags = c as u32;
+                if !matches!((a, flags), (0, RESERVE | BOTH) | (_, COMMIT)) {
+                    return Err(Error::Service);
+                }
                 if b == 0 {
                     return self.failure(87); // ERROR_INVALID_PARAMETER
                 }
-                match mem.virtual_alloc(b) {
-                    Err(Error::Limit) => self.failure(8), // ERROR_NOT_ENOUGH_MEMORY
+                let result = match (a, flags) {
+                    (0, RESERVE) => mem.virtual_reserve(b),
+                    // Windows implicitly reserves a NULL MEM_COMMIT request.
+                    (0, _) => mem.virtual_alloc(b),
+                    _ => mem.virtual_commit(a, b),
+                };
+                match result {
+                    Err(Error::Address) => self.failure(487), // ERROR_INVALID_ADDRESS
+                    Err(Error::Limit) => self.failure(8),     // ERROR_NOT_ENOUGH_MEMORY
                     result => result.map(Reply::Value),
                 }
             }

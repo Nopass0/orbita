@@ -1,7 +1,7 @@
 //! Windows private allocations use virtual page numbers as map keys.
 //! Untouched bytes read as zero. A page materializes only when a write
 //! would change it. No address in this range is ever executable.
-use super::{Error, HEAP_BASE, PAGE, Result};
+use super::{Error, HEAP_BASE, PAGE, Reservation, Result};
 use alloc::{collections::BTreeMap, vec::Vec};
 
 pub(super) const BASE: u64 = HEAP_BASE - 64 * 1024 * 1024;
@@ -10,16 +10,24 @@ const BLOCK: usize = PAGE as usize;
 
 #[derive(Default)]
 pub(super) struct Sparse {
-    ranges: Vec<core::ops::Range<u64>>,
+    ranges: Vec<Reservation>,
     pages: BTreeMap<u64, Vec<u8>>,
 }
 
 impl Sparse {
     pub fn reserve(&mut self, bytes: u64) -> Result<u64> {
+        self.insert(bytes, true)
+    }
+
+    pub fn reserve_empty(&mut self, bytes: u64) -> Result<u64> {
+        self.insert(bytes, false)
+    }
+
+    fn insert(&mut self, bytes: u64, committed: bool) -> Result<u64> {
         if self.ranges.len() >= 64 || bytes == 0 {
             return Err(Error::Limit);
         }
-        let last = self.ranges.last().map_or(BASE, |span| span.end);
+        let last = self.ranges.last().map_or(BASE, |span| span.range.end);
         let start = (last + GRANULARITY - 1) & !(GRANULARITY - 1);
         let size = bytes.checked_add(PAGE - 1).ok_or(Error::Limit)? & !(PAGE - 1);
         let end = start
@@ -27,8 +35,15 @@ impl Sparse {
             .filter(|end| *end <= HEAP_BASE)
             .ok_or(Error::Limit)?;
         self.ranges.try_reserve(1).map_err(|_| Error::Limit)?;
-        self.ranges.push(start..end);
+        self.ranges.push(Reservation::new(start..end, committed));
         Ok(start)
+    }
+
+    pub fn commit(&mut self, address: u64, length: u64) -> Result<u64> {
+        let i = self.ranges.partition_point(|r| r.range.end <= address);
+        let span = self.ranges.get_mut(i).ok_or(Error::Address)?;
+        // Backing pages remain implicit zeroes until a nonzero write.
+        span.commit(address, length, |_, _| true)
     }
 
     // Never recycle guest pointers. Keep a zero-length tombstone at
@@ -37,13 +52,13 @@ impl Sparse {
         let Some(span) = self
             .ranges
             .iter_mut()
-            .find(|span| span.start == base && !span.is_empty())
+            .find(|span| span.range.start == base && !span.range.is_empty())
         else {
             return false;
         };
-        let pages = span.start / PAGE..span.end / PAGE;
+        let pages = span.range.start / PAGE..span.range.end / PAGE;
         self.pages.retain(|key, _| !pages.contains(key));
-        span.start = span.end;
+        *span = Reservation::new(span.range.end..span.range.end, false);
         true
     }
 
@@ -52,9 +67,9 @@ impl Sparse {
     }
 
     fn validate(&self, address: u64, len: usize) -> Result<()> {
-        let index = self.ranges.partition_point(|r| r.end <= address);
+        let index = self.ranges.partition_point(|r| r.range.end <= address);
         let range = self.ranges.get(index).ok_or(Error::Address)?;
-        if address < range.start || range.end - address < len as u64 {
+        if !range.allows(address, len) {
             return Err(Error::Address);
         }
         Ok(())

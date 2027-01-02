@@ -584,7 +584,7 @@ mod tests {
         for invalid in [
             [1, 4096, 0x3000, 4],
             [0, 4096, 0x3000, 0x40],
-            [0, 4096, 0x1000, 4],
+            [1, 4096, 0x2000, 4],
         ] {
             assert_eq!(
                 console.windows(&mut mem, Api::VirtualAlloc, invalid, p),
@@ -616,5 +616,44 @@ mod tests {
         let _ = mem.allocate(248 * 1024).unwrap();
         assert_eq!(mem.write(base + 16384, b"a"), Err(Error::Limit));
         assert!(mem.release(base, 64 << 20).is_err());
+    }
+
+    #[test]
+    fn reserved_pages_are_unavailable_until_a_successful_commit_on_both_abis() {
+        for image in [
+            include_bytes!("../../tests/examples/hello.exe").as_slice(),
+            include_bytes!("../../tests/examples/hello32.exe").as_slice(),
+        ] {
+            let mut mem = Memory::new(&Plan::read(image).unwrap()).unwrap();
+            let mut console = Console::default();
+            let mut alloc = |mem: &mut Memory<'_>, base, size, flags| {
+                let answer =
+                    console.windows(mem, Api::VirtualAlloc, [base, size, flags, 4], STACK_BASE);
+                let Ok(Reply::Value(result)) = answer else {
+                    panic!()
+                };
+                (result, console.last_error)
+            };
+            let (base, _) = alloc(&mut mem, 0, 4 * 4096, 0x2000);
+            assert_ne!(base, 0);
+            assert_eq!(base % 65536, 0);
+            assert_eq!(mem.number(base, 4), Err(Error::Address));
+            assert_eq!(mem.store(base, 4, 1), Err(Error::Address));
+            assert_eq!(alloc(&mut mem, base + 4095, 2, 0x1000).0, base);
+            assert_eq!(mem.number(base + 4092, 8).unwrap(), 0);
+            mem.store(base + 4092, 8, 0x11223344aabbccdd).unwrap();
+            assert_eq!(alloc(&mut mem, base + 4095, 8194, 0x1000).0, base);
+            assert_eq!(mem.number(base + 4092, 8).unwrap(), 0x11223344aabbccdd);
+            assert_eq!(mem.number(base + 16380, 4).unwrap(), 0);
+            assert_eq!(alloc(&mut mem, base + 16383, 2, 0x1000), (0, 487));
+            assert_eq!(alloc(&mut mem, base, 0, 0x1000), (0, 87));
+            assert!(mem.fetch(base).is_err());
+            assert!(mem.virtual_free(base));
+            assert_eq!(mem.number(base + 4092, 8), Err(Error::Address));
+            assert_eq!(alloc(&mut mem, base, 1, 0x1000), (0, 487));
+            let (auto, _) = alloc(&mut mem, 0, 1, 0x1000);
+            assert!(auto > base);
+            assert_eq!(mem.number(auto, 8).unwrap(), 0);
+        }
     }
 }
