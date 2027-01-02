@@ -139,7 +139,9 @@ impl Session {
         if greeting && !(from_bus && msg.member == "Hello") {
             return Err(());
         }
-        let (sender, result) = if from_bus {
+        let (sender, result) = if msg.interface == "org.freedesktop.DBus.Peer" && msg.member == "Ping" {
+            ping(&msg)
+        } else if from_bus {
             (BUS, self.bus(&msg, guid, &mut body))
         } else if matches!(msg.dest, notice::NAME | notice::ID) && msg.path == notice::PATH {
             (
@@ -289,7 +291,6 @@ impl Session {
             return Err(Error::Invalid);
         }
         match (m.interface, m.member, m.signature) {
-            ("org.freedesktop.DBus.Peer", "Ping", "") => Ok(""),
             ("org.freedesktop.DBus.Introspectable", "Introspect", "") => {
                 out.string(notice::INTROSPECT);
                 Ok("s")
@@ -324,6 +325,28 @@ impl Session {
             ("" | notice::NAME, "CloseNotification" | "Notify", _) => Err(Error::Invalid),
             _ => Err(Error::Unknown),
         }
+    }
+}
+
+// Peer.Ping probes the connection, independent of the exported object's
+// path. A peer is one of this bus's own services, never another client.
+fn ping(m: &Message<'_>) -> (&'static str, core::result::Result<&'static str, Error>) {
+    let sender = match m.dest {
+        BUS => BUS,
+        notice::NAME | notice::ID => notice::ID,
+        portal::NAME | portal::ID => portal::ID,
+        _ => return (BUS, Err(Error::Missing)),
+    };
+    let path = m.path == "/"
+        || m.path.strip_prefix('/').is_some_and(|rest| {
+            rest.split('/').all(|part| {
+                !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            })
+        });
+    if path && m.signature.is_empty() && m.body.is_empty() {
+        (sender, Ok(""))
+    } else {
+        (sender, Err(Error::Invalid))
     }
 }
 

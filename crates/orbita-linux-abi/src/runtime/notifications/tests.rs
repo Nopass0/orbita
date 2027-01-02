@@ -315,6 +315,9 @@ fn stream_carries_hello_and_notifications_without_shared_descriptors() {
     assert_eq!(client.pump(GUID, &mut center), Err(()));
 }
 
+#[path = "peer_tests.rs"]
+mod peer;
+
 #[cfg(all(target_os = "linux", feature = "tools"))]
 #[path = "interop.rs"]
 mod interop;

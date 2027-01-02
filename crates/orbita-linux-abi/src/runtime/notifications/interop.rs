@@ -71,6 +71,16 @@ fn glib_gdbus_can_read_the_private_settings_portal() {
     }
 }
 
+#[test]
+#[ignore = "requires Linux UID 1000 and /usr/bin/gdbus"]
+fn glib_gdbus_pings_known_private_peers() {
+    for name in ["org.freedesktop.DBus", portal::NAME, notice::NAME] {
+        let (reply, center) = invoke(name, "/", "org.freedesktop.DBus.Peer.Ping", &[]);
+        assert_eq!(reply, "()");
+        assert!(center.posted.is_empty() && center.closed.is_empty());
+    }
+}
+
 fn invoke(name: &str, path_name: &str, method: &str, args: &[&str]) -> (String, TestCenter) {
     let mut nonce = [0; 16];
     getrandom::fill(&mut nonce).unwrap();
