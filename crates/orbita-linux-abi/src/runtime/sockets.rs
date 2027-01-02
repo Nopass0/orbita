@@ -608,11 +608,8 @@ impl Machine<'_> {
         match n {
             42 => {
                 let dest = Address::read(&self.vm, &self.fs, &self.cwd, b, c, false)?;
-                if let Some(path) = dest.path()
-                    && self.domain.contains(path)
-                {
-                    // Connecting to a pathname socket requires write access.
-                    self.socket_access(path, 2)?;
+                if let Some(path) = dest.path() {
+                    self.socket_target(path, dest.registered(&self.domain), dest.requires_directory())?;
                 }
                 let stream = named.connect(&self.domain, dest, pid)?;
                 s.connected = Endpoint::Local(stream);
@@ -624,7 +621,7 @@ impl Machine<'_> {
                 // Abstract addresses create no inode or directory event.
                 let path = addr.path().map(String::from);
                 if let Some(name) = path.as_deref() {
-                    self.socket_access(crate::store::parent(name), 3)?;
+                    self.socket_creation(name, addr.requires_directory())?;
                 }
                 let result = named.bind(&mut self.domain, addr, pid)?;
                 if let Some(name) = path {

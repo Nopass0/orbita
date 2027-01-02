@@ -59,6 +59,60 @@ impl Machine<'_> {
         }
     }
 
+    // Resolve socket errors in the private tree only. A miss in the
+    // registry must never perform a probe in a lent desktop folder.
+    fn socket_parents(&self, path: &str) -> super::Result<()> {
+        if self.desktop_path(path) {
+            return Err(2);
+        }
+        for (end, _) in path.match_indices('/') {
+            let prefix = &path[..end.max(1)];
+            if !self.fs.dirs.contains(prefix) {
+                return Err(self.directory_error(prefix));
+            }
+            self.check_owner(prefix, 1)?;
+        }
+        Ok(())
+    }
+
+    pub(in crate::runtime) fn socket_creation(&self, path: &str, directory: bool) -> super::Result<()> {
+        self.socket_parents(path)?;
+        if self.fs.immutable_path(path) {
+            return Err(13);
+        }
+        if self.fs.links.contains_key(path) || self.fs.has_file(path) || self.fs.dirs.contains(path) {
+            return Err(98);
+        }
+        if directory {
+            return Err(if self.domain.contains(path) { 98 } else { 2 });
+        }
+        self.check_owner(store::parent(path), 2)
+    }
+
+    pub(in crate::runtime) fn socket_target(
+        &self,
+        path: &str,
+        registered: bool,
+        directory: bool,
+    ) -> super::Result<()> {
+        if registered {
+            // A directory suffix must not enqueue work on this listener.
+            self.socket_access(path, if directory { 0 } else { 2 })?;
+            return if directory { Err(20) } else { Ok(()) };
+        }
+        self.socket_parents(path)?;
+        if !self.fs.dirs.contains(path) {
+            let error = self.directory_error(path);
+            if directory || error != 20 {
+                return Err(error);
+            }
+        }
+        // A writable, existing non-socket is a refused connection. Check
+        // permission before reporting its type, without opening the file.
+        self.check_owner(path, 2)?;
+        Err(111)
+    }
+
     // Missing final names are the common case for library probes.
     pub(super) fn missing_path(&self, path: &str) -> i32 {
         let parent = store::parent(path);

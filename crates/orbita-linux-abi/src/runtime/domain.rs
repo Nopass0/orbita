@@ -30,6 +30,14 @@ impl Address {
         }
     }
 
+    pub(super) fn requires_directory(&self) -> bool {
+        self.raw.ends_with(b"/\0") || self.raw.ends_with(b"/.\0")
+    }
+
+    pub(super) fn registered(&self, registry: &Namespace) -> bool {
+        registry.0.contains_key(&self.key)
+    }
+
     pub(super) fn read(
         vm: &Memory,
         fs: &Store,
@@ -62,20 +70,7 @@ impl Address {
         let resolved = if bind {
             // Binding replaces neither a symlink nor its destination.
             let parent = fs.resolve(store::parent(&path))?;
-            if !fs.dirs.contains(&parent) {
-                return Err(2);
-            }
-            let path = store::path(&parent, path.rsplit('/').next().ok_or(22)?)?;
-            if fs.immutable_path(&path) {
-                return Err(13);
-            }
-            if fs.links.contains_key(&path)
-                || fs.has_file(&path)
-                || fs.dirs.contains(&path)
-            {
-                return Err(98);
-            }
-            path
+            store::path(&parent, path.rsplit('/').next().ok_or(22)?)?
         } else {
             fs.resolve(&path)?
         };

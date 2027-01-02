@@ -95,3 +95,96 @@ fn socket_checks_require_search_permission_on_the_session_directory() {
     assert_eq!(m.files(90, [p + 64, 0o700, 0, 0, 0, 0]), Ok(0));
     assert_eq!(m.network(42, [fd, p, LEN, 0, 0, 0]), Ok(0));
 }
+
+fn lookup_call(m: &mut Machine<'_>, kind: u64, at: u64, path: &str, number: u64) -> Result<u64, i32> {
+    let fd = m.network(41, [1, 0x80800 | kind, 0, 0, 0, 0]).unwrap();
+    m.vm.write(at, &[1, 0]).unwrap();
+    m.vm.write(at + 2, path.as_bytes()).unwrap();
+    let result = m.network(number, [fd, at, 2 + path.len() as u64, 0, 0, 0]);
+    m.files(3, [fd, 0, 0, 0, 0, 0]).unwrap();
+    result
+}
+
+#[test]
+fn lookup_connect_distinguishes_stale_missing_and_inaccessible_private_entries() {
+    for kind in [1, 5] {
+        let mut fs = Store::new();
+        fs.insert("/tmp/file", alloc::vec![]);
+        fs.insert("/tmp/readonly", alloc::vec![]);
+        fs.modes.insert("/tmp/readonly".into(), 0o400);
+        fs.mkdir_all("/tmp/denied");
+        fs.modes.insert("/tmp/denied".into(), 0o600);
+        fs.links.insert("/tmp/alias".into(), "file".into());
+        fs.links.insert("/tmp/dangling".into(), "missing".into());
+        fs.links.insert("/tmp/cycle".into(), "cycle".into());
+        let mut m = Machine::new(&mut fs, false);
+        let at = m.vm.allocate(4096, 4096, 3).unwrap();
+        assert_eq!(lookup_call(&mut m, kind, at, "/tmp/stale", 49), Ok(0));
+        for (path, code) in [
+            ("/tmp/missing", 2),
+            ("/tmp/dangling", 2),
+            ("/tmp/missing/child", 2),
+            ("/tmp/cycle", 40),
+            ("/tmp/stale", 111),
+            ("/tmp/file", 111),
+            ("/tmp/alias", 111),
+            ("/tmp", 111),
+            ("/tmp/readonly", 13),
+            ("/tmp/denied/absent", 13),
+            ("/tmp/file/child", 20),
+            ("/tmp/alias/", 20),
+            ("/tmp/stale/child", 20),
+        ] {
+            assert_eq!(lookup_call(&mut m, kind, at, path, 42), Err(code), "{path}");
+        }
+    }
+}
+
+#[test]
+fn lookup_bind_distinguishes_missing_and_non_directory_prefixes() {
+    for kind in [1, 5] {
+        let mut fs = Store::new();
+        fs.insert("/tmp/file", alloc::vec![]);
+        fs.modes.insert("/tmp/file".into(), 0o600);
+        fs.mkdir_all("/tmp/denied");
+        fs.modes.insert("/tmp/denied".into(), 0o600);
+        let mut m = Machine::new(&mut fs, false);
+        let at = m.vm.allocate(4096, 4096, 3).unwrap();
+        assert_eq!(lookup_call(&mut m, kind, at, "/tmp/stale", 49), Ok(0));
+        for (path, code) in [
+            ("/tmp/absent/child", 2),
+            ("/tmp/absent/", 2),
+            ("/tmp/absent/.", 2),
+            ("/tmp/stale/", 98),
+            ("/tmp/denied/child", 13),
+            ("/tmp/denied/absent/child", 13),
+            ("/tmp/file/child", 20),
+            ("/tmp/stale/child", 20),
+            ("/tmp/file", 98),
+        ] {
+            assert_eq!(lookup_call(&mut m, kind, at, path, 49), Err(code), "{path}");
+            assert!(!m.domain.contains(path));
+            assert!(!m.domain.contains("/tmp/absent"));
+        }
+    }
+}
+
+#[test]
+fn lookup_trailing_slash_never_connects_to_a_listener_or_enqueues_work() {
+    for kind in [1, 5] {
+        let mut fs = Store::new();
+        let mut m = Machine::new(&mut fs, false);
+        let at = m.vm.allocate(4096, 4096, 3).unwrap();
+        let server = m.network(41, [1, 0x80800 | kind, 0, 0, 0, 0]).unwrap();
+        let address = b"\x01\0/tmp/server\0";
+        m.vm.write(at, address).unwrap();
+        assert_eq!(m.network(49, [server, at, address.len() as u64, 0, 0, 0]), Ok(0));
+        assert_eq!(m.network(50, [server, 1, 0, 0, 0, 0]), Ok(0));
+        for path in ["/tmp/server/", "/tmp/server/."] {
+            assert_eq!(lookup_call(&mut m, kind, at, path, 42), Err(20));
+            assert_eq!(m.network(43, [server, 0, 0, 0, 0, 0]), Err(11));
+        }
+        assert_eq!(lookup_call(&mut m, kind, at, "/tmp/server", 42), Ok(0));
+        assert!(m.network(43, [server, 0, 0, 0, 0, 0]).is_ok());
+    }
+}
