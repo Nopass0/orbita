@@ -57,7 +57,7 @@ impl Chain {
     }
     pub(super) fn entered(&self) -> usize {
         self.started.len()
-            + self.call.as_ref().map_or(0, |f| f.entered.len())
+            + self.call.as_ref().map_or(0, formatter::Formatting::entered)
             + self.instance.as_ref().map_or(0, cache::Instance::completed)
             + self.map.as_ref().map_or(0, map_init::State::entered)
             + self

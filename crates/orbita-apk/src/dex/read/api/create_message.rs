@@ -171,8 +171,8 @@ impl Inherited {
         }
     }
     #[cfg(all(test, any(unix, windows)))]
-    pub(crate) fn formatter_sizes(&self) -> [(usize, usize); 10] {
-        [18, 19, 20, 21, 22, 23, 24, 25, 26, 27]
+    pub(crate) fn formatter_sizes(&self) -> [(usize, usize); 13] {
+        core::array::from_fn::<usize, 13, _>(|i| 18 + i)
             .map(|i| Self::generated(self.methods[i].as_ref().unwrap()))
     }
     #[cfg(all(test, any(unix, windows)))]

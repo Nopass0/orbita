@@ -1,6 +1,9 @@
 //! Resolve the covariant factory bridge and both constructors in the
 //! formatter's own DEX. The printer and parser are separate active uses.
 use super::*;
+#[path = "create_printer.rs"]
+mod printer;
+pub(crate) use printer::Printing;
 
 const DATE: &str = "Ljava/util/Date;";
 const SERIAL: &str = "Ljava/io/Serializable;";
@@ -29,6 +32,7 @@ pub(crate) struct Creation {
     pub parent: usize,
     pub printer: Part,
     pub parser: Part,
+    pub printing: Option<alloc::boxed::Box<Printing>>,
 }
 
 impl Creation {
@@ -45,6 +49,9 @@ impl Creation {
     ) -> Result<()> {
         for body in self.bodies() {
             body.append(self.file, methods, edges)?;
+        }
+        if let Some(printing) = &self.printing {
+            printing.append(methods, edges)?
         }
         Ok(())
     }
@@ -64,6 +71,9 @@ impl Creation {
             || !loader.external_definition(SERIAL)
         {
             return Err(Bad);
+        }
+        if let Some(printing) = &self.printing {
+            printing.validate(self, link, plan, loader)?
         }
         for part in [&self.printer, &self.parser] {
             for name in [&part.descriptor, &part.interface] {
@@ -296,6 +306,9 @@ pub(super) fn link(
         first,
         second,
         parent,
+        printing: printer::link(s, class.file, &printer)
+            .ok()
+            .map(alloc::boxed::Box::new),
         printer,
         parser,
     })

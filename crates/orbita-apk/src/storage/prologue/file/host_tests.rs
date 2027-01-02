@@ -13,7 +13,7 @@ fn checked(plan: &Bootstrap, ordinary: bool, zone: crate::TimeZone) -> Result<(u
     }
     let code = plan.native_image()?.code().len();
     assert!(text.contains(&alloc::format!(
-        "entered=43 completed=31 calls=2047 steps=2744 stores=13 code={code}"
+        "entered=48 completed=34 calls=2064 steps=2784 stores=13 code={code}"
     )));
     assert!(text.contains("defer_resume=3/18884 calls=12 steps=12 component=24718 calls=3 steps=3 query=24715 calls=7 steps=8"));
     assert!(text.contains(
@@ -60,7 +60,7 @@ fn checked(plan: &Bootstrap, ordinary: bool, zone: crate::TimeZone) -> Result<(u
     assert!(text.contains("cache_class returned=4/33086 field=43014 next_allocation=4/6145"));
     assert!(text.contains("cache_object allocated=4/6145 parent=4/33087 returned=4/32902 base=5617 member=43015 map=2/4128 capacity=7 control=16 calls=13 steps=36"));
     assert!(text.contains("format_class returned=4/32905 field=42934 next_call=4/32927"));
-    assert!(text.contains("format_call entered=4/32927 cache=42934 virtual=4/33093 pattern=14074 locale=221 calls=46 steps=88 returned=4/6455 Ljava/util/TimeZone;->getDefault()Ljava/util/TimeZone;"));
+    assert!(text.contains("format_call entered=4/32927 cache=42934 virtual=4/33093 pattern=14074 locale=221 calls=63 steps=128 returned=4/6455 Ljava/util/TimeZone;->getDefault()Ljava/util/TimeZone;"));
     assert!(text.contains(&alloc::format!(
         "time_zone id={} fallback={} allocated=4/6174",
         zone.id(),
@@ -70,8 +70,14 @@ fn checked(plan: &Bootstrap, ordinary: bool, zone: crate::TimeZone) -> Result<(u
     assert!(text.contains("map_get entered=2/4152 table=970 index=7 node=359 spread=4178 invoking=2/9355 Ljava/lang/Object;->hashCode()I"));
     assert!(text.contains("key_hash returned=4/33085 field=43011 invoke=5622 elements=-1552315004,70702,3117319 result=1249588365 invoking=2/4178"));
     assert!(text.contains("map_miss spread=2/4178 result=1249607414 field=970 loaded=0 returned=2/4152 value=null invoking=4/33088"));
-    assert!(text.contains("format_object bridge=4/32903 factory=32904 allocated=6146 constructors=32906,32907 date=null base=6124 next_allocation=4/6173 clinit=33058"));
+    assert!(text.contains("format_object bridge=4/32903 factory=32904 allocated=6146 constructors=32906,32907 date=null base=6124 requested=4/6173 clinit=33058"));
     assert!(text.contains("format_fields dex=4 printer=6173 field=42936 ctor=33059 parser=6156 field=42935 ctor=32972 clinit=32970"));
+    assert!(
+        text.contains(
+            "printer_cache returned=4/33058 field=43004 map=2/4128 capacity=7 control=16"
+        )
+    );
+    assert!(text.contains("printer allocated=4/6173 constructor=33059 base=5617 fields=43007,43009,43005 init=33076 waiting=4/33078"));
     assert!(text.contains("format_bindings dex=4 locale=6384 key=6174 ctor=33083 get=6521 create=33088 bridge=32903 put=6522"));
     assert!(text.contains("field=774 applicationLoaderInstance=Application"));
     assert!(text.contains("field=771 applicationContext=Application"));

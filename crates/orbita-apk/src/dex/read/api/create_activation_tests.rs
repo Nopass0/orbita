@@ -333,6 +333,30 @@ fn verified_foss_initializer_bodies_reject_wrong_cross_file_calls() {
         copied[pos] ^= mask;
     }
     assert!(check(&copied).unwrap().dispatch.unwrap().creation.is_some());
+    let bound = |bytes: &[u8]| {
+        check(bytes)
+            .ok()
+            .and_then(|p| p.dispatch)
+            .and_then(|d| d.creation)
+            .is_some_and(|c| c.printing.is_some())
+    };
+    assert!(bound(&copied));
+    for (start, units) in [(0x3e38ac, 9), (0x3e38d0, 13), (0x3e38fc, 37)] {
+        for offset in (0..units).map(|i| 16 + 2 * i).chain([0, 2, 4, 6, 12]) {
+            copied[start + offset] ^= 1;
+            assert!(!bound(&copied), "accepted printer {start:#x} at {offset}");
+            copied[start + offset] ^= 1;
+        }
+    }
+    for pos in [
+        9418350, 9418356, 9418358, 9418361, 9418363, 9418366, 9418398, 9418502, 798996, 798998,
+        799004, 799006, 799012, 799014, 799020, 799022, 799028, 799030, 799036, 799038,
+    ] {
+        copied[pos] ^= 1;
+        assert!(!bound(&copied), "accepted printer member {pos}");
+        copied[pos] ^= 1;
+    }
+    assert!(bound(&copied));
     let hash = call.hash.as_ref().expect("key hash method");
     assert_eq!((hash.file, hash.method.id, hash.element), (4, 33085, 5622));
     for pos in (0..31)

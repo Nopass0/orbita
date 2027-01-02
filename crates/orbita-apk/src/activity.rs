@@ -409,6 +409,8 @@ enum Value {
     FormatKeyArray,
     #[cfg(feature = "stream-launch")]
     DateFormat,
+    #[cfg(feature = "stream-launch")]
+    DatePrinter,
     Failure(crate::dex::ProviderFailure, Option<u16>),
     PackageLoader,
     Inflater,

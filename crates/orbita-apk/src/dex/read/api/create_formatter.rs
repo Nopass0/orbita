@@ -8,7 +8,7 @@ mod hash;
 pub(crate) use hash::HashMethod;
 #[path = "create_format_object.rs"]
 mod object;
-pub(crate) use object::Creation;
+pub(crate) use object::{Creation, Printing};
 
 const ZONE: &str = "Ljava/util/TimeZone;";
 const LOCALE: &str = "Ljava/util/Locale;";
@@ -31,7 +31,7 @@ pub(crate) struct Dispatch {
     pub keys_field: u16,
     pub hash_field: u16,
     pub hash: Option<HashMethod>,
-    pub creation: Option<Creation>,
+    pub creation: Option<alloc::boxed::Box<Creation>>,
     pub get: usize,
     pub create: usize,
     pub bridge: u16,
@@ -388,7 +388,9 @@ pub(super) fn link(
         get,
         create: usize::from(create),
         bridge,
-        creation: object::link(s, def, class, child, bridge).ok(),
+        creation: object::link(s, def, class, child, bridge)
+            .ok()
+            .map(alloc::boxed::Box::new),
         insert,
         key_class,
     })

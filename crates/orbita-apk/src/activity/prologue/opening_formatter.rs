@@ -8,11 +8,13 @@ mod key_hash;
 mod lookup;
 #[path = "opening_format_object.rs"]
 mod object;
+#[path = "opening_printer.rs"]
+mod printer;
 
 pub(super) struct Formatting {
     pub(super) calls: usize,
     steps: usize,
-    pub(super) entered: Vec<usize>,
+    entered: Vec<usize>,
     params: [Value; 2],
     arguments: Option<[Value; 4]>,
     zone: Option<(usize, crate::TimeZone)>,
@@ -26,6 +28,7 @@ pub(super) struct Formatting {
     computed: Option<key_hash::Hashed>,
     miss: Option<lookup::Miss>,
     creation: Option<object::Creating>,
+    printer: Option<printer::Printer>,
 }
 impl Formatting {
     fn step(&mut self, event: &mut Event<'_>, active: &mut linked::Active<'_>) -> Result<Op> {
@@ -34,10 +37,14 @@ impl Formatting {
         self.steps += cost;
         Ok(op)
     }
+    pub(super) fn entered(&self) -> usize {
+        self.entered.len() + self.printer.as_ref().map_or(0, printer::Printer::repeated)
+    }
     pub(super) fn completed(&self) -> usize {
         usize::from(self.returned.is_some())
             + usize::from(self.computed.is_some())
             + 2 * usize::from(self.miss.is_some())
+            + self.printer.as_ref().map_or(0, printer::Printer::completed)
     }
 
     pub(super) fn validate(&self, body: &Inherited, chain: &Chain) -> Result<()> {
@@ -53,7 +60,9 @@ impl Formatting {
                 .chain(plan.search().map(|s| s.key()))
                 .chain(plan.key_hash().map(|h| h.key()))
                 .chain(plan.spread_key())
-                .chain(plan.creation().into_iter().flat_map(|c| c.keys())))
+                .chain(plan.creation().into_iter().flat_map(|c| c.keys()))
+                .chain(plan.printing().into_iter().flat_map(|p| p.keys())))
+            || self.printer.is_some() != plan.printing().is_some()
             || self.creation.is_some() != plan.creation().is_some()
             || self.miss.is_some() != plan.spread_key().is_some()
             || self.computed.is_some() != plan.key_hash().is_some()
@@ -84,6 +93,9 @@ impl Formatting {
         }
         if let Some(state) = &self.creation {
             state.validate(body, self.params)?
+        }
+        if let Some(state) = &self.printer {
+            state.validate(body, chain, self.params)?
         }
         Ok(())
     }
@@ -119,6 +131,9 @@ impl Formatting {
             miss.report(body, out)?
         }
         if let Some(state) = &self.creation {
+            state.report(body, out)?
+        }
+        if let Some(state) = &self.printer {
             state.report(body, out)?
         }
         writeln!(out,"APK prologue format_bindings dex={} locale={} key={} ctor={} get={} create={} bridge={} put={}",
@@ -160,6 +175,7 @@ impl Event<'_> {
             computed: None,
             miss: None,
             creation: None,
+            printer: None,
         };
         let mut active = self.enter_linked(body, app, factory, &params)?;
         let Op::Startup(StartupOp::ReadStatic {

@@ -149,9 +149,12 @@ pub(crate) struct Plan {
     pub source: Definition,
 }
 impl Plan {
+    pub(crate) fn printing(&self) -> Option<&formatter::Printing> {
+        self.creation()?.printing.as_deref()
+    }
     pub(crate) fn creation(&self) -> Option<&formatter::Creation> {
         self.spread_key()?;
-        self.dispatch.as_ref()?.creation.as_ref()
+        self.dispatch.as_ref()?.creation.as_deref()
     }
     pub(crate) fn spread_key(&self) -> Option<usize> {
         self.key_hash()?;
@@ -177,6 +180,7 @@ impl Plan {
             .chain(self.key_hash().map(|m| m.key()))
             .chain(self.spread_key())
             .chain(self.creation().into_iter().flat_map(|c| c.keys()))
+            .chain(self.printing().into_iter().flat_map(|p| p.keys()))
     }
     pub(super) fn append(
         &self,

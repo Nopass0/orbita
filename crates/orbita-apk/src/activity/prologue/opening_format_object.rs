@@ -1,6 +1,6 @@
 //! Continue the miss through the actual virtual bridge and constructor
 //! delegation. Neither the bridge nor either constructor has returned
-//! while the requested printer class still needs initialization.
+//! while the requested printer is under construction.
 use super::*;
 
 pub(super) struct Creating {
@@ -42,14 +42,14 @@ impl Creating {
             .as_ref()
             .and_then(|p| p.creation())
             .ok_or(Bad)?;
-        writeln!(out,"APK prologue format_object bridge={}/{} factory={} allocated={} constructors={},{} date=null base={} next_allocation={}/{} clinit={}",
+        writeln!(out,"APK prologue format_object bridge={}/{} factory={} allocated={} constructors={},{} date=null base={} requested={}/{} clinit={}",
             c.file,c.bridge.id,c.factory.id,self.kind,c.first.id,c.second.id,self.base.0,c.file,self.pending,c.printer.initializer).map_err(|_|Bad)?;
         writeln!(out,"APK prologue format_fields dex={} printer={} field={} ctor={} parser={} field={} ctor={} clinit={}",
             c.file,c.printer.kind,c.printer.field,c.printer.constructor,c.parser.kind,c.parser.field,c.parser.constructor,c.parser.initializer).map_err(|_|Bad)
     }
 }
 
-fn arguments<const N: usize>(frame: &Frame, regs: [u8; 5]) -> Result<[Value; N]> {
+pub(super) fn arguments<const N: usize>(frame: &Frame, regs: [u8; 5]) -> Result<[Value; N]> {
     if N > regs.len() {
         return Err(Bad);
     }
@@ -143,7 +143,7 @@ impl Formatting {
         if base != (c.parent, receiver) {
             return Err(Bad);
         }
-        let Op::Startup(StartupOp::Allocate { kind: pending, .. }) =
+        let Op::Startup(StartupOp::Allocate { kind: pending, dst }) =
             self.step(event, &mut extended)?
         else {
             return Err(Bad);
@@ -155,6 +155,10 @@ impl Formatting {
             pending,
         };
         object.validate(body, self.params)?;
+        if plan.printing().is_some() {
+            self.printer =
+                Some(self.new_printer(event, body, app, chain, &mut extended, (dst, pending))?);
+        }
         Ok(object)
     }
 }
