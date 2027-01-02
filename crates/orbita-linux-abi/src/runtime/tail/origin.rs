@@ -14,6 +14,7 @@ enum Request {
     Open,
     Access,
     ReadLink,
+    CreateLink,
 }
 
 // Bit order shared with scripts/desktop_failure.py. The two enum options
@@ -31,9 +32,33 @@ enum Asset {
     OtherAddon,
     UnpackedData,
     OtherArchive,
+    // Bit 12 remains reserved. The high bit has operation-specific
+    // semantics and is never decoded as an ordinary file observation.
+    ProfileModule = 13,
+    ProfileAddon = 14,
+    SingletonLock = 15,
 }
 
 fn asset(path: &str) -> Option<Asset> {
+    // Only the fixed private profile, never the lent /home/user tree.
+    if let Some(relative) = path
+        .strip_prefix("/home/.config/discord/")
+        .or_else(|| path.strip_prefix("/home/.config/Discord/"))
+    {
+        if relative == "SingletonLock" {
+            return Some(Asset::SingletonLock);
+        }
+        let leaf = relative.rsplit('/').next()?;
+        if leaf.ends_with(".node") {
+            return Some(Asset::ProfileAddon);
+        }
+        if (matches!(leaf, "index.js" | "package.json" | "manifest.json") || leaf.ends_with(".asar"))
+            && relative.split('/').any(|part| part == "modules")
+        {
+            return Some(Asset::ProfileModule);
+        }
+        return None;
+    }
     let relative = path.strip_prefix("/opt/Discord/")?;
     let leaf = relative.rsplit('/').next().unwrap_or_default();
     Some(match relative {
@@ -61,6 +86,7 @@ impl Assets {
             2 | 257 => Some(Request::Open),
             4 | 6 | 262 | 332 => Some(Request::Stat),
             21 | 269 | 439 => Some(Request::Access),
+            88 | 266 => Some(Request::CreateLink),
             89 | 267 => Some(Request::ReadLink),
             _ => None,
         };
@@ -68,8 +94,11 @@ impl Assets {
     }
 
     pub(in crate::runtime) fn resolved(&mut self, path: &str) {
-        if self.pending.is_some() {
-            self.selected = asset(path);
+        if let Some(request) = &self.pending {
+            self.selected = asset(path).filter(|kind| match kind {
+                Asset::SingletonLock => matches!(request, Request::ReadLink | Request::CreateLink),
+                _ => !matches!(request, Request::CreateLink),
+            });
         }
     }
 
@@ -77,6 +106,19 @@ impl Assets {
         let (Some(request), Some(resource)) = (self.pending.take(), self.selected.take()) else {
             return;
         };
+        if matches!(resource, Asset::SingletonLock) {
+            // The same five words hold five distinct link outcomes. Never
+            // inspect the link target or count a link operation as an open.
+            let index = match (request, error) {
+                (Request::ReadLink, None) => 0,
+                (Request::CreateLink, None) => 1,
+                (Request::ReadLink, Some(2)) => 2,
+                (Request::CreateLink, Some(17)) => 3,
+                _ => 4,
+            };
+            self.masks[index] |= 1 << Asset::SingletonLock as u8;
+            return;
+        }
         let index = match error {
             None => match request {
                 Request::Stat => 0,
@@ -84,7 +126,7 @@ impl Assets {
                 Request::Access => 5,
                 // Neither a symlink target nor an ordinary realpath
                 // component proves that the application opened a file.
-                Request::ReadLink => return,
+                Request::ReadLink | Request::CreateLink => return,
             },
             Some(22) if matches!(request, Request::ReadLink) => return,
             Some(2) => 2,
@@ -117,6 +159,9 @@ mod tests {
         },
     };
     use alloc::{rc::Rc, string::ToString, vec};
+
+    #[path = "profile.rs"]
+    mod profile;
 
     #[test]
     fn complete_calls_do_not_mix_categories_or_consume_stale_names() {

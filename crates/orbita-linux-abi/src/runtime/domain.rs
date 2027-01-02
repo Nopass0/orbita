@@ -298,6 +298,8 @@ impl Named {
 }
 
 #[cfg(test)]
+mod bind_tests;
+#[cfg(test)]
 mod path_tests;
 
 #[cfg(test)]

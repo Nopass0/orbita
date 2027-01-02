@@ -407,6 +407,12 @@ ASSETS = ("app_archive", "fallback_archive", "loose_package", "build_info",
           "updater_launcher", "other_addon", "unpacked_data", "other_archive")
 
 
+# The high bit of each of the five original words describes one link
+# outcome, never an asset stat/open. Bit 12 remains unassigned.
+PROFILE_ASSETS = {13: "profile_module", 14: "profile_addon"}
+LOCK_OUTCOMES = ("read", "created", "absent", "occupied", "other_error")
+
+
 def origin_assets(value, calls):
     masks = value.split("/")
     result = {}
@@ -416,9 +422,14 @@ def origin_assets(value, calls):
         if masks[-1] == "0":
             raise ValueError("empty origin access mask")
         keys += ("access",)
-    for key, text in zip(keys, masks, strict=True):
-        bits = number(text, (1 << len(ASSETS)) - 1)
-        result[key] = [name for i, name in enumerate(ASSETS) if bits & 1 << i]
+    for slot, (key, text) in enumerate(zip(keys, masks, strict=True)):
+        bits = number(text, 0xffff)
+        if bits & (1 << 12) or (key == "access" and bits & (1 << 15)):
+            raise ValueError("unknown origin observation")
+        result[key] = [name for i, name in enumerate(ASSETS) if bits & (1 << i)]
+        result[key].extend(name for i, name in PROFILE_ASSETS.items() if bits & (1 << i))
+        if bits & (1 << 15):
+            result.setdefault("singleton_lock", []).append(LOCK_OUTCOMES[slot])
     if not 0 < sum(map(len, result.values())) <= calls:
         raise ValueError("inconsistent origin resource observations")
     return result

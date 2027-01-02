@@ -611,7 +611,18 @@ impl Machine<'_> {
             }
             49 => {
                 let addr = Address::read(&self.vm, &self.fs, &self.cwd, b, c, true)?;
-                named.bind(&mut self.domain, addr, pid)
+                // Linux creates a pathname socket under the caller's umask.
+                // Abstract addresses create no inode or directory event.
+                let path = addr.path().map(String::from);
+                if let Some(name) = path.as_deref() {
+                    self.socket_access(crate::store::parent(name), 3)?;
+                }
+                let result = named.bind(&mut self.domain, addr, pid)?;
+                if let Some(name) = path {
+                    self.changes.created(&name, false);
+                    self.fs.modes.insert(name, self.family.mode(0o777));
+                }
+                Ok(result)
             }
             50 => named.listen(b, pid),
             43 | 288 => {

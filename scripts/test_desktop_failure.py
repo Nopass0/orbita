@@ -1,5 +1,9 @@
 """Failure details must be closed numeric observations of one stopped job."""
 import json
+import os
+from pathlib import Path
+import sys
+import tempfile
 import unittest
 
 import desktop_failure as failure
@@ -32,6 +36,36 @@ class PrimaryProtection(unittest.TestCase):
 
 
 class OriginAssets(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "linux", "checks Linux symlinkat and readlinkat")
+    def test_private_lock_outcomes_match_real_host_links_without_confusing_them_with_asset_opens(self):
+        with tempfile.TemporaryDirectory() as root:
+            with self.assertRaises(FileNotFoundError):
+                os.readlink(Path(root) / "SingletonLock")
+            os.symlink("test-owner", Path(root) / "SingletonLock")
+            directory = os.open(root, os.O_DIRECTORY | os.O_RDONLY)
+            try:
+                self.assertEqual(os.readlink("SingletonLock", dir_fd=directory), "test-owner")
+                with self.assertRaises(FileExistsError):
+                    os.symlink("other", "SingletonLock", dir_fd=directory)
+            finally:
+                os.close(directory)
+        report = failure.origin_assets("32768/32768/32768/32768/0", 4)
+        self.assertEqual(report, dict(stat=[], open=[], missing=[], denied=[], other_error=[],
+                                      singleton_lock=["read", "created", "absent", "occupied"]))
+        with self.assertRaises(ValueError):
+            failure.origin_assets("32768/32768/32768/32768/0", 3)
+
+    def test_profile_modules_have_distinct_bounded_classes(self):
+        fields = failure.origin_assets("0/128/24576/0/32768/24576", 6)
+        self.assertEqual(fields["open"], ["updater_addon"])
+        self.assertEqual(fields["missing"], ["profile_module", "profile_addon"])
+        self.assertEqual(fields["access"], fields["missing"])
+        self.assertEqual(fields["singleton_lock"], ["other_error"])
+        self.assertEqual(fields["other_error"], [])
+        for raw in ("0/0/0/0/0/32768", "0/0/0/0/0/49152", "8192/65536/0/0/0", "4096/0/0/0/32768"):
+            with self.subTest(value=raw), self.assertRaises(ValueError):
+                failure.origin_assets(raw, 12)
+
     def test_access_masks_cover_only_successful_probes_without_inventing_opens(self):
         row = ROW.replace("1/257/2/3", "1/10/13/1") + DETAILS
         for base in (row, row + " mp=1"):
@@ -489,5 +523,5 @@ class LaunchStop(unittest.TestCase):
         for key, maximum in dict(error=1, opened=32, used=32, terminal=4).items():
             longest = longest.replace(f" {key}={failure.MASK}", f" {key}={maximum}")
         longest = longest.replace(failure.PREFIX, "usb-window-stop: ")
-        longest += " mp=1 assets=4095/4095/4095/4095/4095/4095"
+        longest += " mp=1 assets=61439/61439/61439/61439/61439/28671"
         self.assertLessEqual(len(longest), 896)

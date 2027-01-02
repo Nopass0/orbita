@@ -1720,6 +1720,9 @@ impl Machine<'_> {
                 if self.desktop_path(&link) {
                     return Err(95);
                 }
+                #[cfg(all(feature = "source-origin", feature = "source-outcome",
+                          not(any(feature = "tools", target_os = "orbita"))))]
+                self.tail.origin.resolved(&link);
                 if link == audio::PATH {
                     return Err(13);
                 }
