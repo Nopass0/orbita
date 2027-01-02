@@ -98,7 +98,7 @@ impl File {
             return Ok(());
         }
         let now = mem
-            .clock_source()
+            .native_host()
             .map_err(|_| IO_ERROR)?
             .unix_nanos()
             .and_then(|n| i64::try_from(n).ok())

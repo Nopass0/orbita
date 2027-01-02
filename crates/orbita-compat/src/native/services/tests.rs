@@ -1,5 +1,6 @@
 mod clock;
 mod parameters;
+mod system;
 
 use super::*;
 use crate::native::{LOW, PAGE};
@@ -14,6 +15,7 @@ struct User {
     can_release: bool,
     now: u64,
     utc: Option<u64>,
+    processors: Option<(u32, u32)>,
 }
 
 impl User {
@@ -25,6 +27,7 @@ impl User {
             can_release: false,
             now: 0,
             utc: None,
+            processors: None,
         }
     }
 }
@@ -61,6 +64,9 @@ impl Host for User {
         };
         slice.copy_from_slice(bytes);
         true
+    }
+    fn processors(&self) -> Option<(u32, u32)> {
+        self.processors
     }
     fn nanos(&self) -> u64 {
         self.now

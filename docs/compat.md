@@ -950,6 +950,7 @@ Windows GUI. Импорт функций возможен только по им
 | `KERNEL32.dll`, выбранный снимок | `FindFirstFileA/W`, `FindFirstFileExA/W`, `FindNextFileA/W`, `FindClose`, `GetFileAttributesA/W` и `GetFileAttributesExA/W` |
 | `KERNEL32.dll`, кодировки | `MultiByteToWideChar` и `WideCharToMultiByte` для UTF-8 и UTF-16LE |
 | `KERNEL32.dll`, файлы | `CreateFileA/W` только для чтения выбранной копии, `GetFileSize`, `GetFileSizeEx`, `SetFilePointer`, `SetFilePointerEx`, `GetFileInformationByHandle` и `GetFinalPathNameByHandleA/W` для её открытого дескриптора |
+| `KERNEL32.dll`, [процессор и память](#сведения-о-процессоре-и-памяти-в-программах-windows) | `GetSystemInfo`, `GetNativeSystemInfo` |
 | `KERNEL32.dll`, [время](#время-в-программах-windows) | `QueryPerformanceCounter`, `QueryPerformanceFrequency`, `GetTickCount`, `GetTickCount64`, `GetSystemTimeAsFileTime` |
 | `KERNEL32.dll`, ошибки | `GetLastError` и `SetLastError` на одну задачу |
 | `KERNEL32.dll`, параметры | `SetEnvironmentVariableW`, `ExpandEnvironmentStringsW`, `GetFullPathNameA/W`, `SetCurrentDirectoryA/W`, `GetWindowsDirectoryW`, `GetVersion`, `VirtualFree`, `LocalFree` для массива аргументов |
@@ -1140,6 +1141,29 @@ Windows к нему не подключается. `GetConsoleMode` и `SetConso
 и `%c` без модификаторов, до восьми подстановок. У строки не более 4096
 байт, общий лимит просмотра строк составляет 256 КиБ. Ошибки вне профиля
 завершают запуск. Восстановление системных ошибок через errno недоступно.
+
+### Сведения о процессоре и памяти в программах Windows
+
+Для нативного запуска `GetSystemInfo` и `GetNativeSystemInfo` заполняют
+[`SYSTEM_INFO`](https://learn.microsoft.com/windows/win32/api/sysinfoapi/ns-sysinfoapi-system_info)
+одной записью в память вызывающего процесса. Длина структуры равна
+36 байтам в PE32 и 48 байтам в PE32+. Ядро берёт число логических
+процессоров из текущего списка работающих ядер Orbita, а семейство,
+модель и степпинг из `CPUID.1:EAX`. Маска содержит по единице для
+каждого работающего логического процессора, начиная с младшего бита.
+Поддерживается одна группа процессоров.
+
+Для PE32 вызов `GetSystemInfo` сообщает x86, а `GetNativeSystemInfo`
+сообщает x64. Оба возвращают адреса самого 32-разрядного процесса.
+Для PE32+ архитектура в обоих случаях x64. Диапазон начинается с
+нижней границы области образа и заканчивается последним допустимым
+байтом области `VirtualAlloc`. Часть этого диапазона может оставаться
+недоступной. Страница занимает 4096 байт, начальные адреса выделяемых
+областей выровнены по 65536 байтам.
+
+Обращение к недоступной структуре или отсутствие сведений от ядра
+завершает задачу без частичной записи. Эти два вызова не создают потоки
+и не меняют значение `GetLastError`.
 
 ### Время в программах Windows
 

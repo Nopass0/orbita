@@ -36,7 +36,7 @@ impl Call {
     }
 
     pub(super) fn invoke(self, mem: &mut Memory, out: u64) -> Result<Reply> {
-        let host = mem.clock_source()?;
+        let host = mem.native_host()?;
         let value = match self {
             // The same clock origin is used across tasks. Only the DWORD
             // variant wraps at 2^32 milliseconds, after the conversion.

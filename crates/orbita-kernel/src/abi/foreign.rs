@@ -266,6 +266,12 @@ impl Host for Memory {
         true
     }
 
+    fn processors(&self) -> Option<(u32, u32)> {
+        // x86-64 requires CPUID.1. Processor indices are logical slots,
+        // independent of the local APIC IDs or the CPUID package limit.
+        Some((orbita_arch_x86_64::smp_ap::online_cores(), __cpuid(1).eax))
+    }
+
     fn nanos(&self) -> u64 {
         (crate::gui::now_s() * 1_000_000_000.0) as u64
     }

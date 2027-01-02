@@ -19,6 +19,17 @@ pub struct WinHeap {
 }
 
 impl WinHeap {
+    /// Inclusive process limits from the first image page through the
+    /// private allocation window. Holes within this range stay unmapped.
+    pub(crate) fn system_layout(ia32: bool) -> (u64, u64, u32) {
+        let (base, end) = if ia32 {
+            (super::LOW, super::END)
+        } else {
+            (BASE, END)
+        };
+        (base, end - 1, GRANULARITY as u32)
+    }
+
     /// Select a low, private arena for a 32-bit process.
     pub fn for_program(program: &super::Program<'_>) -> Self {
         Self { ia32: program.ia32(), ..Self::default() }

@@ -171,9 +171,9 @@ impl<'a> Memory<'a> {
         (offset % word == 0).then_some((offset / word) as usize)
     }
 
-    // Only the stopped native task has an OS clock. The reference CPU
-    // must never use the development machine's clock or a simulated tick.
-    pub(super) fn clock_source(&self) -> Result<&dyn crate::native::Host> {
+    // Only a suspended native task has kernel services. The reference
+    // CPU must never consult the development machine's clock or CPUID.
+    pub(super) fn native_host(&self) -> Result<&dyn crate::native::Host> {
         self.native.as_deref().ok_or(Error::Service)
     }
 

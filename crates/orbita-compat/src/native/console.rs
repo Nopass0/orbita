@@ -33,6 +33,11 @@ pub trait Host: Send {
     fn read(&self, address: u64, length: usize) -> Option<&[u8]>;
     /// Write to a checked mutable mapping. A failed operation changes nothing.
     fn write(&mut self, address: u64, bytes: &[u8]) -> bool;
+    /// The kernel's online logical processor count (dense set from zero)
+    /// and x86 CPUID.1:EAX signature. No data implies an unavailable service.
+    fn processors(&self) -> Option<(u32, u32)> {
+        None
+    }
     /// Monotonic nanoseconds since the clock origin.
     fn nanos(&self) -> u64;
     /// UTC seconds from a valid RTC.

@@ -514,6 +514,12 @@ mod tests {
         check_windows_import("LocalFree", WinCall::LocalFree, 108, 4);
     }
 
+    #[test]
+    fn system_information_appends_two_single_pointer_imports() {
+        check_windows_import("GetSystemInfo", WinCall::SystemInfo, 109, 4);
+        check_windows_import("GetNativeSystemInfo", WinCall::NativeSystemInfo, 110, 4);
+    }
+
     fn check_windows_import(symbol: &str, call: WinCall, id: u8, cleanup: u16) {
         let win32 = include_bytes!("../../tests/examples/hello32.exe").as_slice();
         for (source, lookup, iat) in [(win32, 0x5c, 0x6c), (WIN64, 0x60, 0x80)] {

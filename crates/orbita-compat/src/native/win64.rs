@@ -143,6 +143,8 @@ table! {
     FindNextA => FindNextFileA,
     MessageA => MessageBoxA,
     LocalFree => LocalFree,
+    SystemInfo => GetSystemInfo,
+    NativeSystemInfo => GetNativeSystemInfo,
 }
 
 impl WinCall {

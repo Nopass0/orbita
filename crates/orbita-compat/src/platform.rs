@@ -11,6 +11,7 @@ mod file_pointer;
 mod process;
 pub(super) use process::Call as ProcessCall;
 mod symbols;
+mod system;
 mod transcript;
 mod unicode;
 mod win32;
@@ -22,6 +23,8 @@ const INPUT_HANDLE: u64 = 0x100;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Api {
     Clock(ClockCall),
+    GetSystemInfo,
+    GetNativeSystemInfo,
     MessageBoxA,
     MessageBoxW,
     UnDecorateSymbolName,
@@ -100,7 +103,9 @@ impl Api {
             | Self::GetCommandLineA
             | Self::GetCommandLineW
             | Self::Runtime(_) => 0,
-            Self::GetFileType
+            Self::GetSystemInfo
+            | Self::GetNativeSystemInfo
+            | Self::GetFileType
             | Self::SetEndOfFile
             | Self::RemoveDirectoryA
             | Self::RemoveDirectoryW
@@ -244,6 +249,8 @@ impl Api {
             return Err(Error::Import);
         }
         Ok(match name {
+            b"GetSystemInfo" => Self::GetSystemInfo,
+            b"GetNativeSystemInfo" => Self::GetNativeSystemInfo,
             b"QueryPerformanceCounter" => Self::Clock(ClockCall::Counter),
             b"QueryPerformanceFrequency" => Self::Clock(ClockCall::Frequency),
             b"GetTickCount" => Self::Clock(ClockCall::Ticks),
@@ -312,6 +319,8 @@ impl Api {
     pub fn name(self) -> &'static str {
         match self {
             Self::Clock(call) => call.name(),
+            Self::GetSystemInfo => "GetSystemInfo",
+            Self::GetNativeSystemInfo => "GetNativeSystemInfo",
             Self::MessageBoxA => "MessageBoxA",
             Self::MessageBoxW => "MessageBoxW",
             Self::UnDecorateSymbolName => "UnDecorateSymbolName",
@@ -522,6 +531,9 @@ impl Console {
         let [a, b, c, d] = args;
         match api {
             Api::Clock(call) => call.invoke(mem, a),
+            Api::GetSystemInfo | Api::GetNativeSystemInfo => {
+                system::info(mem, a, api == Api::GetNativeSystemInfo)
+            }
             Api::Window(_) => Err(Error::Service),
             Api::MessageBoxA | Api::MessageBoxW => {
                 self.message = Some(super::Message::read(mem, args, api == Api::MessageBoxW)?);
