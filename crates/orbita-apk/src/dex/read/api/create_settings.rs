@@ -11,6 +11,7 @@ pub(super) const VERSION: &str = "Landroid/os/Build$VERSION;";
 pub(super) const STORE: &str = "Landroid/content/SharedPreferences;";
 
 pub(crate) struct Preferences {
+    pub(super) region: (usize, usize),
     pub units: usize,
     pub open: u16,
     pub query: u16,
@@ -251,6 +252,7 @@ impl Cursor<'_, '_> {
         let mut edges = early::Edges::default();
         edges.trace(usize::from(setup.initializer), &ops, None)?;
         let plan = Preferences {
+            region: (at, end),
             units,
             open,
             query,

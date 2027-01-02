@@ -138,6 +138,35 @@ pub(in crate::dex::read::api::directory::bootstrap) fn check(
         assert!(check(&bytes), "accepted changed settings word {pc}");
         bytes[offset..offset + 2].copy_from_slice(original);
     }
+    let log = index.class(body.logging_owner().unwrap()).unwrap().unwrap();
+    let start = log.method("<clinit>", "()V").unwrap().code_offset.unwrap() + 16;
+    for (pc, word) in [
+        (0, 0x2012u16),
+        (1, 0x0067),
+        (2, 963),
+        (3, 0x1012),
+        (4, 0x0169),
+        (5, 959),
+        (6, 0x0011),
+    ] {
+        let offset = start + pc * 2;
+        let old = &unit.d.0[offset..offset + 2];
+        bytes[offset..offset + 2].copy_from_slice(&word.to_le_bytes());
+        assert!(check(&bytes), "accepted logger word {pc}");
+        bytes[offset..offset + 2].copy_from_slice(old);
+    }
+    let def = index
+        .find(body.logging_owner().unwrap())
+        .unwrap()
+        .offset(&unit.d)
+        .unwrap();
+    let pos = unit.d.word(def + 28).unwrap();
+    for (n, bad) in [(0, 10u8), (1, 0x1f), (2, 0x1e), (7, 0x57), (9, 0xff)] {
+        let old = bytes[pos + n];
+        bytes[pos + n] = bad;
+        assert!(check(&bytes), "accepted logger constant byte {n}");
+        bytes[pos + n] = old;
+    }
     let tries = code + 2 * body.units.next_multiple_of(2);
     for at in [
         tries - 2,

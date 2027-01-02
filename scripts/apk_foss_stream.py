@@ -10,13 +10,13 @@ import check_android_native as x86
 
 require = arm_fixture.require
 MARK = "APK stream "
-ENTERED = "Ok(Some(ApplicationEntered { providers: 4, method: 9446, pending: 9897 }))"
+ENTERED = "Ok(Some(ApplicationEntered { providers: 4, method: 9446, pending: 9902 }))"
 ACTIONS = ("Install", "Open", "Open", "Remove")
 
 
 def installed_totals(arm):
     """Installed open runs the signed Application and verified provider chain."""
-    return (67356 if arm else 49104, 1859, 2444)
+    return (67492 if arm else 49210, 1862, 2449)
 
 
 def receipt(apk, cert, package):
@@ -305,6 +305,7 @@ def exercise(phone, read, android, apk, cert, package, totals, *, arm, cpus=2, c
             "code_bytes": totals[0], "calls": totals[1], "steps": totals[2], "dex_files": 6,
             "platform_sdk": 0, "attach_api": 19, "initialized_providers": 4, "pending_providers": 0,
             "application_on_create_entered": True, "application_on_create_returned": False,
-            "application_callback": [1, 9446], "application_pending_method": [1, 9897],
+            "application_callback": [1, 9446], "application_pending_method": [1, 9902],
             "settings_initializer": [1, 9492], "settings_initializer_returned": True,
+            "logger_initializer": [1, 9897], "logger_initialized": True,
             "application_on_create": False, "activity": False}

@@ -7,6 +7,8 @@ use crate::dex::{Long, StartupOp};
 mod callback;
 #[path = "create_cursor.rs"]
 mod cursor;
+#[path = "create_logging.rs"]
+mod logging;
 #[path = "create_references.rs"]
 mod references;
 #[path = "create_settings.rs"]
@@ -114,6 +116,7 @@ pub(crate) struct Inherited {
     end: usize,
     pub setup: Setup,
     pub settings: settings_link::Preferences,
+    pub logging: logging::Logging,
     pub methods: Vec<Option<Method>>,
     regions: [Region; 4],
     edges: early::Edges,
@@ -206,6 +209,8 @@ impl Inherited {
             return Err(Bad);
         }
         let (settings, holder) = c.settings(&setup, (at, end), bindings)?;
+        let (logging, initialize_log) =
+            c.logging(&setup, &[(at, end), settings.region], bindings)?;
         let method = usize::from(method.id);
         let mut edges = early::Edges::default();
         edges.trace_handlers(method, &c.ops, &regions.map(|r| r.handler))?;
@@ -223,7 +228,8 @@ impl Inherited {
             end,
             setup,
             settings,
-            methods: vec![Some(body), Some(holder)],
+            logging,
+            methods: vec![Some(body), Some(holder), Some(initialize_log)],
             regions,
             edges,
             names: c.names,
@@ -240,6 +246,9 @@ impl Inherited {
     }
     pub(crate) fn holder(&self) -> Result<&Method> {
         self.methods.get(1).and_then(Option::as_ref).ok_or(Bad)
+    }
+    pub(crate) fn logger(&self) -> Result<&Method> {
+        self.methods.get(2).and_then(Option::as_ref).ok_or(Bad)
     }
     pub(crate) fn initial_text(&self) -> Result<&str> {
         self.names
@@ -267,6 +276,9 @@ impl Inherited {
             || self.at + 16 + self.units * 2 >= self.end
             || self.body()?.ops.is_empty()
             || self.holder()?.ops.is_empty()
+            || self.logger()?.ops.is_empty()
+            || self.logging.flag == self.logging.instance
+            || self.logging.units == 0
             || self.initial_text()?.is_empty()
             || self.setup.log.site >= self.setup.log.call_site
             || self.setup.log.call_site >= self.body()?.ops.len()
@@ -321,10 +333,17 @@ impl Inherited {
     }
     #[cfg(all(test, any(unix, windows)))]
     pub(crate) fn generated_sizes(&self) -> (usize, usize) {
-        let existing = self.body().unwrap();
+        Self::generated(self.body().unwrap())
+    }
+    #[cfg(all(test, any(unix, windows)))]
+    pub(crate) fn logger_sizes(&self) -> (usize, usize) {
+        Self::generated(self.logger().unwrap())
+    }
+    #[cfg(all(test, any(unix, windows)))]
+    fn generated(existing: &Method) -> (usize, usize) {
         let body = Method {
             registers: existing.registers,
-            params: 1,
+            params: existing.params,
             pairs: 0,
             ops: existing.ops.clone(),
             guard: None,

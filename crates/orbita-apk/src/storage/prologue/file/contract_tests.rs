@@ -772,7 +772,15 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert_eq!(binding.strategy,12751);
         assert_eq!(binding.strategy_name,"getPathStrategy");
         assert_eq!(initial.create_id(),12757);
-        assert_eq!(full.code().len()-6561,39120+2573+850);
+        let sizes=body.logger_sizes();
+        std::println!("logger body sizes x86_64/aarch64 {sizes:?}");
+        assert_eq!(full.code().len()-6561,39120+2573+850+sizes.0);
+        assert_eq!((body.logging.units,body.logger()?.ops.len(), body.logging.fields.len(),body.logging.literals.len()),(7,5,7,2));
+        assert_eq!((body.logging.flag,body.logging.instance),(957,955));
+        assert!(body.logging.allows(9897,0,1,2,1));
+        assert!(!body.logging.allows(9897,0,1,2,2));
+        assert!(!body.logging.allows(9897,0,1,1,1));
+        assert!(!body.logging.allows(9898,0,1,2,1));
         let settings=&body.settings;
         assert_eq!((settings.units,body.holder()?.ops.len(),settings.fields.len(),settings.text.len()),(71,39,11,5));
         assert_eq!((settings.open,settings.query,settings.open_site,settings.query_site),(105,148,27,32));

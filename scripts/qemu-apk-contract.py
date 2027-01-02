@@ -53,7 +53,7 @@ def counts(arm, providers=False):
     image = base["totals"](arm, True)[0]
     calls, steps = sum(m[3] for m in ROUTE), sum(m[4] for m in ROUTE)
     if providers:
-        return image + (53676 + 3632 + 1116 if arm else 39120 + 2573 + 850), calls + 1771, steps + 2331
+        return image + (53676 + 3632 + 1116 + 136 if arm else 39120 + 2573 + 850 + 106), calls + 1774, steps + 2336
     return image, calls, steps
 
 
@@ -90,7 +90,7 @@ def expected(arm, level, providers=False, *, sample=None):
         "Log.i MultiDex install done",
         "field=141 installedApk=Set(size=1)",
         "field=133 IS_VM_MULTIDEX_CAPABLE=Boolean(false)",
-        f"factory returned={base['APP']} entered={15 if providers else 13} completed={14 if providers else 13} calls={calls} steps={steps} stores={13 if providers else 10} code={size}",
+        f"factory returned={base['APP']} entered={16 if providers else 13} completed={15 if providers else 13} calls={calls} steps={steps} stores={13 if providers else 10} code={size}",
         f"BaseContext bound uid=1000 bytes={APK[1]}",
         *(f"{'initialized' if providers else 'pending'} provider={dex}/{ty} {name}"
           for dex, ty, name in PROVIDERS),
@@ -252,7 +252,9 @@ def expected(arm, level, providers=False, *, sample=None):
             "Application resumed=1/9446 builder=923 ctor=1203 append=1215 unit=28 "
             "clock=1/345 Landroid/os/SystemClock;->elapsedRealtime()J",
             f"Application clock_ms={sample} field=791 append_long=1211 text=1233 invoke=1/9902 unit=41 "
-            "waiting=1/9897 Lorg/telegram/messenger/FileLog;-><clinit>()V",
+            "initializing=1/9897 Lorg/telegram/messenger/FileLog;-><clinit>()V",
+            "logger returned=1/9897 units=7 ops=5 calls=3 steps=5 fields=9 literals=2 writes=2 "
+            "flag=957 instance=955 waiting=1/9902 Lorg/telegram/messenger/FileLog;->d(Ljava/lang/String;)V",
             ATTACHED,
         ]
     return rows + [
@@ -300,8 +302,8 @@ def validate(text, arm, level, providers=False):
             "ordinary_initialized_providers": len(PROVIDERS), "ordinary_pending_providers": 0,
             "ordinary_guest_open_ms": timings[1],
             "diagnostic_attach_api": level, "code_bytes": event[0], "calls": event[1], "steps": event[2],
-            "entered_methods": len(ROUTE) + (136 if providers else 0),
-            "completed_methods": len(ROUTE) + (135 if providers else 0),
+            "entered_methods": len(ROUTE) + (137 if providers else 0),
+            "completed_methods": len(ROUTE) + (136 if providers else 0),
             "initialized_providers": len(PROVIDERS) if providers else 0,
             "pending_providers": 0 if providers else len(PROVIDERS),
             "provider_xml": "res/xml/provider_paths.xml", "declared_roots": 4,
@@ -454,11 +456,14 @@ def validate(text, arm, level, providers=False):
             "application_on_create_entered": providers, "application_on_create_returned": False,
             "ordinary_application_on_create_entered": True, "ordinary_application_on_create_returned": False,
             "application_callback_bytes": (3632 if arm else 2573) if providers else None,
-            "application_pending_method": [1, 9897] if providers else None,
+            "application_pending_method": [1, 9902] if providers else None,
             "settings_initializer": [1, 9492] if providers else None,
             "settings_initializer_returned": providers,
             "settings_open": [1, 105] if providers else None, "settings_boolean_queries": 0,
             "application_resumed": providers,
+            "logger_initializer": [1, 9897] if providers else None, "logger_initialized": providers,
+            "logger_initializer_bytes": (136 if arm else 106) if providers else None,
+            "logger_stores": 2 if providers else 0,
             "application_clock": [1, 345] if providers else None,
             "application_elapsed_realtime_ms": sample, "application_time_field": 791 if providers else None,
             "settings_initializer_bytes": (1116 if arm else 850) if providers else None,

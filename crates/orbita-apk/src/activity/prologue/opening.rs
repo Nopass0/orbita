@@ -4,6 +4,8 @@
 //! is supplied to the caller.
 use super::*;
 use crate::dex::bootstrap::Inherited;
+#[path = "opening_logging.rs"]
+mod logging;
 #[path = "opening_settings.rs"]
 mod settings;
 
@@ -41,12 +43,15 @@ pub(super) struct Opening {
     sample: Option<i64>,
     providers: usize,
     settings: Option<settings::Initialization>,
+    logger: Option<logging::Log>,
 }
 
 impl Opening {
     pub(super) fn total_calls(&self) -> Result<usize> {
         self.calls
             .checked_add(self.settings.as_ref().ok_or(Bad)?.calls)
+            .ok_or(Bad)?
+            .checked_add(self.logger.as_ref().ok_or(Bad)?.calls)
             .ok_or(Bad)
     }
     fn advance(&mut self, from: Progress, to: Progress) -> Result<()> {
@@ -64,12 +69,13 @@ impl Opening {
             || self.calls > self.steps
             || self.last != Some(body.setup.log.call_site)
             || self.state != Progress::Waiting
-            || self.waiting != Some(usize::from(body.setup.log.initializer))
+            || self.waiting != Some(body.setup.log.level)
             || self.sample.is_none_or(|n| n < 0)
         {
             return Err(Bad);
         }
-        self.settings.as_ref().ok_or(Bad)?.validate(body)
+        self.settings.as_ref().ok_or(Bad)?.validate(body)?;
+        self.logger.as_ref().ok_or(Bad)?.validate(body)
     }
     pub(super) fn report(&self, body: &Inherited, out: &mut dyn core::fmt::Write) -> Result<()> {
         let setup = &body.setup;
@@ -79,8 +85,9 @@ impl Opening {
         let log = &body.setup.log;
         writeln!(out,"APK prologue Application resumed=1/{} builder={} ctor={} append={} unit={} clock=1/{} Landroid/os/SystemClock;->elapsedRealtime()J",
             body.method,log.builder,log.constructor,log.append,log.unit,log.clock).map_err(|_|Bad)?;
-        writeln!(out,"APK prologue Application clock_ms={} field={} append_long={} text={} invoke=1/{} unit={} waiting=1/{} {}-><clinit>()V",
-            self.sample.ok_or(Bad)?,log.start,log.append_time,log.finish,log.level,log.call_unit,self.waiting.ok_or(Bad)?,body.logging_owner()?.escape_default()).map_err(|_|Bad)
+        writeln!(out,"APK prologue Application clock_ms={} field={} append_long={} text={} invoke=1/{} unit={} initializing=1/{} {}-><clinit>()V",
+            self.sample.ok_or(Bad)?,log.start,log.append_time,log.finish,log.level,log.call_unit,log.initializer,body.logging_owner()?.escape_default()).map_err(|_|Bad)?;
+        self.logger.as_ref().ok_or(Bad)?.report(body, out)
     }
 }
 
@@ -363,7 +370,8 @@ impl Event<'_> {
                     self.checked_context()?
                         .loader
                         .primary_class(body.logging_owner()?, usize::from(log.owner))?;
-                    run.waiting = Some(usize::from(log.initializer));
+                    run.logger = Some(self.initialize_log(body, slot)?);
+                    run.waiting = Some(log.level);
                     run.validate(body, count)?;
                     if self.phase != Phase::SuperCreated {
                         return Err(Bad);
@@ -372,7 +380,7 @@ impl Event<'_> {
                     return Ok(Some(StreamStop::ApplicationEntered {
                         providers: count,
                         method: body.method,
-                        pending: usize::from(log.initializer),
+                        pending: log.level,
                     }));
                 }
                 _ => return Err(Error::Framework),

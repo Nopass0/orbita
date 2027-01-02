@@ -687,7 +687,7 @@ impl<'a> Event<'a> {
                 return Err(Bad);
             }
             run.validate(body, self.provider.as_ref().ok_or(Bad)?.completed())?;
-            completed + 1
+            completed + 2
         } else {
             completed
         };
@@ -761,7 +761,7 @@ impl<'a> Event<'a> {
         #[cfg(feature = "stream-launch")]
         let entered = if let Some(run) = &self.opening {
             calls += run.total_calls()?;
-            entered + 2
+            entered + 3
         } else {
             entered
         };
@@ -1000,10 +1000,10 @@ pub(crate) fn test_pinned_event(plan: &Bootstrap, ordinary: bool) -> Result<(u32
         Some(StreamStop::ApplicationEntered {
             providers: 4,
             method: 9446,
-            pending: 9897
+            pending: 9902
         })
     );
-    assert_eq!(worker.position(), (1859, Some((151, 20))));
+    assert_eq!(worker.position(), (1862, Some((153, 4))));
     Ok((status, report))
 }
 
