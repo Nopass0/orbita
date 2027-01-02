@@ -1,0 +1,137 @@
+"""Aggregate, fixed-category process checks in the disposable Linux file comparison."""
+import ctypes
+import os
+from pathlib import Path
+import re
+
+
+ROOT = Path("/run/core-check/events")
+TARGETS = {
+    "owner": ("/opt/Discord/Discord",),
+    "self_link": ("/proc/self/exe",),
+    "reporter": ("/opt/Discord/chrome_crashpad_handler",),
+    "relative_reporter": ("chrome_crashpad_handler", "./chrome_crashpad_handler"),
+    "sandbox": ("/opt/Discord/chrome-sandbox",),
+}
+EVENTS = {
+    "requested": ("syscalls/sys_enter_execve", tuple(TARGETS)),
+    "loaded": ("sched/sched_process_exec", tuple(TARGETS)),
+    "signals": ("syscalls/sys_enter_rt_sigaction", ("kill", "stop")),
+    "leader": ("task/task_newtask", ("tasks", "threads", "vfork")),
+}
+STATES = ("unavailable", "unsupported", "probe_failed", "setup_failed", "observed", "invalid")
+FILES = ("app_archive", "build_info", "crash_reporter")
+PROBE = "/usr/bin/true"
+
+
+def rule(group, label, leader=None):
+    # Fixed equality tests only. A task ID is used solely as a kernel
+    # predicate for the primary thread, never as a key or a receipt field.
+    if label != "probe" and label not in EVENTS[group][1]:
+        raise ValueError("unknown observation")
+    if group in ("requested", "loaded"):
+        field = "filename.ustring" if group == "requested" else "filename"
+        names = (PROBE,) if label == "probe" else TARGETS[label]
+        condition = " || ".join(f'{field} == "{name}"' for name in names)
+    elif group == "signals":
+        if label == "probe":
+            condition = "common_pid == 1 && sig == 10 && act == 0"
+        else:
+            condition = f"common_pid != 1 && act != 0 && sig == {9 if label == 'kill' else 19}"
+    elif label == "probe":
+        condition = "common_pid == 1"
+    else:
+        if type(leader) is not int or leader <= 1:
+            raise ValueError("missing primary task")
+        condition = f"common_pid == {leader}"
+        if label != "tasks":
+            condition += f" && (clone_flags & {65536 if label == 'threads' else 16384})"
+    return f"hist:keys=common_type:size=128:name=orb_run_{group}_{label} if ({condition})\n"
+
+
+def counts(group, text):
+    found = {}
+    for section in text.split("# trigger info:")[1:]:
+        label = re.findall(rf"\bname=orb_run_{group}_([a-z_]+)\b", section.splitlines()[0])
+        values = re.findall(r"(?m)^\s*Hits:\s*([0-9]+)\s*$", section)
+        dropped = re.findall(r"(?m)^\s*Dropped:\s*([0-9]+)\s*$", section)
+        if (len(label) != 1 or label[0] in found or label[0] not in ("probe", *EVENTS[group][1])
+                or len(values) != 1 or dropped != ["0"]):
+            raise ValueError("invalid process observation")
+        found[label[0]] = min(65535, int(values[0]))
+    return found
+
+
+def add(group, label, leader=None):
+    with (ROOT / EVENTS[group][0] / "trigger").open("a") as target:
+        target.write(rule(group, label, leader))
+
+
+def read(group):
+    return counts(group, (ROOT / EVENTS[group][0] / "hist").read_text())
+
+
+class Observer:
+    """Only PID 1 in the isolated RAM guest may install count-only triggers."""
+
+    def __init__(self, run_probe):
+        self.points = {}
+        self.status = dict.fromkeys(EVENTS, "unavailable")
+        if os.getpid() != 1 or os.getuid() != 0:
+            return
+        for group, (relative, _) in EVENTS.items():
+            if not (ROOT / relative / "hist").is_file():
+                continue
+            try:
+                add(group, "probe")
+                self.status[group] = "probe_failed"
+            except (ValueError, OSError):
+                self.status[group] = "unsupported"
+        if "probe_failed" not in self.status.values():
+            return
+        # Query a disposition without changing it. The separate unprivileged
+        # true process exercises creation and both execution counters.
+        if ctypes.CDLL(None).syscall(13, 10, 0, 0, 8) != 0 or not run_probe(PROBE):
+            return
+        for group, state in self.status.items():
+            if state == "probe_failed":
+                try:
+                    if read(group) == {"probe": 1}:
+                        self.status[group] = "setup_failed"
+                        if group != "leader":
+                            self.arm(group)
+                except (ValueError, OSError):
+                    pass
+
+    def arm(self, group, leader=None):
+        if self.status[group] != "setup_failed":
+            return
+        try:
+            for label in EVENTS[group][1]:
+                add(group, label, leader)
+            self.status[group] = "observed"
+        except (ValueError, OSError):
+            pass
+
+    def sample(self, stage, elapsed):
+        if stage in self.points:
+            return
+        before = elapsed()
+        values = {}
+        for group, (_, labels) in EVENTS.items():
+            if self.status[group] != "observed":
+                continue
+            try:
+                row = read(group)
+                if not row.pop("probe", 0) or row.keys() != set(labels):
+                    raise ValueError("missing process observations")
+                values[group] = [row[key] for key in labels]
+            except (ValueError, OSError):
+                self.status[group] = "invalid"
+        self.points[stage] = (before, elapsed(), values)
+
+    def result(self):
+        # Drop a whole series if even one sample was unavailable.
+        rows = {stage: [start, stop, {k: v for k, v in values.items() if self.status[k] == "observed"}]
+                for stage, (start, stop, values) in self.points.items()}
+        return dict(status=self.status, samples=rows)

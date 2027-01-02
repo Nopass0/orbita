@@ -11,7 +11,7 @@ import tempfile
 
 from PIL import Image
 import discord_client as client
-from . import core, guest, image
+from . import core, guest, image, processes
 
 MODES = ("default", "jitless")
 FILES = ("files", "files_crashpad")
@@ -64,6 +64,43 @@ def expand_table(table):
     return groups
 
 
+def process_samples(raw, report):
+    """Require monotone counters and the milestones that the same guest observed."""
+    def require(condition):
+        if not condition:
+            raise ValueError("invalid process observation")
+
+    require(type(raw) is dict and raw.keys() == {"status", "samples"})
+    status, samples = raw["status"], raw["samples"]
+    require(type(status) is dict and status.keys() == processes.EVENTS.keys()
+            and all(state in processes.STATES for state in status.values()))
+    stages = {"armed": 0, "last": 0}
+    for field in processes.FILES:
+        if field in report["open_ms"]:
+            stages[field] = report["open_ms"][field]
+    if report["window_ms"] is not None:
+        stages["window"] = report["window_ms"]
+    require(type(samples) is dict and samples.keys() == stages.keys()
+            and next(iter(samples)) == "armed" and next(reversed(samples)) == "last")
+    active = {key for key, state in status.items() if state == "observed"}
+    prior, end, result = {}, 0, {}
+    for stage, row in samples.items():
+        require(type(row) is list and len(row) == 3)
+        start, stop, values = row
+        require(type(start) is type(stop) is int and max(stages[stage], end) <= start <= stop <= report["observed_ms"]
+                and type(values) is dict and values.keys() == active)
+        item = result[stage] = dict(start_ms=start, end_ms=stop)
+        end = stop
+        for key, counts in values.items():
+            labels = processes.EVENTS[key][1]
+            require(type(counts) is list and len(counts) == len(labels)
+                    and all(type(n) is int and prior.get((key, i), 0) <= n <= 65535
+                            for i, n in enumerate(counts)))
+            item[key] = dict(zip(labels, counts, strict=True))
+            prior.update({(key, i): n for i, n in enumerate(counts)})
+    return dict(status=status, samples=result)
+
+
 def checked(raw, mode):
     """Publish only bounded values from the fixed protocol and a decoded frame."""
     def require(condition):
@@ -81,6 +118,10 @@ def checked(raw, mode):
         return fields, None
     if mode in FILES + SEEDED:
         require(fields.pop("layout", None) == layout(mode))
+    launches = None
+    if mode in FILES and "processes" in fields:
+        launches = fields.pop("processes")
+        require(type(launches) is dict)
     observed = None
     if mode in NODE:
         require("module_table" in fields)
@@ -123,6 +164,8 @@ def checked(raw, mode):
     require(window is None or type(window) is int and 0 <= window <= limit)
     require((captured is not None) == bool(png))
     require(captured is None or type(captured) is int and window is not None and window <= captured <= limit)
+    if launches is not None:
+        fields["processes"] = process_samples(launches, fields)
     if not png:
         return fields, None
     with Image.open(io.BytesIO(png), formats=("PNG",)) as picture:

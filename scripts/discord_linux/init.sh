@@ -15,7 +15,7 @@ chmod 0700 /run/user/1000 /run/compositor /home
 chown 1000:1000 /run/user/1000 /run/compositor /home
 # Optional aggregate counters in this offline RAM guest only. Leave the
 # application's sandbox and the host kernel untouched. Never enable a log.
-if grep -qwE 'reference_layout=(core|node)' /proc/cmdline; then
+if grep -qwE 'reference_layout=(core|node|files|files_crashpad)' /proc/cmdline; then
   mkdir -m 0700 /run/core-check
   mount -t tracefs -o nodev,nosuid,noexec,mode=0700 tracefs /run/core-check || true
 fi

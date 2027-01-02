@@ -15,6 +15,11 @@ import termios
 import time
 import tty
 
+if __package__:
+    from . import processes
+else:
+    import orbita_reference_processes as processes
+
 ROOT = Path("/opt/Discord")
 RUNTIME = Path("/run/user/1000")
 PROGRAM = ROOT / "Discord"
@@ -411,7 +416,15 @@ def session(channel):
     raise RuntimeError("private session failed")
 
 
-def observe(channel, env, jitless, watcher, home):
+def run_probe(program):
+    try:
+        return subprocess.run([program], env=ENV, stdout=subprocess.DEVNULL, timeout=3,
+                              **UNPRIVILEGED).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def observe(channel, env, jitless, watcher, home, launches=None):
     args = [str(PROGRAM)] + (["--js-flags=--jitless"] if jitless else [])
     opened, present = {}, {}
     window_at = frame_at = exited = png = None
@@ -421,9 +434,16 @@ def observe(channel, env, jitless, watcher, home):
         return (time.monotonic_ns() - started) // 1_000_000
 
     process = spawn(args, env, ROOT)
+    if launches is not None:
+        launches.arm("leader", process.pid)
+        launches.sample("armed", elapsed)
     while True:
         ms = elapsed()
         watcher.read(opened, ms)
+        if launches is not None:
+            for path in processes.FILES:
+                if path in opened:
+                    launches.sample(path, elapsed)
         profile(home, present, ms)
         exited = process.poll()
         if exited is not None or ms >= WAIT * 1000 or (frame_at is not None and ms >= frame_at + 1000):
@@ -434,6 +454,8 @@ def observe(channel, env, jitless, watcher, home):
                     break
                 if window_at is None:
                     window_at = elapsed()
+                    if launches is not None:
+                        launches.sample("window", elapsed)
                 if elapsed() >= window_at + 250:
                     png = frame(rect, env)
                     now = elapsed()
@@ -444,6 +466,8 @@ def observe(channel, env, jitless, watcher, home):
                         frame_at = now
                         break
         time.sleep(0.05)
+    if launches is not None:
+        launches.sample("last", elapsed)
     watcher.close()
     os.close(home)
     return (dict(jitless=jitless, open_ms=opened, present_ms=present, window_ms=window_at,
@@ -470,6 +494,7 @@ def boot():
             env = session(channel)
             step = "watches"
             active = {call: start_lookup(call) for call in TRACE_CALLS} if layout in ("core", "node") else {}
+            launches = processes.Observer(run_probe) if layout in ("files", "files_crashpad") else None
             watcher = Opens(ROOT, layout)
             step = "profile"
             home = os.open("/home", os.O_DIRECTORY)
@@ -477,7 +502,9 @@ def boot():
             if os.listdir(home) != expected:
                 raise ValueError("unexpected reference profile")
             step = "observation"
-            result, picture = observe(channel, env, jitless, watcher, home)
+            result, picture = observe(channel, env, jitless, watcher, home, launches)
+            if launches is not None:
+                result["processes"] = launches.result()
             if active:
                 result["module_table"] = lookup_table(lookups(active))
             if layout != "full":

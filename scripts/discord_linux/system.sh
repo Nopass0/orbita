@@ -20,6 +20,7 @@ kernel=$(apt-cache depends linux-image-amd64 | awk '/Depends: linux-image-[0-9]/
 mkdir -p /var/cache/fontconfig
 install -m 0755 /control/init.sh /init
 install -m 0644 /control/guest.py /guest.py
+install -m 0644 /control/processes.py /usr/lib/python3/dist-packages/orbita_reference_processes.py
 install -m 0644 /control/sway.conf /sway.conf
 printf 'orbita:x:1000:1000:Control:/home:/bin/sh\n' >> /etc/passwd
 printf 'orbita:x:1000:\n' >> /etc/group
