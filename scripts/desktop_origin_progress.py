@@ -1,6 +1,7 @@
 """A bounded census of a stopped desktop turn. No paths, text or addresses."""
 import desktop_failure as detail
 import desktop_origin_forks
+import desktop_origin_probes
 
 WAIT = ("ready", "futex", "poll", "epoll", "read", "write", "child", "signal", "sleep", "other")
 STATES = (*WAIT, "gone")
@@ -336,7 +337,7 @@ def services(value, fields, prior):
 
 def parse(value, calls):
     """The selected group can be a child. The histories always describe the original group."""
-    if len(value) > 754:
+    if len(value) > 754 + desktop_origin_probes.LIMIT:
         raise ValueError("oversized startup history")
     head, fields = value.split(" waits=")
     groups, peers, runnable = _values(head)
@@ -347,7 +348,9 @@ def parse(value, calls):
         return dict(result, primary=None)
     body, marker, masks = fields.partition(" assets=")
     body, staged, forks = body.partition(" forks=")
-    if len(value) - len(staged) - len(forks) > 640:
+    body, measured_files, probes = body.partition(" probes=")
+    existing = len(value) - len(measured_files) - len(probes)
+    if existing > 754 or existing - len(staged) - len(forks) > 640:
         raise ValueError("oversized startup history")
     body, rejected, advice = body.partition(" advice=")
     body, polled, counts_text = body.partition(" epolls=")
@@ -395,4 +398,6 @@ def parse(value, calls):
         primary["origin_assets"] = detail.origin_assets(masks, calls)
     if staged:
         primary["process_launch"] = desktop_origin_forks.parse(forks, primary, calls)
+    if measured_files:
+        primary["profile_files"] = desktop_origin_probes.parse(probes, primary)
     return dict(result, primary=primary)

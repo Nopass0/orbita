@@ -581,6 +581,9 @@ impl Machine<'_> {
               not(any(feature = "tools", target_os = "orbita"))))]
     pub(super) fn begin_launch_observation(&mut self, number: u64) {
         let leader = self.tid == self.family.local_pid();
+        if matches!(number, 257 | 332) && self.family.pid() == 1 && self.fs.pending.origin.is_some() {
+            self.tail.probes.begin(number);
+        }
         self.tail.forks.begin(number, self.family.pid() == 1, leader, self.preparing_image(),
                               self.family.active.request.loaded_self_link);
     }
@@ -595,6 +598,9 @@ impl Machine<'_> {
             request.loaded_self_link = request.target() == 1;
         }
         if self.tail.origin.opened_archive() {
+            if matches!(number, 257 | 332) {
+                self.tail.probes.complete(error);
+            }
             self.tail.forks.complete(number, args, error, self.tail.origin.opened_build_info());
         }
     }

@@ -15,6 +15,9 @@ mod advice;
 #[cfg(all(feature = "source-key-proof", feature = "source-origin",
           not(any(feature = "tools", target_os = "orbita"))))]
 mod forks;
+#[cfg(all(feature = "source-key-proof", feature = "source-origin",
+          not(any(feature = "tools", target_os = "orbita"))))]
+mod probes;
 mod activity;
 pub(super) use activity::Activity;
 #[cfg(all(feature = "source-outcome", not(feature = "tools")))]
@@ -113,6 +116,9 @@ pub(super) struct Tail {
     #[cfg(all(feature = "source-key-proof", feature = "source-origin",
               not(any(feature = "tools", target_os = "orbita"))))]
     pub(super) forks: forks::Forks,
+    #[cfg(all(feature = "source-key-proof", feature = "source-origin",
+              not(any(feature = "tools", target_os = "orbita"))))]
+    pub(super) probes: probes::Probes,
     calls: Recent<32>,
     errors: Recent<16>,
     stream: files::Stream,

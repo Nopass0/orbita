@@ -498,6 +498,9 @@ impl Machine<'_> {
     }
     fn open(&mut self, dir: i32, name: u64, flags: u64, mode: u64) -> Result<u64> {
         let raw = self.vm.string(name)?;
+        #[cfg(all(feature = "source-key-proof", feature = "source-origin",
+                  not(any(feature = "tools", target_os = "orbita"))))]
+        self.tail.probes.select(&raw);
         if raw.is_empty() {
             return Err(2);
         }

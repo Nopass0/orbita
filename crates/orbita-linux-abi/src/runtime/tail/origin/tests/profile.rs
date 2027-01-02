@@ -361,3 +361,51 @@ fn a_second_exec_is_scoped_to_the_last_success_and_does_not_hide_setup_errors() 
     assert!(report.contains(" forks=0/0/1/0/0/0/1/0/0/2/0/0/0/13/22/0/1/0/0/3/72/9/64/17/64/16/2 assets="),
             "{report}");
 }
+
+#[cfg(feature = "source-key-proof")]
+#[test]
+fn profile_files_are_observed_only_after_the_archive_in_the_original_process() {
+    let mut fs = Store::new();
+    fs.insert("/opt/Discord/resources/app.asar", vec![0x41; 32]);
+    fs.mkdir_all("/home/.config/discord/logs");
+    let mut m = Machine::new(&mut fs, false);
+    let p = m.vm.allocate(4096, 4096, 3).unwrap();
+    let call = |m: &mut Machine<'_>, n, args| {
+        m.dispatch(&mut Registers { rax: n, ..Default::default() }, args).unwrap()
+    };
+    let cwd = (-100i64) as u64;
+    let lookup = [cwd, p, 0, 0x7ff, p + 512, 0];
+    let open = [cwd, p, 0, 0, 0, 0];
+    let create = [cwd, p, 66, 0o600, 0, 0];
+    m.fs.pending.origin = Some(Rc::new(DesktopFile::open(Synthetic::new(1 << 20)).unwrap()));
+    m.vm.write(p, b"/home/.config/discord/logs\0").unwrap();
+    assert_eq!(call(&mut m, 332, lookup), Ok(0));
+    assert!(!m.startup_activity().to_string().contains(" probes="));
+    m.vm.write(p, b"/opt/Discord/resources/app.asar\0").unwrap();
+    call(&mut m, 257, open).unwrap();
+    m.vm.write(p, b"/home/user/.config/discord/settings.json\0").unwrap();
+    let _ = call(&mut m, 257, open);
+    m.vm.write(p, b"/home/.config/discord/settings.json.private\0").unwrap();
+    assert_eq!(call(&mut m, 257, open), Err(2));
+    m.vm.write(p, b"/home/.config/discord/logs\0").unwrap();
+    call(&mut m, 2, [p, 0, 0, 0, 0, 0]).unwrap();
+    let empty = " probes=0/0/0/0/0/0/0 forks=";
+    assert!(m.startup_activity().to_string().contains(empty));
+    assert_eq!(call(&mut m, 332, lookup), Ok(0));
+    m.vm.write(p, b"/home/.config/discord/settings.json\0").unwrap();
+    assert_eq!(call(&mut m, 257, open), Err(2));
+    call(&mut m, 257, create).unwrap();
+    assert_eq!(call(&mut m, 332, [cwd, p, 0, 0, u64::MAX, 0]), Err(14));
+    m.vm.write(p, b"/opt/Discord/resources/modules\0").unwrap();
+    assert_eq!(call(&mut m, 332, lookup), Err(2));
+    let report = m.startup_activity().to_string();
+    assert!(report.contains(" probes=1/69/1/4/65/0/1 forks="), "{report}");
+    assert!(!report.contains("discord"));
+    let id = call(&mut m, 57, [0; 6]).unwrap();
+    let mut regs = Registers { rax: id, ..Default::default() };
+    m.rotate(&mut regs, false).unwrap();
+    assert_eq!(m.family.pid(), id);
+    m.vm.write(p, b"/home/.config/discord/Local State\0").unwrap();
+    assert_eq!(call(&mut m, 257, open), Err(2));
+    assert!(m.startup_activity().to_string().contains(" probes=1/69/1/4/65/0/1 forks="));
+}

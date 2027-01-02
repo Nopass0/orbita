@@ -8,6 +8,46 @@ TOTAL = "usb-child-summary: pid=3 children=1 threads=3 overflow=0\n"
 
 
 class ChildReport(unittest.TestCase):
+    def test_fixed_profile_files_follow_the_archive_and_preserve_prior_masks(self):
+        import desktop_origin_probes as probes
+        from discord_linux.processes import PROFILE_FILES
+        self.assertEqual(probes.NAMES, tuple(PROFILE_FILES))
+        base = ("usb-loading: pid=2 turns=0 calls=17 timers=2 unsupported=0 children=0 clients=0"
+                " protocol=0 commits=0 read=0 mapped=0 phase=1 free_bytes=32 free_blocks=2 used_frames=3"
+                " origin=2/3/1 waits=3/1/0/1/0/1/0/0/0/0/0/0/1 seen=9 leader=5"
+                " recent=2/202/0/1,1/232/0/1 errors=1/257/2/2 files=1/3/7")
+        launch = " forks=" + "/".join(["0"] * 27) + " assets=1/1/128/0/0"
+
+        def row(masks, turn=0, tail=launch):
+            probe = f" probes={masks}" if masks is not None else ""
+            return base.replace("turns=0", f"turns={turn}") + probe + tail
+
+        good = "1/69/1/4/65/0/1"
+        job = dict(pid=2, mapping_ms=0)
+        report.startup(row(None, tail=""), job)
+        report.startup(row(good, turn=1), job)
+        profile = job["startup"][-1]["activity"]["primary"]["profile_files"]
+        self.assertEqual(profile["statx"], ["settings", "logs", "resource_modules"])
+        self.assertEqual(profile["opened"], ["settings"])
+        self.assertEqual(profile["found"], ["logs"])
+        self.assertEqual(profile["missing"], ["settings", "resource_modules"])
+        self.assertEqual(profile["other_error"], ["settings"])
+        for invalid in ("2048/0/0/0/2048/0/0", "0/0/0/0/0/0/0/0", "1/0/0/0/0/0/0",
+                        "0/1/1/0/0/0/0", "0/0/0/0/0/0/1", "0/0/0/0/0/0/secret",
+                        "1/0/1/1/0/0/0", "2047/0/2047/0/0/0/0", "1/1/0/1/0/0/0"):
+            with self.assertRaises(ValueError):
+                report.startup(row(invalid), dict(pid=2, mapping_ms=0))
+        with self.assertRaises(ValueError):
+            report.startup(row(good, tail=""), dict(pid=2, mapping_ms=0))
+        for invalid in (None, "1/69/1/4/65/0/0"):
+            with self.assertRaises(ValueError):
+                report.startup(row(invalid, turn=2), job)
+        report.startup(row(good, turn=2), job)
+        legacy = dict(pid=2, mapping_ms=0)
+        report.startup(row(None), legacy)
+        with self.assertRaises(ValueError):
+            report.startup(row(good, turn=1), legacy)
+
     def test_primary_creator_and_repeat_exec_are_checked_separately(self):
         base = ("usb-loading: pid=2 turns=0 calls=17 timers=2 unsupported=0 children=0 clients=0"
                 " protocol=0 commits=0 read=0 mapped=0 phase=1 free_bytes=32 free_blocks=2 used_frames=3"

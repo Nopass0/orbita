@@ -156,6 +156,12 @@ impl Machine<'_> {
             return Err(22);
         }
         let name = self.at_name(fd, path, flags)?;
+        // AT_EMPTY_PATH may have supplied the current directory instead of a name.
+        #[cfg(all(feature = "source-key-proof", feature = "source-origin",
+                  not(any(feature = "tools", target_os = "orbita"))))]
+        if flags & EMPTY == 0 {
+            self.tail.probes.select(&name);
+        }
         let stat = self.stat_record(fd, &name, flags & NOFOLLOW == 0)?;
         self.vm.write(dst, &expanded(&stat, mask))?;
         Ok(0)
