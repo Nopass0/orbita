@@ -147,5 +147,39 @@ class StockWindowsUuids(unittest.TestCase):
                 files["prepare"](work, code, "uuidgen", work / "manual")
 
 
+class StockWindowsPages(unittest.TestCase):
+    stack = "v2-stack: pid=5 initial_bytes=32768 committed_bytes=32768 faults=0 install_us=17 setup_us=48\n"
+    bss = "win32-bss: pid=5 bytes=2097152 initial_bytes=32768 committed_bytes=65536 faults=1\n"
+
+    def test_measured_data_pages_are_distinct_from_the_baseline(self):
+        check = files["page_profile"]
+        base = check(self.stack, 5, "eager")
+        self.assertEqual((base["stack_bytes"], base["install_us"], base["setup_us"]), (32768, 17, 48))
+        self.assertIsNone(base["bss"])
+        data = check(self.stack + self.bss, 5, "demand")["bss"]
+        self.assertEqual(data, dict(bytes=2097152, initial_bytes=32768, committed_bytes=65536, faults=1))
+        data = check(self.stack + self.bss.replace("65536", "98304"), 5, "demand")["bss"]
+        self.assertEqual(data["faults"], 1)
+
+    def test_rejects_the_wrong_stack_owner_geometry_and_order(self):
+        check = files["page_profile"]
+        for bad in ("", self.bss, self.stack + self.bss, self.stack * 2,
+                    self.stack.replace("pid=5", "pid=6"), self.stack.replace("17", "49"),
+                    self.stack.replace("32768", "2097152"), self.stack.replace("faults=0", "faults=1")):
+            with self.subTest(log=bad), self.assertRaises(RuntimeError):
+                check(bad, 5, "eager")
+        with self.assertRaises(RuntimeError):
+            check(self.bss + self.stack, 5, "demand")
+
+    def test_rejects_missing_or_inconsistent_deferred_section(self):
+        check = files["page_profile"]
+        for bad in ("", self.bss * 2, self.bss.replace("pid=5", "pid=4"),
+                    self.bss.replace("2097152", "1048576"), self.bss.replace("32768", "0"),
+                    self.bss.replace("65536", "65535"), self.bss.replace("65536", "2097152"),
+                    self.bss.replace("faults=1", "faults=2"), self.bss.replace("faults=1", "faults=0")):
+            with self.subTest(log=bad), self.assertRaises(RuntimeError):
+                check(self.stack + bad, 5, "demand")
+
+
 if __name__ == "__main__":
     unittest.main()

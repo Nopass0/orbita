@@ -6,6 +6,7 @@ displayed text into the guest editor, save, and inspect the volume.
 No command, installation, executable conversion or host execution.
 """
 from hashlib import sha256
+import json
 from pathlib import Path
 import re
 import runpy
@@ -124,7 +125,32 @@ def verify_output(profile, data):
         position = start + len(phrase)
 
 
-def exercise(qmp, out, root, verifier, *, profile, inputs, previous=None):
+def page_profile(log, pid, mode):
+    """Require the same initial stack and one isolated Win64 image on both builds."""
+    require(mode in ("eager", "demand"), "unknown data page policy")
+    rows = [line for line in log.splitlines() if line.startswith(("v2-stack:", "win32-bss:"))]
+    require(len(rows) == (2 if mode == "demand" else 1), f"unexpected page records {rows!r}")
+    stack = re.fullmatch(r"v2-stack: pid=(\d+) initial_bytes=32768 committed_bytes=32768 "
+                         r"faults=0 install_us=(\d+) setup_us=(\d+)", rows[0])
+    require(stack and int(stack[1]) == pid and int(stack[2]) <= int(stack[3]),
+            f"wrong process, stack geometry or timing {rows!r}")
+    report = dict(mode=mode, pid=pid, stack_bytes=32768, install_us=int(stack[2]),
+                  setup_us=int(stack[3]), bss=None)
+    if mode == "demand":
+        # uuidgen.exe from this exact archive has a 2 MiB zero-only section at
+        # RVA 0x5000. Its leading 63 groups fit entirely in the first leaf table.
+        row = re.fullmatch(r"win32-bss: pid=(\d+) bytes=2097152 initial_bytes=32768 "
+                           r"committed_bytes=(\d+) faults=(\d+)", rows[1])
+        require(row and int(row[1]) == pid, f"unexpected zero section {rows[1]!r}")
+        committed, faults = int(row[2]), int(row[3])
+        require(32768 < committed < 2097152 and committed % 32768 == 0
+                and 0 < faults <= committed // 32768 - 1, "unexpected resident groups")
+        report["bss"] = dict(bytes=2097152, initial_bytes=32768,
+                             committed_bytes=committed, faults=faults)
+    return report
+
+
+def exercise(qmp, out, root, verifier, *, profile, inputs, previous=None, pages=None):
     serial = root / "serial.log"
     key, _, capture, persisted = actions(qmp, out, root, verifier, "stock")
     name, code, data = inputs
@@ -137,7 +163,10 @@ def exercise(qmp, out, root, verifier, *, profile, inputs, previous=None):
     gui["wait_ready"](serial, "software", 120)
 
     def check(complete=False):
-        return process(serial.read_text(errors="replace"), complete=complete, uuid_count=uuid_count)
+        log = serial.read_text(errors="replace")
+        if pages and not complete:
+            require("v2-stack:" not in log and "win32-bss:" not in log, "unexpected early page records")
+        return process(log, complete=complete, uuid_count=uuid_count)
 
     def settle():
         gui["wait_for_gui_cycles"](serial, 2)
@@ -206,6 +235,12 @@ def exercise(qmp, out, root, verifier, *, profile, inputs, previous=None):
     require(persisted(name) == code, "original executable changed")
     require(check(complete=True) == (pid, calls), "unexpected second process")
     WINDOW["verify_guest"](serial)
+    if pages:
+        stats = page_profile(serial.read_text(errors="replace"), pid, pages)
+        with (out / "uuid-pages.json").open("x", encoding="utf-8") as report:
+            json.dump(stats, report, indent=2)
+            report.write("\n")
+        print("FILES_WIN_PAGES_PASS", stats, flush=True)
     if uuid_count:
         with (out / "uuid.txt").open("xb") as report:
             report.write(output)
@@ -218,9 +253,13 @@ if __name__ == "__main__":
     target.add_argument("--nroff", type=Path, help="original W64DevKit nroff.exe")
     target.add_argument("--xxd", type=Path, help="original W64DevKit xxd.exe")
     target.add_argument("--uuidgen", type=Path, help="original W64DevKit uuidgen.exe")
+    parser.add_argument("--uuid-pages", choices=("eager", "demand"),
+                        help="compare test-v2-stack and test-win-bss on the original UUID Generator")
     parser.add_argument("--uuid-after", type=Path, help="compare -c -n4 with the first run's uuid.txt")
     parser.add_argument("--manual", type=Path, help="W64DevKit share/man/man1/vimtutor.1")
     args = parser.parse_args()
+    if args.uuid_pages and not args.uuidgen:
+        parser.error("--uuid-pages requires --uuidgen")
     if args.uuid_after and not args.uuidgen:
         parser.error("--uuid-after requires --uuidgen")
     previous = first_uuid(args.uuid_after) if args.uuid_after else None
@@ -228,5 +267,6 @@ if __name__ == "__main__":
     with TemporaryDirectory(prefix="orbita-files-") as temp:
         work = Path(temp).resolve()
         inputs = prepare(work, args.nroff or args.xxd or args.uuidgen, profile, args.manual)
-        run(args, lambda *a: exercise(*a, profile=profile, inputs=inputs, previous=previous),
+        run(args, lambda *a: exercise(*a, profile=profile, inputs=inputs,
+                                      previous=previous, pages=args.uuid_pages),
             cpus=2, seed=f"seed-files-{profile}={work}")
