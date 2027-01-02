@@ -36,6 +36,7 @@ enum Stage {
     #[default]
     Idle,
     Approved(Approval),
+    Queued(Approval),
     Expected(Approval),
     Running(Approval),
     Ready(Output),
@@ -67,7 +68,7 @@ impl Probe {
                 frame,
             })
         }));
-        if let Stage::Approved(a) = self.stage.take()
+        if let Stage::Queued(a) = self.stage.take()
             && release.is_none()
             && valid(frame)
             && frame > a.edge.frame
@@ -133,7 +134,9 @@ impl Probe {
 
     /// A close, replacement or missing poll/draw cancels that sample.
     /// A completed raster job may still be waiting on another CPU.
-    pub(super) fn finish(&self, visible: impl Fn(u64) -> bool) {
+    /// Return true once when the same foreground window has queued a
+    /// command. A redraw hint never authorizes execution on its own.
+    pub(super) fn finish(&self, visible: impl Fn(u64) -> bool) -> bool {
         self.edge.set(None);
         if self
             .pending
@@ -143,10 +146,15 @@ impl Probe {
             self.pending.set(None);
         }
         match self.stage.take() {
-            Stage::Approved(a) if visible(a.window) => self.stage.set(Stage::Approved(a)),
+            Stage::Approved(a) if visible(a.window) => {
+                self.stage.set(Stage::Queued(a));
+                return true;
+            }
+            Stage::Queued(a) if visible(a.window) => self.stage.set(Stage::Queued(a)),
             Stage::Drawn(p) if visible(p.output.approval.window) => self.pending.set(Some(p)),
             _ => {}
         }
+        false
     }
 
     pub(super) fn presented(

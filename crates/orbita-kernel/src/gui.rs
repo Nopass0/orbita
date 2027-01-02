@@ -2981,7 +2981,14 @@ pub(crate) fn run(
         win_input.frame(stamp.started(), win_release);
         desktop.frame(&input);
         #[cfg(feature = "test-win-input")]
-        win_input.finish(|id| win_visible(&desktop, id));
+        {
+            let approved = win_input.finish(|id| win_visible(&desktop, id));
+            if cfg!(feature = "test-win-relayout") && approved {
+                // Keep the release frame and normal input routing. Only the
+                // next layout can run this confirmed application, once.
+                pacer.invalidate();
+            }
+        }
         #[cfg(feature = "test-kit")]
         between::input(None);
         if canvas_active {
