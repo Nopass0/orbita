@@ -291,7 +291,7 @@ test-source-desktop = [
 # The pinned source reader may use a private supervisor-only APP chain.
 test-source-direct-root = ["test-source-plan"]
 # A missing or invalid worker must not enable an in-kernel JavaScript VM.
-default = ["v8-browser", "v8-inline-url", "desktop-screenshots", "package-pipeline", "command-stack"]
+default = ["v8-browser", "v8-inline-url", "desktop-screenshots", "package-pipeline", "command-stack", "command-image"]
 # Compare vector state on identical cold boots before selecting a release default.
 test-avx = ["test-kit"]
 # Use one AHCI block per command to compare with ordinary two-CPU boots.
@@ -401,12 +401,17 @@ test-v2-stack-profile = ["test-kit"]
 # Compare separate and combined NX validation/flush on private console data.
 test-v2-commit-profile = ["test-v2-root"]
 test-v2-commit = ["test-v2-commit-profile"]
-# Opt-in foreground Linux console root. Independent of the reader and stack modes.
-test-v2-root = ["test-v2-stack-profile"]
+# Standalone foreground Linux policies. The three gates are independent
+# of the stack measurement and of the isolated executable reader.
+command-root = []
+command-fixed = ["command-root", "orbita-mm/compact-fixed"]
+command-image = ["command-fixed", "orbita-mm/console-image"]
+# Opt into measurements without pulling diagnostics into release kernels.
+test-v2-root = ["test-v2-stack-profile", "command-root"]
 # Split a single low 2 MiB mapping only for eligible private console images.
-test-v2-fixed = ["test-v2-root", "orbita-mm/compact-fixed"]
+test-v2-fixed = ["test-v2-root", "command-fixed"]
 # Populate a checked single-table image with final rights in one operation.
-test-v2-image = ["test-v2-fixed", "orbita-mm/console-image"]
+test-v2-image = ["test-v2-fixed", "command-image"]
 # Compare scratch storage for the stopped direct reader and console only.
 test-v2-buffers-profile = ["test-v2-image", "test-source-direct-root", "test-source-high-page"]
 test-v2-buffers = ["test-v2-buffers-profile"]
@@ -438,8 +443,8 @@ desktop-settings-smoke = []
 desktop-images-smoke = []
 native-lifecycle-trace = []
 # Standalone system installed by Orbita Setup, bound to the actual boot ESP.
-installed = ["desktop-screenshots", "command-stack"]
-live-usb = ["screenshot-notice-open-pilot", "command-stack"]
+installed = ["desktop-screenshots", "command-stack", "command-image"]
+live-usb = ["screenshot-notice-open-pilot", "command-stack", "command-image"]
 # Bind the optional desktop volume at boot. Read it only after activation.
 live-telegram = ["live-usb"]
 live-usb-ram-only = ["live-usb"]

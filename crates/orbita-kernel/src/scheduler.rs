@@ -38,9 +38,9 @@ pub(crate) use heap::{ConsoleSeal, commit_console_data};
 pub(crate) use heap::commit_stack;
 #[cfg(feature = "test-source-leaves")]
 pub(crate) use heap::install_source_reader;
-#[cfg(feature = "test-v2-fixed")]
+#[cfg(feature = "command-fixed")]
 pub(crate) use heap::prepare_console_table;
-#[cfg(feature = "test-v2-image")]
+#[cfg(feature = "command-image")]
 pub(crate) use heap::install_console_image;
 #[cfg(feature = "test-v2-buffers-profile")]
 pub(crate) use heap::{begin_console_buffers, finish_console_buffers};
@@ -226,7 +226,7 @@ pub(crate) fn park_desktop_slice() -> Option<user_timer::Registration> {
 pub(crate) use heap::{pin_primary, seal_primary};
 
 /// Do not replace a parked, nested or already scheduled foreground family.
-#[cfg(any(feature = "test-v2-root", feature = "desktop-source-reader-root"))]
+#[cfg(any(feature = "command-root", feature = "desktop-source-reader-root"))]
 pub(crate) fn foreground_free() -> bool {
     !suspended() && !DESKTOP_SLICE.load(Ordering::Relaxed) && SCHEDULER.lock().is_none()
 }
@@ -560,7 +560,7 @@ pub(crate) fn begin_direct_root(root: &DirectRoot, entry: u64, user_rsp: u64, st
     begin_private_root(root, entry, user_rsp, startup);
 }
 
-/// The desktop, pinned reader and eligible experimental foreground commands
+/// The desktop, pinned reader and eligible foreground commands
 /// supply a previously validated direct root. Console diagnostics wait until return.
 pub(crate) fn begin_private_root(root: &DirectRoot, entry: u64, user_rsp: u64, startup: Startup) {
     // A future caller must not disable COW for a partial reservation.

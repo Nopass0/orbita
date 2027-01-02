@@ -1,4 +1,4 @@
-//! Eligibility for the experimental short-lived Linux console root.
+//! Eligibility for the short-lived Linux console root.
 //! Accept only a validated program and the launcher's actual credentials.
 //! The caller separately checks the origin, the stopped BSP and the scheduler.
 use orbita_abi::context;
@@ -12,12 +12,6 @@ use orbita_process::startup::Startup;
 pub(super) enum Layout {
     Fixed,
     Sparse,
-}
-
-impl Layout {
-    pub(super) fn fixed(self) -> bool {
-        self == Self::Fixed
-    }
 }
 
 fn ordinary(start: &Startup) -> bool {

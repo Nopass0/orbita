@@ -13,9 +13,9 @@ mod dialog;
 mod source_io;
 #[cfg(feature = "desktop-source-reader-root")]
 mod reader_root;
-#[cfg(feature = "test-v2-root")]
+#[cfg(feature = "command-root")]
 mod v2_root;
-#[cfg(feature = "test-v2-fixed")]
+#[cfg(feature = "command-fixed")]
 mod v2_fixed;
 #[cfg(feature = "command-stack")]
 mod v2_stack;
@@ -584,7 +584,7 @@ struct Root {
     efer: u64,
     fs: u64,
     gs: u64,
-    #[cfg(any(feature = "test-source-direct-root", feature = "desktop-source-reader-root", feature = "test-v2-root"))]
+    #[cfg(any(feature = "test-source-direct-root", feature = "desktop-source-reader-root", feature = "command-root"))]
     direct: Option<orbita_mm::paging::DirectRoot>,
 }
 
@@ -598,7 +598,7 @@ impl Root {
                 efer: msr::read(EFER),
                 fs: msr::read(FS_BASE),
                 gs: msr::read(GS_BASE),
-                #[cfg(any(feature = "test-source-direct-root", feature = "desktop-source-reader-root", feature = "test-v2-root"))]
+                #[cfg(any(feature = "test-source-direct-root", feature = "desktop-source-reader-root", feature = "command-root"))]
                 direct: None,
             };
             msr::write(EFER, saved.efer | NXE);
@@ -625,9 +625,9 @@ impl Root {
     /// re-enter an SDK root or attempt to execute the program a second time.
     fn console(
         source: u64, entry: u64, stack: u64, startup: Startup, reader: bool,
-        #[cfg(feature = "test-v2-root")] client: Option<v2_root::Layout>,
+        #[cfg(feature = "command-root")] client: Option<v2_root::Layout>,
     ) -> Result<(Self, u64), &'static str> {
-        #[cfg(feature = "test-v2-root")]
+        #[cfg(feature = "command-root")]
         if client.is_some() {
             return Self::private(source, entry, stack, startup);
         }
@@ -638,7 +638,7 @@ impl Root {
         }
     }
 
-    #[cfg(any(feature = "test-source-direct-root", feature = "desktop-source-reader-root", feature = "test-v2-root"))]
+    #[cfg(any(feature = "test-source-direct-root", feature = "desktop-source-reader-root", feature = "command-root"))]
     fn private(source: u64, entry: u64, stack: u64, startup: Startup)
         -> Result<(Self, u64), &'static str>
     {
@@ -687,12 +687,12 @@ impl Drop for Root {
         PROCESS.lock().take();
         RING3_EXEC.store(false, Ordering::Relaxed);
         paging_setup::restore_kernel_address_space();
-        #[cfg(any(feature = "test-source-direct-root", feature = "desktop-source-reader-root", feature = "test-v2-root"))]
+        #[cfg(any(feature = "test-source-direct-root", feature = "desktop-source-reader-root", feature = "command-root"))]
         if let Some(direct) = &self.direct {
             assert!(paging_setup::kernel_root_active() && cpu::read_cr3() != direct.address());
         }
         scheduler::end_root();
-        #[cfg(any(feature = "test-source-direct-root", feature = "desktop-source-reader-root", feature = "test-v2-root"))]
+        #[cfg(any(feature = "test-source-direct-root", feature = "desktop-source-reader-root", feature = "command-root"))]
         if let Some(direct) = self.direct.take() {
             // The stopped heap detached sparse pages and any fixed
             // overlay before ownership of these three tables ends.
@@ -712,7 +712,7 @@ impl Drop for Root {
 // stage non-executable before publishing final RX permissions.
 #[inline]
 fn console_pages(_root: u64, req: SyscallReq) -> Option<()> {
-    #[cfg(feature = "test-v2-root")]
+    #[cfg(feature = "command-root")]
     if scheduler::direct_context(_root) {
         if cpu::read_cr3() != _root {
             return None;
@@ -1236,7 +1236,7 @@ fn execute(
     let root = foreground_root()?;
     // Preserve the isolated source reader's compact mapping and the full
     // stack of script workers. Neither participates in v2 measurements.
-    #[cfg(any(feature = "test-v2-stack-profile", feature = "command-stack"))]
+    #[cfg(any(feature = "test-v2-stack-profile", feature = "command-stack", feature = "command-root"))]
     let v2_console = !program.ia32()
         && answer.is_none()
         && matches!(origin, Origin::Command { .. } | Origin::Reviewed(_))
@@ -1259,7 +1259,7 @@ fn execute(
             random,
         )
         .map_err(|_| "run: invalid process arguments")?;
-    #[cfg(feature = "test-v2-root")]
+    #[cfg(feature = "command-root")]
     let direct_client = if v2_console
         && matches!(origin, Origin::Command { .. })
         && !cfg!(feature = "parallel-quantum")
@@ -1386,7 +1386,7 @@ fn execute(
     let reader_root_us = source_reader.then(source::micros);
     let (guard, root) = Root::console(
         root, program.entry(), stack.pointer(), startup, reader,
-        #[cfg(feature = "test-v2-root")]
+        #[cfg(feature = "command-root")]
         direct_client,
     )?;
     let stack_bytes = compact.as_ref().map_or(STACK_SIZE, |(_, bytes)| *bytes);
@@ -1400,8 +1400,8 @@ fn execute(
     if let Some(owner) = guard.direct.as_ref() {
         scheduler::begin_console_buffers(owner).ok_or("run: cannot observe private installation")?;
     }
-    #[cfg(feature = "test-v2-fixed")]
-    let fixed_shadows = if let Some(base) = direct_client.and_then(|v| v2_fixed::single(v, program)) {
+    #[cfg(feature = "command-fixed")]
+    let _fixed_shadows = if let Some(base) = direct_client.and_then(|v| v2_fixed::single(v, program)) {
         let owner = guard.direct.as_ref().ok_or("run: private console root required")?;
         Some(scheduler::prepare_console_table(owner, base)
             .ok_or("run: private console table unavailable")?)
@@ -1414,8 +1414,8 @@ fn execute(
     let joined = false;
     #[cfg(feature = "test-v2-stack-extent")]
     let (mut stack_pages, mut stack_bytes) = (stack_pages, stack_bytes);
-    #[cfg(feature = "test-v2-image")]
-    let (initial, image_pages) = if fixed_shadows.is_some() {
+    #[cfg(feature = "command-image")]
+    let (initial, _image_pages) = if _fixed_shadows.is_some() {
         let owner = guard.direct.as_ref().ok_or("run: private console root required")?;
         let pages = scheduler::install_console_image(owner, program)
             .ok_or("run: private console image unavailable")?;
@@ -1444,13 +1444,13 @@ fn execute(
         let frame = install(root, program, &stack, stack_bytes)?;
         (frame, None)
     };
-    #[cfg(not(feature = "test-v2-image"))]
+    #[cfg(not(feature = "command-image"))]
     let initial = install(root, program, &stack, stack_bytes)?;
     #[cfg(feature = "desktop-source-reader-root")]
     if reader && !guard.owns_reader(root) {
         return Err("run: cannot publish private reader".into());
     }
-    #[cfg(feature = "test-v2-root")]
+    #[cfg(feature = "command-root")]
     if direct_client.is_some()
         && (cpu::read_cr3() != root
             || !scheduler::direct_context(root)
@@ -1612,21 +1612,21 @@ fn execute(
             "v2-stack: pid={pid} initial_bytes={stack_bytes} committed_bytes={committed} faults={faults} install_us={} setup_us={}",
             installed_us.saturating_sub(install_us), ready_us.saturating_sub(setup_us)
         ));
-        #[cfg(feature = "test-v2-root")]
+        #[cfg(feature = "command-root")]
         if let Some(layout) = direct_client {
             console_line(records.as_deref(), format_args!(
                 "v2-root: pid={pid} tables={} supervisor_2m={} fixed={}",
                 orbita_mm::paging::DirectRoot::TABLE_COUNT,
                 paging_setup::APP_REGION_SIZE as u64 / orbita_mm::paging::PAGE_SIZE_2M,
-                u8::from(layout.fixed()),
+                u8::from(layout == v2_root::Layout::Fixed),
             ));
-            #[cfg(feature = "test-v2-fixed")]
-            if let Some(shadows) = fixed_shadows {
+            #[cfg(feature = "command-fixed")]
+            if let Some(shadows) = _fixed_shadows {
                 console_line(records.as_deref(), format_args!(
                     "v2-fixed: pid={pid} tables=1 shadows={shadows}"
                 ));
-                #[cfg(feature = "test-v2-image")]
-                if let Some(pages) = image_pages {
+                #[cfg(feature = "command-image")]
+                if let Some(pages) = _image_pages {
                     // Excludes table attachment and the independent stack.
                     console_line(records.as_deref(), format_args!(
                         "v2-image: pid={pid} regions={} pages={pages} image_flushes=1",

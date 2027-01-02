@@ -35,7 +35,20 @@ class StackProfiles(unittest.TestCase):
                 active = enabled(mode)
                 self.assertIn("command-stack", active)
                 self.assertIn("orbita-arch-x86_64/stack-stop", active)
-                self.assertFalse(active & {"test-v2-stack-profile", "test-kit"})
+                self.assertTrue({"command-root", "command-fixed", "command-image",
+                                 "orbita-mm/compact-fixed", "orbita-mm/console-image"} <= active)
+                self.assertFalse(active & {"test-v2-stack-profile", "test-kit", "test-v2-root",
+                                           "test-v2-fixed", "test-v2-image"})
+        policies = {"command-root", "command-fixed", "command-image"}
+        for phase in ("root", "fixed", "image"):
+            with self.subTest(phase=phase):
+                production = enabled("command-" + phase)
+                measured = enabled("test-v2-" + phase)
+                self.assertFalse(production & {"test-kit", "test-v2-stack-profile", "command-stack"})
+                self.assertEqual(production & policies, measured & policies)
+                self.assertTrue({"test-v2-stack-profile", "test-kit"} <= measured)
+        self.assertTrue(policies <= enabled("command-image"))
+        self.assertFalse(enabled("test-v2-stack") & policies)
         self.assertNotIn("command-stack", enabled("test-v2-stack-profile"))
         self.assertIn("command-stack", enabled("test-v2-stack"))
         self.assertIn("test-v2-stack-profile", enabled("test-v2-stack"))

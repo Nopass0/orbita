@@ -80,7 +80,7 @@ fn shell_command_has_the_same_identity_as_exec_selected() {
         assert_eq!(start.bounding_capabilities, 0);
         assert_eq!(start.cwd, b"/home/user");
         assert_eq!(start.arguments, b"/home/user/old\0orbita\0");
-        assert!(select(&fixed, &start).unwrap().fixed());
+        assert_eq!(select(&fixed, &start), Some(Layout::Fixed));
     }
     assert!(console_startup::prepare(&env, "/home/user/old", &["bad\0arg".into()]).is_err());
 }

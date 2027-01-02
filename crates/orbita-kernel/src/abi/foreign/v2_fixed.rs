@@ -6,7 +6,7 @@ use orbita_compat::native::Program;
 pub(super) fn single(layout: Layout, program: &Program<'_>) -> Option<u64> {
     const SIZE: u64 = context::MAP_CHUNK;
     const _: () = assert!(SIZE == 2 << 20);
-    if !layout.fixed() {
+    if layout != Layout::Fixed {
         return None;
     }
     let base = program.entry() & !(SIZE - 1);

@@ -737,7 +737,7 @@ fn page_operation(
         **outcome = ConsoleSeal::Separate;
     }
     let (addr, len, prot) = (req.a2, req.a3, req.a4);
-    #[cfg(feature = "test-v2-fixed")]
+    #[cfg(feature = "command-fixed")]
     if heap.fixed.as_ref().is_some_and(fixed::Overlay::single)
         && (!isolated || !matches!(req.a1, COMMIT | PROTECT | RELEASE))
     {
@@ -1078,7 +1078,7 @@ pub(crate) fn finish_console_buffers(
 
 /// Install one overlay before publishing a single user page. The same low
 /// lease, COW reserve and ordinary heap owner outlive every installed leaf.
-#[cfg(feature = "test-v2-fixed")]
+#[cfg(feature = "command-fixed")]
 pub(crate) fn prepare_console_table(owner: &DirectRoot, base: u64) -> Option<usize> {
     let root = owner.address();
     let mut mem = CloneFrames::new();
@@ -1125,7 +1125,7 @@ pub(crate) fn prepare_console_table(owner: &DirectRoot, base: u64) -> Option<usi
 
 /// Final rights for a fresh single-table console. No system call exposes
 /// this operation. Only the private root selected by the launcher may use it.
-#[cfg(feature = "test-v2-image")]
+#[cfg(feature = "command-image")]
 pub(crate) fn install_console_image(
     owner: &DirectRoot,
     program: &orbita_compat::native::Program<'_>,
