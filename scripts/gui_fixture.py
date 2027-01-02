@@ -148,7 +148,12 @@ def run(args, exercise, *, seed=None, devices=(), network=False, graphics=None, 
         displays=0, reboot=None, portrait=False, offline_reboot=False, tls_peer_port=None,
         desktop_mode=None, pass_fds=(), memory_mib=768, private_medium=False, usb_boot=False,
         record_usb=False, usb_tcp=False, telegram_internet=False, usb_read_proof=False,
-        tool_internet=False, usb_tcp_reads=False):
+        tool_internet=False, usb_tcp_reads=False, phone_channel=None):
+    # One private, per-boot virtio console peripheral. Never combine a
+    # test sensor with any network, USB, host disk or restart scenario.
+    if phone_channel is not None and (not portrait or usb_boot or private_medium or reboot
+                                      or devices or network or pass_fds or graphics or displays):
+        raise ValueError("phone channel requires a single offline phone")
     if type(tool_internet) is not bool or type(telegram_internet) is not bool or (tool_internet and telegram_internet):
         raise ValueError("choose at most one explicit USB internet exercise")
     public = tool_internet or telegram_internet
@@ -198,6 +203,9 @@ def run(args, exercise, *, seed=None, devices=(), network=False, graphics=None, 
         raise FileNotFoundError("build gui_workflow_disk")
     with tempfile.TemporaryDirectory() as tmp, ExitStack() as links:
         root = Path(tmp)
+        if phone_channel is not None:
+            links.callback(phone_channel.close)
+            devices = phone_channel.arguments(root, bus=False)
         boot = root / "esp/EFI/BOOT"
         if not usb_boot:
             boot.mkdir(parents=True)
@@ -300,6 +308,8 @@ def run(args, exercise, *, seed=None, devices=(), network=False, graphics=None, 
             with subprocess.Popen([*command, *net, *tail], cwd=root, stdin=subprocess.PIPE,
                                   stdout=subprocess.PIPE, **inherited) as vm:
                 try:
+                    if phone_channel is not None:
+                        phone_channel.start(vm)
                     qmp = gui["Qmp"](vm.stdout, vm.stdin)
                     try:
                         scenario(qmp, out, root, args.verifier.resolve())

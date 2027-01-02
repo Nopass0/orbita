@@ -189,6 +189,8 @@ mod tests {
             }),
             battery: None,
             sensors: None,
+            sensor_stamp: None,
+            vibrator: None,
         }
     }
 

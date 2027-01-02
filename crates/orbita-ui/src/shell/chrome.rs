@@ -1539,7 +1539,9 @@ pub fn toasts(d: &mut Desktop) {
         d.ui.p.glass(r, radius::XL, &style, &sh);
         let tx = if options.badges {
             let icon = Rect::new(r.x + 12.0, r.y + 16.0, 40.0, 40.0);
-            if let Some(ticket) = n.origin {
+            if let Some(sender) = &n.android {
+                sender.draw(&mut d.ui, &d.windows, icon);
+            } else if let Some(ticket) = n.origin {
                 ticket.channel.draw(&mut d.ui, icon);
             } else if let Some(kind)=n.sender {
                 crate::apps::draw_app_icon(&mut d.ui,kind,icon,false);
@@ -1574,6 +1576,7 @@ pub fn toasts(d: &mut Desktop) {
 fn activate_toast(d: &mut Desktop,n:&Notice){
     if n.progress.is_some() || n.capture.is_some() { d.show_center(false); }
     else if let Some(path)=&n.file { d.open_file(path); }
+    else if n.android.is_some() {d.focus_android_notice(n.id);}
     else if let Some(ticket) = n.origin {super::native_notices::focus(d, ticket);}
     else if let Some(sender)=n.sender {center::focus_sender(d,sender);}
 }

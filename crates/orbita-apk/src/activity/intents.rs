@@ -65,6 +65,13 @@ pub(super) struct Intent {
 }
 
 impl Intent {
+    // Notification taps may only navigate to a verified, explicit local
+    // class. No extras, launch data or implicit redirects are accepted.
+    pub(super) fn plain_target(&self) -> Option<usize> {
+        (!self.main && !self.incoming_text && self.link.is_none() && self.extras.is_none())
+            .then_some(self.target)
+    }
+
     pub(super) fn new(target: usize) -> Self {
         Self {
             target,
@@ -219,11 +226,14 @@ impl Activity {
 
     pub(super) fn publish(&mut self, mut state: State) -> Result<()> {
         if state.pending.is_some() {
-            if state.camera.pending.is_some() || state.media.is_some() {
+            if state.camera.pending.is_some() || state.notices.prompt.is_some() || state.media.is_some() {
                 return Err(Bad);
             }
             state.revoke_archive();
             state.camera = Default::default();
+            state.notices.leave();
+            state.sensors = Default::default();
+            state.vibration = None;
             state.media_view = None;
             state.keys = Default::default();
         }
@@ -385,6 +395,12 @@ impl State {
             ),
             web: Default::default(),
             camera: Default::default(),
+            notices: Default::default(),
+            sensors: sensors::Session::new(p.sensor_source.filter(|_| {
+                running.is_none() && !intent.incoming_text && intent.target == p.entry
+            })),
+            vibration: None,
+            effect_serial: 0,
             media: None,
             media_view: None,
             keys: Default::default(),

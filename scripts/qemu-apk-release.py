@@ -107,13 +107,22 @@ def interact(phone):
 
 
 def check(args, folder, apk, *, name="release", runner=exercise, source=SOURCE, saved=SAVED,
-          seed=None):
+          seed=None, channel=None):
     if seed is None:
         seed = {"release": "seed-external-apk=", "commons": "seed-commons-apk="}[name] + str(apk)
     expected = apk.read_bytes()
     if args.arm:
         subprocess.run([args.verifier, seed, folder / "phone.img"], check=True, timeout=12)
-        with arm["boot"](args, folder, name) as base:
+        from contextlib import ExitStack
+        with ExitStack() as stack:
+            devices = []
+            if channel is not None:
+                stack.callback(channel.close)
+                devices = ["-device", "virtio-serial-device,id=handset,max_ports=4",
+                           *channel.arguments(folder, bus=True)]
+            base = stack.enter_context(arm["boot"](args, folder, name, devices=devices))
+            if channel is not None:
+                channel.start(base.proc)
             guest = arm_fixture.Guest(args, folder, base)
             guest.phone.settle()
             def installed():
@@ -133,7 +142,7 @@ def check(args, folder, apk, *, name="release", runner=exercise, source=SOURCE, 
             disk = android["Disk"](root, verifier, source=source, example=apk, saved=saved)
             runner(phone, disk.read, lambda: disk.expect(True), expected)
             android["check_log"](phone)
-        gui_fixture.run(args, x86, seed=seed, portrait=True, cpus=2)
+        gui_fixture.run(args, x86, seed=seed, portrait=True, cpus=2, phone_channel=channel)
         print(f"X86_64_APK_{name.upper()}_PASS")
 
 

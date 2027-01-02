@@ -34,6 +34,8 @@ pub(super) struct Handlers {
     pub xml_clicks: BTreeMap<String, usize>,
     pub has_change: bool,
     pub has_preferences: bool,
+    pub has_sensors: bool,
+    pub sensor_callbacks: [Option<usize>; 2],
     pub has_seek: bool,
     pub has_radio: bool,
     pub radio: Option<usize>,
@@ -67,6 +69,7 @@ impl Handlers {
         if self.has_click != self.click.is_some()
             || self.has_change != self.change.is_some()
             || self.has_preferences != self.preference_change.is_some()
+            || self.sensor_callbacks.iter().any(|cb| self.has_sensors != cb.is_some())
             || self.has_drag != self.drag.is_some()
             || self.has_long != self.long_click.is_some()
             || self.has_item != self.item_click.is_some()
@@ -92,6 +95,7 @@ impl Handlers {
             permission_result: self.permission_result,
             activity_result: self.activity_result,
             configuration: self.configuration,
+            sensor_listener: self.sensor_callbacks[0],
             changes: 0,
             radio: self.radio,
             seek: if let [Some(start), Some(progress), Some(stop)] = self.seek {
@@ -153,6 +157,7 @@ struct Member<'a> {
 fn builtin(owner: &str, name: &str, ty: &str) -> Option<Field> {
     crate::device::field(owner, name, ty)
         .or_else(|| bytes::field(owner, name, ty))
+        .or_else(|| sensors::field(owner, name, ty))
         .or_else(|| display::field(owner, name, ty))
         .or_else(|| catalog::field(owner, name, ty))
         .or_else(|| provider::authority::field(owner, name, ty))
@@ -427,6 +432,7 @@ pub(super) fn read(
             }
             for i in 0..count {
                 match class(d.u16(interfaces + 4 + 2 * i)?)? {
+                    sensors::LISTENER if !handler.has_sensors => handler.has_sensors = true,
                     RADIO_LISTENER if !handler.has_radio => handler.has_radio = true,
                     SEEK_LISTENER if !handler.has_seek => handler.has_seek = true,
                     WATCHER if !handler.has_watcher => handler.has_watcher = true,
@@ -693,6 +699,12 @@ pub(super) fn read(
                     (false, collections::SET | collections::HASH_SET) if screen => {
                         Field::Group(GroupKind::HashSet)
                     }
+                    (false, collections::MAP | collections::HASH_MAP) if screen => {
+                        Field::Group(GroupKind::HashMap)
+                    }
+                    (false, collections::LINKED_MAP) if screen => {
+                        Field::Group(GroupKind::LinkedHashMap)
+                    }
                     (false, ty) if screen && TimeKind::field(ty).is_some() => {
                         Field::Time(TimeKind::field(ty).ok_or(Bad)?)
                     }
@@ -708,6 +720,12 @@ pub(super) fn read(
                         | LIST_VIEW | AUTO | SPINNER | GRID,
                     ) => Field::View,
                     (false, "Landroid/net/Uri;") if screen => Field::ArchiveUri,
+                    (false, sensors::MANAGER) if screen => Field::SensorManager,
+                    (false, sensors::SENSOR) if screen => Field::Sensor,
+                    (false, haptics::EFFECT) if screen => Field::VibrationEffect,
+                    (false, ty) if screen && haptics::kind(ty).is_some() => {
+                        Field::Haptic(haptics::kind(ty).ok_or(Bad)?)
+                    }
                     (false, preferences::STORE) => Field::Preferences,
                     (false, STRING | CHAR_SEQUENCE) => Field::String,
                     _ => return Err(Error::Framework),

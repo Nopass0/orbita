@@ -39,6 +39,7 @@ use crate::ui::{CursorKind, Look, Ui, id, id2};
 
 pub mod accounts;
 mod android_menu;
+mod android_notices;
 mod android_visit;
 pub mod chrome;
 mod calls;
@@ -215,7 +216,13 @@ impl Default for Settings {
     }
 }
 
+pub(crate) const APK_NOTICES: u8 = 1 << 3;
+
 impl Settings {
+    pub(crate) fn android_notifications_allowed(&self) -> bool {
+        self.blocked_notices & APK_NOTICES == 0
+    }
+
     fn next_theme(&self) -> ThemeMode {
         if self.mode == ThemeMode::Dark { ThemeMode::Light } else { ThemeMode::Dark }
     }
@@ -268,6 +275,7 @@ pub struct Notice {
     indeterminate: bool,
     sender: Option<AppKind>,
     origin: Option<native_notices::Ticket>,
+    android: Option<Box<android_notices::Sender>>,
     refresh: bool,
     // Keep the pace from the start of this banner, independent of its lifetime.
     toast_factor: f32,
@@ -288,7 +296,7 @@ impl Notice {
             Status::Warning => Icon::IBell,
             Status::Danger => Icon::IClose,
         };
-        Notice { title: String::from(title), text: String::from(text), status, icon, time: 0.0, id: 0, capture: None, file: None, progress: None, transfer: None, indeterminate: false, sender: None, origin: None, refresh: false, toast_factor: 1. }
+        Notice { title: String::from(title), text: String::from(text), status, icon, time: 0.0, id: 0, capture: None, file: None, progress: None, transfer: None, indeterminate: false, sender: None, origin: None, android: None, refresh: false, toast_factor: 1. }
     }
 
     /// Refresh the same visible confirmation if the action is repeated.
@@ -517,6 +525,7 @@ pub struct Desktop {
     last_warmth: u8,
     night_override: Option<(timezone::NightHours, bool)>,
     next_notice: u64,
+    android_notices_disabled: bool,
     screenshot_notice_save: bool,
     pending_screenshot_save: Option<u64>,
     screenshot_notice_open: bool,
@@ -667,6 +676,7 @@ impl Desktop {
             toasts: Vec::new(),
             install: None, notice_scroll: 0., notice_drag: None, last_warmth:45, night_override: None,
             next_notice: 1,
+            android_notices_disabled: false,
             screenshot_notice_save: false,
             pending_screenshot_save: None,
             screenshot_notice_open: false,
@@ -1113,7 +1123,8 @@ impl Desktop {
     /// popups are not replayed and their history entries are unaffected.
     pub fn notify(&mut self, mut n: Notice) {
         let source = n.sender.map(sound::Source::app).unwrap_or(sound::Source::System);
-        let quiet = source != sound::Source::System && self.settings.quiet_apps & (1 << (source as u8 - 1)) != 0;
+        let quiet = n.android.as_ref().is_some_and(|a| a.silent)
+            || source != sound::Source::System && self.settings.quiet_apps & (1 << (source as u8 - 1)) != 0;
         // Leave independent events and failed operations untouched. Reuse
         // only an active, semantically identical confirmation in this burst.
         // Do not play a new alert, restart the slide or reset list scrolling.
@@ -1405,6 +1416,7 @@ impl Desktop {
             self.ui.pop_clip();
         }
         if let Some(frame) = picture { self.draw_picture(frame); }
+        self.sync_android_notice_policy();
         if self.phone.is_some() {
             self.draw_phone_panel();
             self.phone_handle();
@@ -1436,6 +1448,7 @@ impl Desktop {
         for r in reqs {
             match r {
                 Request::AndroidVisit(window, generation) => self.android_visit(window, generation),
+                Request::AndroidNotices(window, token) => self.android_notices(window, token),
                 Request::AndroidReturn(window) => self.android_return(window),
                 Request::AndroidDownload(window, generation) => {
                     if !self.sign_in_active() && !self.center_open

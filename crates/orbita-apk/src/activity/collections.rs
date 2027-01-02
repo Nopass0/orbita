@@ -3,6 +3,11 @@
 //! Activity serializes events. No threads or host pointers are exposed.
 use super::*;
 use crate::dex::{CatalogOp, GroupKind as Kind, GroupOp as Op, ScalarKind, ScalarOp, SetOp};
+mod arrays;
+mod bulk;
+mod iteration;
+mod maps;
+pub(super) use iteration::{Iteration, MapView};
 
 pub(super) const SLOTS: usize = 12;
 const ITEMS: usize = 64;
@@ -11,8 +16,11 @@ const ITEMS: usize = 64;
 // Activity, with no shared pointer or additional allocation per cell.
 #[derive(Clone)]
 enum Cell {
-    Vacant,
-    References(Vec<Value>),
+    Vacant(Kind),
+    References(Kind, Vec<Value>),
+    // Keys and values are roots for exactly as long as the map is a root.
+    Map(Kind, Vec<[Value; 2]>),
+    Fixed(Value),
     // A list or an AtomicReference handle must never access set members.
     Members {
         values: Vec<Value>,
@@ -96,7 +104,10 @@ impl Groups {
                     .iter()
                     .any(|v| matches!(v, Value::Group(_, i) if usize::from(*i) == id));
                 match slot {
-                    Cell::References(values) | Cell::Members { values, .. } if live => Some(values),
+                    Cell::References(_, values) | Cell::Members { values, .. } if live => {
+                        Some(values.as_slice())
+                    }
+                    Cell::Map(_, entries) if live => Some(entries.as_flattened()),
                     _ => None,
                 }
             })
@@ -108,9 +119,9 @@ impl Groups {
         let i = budget.groups.iter().position(|v| !v).ok_or(Error::Budget)?;
         budget.groups[i] = true;
         if i == self.cells.len() {
-            self.cells.push(Cell::Vacant);
+            self.cells.push(Cell::Vacant(kind));
         } else {
-            *self.cells.get_mut(i).ok_or(Bad)? = Cell::Vacant;
+            *self.cells.get_mut(i).ok_or(Bad)? = Cell::Vacant(kind);
         }
         Ok(Value::Group(kind, i as u8))
     }
@@ -120,32 +131,33 @@ impl Groups {
             (Kind::Scalar(expected), Some(Cell::Scalar(actual, _))) if expected == *actual => {
                 Ok(())
             }
-            (Kind::List | Kind::Atomic, Some(Cell::References(_))) => Ok(()),
+            (kind, Some(Cell::References(owner, _))) if kind == *owner => Ok(()),
             (Kind::HashSet, Some(Cell::Members { .. })) => Ok(()),
+            (kind, Some(Cell::Map(owner, _))) if *owner == kind => Ok(()),
             _ => Err(Bad),
         }
     }
 
     fn items(&self, id: u8) -> Result<&[Value]> {
         match self.cells.get(usize::from(id)) {
-            Some(Cell::References(items)) => Ok(items),
+            Some(Cell::References(Kind::List, items)) => Ok(items),
             _ => Err(Bad),
         }
     }
 
     fn edit(&mut self, id: u8) -> Result<&mut Vec<Value>> {
         match self.cells.get_mut(usize::from(id)) {
-            Some(Cell::References(items)) => Ok(items),
+            Some(Cell::References(Kind::List, items)) => Ok(items),
             _ => Err(Bad),
         }
     }
 
-    fn init(&mut self, id: u8, items: Vec<Value>) -> Result<()> {
+    fn init(&mut self, id: u8, kind: Kind, items: Vec<Value>) -> Result<()> {
         let cell = self.cells.get_mut(usize::from(id)).ok_or(Bad)?;
-        if !matches!(cell, Cell::Vacant) {
+        if !matches!(cell, Cell::Vacant(owner) if *owner == kind) {
             return Err(Bad);
         }
-        *cell = Cell::References(items);
+        *cell = Cell::References(kind, items);
         Ok(())
     }
 
@@ -168,7 +180,7 @@ impl Groups {
             Ok(n)
         };
         let cell = self.cells.get_mut(usize::from(id)).ok_or(Bad)?;
-        if op == Init && matches!(cell, Cell::Vacant) {
+        if op == Init && matches!(cell, Cell::Vacant(Kind::Scalar(owner)) if *owner == kind) {
             let value = match args {
                 [] => 0,
                 &[v] => checked(v)?,
@@ -271,6 +283,21 @@ impl State {
     ) -> Result<Option<Value>> {
         use Op::*;
         use Value::Group;
+        if op == AsList {
+            return self.as_list(p, args, b).map(Some);
+        }
+        if let Bulk(owner, action) = op {
+            return self.bulk_call(p, owner, action, args, b);
+        }
+        if matches!(
+            op,
+            Begin(_) | ListBegin(..) | Iterator(_) | ListIterator(_) | Entry(_)
+        ) {
+            return self.iteration_call(p, op, args, b);
+        }
+        if matches!(args.first(), Some(Value::MapView(..))) {
+            return self.map_view(p, op, args, b);
+        }
         let &[Group(kind, id), ref tail @ ..] = args else {
             return Err(Bad);
         };
@@ -283,9 +310,32 @@ impl State {
                 return self.groups.scalar(id, actual, call, tail);
             }
             (Kind::Scalar(_), _) | (_, Scalar(..)) => return Err(Bad),
+            (
+                Kind::HashMap | Kind::LinkedHashMap,
+                MapVirtual(operation) | MapInterface(operation) | LinkedMap(operation),
+            ) => {
+                if self.groups.map_kind(id)? != kind
+                    || matches!(op, LinkedMap(_)) && kind != Kind::LinkedHashMap
+                    || (operation.constructor()
+                        && !matches!(
+                            (op, kind),
+                            (MapVirtual(_), Kind::HashMap) | (LinkedMap(_), Kind::LinkedHashMap)
+                        ))
+                {
+                    return Err(Bad);
+                }
+                return self.map_call(p, id, operation, tail, b);
+            }
+            (Kind::HashMap | Kind::LinkedHashMap, _)
+            | (_, MapVirtual(_) | MapInterface(_) | LinkedMap(_)) => return Err(Bad),
+            (Kind::FixedList, _) => return self.fixed_list(p, id, op, tail, b),
+            (Kind::HashSet, CopySet) if tail.len() == 1 => {
+                self.copy_set(p, id, tail[0], b)?;
+                return Ok(None);
+            }
             (Kind::HashSet, NewSet) if tail.is_empty() => {
                 let cell = self.groups.cells.get_mut(usize::from(id)).ok_or(Bad)?;
-                if !matches!(cell, Cell::Vacant) {
+                if !matches!(cell, Cell::Vacant(Kind::HashSet)) {
                     return Err(Bad);
                 }
                 *cell = Cell::Members {
@@ -294,23 +344,38 @@ impl State {
                 };
                 return Ok(None);
             }
-            (Kind::HashSet, SetInterface(operation) | SetVirtual(operation)) => {
+            (
+                Kind::HashSet,
+                SetInterface(operation) | SetVirtual(operation) | Collection(operation),
+            ) => {
                 return self.members(p, id, operation, tail, b);
             }
-            (Kind::HashSet, _) | (_, NewSet | SetInterface(_) | SetVirtual(_)) => return Err(Bad),
+            (Kind::HashSet, _) | (_, NewSet | CopySet | SetInterface(_) | SetVirtual(_)) => {
+                return Err(Bad);
+            }
             (Kind::Atomic, _) => return self.atomic(id, op, tail),
+            (Kind::List, Collection(operation)) => {
+                let op = match operation {
+                    SetOp::Add => Add,
+                    SetOp::Contains => Contains,
+                    SetOp::Size => Size,
+                    SetOp::Empty => Empty,
+                    SetOp::Remove => Remove,
+                    SetOp::Clear => Clear,
+                };
+                return self.list(p, id, op, tail, b);
+            }
             (Kind::List, _) => {}
         }
         match (op, tail) {
-            (New, []) => self.groups.init(id, Vec::new())?,
+            (New, []) => self.groups.init(id, Kind::List, Vec::new())?,
             (Capacity, &[cap]) => {
                 self.groups
-                    .init(id, Vec::with_capacity(index(cap, ITEMS)?))?;
+                    .init(id, Kind::List, Vec::with_capacity(index(cap, ITEMS)?))?;
             }
-            (Copy, &[Group(Kind::List, src)]) => {
-                let values = self.groups.items(src)?;
-                b.charge(values.len())?;
-                self.groups.init(id, values.to_vec())?;
+            (Copy, &[src]) => {
+                let values = self.snapshot(p, src, b)?;
+                self.groups.init(id, Kind::List, values)?;
             }
             _ => return self.list(p, id, op, tail, b),
         }
@@ -326,7 +391,7 @@ impl State {
         b: &mut Budget,
     ) -> Result<Option<Value>> {
         use Op::*;
-        use Value::{Group, Int};
+        use Value::Int;
         let values = self.groups.items(id)?;
         let len = values.len();
         let result = match (op, args) {
@@ -334,6 +399,7 @@ impl State {
             (Empty, []) => Int(i32::from(len == 0)),
             (Clear, []) => {
                 self.groups.edit(id)?.clear();
+                b.iteration.changed(id);
                 return Ok(None);
             }
             (Ensure, &[cap]) => {
@@ -347,6 +413,7 @@ impl State {
                 if op == RemoveAt {
                     b.charge(len - i)?;
                     self.groups.edit(id)?.remove(i);
+                    b.iteration.changed(id);
                 } else if op == Set {
                     self.groups.edit(id)?[i] = item(args[1])?;
                 }
@@ -359,27 +426,10 @@ impl State {
                 let at = if op == Add { len } else { index(args[0], len)? };
                 b.charge(len - at + 1)?;
                 self.groups.edit(id)?.insert(at, item(v)?);
+                b.iteration.changed(id);
                 if op == Insert {
                     return Ok(None);
                 }
-                Int(1)
-            }
-            (AddAll, &[Group(Kind::List, src)]) | (InsertAll, &[_, Group(Kind::List, src)]) => {
-                let at = if op == AddAll {
-                    len
-                } else {
-                    index(args[0], len)?
-                };
-                let other = self.groups.items(src)?;
-                if len + other.len() > ITEMS {
-                    return Err(Error::Budget);
-                }
-                b.charge(len - at + other.len())?;
-                if other.is_empty() {
-                    return Ok(Some(Int(0)));
-                }
-                let snapshot = other.to_vec();
-                self.groups.edit(id)?.splice(at..at, snapshot);
                 Int(1)
             }
             (Find | Last | Contains | Remove, &[needle]) => {
@@ -398,6 +448,7 @@ impl State {
                     && let Some(i) = found
                 {
                     self.groups.edit(id)?.remove(i);
+                    b.iteration.changed(id);
                 }
                 if matches!(op, Find | Last) {
                     Int(found.map_or(-1, |n| n as i32))
@@ -478,11 +529,15 @@ impl State {
                 budget.charge(len)?;
                 values.clear();
                 files.clear();
+                budget.iteration.changed(id);
                 return Ok(None);
             }
             (Contains, _) => found.is_some(),
             _ => false,
         };
+        if changed && matches!(op, Add | Remove) {
+            budget.iteration.changed(id);
+        }
         Ok(Some(Value::Int(i32::from(changed))))
     }
 
@@ -494,10 +549,15 @@ impl State {
                 &[v] => item(v)?,
                 _ => return Err(Bad),
             };
-            self.groups.init(id, vec![first])?;
+            self.groups.init(id, Kind::Atomic, vec![first])?;
             return Ok(None);
         }
-        let [slot] = self.groups.edit(id)?.as_mut_slice() else {
+        let Some(Cell::References(Kind::Atomic, items)) =
+            self.groups.cells.get_mut(usize::from(id))
+        else {
+            return Err(Bad);
+        };
+        let [slot] = items.as_mut_slice() else {
             return Err(Bad);
         };
         let old = *slot;
@@ -697,7 +757,13 @@ mod tests {
             assert_eq!(call(Add, &[list, text]), Ok(Some(Int(1))));
         }
         assert_eq!(call(Add, &[list, Int(0)]), Err(Error::Budget));
-        assert_eq!(call(AddAll, &[list, list]), Err(Error::Budget));
+        assert_eq!(
+            call(
+                Bulk(crate::dex::IterSource::List, crate::dex::BulkOp::Add),
+                &[list, list]
+            ),
+            Err(Error::Budget)
+        );
         assert!(call(At, &[list, Int(ITEMS as i32)]).is_err());
         assert!(call(Set, &[list, Int(-1), Int(0)]).is_err());
         assert!(call(RemoveAt, &[list, Int(i32::MAX)]).is_err());

@@ -341,6 +341,8 @@ pub enum Request {
     PlayRecording(u64, String),
     /// Consume an approved Android download in the foreground window and activity generation.
     AndroidDownload(u64, u64),
+    /// Consume this foreground install's committed notification changes once.
+    AndroidNotices(u64, u64),
     /// Enter a private browser visit requested by the installed caller.
     AndroidVisit(u64, u64),
     /// Consume one reply held by the foreground browser. Contains no URI.

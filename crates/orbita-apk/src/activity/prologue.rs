@@ -49,6 +49,7 @@ pub enum StreamStop {
     },
     /// A verified Application.onCreate entered after all provider
     /// callbacks returned. The callback itself is still suspended.
+    #[cfg(feature = "stream-launch")]
     ApplicationEntered {
         /// Number of completed provider callbacks.
         providers: usize,
@@ -253,13 +254,11 @@ impl<'a> Event<'a> {
         let stop = match (&self.phase, self.plan.attach.as_ref()) {
             (Phase::Attached, Some(_)) => {
                 let stop = self.after_attach()?;
-                if matches!(
-                    stop,
-                    StreamStop::Providers { .. }
-                        | StreamStop::Dependency { .. }
-                        | StreamStop::ApplicationEntered { .. }
-                ) {
-                    status = 2;
+                match stop {
+                    StreamStop::Providers { .. } | StreamStop::Dependency { .. } => status = 2,
+                    #[cfg(feature = "stream-launch")]
+                    StreamStop::ApplicationEntered { .. } => status = 2,
+                    _ => {}
                 }
                 Some(stop)
             }

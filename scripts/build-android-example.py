@@ -81,6 +81,8 @@ EXAMPLES = {
     "links": ("Links", "LinksActivity"),
     "context": ("Context", "ContextActivity"),
     "camera": ("Camera", "CameraActivity"),
+    "notices": ("Notices", "NoticesActivity"),
+    "pending": ("Pending", "PendingActivity"),
     "album": ("Album", "AlbumActivity"),
     "pad": ("Pad", "PadActivity"),
     "preview": ("Preview", "PreviewActivity"),
@@ -90,6 +92,8 @@ EXAMPLES = {
     "profile": ("Profile", "ProfileActivity"),
     "viewport": ("Viewport", "ViewportActivity"),
     "charge": ("Charge", "ChargeActivity"),
+    "haptics": ("Haptics", "HapticsActivity"),
+    "sensors": ("Sensors", "SensorsActivity"),
     "returning": ("Returning", "ReturningActivity"),
     "queue": ("Queue", "QueueActivity"),
     "atomic": ("Tickets", "TicketActivity"),
@@ -100,6 +104,9 @@ EXAMPLES = {
     "logbook": ("Logbook", "LogbookActivity"),
     "defaults": ("Defaults", "DefaultsActivity"),
     "members": ("Members", "MemberActivity"),
+    "ballot": ("Ballot", "BallotActivity"),
+    "stock": ("Stock", "StockActivity"),
+    "orders": ("Orders", "OrdersActivity"),
     "application": ("Application", "StartActivity"),
     "bytes": ("Bytes", "BytesActivity"),
     "pocket": ("Pocket", "PocketActivity"),
@@ -243,7 +250,7 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
                             source / "JournalFactory.java", source / "JournalProvider.java"))
         if example == "envelope":
             classes.append(source / "NoteActivity.java")
-        if example == "pin":
+        if example in {"pin", "pending"}:
             classes.append(source / "DetailActivity.java")
         if example == "web":
             classes.append(source / "BrowserClient.java")
@@ -282,7 +289,7 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
         run(*compiler, "-proc:none", "-source", "8", "-target", "8", "-Xlint:-options", "-g:none",
             "-classpath", android_classpath(tools, example), "-d", root, *classes)
         classes_dir = root / "dev/orbita" / source.name
-        dex_classes = (sorted(classes_dir.glob("*.class")) if example in {"mainqueue", "epoch", "origin", "intervals", "blocks", "pnginfo", "basket", "jot", "fares", "web", "pin", "relay", "viewport", "charge", "envelope", "application", "launchcount", "apkpaths", "bootslots", "sessionowner", "typenames", "classpath", "classlinks", "inherited", "defaults", "logbook", "notesize"}
+        dex_classes = (sorted(classes_dir.glob("*.class")) if example in {"mainqueue", "epoch", "origin", "intervals", "blocks", "pnginfo", "basket", "jot", "fares", "web", "pending", "pin", "relay", "viewport", "charge", "envelope", "application", "launchcount", "apkpaths", "bootslots", "sessionowner", "typenames", "classpath", "classlinks", "inherited", "defaults", "logbook", "notesize"}
                        else [classes_dir / f"{name}.class"])
         if example in {"capture", "leaf", "byline", "voyage"}:
             dex_classes.append(root / "actions/Open.class")
@@ -484,6 +491,12 @@ if __name__ == "__main__":
                          help="share private default preferences between Application and Activity")
     samples.add_argument("--members", action="store_const", dest="example", const="members",
                          help="build a signed Activity with a synchronized HashSet")
+    samples.add_argument("--ballot", action="store_const", dest="example", const="ballot",
+                         help="count independent votes using HashMap and the Map interface")
+    samples.add_argument("--stock", action="store_const", dest="example", const="stock",
+                         help="update inventory via Map views and Iterator.remove")
+    samples.add_argument("--orders", action="store_const", dest="example", const="orders",
+                         help="copy Map values and update orders with ListIterator")
     samples.add_argument("--reading-mode", action="store_const", dest="example", const="readingmode",
                          help="initialize a second DEX settings class at the first static field read")
     samples.add_argument("--notebook", action="store_const", dest="example", const="notebook",
@@ -524,6 +537,10 @@ if __name__ == "__main__":
                          help="compile an ACTION_GET_CONTENT example for photos and videos")
     samples.add_argument("--relay", action="store_const", dest="example", const="relay",
                          help="compile the interactive SEND receiver and weighted buttons")
+    samples.add_argument("--sensors", action="store_const", dest="example", const="sensors",
+                         help="compile the foreground light and acceleration listener (API >= 26)")
+    samples.add_argument("--haptics", action="store_const", dest="example", const="haptics",
+                         help="compile the one-shot vibration and cancellation example (API >= 26)")
     samples.add_argument("--charge", action="store_const", dest="example", const="charge",
                          help="compile the BatteryManager and sticky intent probe")
     samples.add_argument("--viewport", action="store_const", dest="example", const="viewport",
@@ -562,6 +579,10 @@ if __name__ == "__main__":
                          help="compile a hardware button and KeyEvent callback example")
     samples.add_argument("--album", action="store_const", dest="example", const="album",
                          help="build the chooser example for photos, camera and a web link")
+    samples.add_argument("--pending", action="store_const", dest="example", const="pending",
+                         help="compile immutable notification navigation (API >= 33)")
+    samples.add_argument("--notices", action="store_const", dest="example", const="notices",
+                         help="compile a notification channel and runtime permission example (API >= 33)")
     samples.add_argument("--camera", action="store_const", dest="example", const="camera",
                          help="compile a permission and system camera sample (android.jar API >= 23)")
     samples.add_argument("--context", action="store_const", dest="example", const="context",

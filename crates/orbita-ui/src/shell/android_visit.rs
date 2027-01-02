@@ -3,7 +3,7 @@
 use super::*;
 
 impl Desktop {
-    fn current_caller(&self, key: u64) -> Option<usize> {
+    pub(super) fn current_caller(&self, key: u64) -> Option<usize> {
         if self.sign_in_active() || self.center_open {
             return None;
         }

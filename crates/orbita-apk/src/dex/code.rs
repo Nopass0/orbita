@@ -141,6 +141,14 @@ impl Compiler<'_> {
                 0x04 => long(Long::Move(x()?, y()?))?,
                 0x05 => long(Long::Move(a()?, self.reg(take()?)?))?,
                 0x06 if high == 0 => long(Long::Move(self.reg(take()?)?, self.reg(take()?)?))?,
+                0x0a | 0x0c if matches!(
+                    ops.last(), Some(Op::Invoke { target: Call::Sensor(op), .. })
+                    if (*op == SensorOp::Default) != (code == 0x0c)
+                ) => return Err(Bad),
+                0x0a | 0x0c if matches!(ops.last(), Some(Op::Invoke { target:Call::Haptic(op), .. }) if op.object() != (code == 0x0c)) =>
+                {
+                    return Err(Bad);
+                }
                 0x0a | 0x0c if matches!(ops.last(), Some(Op::Invoke { target: Call::Civil(op), .. }) if op.object() != (code == 0x0c)) => {
                     return Err(Bad);
                 }
@@ -148,12 +156,20 @@ impl Compiler<'_> {
                 {
                     return Err(Bad);
                 }
+                0x0a | 0x0c if matches!(
+                    ops.last(),
+                    Some(Op::Invoke {
+                        target: Call::Group(op),
+                        ..
+                    }) if op.object_result().is_some_and(|object| object != (code == 0x0c))
+                ) => return Err(Bad),
                 0x0a if matches!(
                     ops.last(),
                     Some(
                         Op::Query(_)
                             | Op::Invoke {
                                 target: Call::GetClass
+                                    | Call::Integer
                                     | Call::ClassName
                                     | Call::GetClassLoader
                                     | Call::LoadClass
@@ -188,6 +204,9 @@ impl Compiler<'_> {
                                             | Access::Clear
                                     )
                                     | Call::FilledInts
+                                    | Call::FilledArray
+                                    | Call::FilledStrings
+                                    | Call::Camera(CameraOp::Names)
                                     | Call::File(
                                         FileOp::ContextList | FileOp::List | FileOp::ListFiles
                                     )
@@ -205,6 +224,7 @@ impl Compiler<'_> {
                     ops.last(),
                     Some(Op::Invoke {
                         target: Call::Instance(..)
+                            | Call::IntegerValue
                             | Call::Fragment(
                                 FragmentOp::Commit
                                     | FragmentOp::ItemId
@@ -283,10 +303,16 @@ impl Compiler<'_> {
                     let target = usize::from(take()?);
                     if self.types.get(target).copied() == Some(power::MANAGER) {
                         Op::BatteryClass(a()?)
+                    } else if self.types.get(target).copied() == Some(sensors::MANAGER) {
+                        Op::SensorClass(a()?)
+                    } else if let Some(k) = haptics::kind(self.types.get(target).ok_or(Bad)?) {
+                        Op::HapticClass(a()?, k)
                     } else if self.types.get(target).copied() == Some(network::MANAGER) {
                         Op::ConnectivityClass(a()?)
                     } else if self.types.get(target).copied() == Some(download::MANAGER) {
                         Op::DownloadClass(a()?)
+                    } else if self.types.get(target).copied() == Some(notifications::MANAGER) {
+                        Op::NotificationClass(a()?)
                     } else {
                         let class = match *self.types.get(target).ok_or(Bad)? {
                             STRING => ClassId::String,
@@ -356,12 +382,24 @@ impl Compiler<'_> {
                         Op::ClipboardCast(a()?)
                     } else if matches!(target, STRING | CHAR_SEQUENCE) {
                         Op::StringCast(a()?)
+                    } else if !_startup && matches!(target, collections::MAP | collections::HASH_MAP) {
+                        Op::MapCast(a()?)
+                    } else if !_startup && target == collections::ENTRY {
+                        Op::MapEntryCast(a()?)
+                    } else if !_startup && matches!(target, "Ljava/lang/Integer;" | "Ljava/lang/Number;") {
+                        Op::IntegerCast(a()?)
                     } else if target == power::MANAGER {
                         Op::BatteryCast(a()?)
+                    } else if target == sensors::MANAGER {
+                        Op::SensorCast(a()?)
+                    } else if let Some(k) = haptics::kind(target) {
+                        Op::HapticCast(a()?, k)
                     } else if target == network::MANAGER {
                         Op::ConnectivityCast(a()?)
                     } else if target == download::MANAGER {
                         Op::DownloadCast(a()?)
+                    } else if target == notifications::MANAGER {
+                        Op::NotificationCast(a()?)
                     } else if target == "Landroid/preference/PreferenceCategory;" {
                         Op::CategoryCast(a()?)
                     } else if target == catalog::INFO {
@@ -468,6 +506,10 @@ impl Compiler<'_> {
                         Op::NewGroup(a()?, GroupKind::List)
                     } else if ty == collections::HASH_SET {
                         Op::NewGroup(a()?, GroupKind::HashSet)
+                    } else if ty == collections::HASH_MAP {
+                        Op::NewGroup(a()?, GroupKind::HashMap)
+                    } else if ty == collections::LINKED_MAP {
+                        Op::NewGroup(a()?, GroupKind::LinkedHashMap)
                     } else if ty == collections::ATOMIC {
                         Op::NewGroup(a()?, GroupKind::Atomic)
                     } else if let Some(kind) = ScalarKind::of(ty) {
@@ -486,6 +528,10 @@ impl Compiler<'_> {
                         Op::NewFilter(a()?)
                     } else if ty == download::REQUEST {
                         Op::NewDownload(a()?)
+                    } else if ty == notifications::CHANNEL {
+                        Op::NewChannel(a()?)
+                    } else if ty == notifications::BUILDER {
+                        Op::NewNotificationBuilder(a()?)
                     } else if ty == spans::TEXT_CLASS {
                         Op::NewStyled(a()?)
                     } else if ty == spans::COLOR_CLASS {
@@ -711,6 +757,14 @@ impl Compiler<'_> {
                 },
                 0x53 | 0x5a => {
                     let field = take()?;
+                    if let Some(&Field::SensorEvent(member)) = self.fields.get(usize::from(field)) {
+                        if code != member.opcode() {
+                            return Err(Bad);
+                        }
+                        self.reg(u16::from(x()?) + 1)?;
+                        ops.push(Op::SensorRead { dst: x()?, actor: y()?, member });
+                        continue;
+                    }
                     let Some(&Field::MemberLong(class, _)) = self.fields.get(usize::from(field))
                     else {
                         return Err(Bad);
@@ -736,7 +790,12 @@ impl Compiler<'_> {
                         return Err(Error::Framework);
                     }
                     let ty = self.fields.get(usize::from(field)).ok_or(Bad)?;
-                    if let Field::Configuration(member) = *ty {
+                    if let Field::SensorEvent(member) = *ty {
+                        if code != member.opcode() {
+                            return Err(Bad);
+                        }
+                        Op::SensorRead { dst: x()?, actor: y()?, member }
+                    } else if let Field::Configuration(member) = *ty {
                         // Reject writes and wrong-width or object accesses.
                         if code != member.opcode() {
                             return Err(Bad);
@@ -849,6 +908,7 @@ impl Compiler<'_> {
                             Some(STRING_ARRAY) if (2..=3).contains(&argc) => {
                                 Call::Drop(DropOp::Projection)
                             }
+                            Some(STRING_ARRAY) if !_startup => Call::FilledStrings,
                             _ => return Err(Error::Framework),
                         };
                         Target {
@@ -974,6 +1034,7 @@ impl Compiler<'_> {
                             | FileOp::IsDirectory,
                         ) => !matches!(code, 0x6e | 0x74),
                         Call::Fragment(op) => !op.accepts(code),
+                        Call::Sensor(_) | Call::IntegerValue => !matches!(code, 0x6e | 0x74),
                         Call::ProviderContext => !matches!(code, 0x6e | 0x74),
                         Call::FactorySuper(_) | Call::ProviderAttach => {
                             !matches!(code, 0x6f | 0x75)
@@ -999,6 +1060,9 @@ impl Compiler<'_> {
                         | Call::Instance(..) => !matches!(code, 0x6e | 0x74),
                         _ => false,
                     } {
+                        return Err(Bad);
+                    }
+                    if matches!(info.call, Call::Haptic(op) if !op.accepts(code)) {
                         return Err(Bad);
                     }
                     if matches!(info.call, Call::Looper(op) if !op.accepts(code)) {
@@ -1119,6 +1183,15 @@ impl Compiler<'_> {
                                 .ok_or(Bad)?
                         };
                         width.check_words(info.is_static, &args[..usize::from(argc)])?;
+                        if let Call::Haptic(op) = info.call
+                            && (width.result
+                                || !op.accepts_words(
+                                    width.pairs(info.is_static),
+                                    &args[..usize::from(argc)],
+                                ))
+                        {
+                            return Err(Bad);
+                        }
                         if let Call::Civil(op) = info.call
                             && (!op.accepts(code)
                                 || width.result != op.wide()
@@ -1214,6 +1287,9 @@ impl Compiler<'_> {
             ops.push(op);
         }
         tables.finish(p, &mut starts, &mut ops)?;
+        if !_startup {
+            collections::ordinary_arrays(&mut ops);
+        }
         for i in 0..ops.len() {
             let Some(word) = ops[i].branch_target() else {
                 continue;
@@ -1327,6 +1403,131 @@ mod tests {
         }
         .compile(None)
         .map(|(ops, _)| ops)
+    }
+
+    #[test]
+    fn map_and_boxed_results_require_their_original_call_and_move_forms() {
+        let method = [Ref {
+            class: 0,
+            name: 0,
+            signature: 0,
+        }];
+        for (owner, name, descriptor, argc, invoke, object) in [
+            (
+                collections::MAP,
+                "get",
+                "(Ljava/lang/Object;)Ljava/lang/Object;",
+                2,
+                0x72,
+                true,
+            ),
+            (
+                collections::HASH_MAP,
+                "remove",
+                "(Ljava/lang/Object;)Ljava/lang/Object;",
+                2,
+                0x6e,
+                true,
+            ),
+            (
+                collections::MAP,
+                "containsKey",
+                "(Ljava/lang/Object;)Z",
+                2,
+                0x72,
+                false,
+            ),
+            (collections::HASH_MAP, "size", "()I", 1, 0x6e, false),
+            (
+                collections::MAP,
+                "entrySet",
+                "()Ljava/util/Set;",
+                1,
+                0x72,
+                true,
+            ),
+            (
+                collections::ARRAY,
+                "iterator",
+                "()Ljava/util/Iterator;",
+                1,
+                0x6e,
+                true,
+            ),
+            (
+                collections::LIST,
+                "listIterator",
+                "(I)Ljava/util/ListIterator;",
+                2,
+                0x72,
+                true,
+            ),
+            ("Ljava/util/Iterator;", "hasNext", "()Z", 1, 0x72, false),
+            (
+                "Ljava/util/ListIterator;",
+                "previous",
+                "()Ljava/lang/Object;",
+                1,
+                0x72,
+                true,
+            ),
+            (
+                collections::ENTRY,
+                "getKey",
+                "()Ljava/lang/Object;",
+                1,
+                0x72,
+                true,
+            ),
+            (
+                collections::LIST,
+                "toArray",
+                "()[Ljava/lang/Object;",
+                1,
+                0x72,
+                true,
+            ),
+            (
+                collections::LIST,
+                "retainAll",
+                "(Ljava/util/Collection;)Z",
+                2,
+                0x72,
+                false,
+            ),
+            ("Ljava/lang/Integer;", "intValue", "()I", 1, 0x6e, false),
+            ("Ljava/lang/Number;", "intValue", "()I", 1, 0x6e, false),
+            (
+                "Ljava/lang/Integer;",
+                "valueOf",
+                "(I)Ljava/lang/Integer;",
+                1,
+                0x71,
+                true,
+            ),
+        ] {
+            let proto = Proto {
+                descriptor: descriptor.into(),
+                count: u8::from(argc == 2 || invoke == 0x71),
+            };
+            let target = Target::framework(owner, false, name, &proto).unwrap();
+            for code in 0x6e..=0x72 {
+                for result in [0x0a, 0x0b, 0x0c] {
+                    let expected = code == invoke && result == if object { 0x0c } else { 0x0a };
+                    for (opcode, args) in [
+                        (argc << 12 | code, if argc == 2 { 0x10 } else { 0 }),
+                        (argc << 8 | (code + 6), 0),
+                    ] {
+                        let words = [opcode, 0, args, result, 0x0e];
+                        assert_eq!(
+                            decode(&words, &[], &method, &[target]).is_ok(),
+                            expected,
+                            "{owner}->{name} {words:x?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]

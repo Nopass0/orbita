@@ -267,11 +267,14 @@ pub(super) fn draw(
             "Изолировано · не вводите пароли",
             "Isolated · do not enter passwords",
         )
+    } else if app.sensor_access() && app.notifications_enabled() {
+        l.text("Разрешены датчики и уведомления", "Sensors and notifications allowed")
+    } else if app.sensor_access() {
+        l.text("Разрешён доступ к датчикам", "Sensors allowed")
+    } else if app.notifications_enabled() {
+        l.text("Уведомления разрешены", "Notifications allowed")
     } else {
-        l.text(
-            "Изолировано · без доступа к устройству",
-            "Isolated · no device access",
-        )
+        l.text("Изолированное приложение", "Isolated application")
     };
     let text = cx.ui.p.ellipsize(&text::LABEL_13, note, r.w.max(1.));
     cx.ui.p.text_in(

@@ -1,15 +1,55 @@
 //! Exact signatures of the mutable, Activity-owned Java collections.
 //! PackageManager's read-only list keeps its separate get/size resolver.
 use super::*;
+mod bulk;
+mod iteration;
+mod maps;
+pub(crate) use bulk::BulkOp;
+use iteration::COLLECTION;
+pub(super) use iteration::ENTRY;
+pub(crate) use iteration::{EntryOp, IterOp, IterSource};
+pub(crate) use maps::MapOp;
 
 pub(super) const ARRAY: &str = "Ljava/util/ArrayList;";
 pub(super) const LIST: &str = "Ljava/util/List;";
 pub(super) const HASH_SET: &str = "Ljava/util/HashSet;";
 pub(super) const SET: &str = "Ljava/util/Set;";
+pub(super) const LINKED_MAP: &str = "Ljava/util/LinkedHashMap;";
+pub(super) const HASH_MAP: &str = "Ljava/util/HashMap;";
+pub(super) const MAP: &str = "Ljava/util/Map;";
 pub(super) const ATOMIC: &str = "Ljava/util/concurrent/atomic/AtomicReference;";
 
 pub(super) const NUMBER: &str = "Ljava/util/concurrent/atomic/AtomicInteger;";
 pub(super) const FLAG: &str = "Ljava/util/concurrent/atomic/AtomicBoolean;";
+
+// Permission and document methods keep their exact, separately authorized
+// contracts. Elsewhere a String[] has no implicit permission or URI rights.
+pub(super) fn ordinary_arrays(ops: &mut [Op]) {
+    let mut query = false;
+    let mut request = false;
+    for op in ops.iter() {
+        match op {
+            Op::Query(_) => query = true,
+            Op::Invoke {
+                target: Call::Camera(CameraOp::Request),
+                ..
+            } => request = true,
+            _ => {}
+        }
+    }
+    for op in ops {
+        match op {
+            Op::NewProjection(dst, count) if !query => *op = Op::NewStringArray(*dst, *count),
+            Op::Invoke { target, .. }
+                if (!query && *target == Call::Drop(DropOp::Projection))
+                    || (!request && *target == Call::Camera(CameraOp::Names)) =>
+            {
+                *target = Call::FilledStrings;
+            }
+            _ => {}
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum ScalarKind {
@@ -67,7 +107,10 @@ impl ScalarOp {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum GroupKind {
     List,
+    FixedList,
+    LinkedHashMap,
     HashSet,
+    HashMap,
     Atomic,
     Scalar(ScalarKind),
 }
@@ -86,14 +129,24 @@ pub(crate) enum SetOp {
 pub(crate) enum GroupOp {
     New,
     NewSet,
+    CopySet,
+    AsList,
+    LinkedMap(MapOp),
     SetVirtual(SetOp),
     SetInterface(SetOp),
+    MapVirtual(MapOp),
+    MapInterface(MapOp),
+    Begin(IterSource),
+    Iterator(IterOp),
+    ListBegin(IterSource, bool),
+    ListIterator(IterOp),
+    Bulk(IterSource, BulkOp),
+    Entry(EntryOp),
+    Collection(SetOp),
     Capacity,
     Copy,
     Add,
     Insert,
-    AddAll,
-    InsertAll,
     Size,
     At,
     Set,
@@ -114,10 +167,27 @@ pub(crate) enum GroupOp {
 }
 
 impl GroupOp {
+    pub(super) fn object_result(self) -> Option<bool> {
+        Some(match self {
+            Self::MapVirtual(op) | Self::LinkedMap(op) | Self::MapInterface(op) => {
+                op.object_result()
+            }
+            Self::AsList | Self::Begin(_) | Self::ListBegin(..) => true,
+            Self::Bulk(_, op) => matches!(op, BulkOp::Array | BulkOp::ArrayInto),
+            Self::Collection(_) => false,
+            Self::Iterator(op) | Self::ListIterator(op) => {
+                matches!(op, IterOp::Next | IterOp::Previous)
+            }
+            Self::Entry(op) => matches!(op, EntryOp::Key | EntryOp::Value | EntryOp::SetValue),
+            _ => return None,
+        })
+    }
+
     pub(super) fn accepts_invoke(self, code: u8) -> bool {
         match self {
             Self::New
             | Self::NewSet
+            | Self::CopySet
             | Self::Capacity
             | Self::Copy
             | Self::NewRef
@@ -125,7 +195,20 @@ impl GroupOp {
                 matches!(code, 0x70 | 0x76)
             }
             Self::Scalar(..) | Self::SetVirtual(_) => matches!(code, 0x6e | 0x74),
-            Self::SetInterface(_) => matches!(code, 0x72 | 0x78),
+            Self::MapVirtual(op) | Self::LinkedMap(op) if op.constructor() => {
+                matches!(code, 0x70 | 0x76)
+            }
+            Self::AsList => matches!(code, 0x71 | 0x77),
+            Self::MapVirtual(_) | Self::LinkedMap(_) => matches!(code, 0x6e | 0x74),
+            Self::Begin(source) | Self::ListBegin(source, _) | Self::Bulk(source, _) => {
+                source.accepts(code)
+            }
+            Self::SetInterface(_)
+            | Self::MapInterface(_)
+            | Self::ListIterator(_)
+            | Self::Iterator(_)
+            | Self::Entry(_)
+            | Self::Collection(_) => matches!(code, 0x72 | 0x78),
             _ => !matches!(code, 0x70 | 0x76),
         }
     }
@@ -134,21 +217,45 @@ impl GroupOp {
 pub(super) fn resolve(owner: &str, name: &str, p: &Proto) -> Option<Target> {
     use GroupOp::*;
     let op = match (owner, name, p.descriptor.as_str()) {
-        (HASH_SET, "<init>", "()V") => NewSet,
-        (SET | HASH_SET, name, signature) => {
-            let operation = match (name, signature) {
-                ("add", "(Ljava/lang/Object;)Z") => SetOp::Add,
-                ("contains", "(Ljava/lang/Object;)Z") => SetOp::Contains,
-                ("remove", "(Ljava/lang/Object;)Z") => SetOp::Remove,
-                ("size", "()I") => SetOp::Size,
-                ("isEmpty", "()Z") => SetOp::Empty,
-                ("clear", "()V") => SetOp::Clear,
+        (_, "iterator" | "listIterator", _)
+        | (iteration::ITERATOR | iteration::LIST_ITERATOR | ENTRY, _, _) => {
+            iteration::resolve(owner, name, p)?
+        }
+        (
+            SET | HASH_SET | COLLECTION | ARRAY | LIST,
+            "containsAll" | "addAll" | "removeAll" | "retainAll" | "equals" | "hashCode"
+            | "toArray" | "trimToSize",
+            _,
+        ) => bulk::resolve(owner, name, p)?,
+        ("Ljava/util/Arrays;", "asList", "([Ljava/lang/Object;)Ljava/util/List;")
+            if p.count == 1 =>
+        {
+            AsList
+        }
+        (HASH_SET, "<init>", "(Ljava/util/Collection;)V") if p.count == 1 => CopySet,
+        (MAP | HASH_MAP | LINKED_MAP, name, _) => {
+            let operation = MapOp::resolve(owner, name, p)?;
+            match owner {
+                MAP => MapInterface(operation),
+                LINKED_MAP => LinkedMap(operation),
+                _ => MapVirtual(operation),
+            }
+        }
+        (HASH_SET, "<init>", "()V") if p.count == 0 => NewSet,
+        (SET | HASH_SET | COLLECTION, name, signature) => {
+            let operation = match (name, signature, p.count) {
+                ("add", "(Ljava/lang/Object;)Z", 1) => SetOp::Add,
+                ("contains", "(Ljava/lang/Object;)Z", 1) => SetOp::Contains,
+                ("remove", "(Ljava/lang/Object;)Z", 1) => SetOp::Remove,
+                ("size", "()I", 0) => SetOp::Size,
+                ("isEmpty", "()Z", 0) => SetOp::Empty,
+                ("clear", "()V", 0) => SetOp::Clear,
                 _ => return None,
             };
-            if owner == SET {
-                SetInterface(operation)
-            } else {
-                SetVirtual(operation)
+            match owner {
+                SET => SetInterface(operation),
+                COLLECTION => Collection(operation),
+                _ => SetVirtual(operation),
             }
         }
         (ARRAY, "<init>", "()V") => New,
@@ -159,8 +266,6 @@ pub(super) fn resolve(owner: &str, name: &str, p: &Proto) -> Option<Target> {
         (ARRAY, "get", "(I)Ljava/lang/Object;") => At,
         (ARRAY | LIST, "add", "(Ljava/lang/Object;)Z") => Add,
         (ARRAY | LIST, "add", "(ILjava/lang/Object;)V") => Insert,
-        (ARRAY | LIST, "addAll", "(Ljava/util/Collection;)Z") => AddAll,
-        (ARRAY | LIST, "addAll", "(ILjava/util/Collection;)Z") => InsertAll,
         (ARRAY | LIST, "isEmpty", "()Z") => Empty,
         (ARRAY | LIST, "clear", "()V") => Clear,
         (ARRAY | LIST, "contains", "(Ljava/lang/Object;)Z") => Contains,
@@ -182,8 +287,8 @@ pub(super) fn resolve(owner: &str, name: &str, p: &Proto) -> Option<Target> {
     };
     Some(Target {
         call: Call::Group(op),
-        is_static: false,
-        argc: p.count + 1,
+        is_static: op == AsList,
+        argc: p.count.checked_add(u8::from(op != AsList))?,
         returns: !p.descriptor.ends_with(")V"),
     })
 }

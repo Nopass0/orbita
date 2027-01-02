@@ -124,6 +124,8 @@ impl Packages {
         self.android.approved_visit = None;
         self.android.revoke_archive();
         self.android.revoke_camera();
+        self.android.revoke_notices();
+        self.android.revoke_sensors();
         self.android.picker = None;
         self.android.visibility = None;
         self.android.attachment = None;
@@ -188,6 +190,21 @@ impl Packages {
     /// Keep the icon reviewed by the user. Reuse its existing bitmap.
     pub(crate) fn share_logo(&self) -> Option<icon_pack::Tile> {
         self.android.receiver.as_ref()?.logo.clone()
+    }
+
+    /// Borrow the reviewed icon only from the exact sender. Closing or
+    /// replacing the window releases the pixels even if a card remains.
+    pub(crate) fn android_notice_logo(
+        &self,
+        package: &str,
+        stamp: FileSnapshot,
+    ) -> Option<&icon_pack::Tile> {
+        let sender = self.android.receiver.as_ref()?;
+        if sender.package_id == package && sender.stamp == stamp {
+            sender.logo.as_ref()
+        } else {
+            None
+        }
     }
 
     /// Borrow identity for the system chooser only. The window ID is also

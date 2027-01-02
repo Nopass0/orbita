@@ -50,7 +50,7 @@ impl Metrics {
             "monitor" => self.monitor_height,
             "frequency" => 72. + line,
             "brightness" | "sensors" => line + 8.,
-            "adaptive" | "auto-rotate" => 72.,
+            "adaptive" | "auto-rotate" | "haptics" => 72.,
             "battery" => 78.,
             "night-light" => line + 72. + if scheduled { self.touch + 24. } else { 0. },
             "scale" => line + 8.,
@@ -106,6 +106,7 @@ fn visible(slot: &str, touch: bool, devices: &orbita_mobile::Devices) -> bool {
         "battery" => devices.battery.is_some(),
         "adaptive" => sample.is_some_and(|s| s.lux.is_some()),
         "auto-rotate" => touch && sample.is_some_and(|s| s.acceleration.is_some()),
+        "haptics" => devices.vibrator.is_some(),
         "sensors" => sample.is_some(),
         _ => true,
     }
@@ -556,9 +557,12 @@ impl SettingsApp {
                         cx.requests.push(Request::Open(AppKind::Monitor, Some("sensors".into())));
                     }
                 }
-                "adaptive" | "auto-rotate" => {
+                "adaptive" | "auto-rotate" | "haptics" => {
                     let prefs = cx.ui.sensors.preferences;
-                    let (current, title, enable, disable) = if slot == "adaptive" {
+                    let (current, title, enable, disable) = if slot == "haptics" {
+                        (prefs.haptics, lang.text("Вибрация приложений", "App vibration"),
+                         "sensors haptics on", "sensors haptics off")
+                    } else if slot == "adaptive" {
                         (prefs.automatic, lang.text("Автояркость", "Auto brightness"),
                          "sensors light auto", "sensors light manual")
                     } else {
@@ -777,6 +781,7 @@ mod tests {
                 ..Default::default()
             };
             let none = orbita_mobile::Devices::default();
+            assert!(!visible("haptics", touch, &none));
             for key in ["sensors", "battery", "adaptive", "auto-rotate"] {
                 assert!(!visible(key, touch, &none));
                 assert_eq!(visible(key, touch, &devices), key != "auto-rotate" || touch);

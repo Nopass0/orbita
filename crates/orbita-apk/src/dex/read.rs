@@ -299,6 +299,9 @@ impl Program {
             zone_lookup: None,
             viewport: None,
             battery: None,
+            vibration_declared: false,
+            vibrator: None,
+            sensor_source: None,
             network: None,
             network_access: false,
             browser_callback: None,
@@ -320,6 +323,7 @@ impl Program {
             source: None,
             requires_internet: false,
             camera_declared: false,
+            notices_declared: false,
             web_alert: None,
             package_name: package.into(),
             catalog: Vec::new(),
@@ -829,13 +833,17 @@ impl<'a> Tables<'a> {
             let key_callback = handler.is_some()
                 && matches!(name, "onKeyDown" | "onKeyUp")
                 && proto.descriptor == keys::CALLBACK;
+            let sensor_callback = sensors::callback(name, &proto.descriptor)
+                .filter(|_| handler.as_ref().is_some_and(|h| h.has_sensors));
             let config_callback = handler.is_some()
                 && name == "onConfigurationChanged"
                 && proto.descriptor == display::CALLBACK;
             let preference_callback = handler.as_ref().is_some_and(|h| h.has_preferences)
                 && name == "onSharedPreferenceChanged"
                 && proto.descriptor == preferences::CALLBACK;
-            if (key_callback || config_callback || preference_callback) && body.access & 7 != 1 {
+            if (key_callback || config_callback || preference_callback || sensor_callback.is_some())
+                && body.access & 7 != 1
+            {
                 return Err(Error::Framework);
             }
             let camera_callback = handler.is_some()
@@ -852,6 +860,7 @@ impl<'a> Tables<'a> {
                 ("onCreate", BUNDLE) => Some(&mut h.create),
                 ("onConfigurationChanged", display::CALLBACK) => Some(&mut h.configuration),
                 _ if preference_callback => Some(&mut h.preference_change),
+                _ if let Some(index) = sensor_callback => Some(&mut h.sensor_callbacks[index]),
                 ("onKeyDown", keys::CALLBACK) => Some(&mut h.key_handlers[0]),
                 ("onKeyUp", keys::CALLBACK) => Some(&mut h.key_handlers[1]),
                 ("onRequestPermissionsResult", camera::PERMISSIONS) => {
@@ -894,6 +903,7 @@ impl<'a> Tables<'a> {
                 call: if static_literals
                     || key_callback
                     || config_callback
+                    || sensor_callback.is_some()
                     || preference_callback
                     || camera_callback
                     || [chrome.alert, chrome.chooser, activity_result].contains(&Some(i))

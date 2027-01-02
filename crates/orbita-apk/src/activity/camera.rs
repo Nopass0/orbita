@@ -172,6 +172,11 @@ impl State {
             return self.intent_extras(*receiver, b).map(Some);
         }
         if let (Check, [Value::This | Value::Application, name]) = (op, args)
+            && name.string_ref(p, self)? == haptics::PERMISSION
+        {
+            return Ok(Some(Value::Int(if p.vibration_declared { 0 } else { -1 })));
+        }
+        if let (Check, [Value::This | Value::Application, name]) = (op, args)
             && name.string_ref(p, self)? == network::PERMISSION
         {
             return Ok(Some(Value::Int(if p.network_access { 0 } else { -1 })));
@@ -185,6 +190,18 @@ impl State {
                 if name.string_ref(p, self)? == PERMISSION =>
             {
                 Value::Int(if granted && p.camera_declared { 0 } else { -1 })
+            }
+            (Check, [Value::This | Value::Application, name])
+                if name.string_ref(p, self)? == notifications::PERMISSION =>
+            {
+                Value::Int(if p.notices_declared && self.notices.granted { 0 } else { -1 })
+            }
+            (Names, [name]) if name.string_ref(p, self)? == notifications::PERMISSION => {
+                Value::NoticeNames
+            }
+            (Request, [Value::This, Value::NoticeNames, Value::Int(code)]) => {
+                self.notification_prompt(b, *code)?;
+                return Ok(None);
             }
             (Names, [name]) if name.string_ref(p, self)? == PERMISSION => Value::PermissionNames,
             (Request, [Value::This, Value::PermissionNames, Value::Int(code)])

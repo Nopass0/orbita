@@ -18,8 +18,12 @@ mod camera;
 mod content;
 mod display;
 mod drops;
+mod haptics;
+mod sensors;
 mod keys;
 mod links;
+mod notices;
+mod permission;
 mod runner;
 #[cfg(feature = "stream-launch")]
 mod stream;
@@ -103,11 +107,13 @@ pub(super) struct Android {
     selected: Option<usize>,
     offsets: Vec<f32>,
     camera: camera::Bridge,
+    notices: notices::Bridge,
     picker: Option<content::Picker>,
     archive: Option<archive::Selection>,
     #[cfg(feature = "stream-launch")]
     stream: stream::Card,
     visibility: Option<visibility::Consent>,
+    sensor_prompt: Option<sensors::Consent>,
     attachment: Option<crate::system::Thumbnail>,
     receiver: Option<drops::Recipient>,
     offer: Option<drops::Offer>,
@@ -145,6 +151,7 @@ enum Event {
     Remove,
     Confirm,
     Click(usize),
+    Notification(orbita_apk::NotificationAction),
     ToggleOptions,
     SelectOption(u32),
     LongClick(usize),
@@ -208,9 +215,11 @@ impl Android {
 
     fn set(&mut self, page: Page) {
         self.camera = camera::Bridge::default();
+        self.notices = notices::Bridge::default();
         self.archive = None;
         self.picker = None;
         self.visibility = None;
+        self.sensor_prompt = None;
         self.attachment = None;
         self.receiver = None;
         self.offer = None;
@@ -235,6 +244,7 @@ impl Android {
     /// belongs to the user and must not be closed by another script.
     pub(super) fn replace_review(&mut self, path: &str, sys: &mut dyn SystemPort) -> bool {
         self.visibility.is_none()
+            && self.sensor_prompt.is_none()
             && !matches!(
                 self.page,
                 Page::Running { .. }
@@ -528,7 +538,7 @@ impl Android {
 
     fn confirm(&mut self, cx: &mut AppCx) -> Result<(), Error> {
         self.check_archive(cx);
-        if !cx.focused || self.visibility.is_some() {
+        if !cx.focused || self.visibility.is_some() || self.sensor_prompt.is_some() {
             return Ok(());
         }
         self.confirm_with_visibility(cx, None)
@@ -538,6 +548,15 @@ impl Android {
         &mut self,
         cx: &mut AppCx,
         visible: Option<Vec<orbita_apk::VisiblePackage>>,
+    ) -> Result<(), Error> {
+        self.confirm_with_sensors(cx, visible, None)
+    }
+
+    fn confirm_with_sensors(
+        &mut self,
+        cx: &mut AppCx,
+        visible: Option<Vec<orbita_apk::VisiblePackage>>,
+        decision: Option<sensors::Decision>,
     ) -> Result<(), Error> {
         let lang = cx.settings.language;
         let Page::Review {
@@ -603,6 +622,18 @@ impl Android {
                     self.visibility = Some(visibility::Consent::begin(path, cx)?);
                     return Ok(());
                 }
+                if decision.is_none() && let Some(device) = Self::sensor_source(cx)
+                    && package.requests_sensors()
+                {
+                    cx.sys.android_apply(Operation::Check, package)?;
+                    self.sequence = self.sequence.wrapping_add(1);
+                    self.sensor_prompt = Some(sensors::Consent::open(cx, device, visible));
+                    return Ok(());
+                }
+                package.grant_sensors(match decision {
+                    Some(sensors::Decision::Allow(source)) if cx.focused => Some(source),
+                    _ => None,
+                });
                 let values = if package.uses_preferences() {
                     cx.sys.android_preferences(package)?
                 } else {
@@ -655,6 +686,7 @@ impl Android {
                 });
                 self.receiver = receiver;
                 self.camera.bind(signer);
+                self.notices.bind(signer);
                 self.armed_at = cx.ui.now + 0.35;
             }
             _ => return Err(Error::State),
@@ -688,6 +720,10 @@ impl Android {
             Event::Back if editors.menu_scroll.is_some() => {
                 editors.menu(cx, activity, false);
                 return Ok(());
+            }
+            // Minted only by the shell's authenticated notification tap.
+            Event::Notification(action) if cx.focused && cx.settings.android_notifications_allowed() => {
+                activity.open_notification(&action)?;
             }
             Event::Click(i) => match activity.click_for_handoff(i) {
                 Ok(value) => handoff = value,
@@ -773,7 +809,7 @@ impl Android {
 
     fn event(&mut self, cx: &mut AppCx, event: Event) {
         if self.link.is_some()
-            || matches!(&self.page, Page::Running { activity, .. } if activity.camera_request().is_some() || activity.media_request().is_some())
+            || matches!(&self.page, Page::Running { activity, .. } if activity.camera_request().is_some() || activity.media_request().is_some() || activity.notification_request().is_some())
         {
             return;
         }
@@ -1026,7 +1062,10 @@ impl Android {
             activity.reset_keys();
         }
         self.check_archive(cx);
-        if self.visibility_ui(cx, body) || self.camera_ui(cx, body) || self.media_ui(cx, body) {
+        if self.sensor_consent_ui(cx, body) {
+            return Frame::Rendered;
+        }
+        if self.notices_ui(cx, body) || self.visibility_ui(cx, body) || self.camera_ui(cx, body) || self.media_ui(cx, body) {
             return Frame::Rendered;
         }
         if self.link.is_some() {
@@ -1040,7 +1079,10 @@ impl Android {
         if self.web_consent(cx, body) {
             return Frame::Rendered;
         }
-        if let Err(error) = self.poll_main_queue(cx).and_then(|()| self.notify_configuration(cx)) {
+        if let Err(error) = self.poll_main_queue(cx)
+            .and_then(|()| self.notify_configuration(cx))
+            .and_then(|()| self.poll_sensors(cx))
+        {
             self.set(Page::Failed(error));
         }
         let was_visible = !matches!(self.page, Page::Hidden);
@@ -1227,6 +1269,8 @@ impl Android {
         if let Some(action) = event {
             self.event(cx, action)
         }
+        self.haptics_ui(cx);
+        self.collect_notices(cx);
         #[cfg(feature = "test-win-input")]
         if cx.focused && matches!(self.page, Page::Console(compat::Panel::Done(_))) {
             cx.sys.win_input_drawn(cx.wid, self.sequence);

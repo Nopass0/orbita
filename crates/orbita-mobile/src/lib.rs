@@ -4,6 +4,7 @@
 
 extern crate alloc;
 pub mod camera;
+pub mod haptics;
 pub mod nearby;
 pub mod ports;
 pub mod sensors;
@@ -23,6 +24,10 @@ pub struct Devices {
     pub radio: Option<Radio>,
     /// Recent readings from a separately identified sensor port.
     pub sensors: Option<sensors::Snapshot>,
+    /// Provenance for the snapshot when the driver can timestamp its samples.
+    pub sensor_stamp: Option<sensors::Stamp>,
+    /// Recently confirmed actuator, scoped to this transport session.
+    pub vibrator: Option<haptics::Device>,
 }
 mod at;
 mod line;

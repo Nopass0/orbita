@@ -483,7 +483,7 @@ impl Desktop {
         }
         if self.launcher.open {
             self.launcher.open = false;
-            self.focused = None;
+            self.set_active_window(None);
             phone.recent = false;
             phone.begin_search();
         }
@@ -511,7 +511,7 @@ impl Desktop {
                 if phone.recent {
                     phone.tasks.lifted = self.focused.and_then(|window| phone.motion.recent_origin(window));
                 }
-                self.focused = None;
+                self.set_active_window(None);
                 self.ui.focus = None;
             }
             None => {}
@@ -883,7 +883,13 @@ impl Desktop {
             area.y += 50.;
             area.h -= 50.;
         }
-        window.app.ui(&mut cx, area);
+        if front && self.center_open && self.focused == Some(window.id)
+            && let App::Packages(app) = &mut window.app
+        {
+            app.under_phone_shade(&mut cx, area);
+        } else {
+            window.app.ui(&mut cx, area);
+        }
         if cx.focused && pose.opacity > 0.98 && !cx.settings.redact && !cx.ui.root_active() {
             phone.tasks.present(window.id, first..cx.ui.p.instance_count());
         }

@@ -88,7 +88,7 @@ impl Budget {
                 key
             }
             Value::Projection(key) if value.matches(Field::String) && value != Value::Int(0) => key,
-            Value::ResourceArray(key) if value.matches(Field::String) => key,
+            Value::ResourceArray(key) | Value::StringArray(key) if value.matches(Field::String) => key,
             _ => return Err(Bad),
         };
         let n = usize::try_from(index).map_err(|_| Bad)?;
@@ -170,6 +170,7 @@ impl State {
                 array
             }
             (Integer, [Value::Int(i)]) => Value::Integer(*i),
+            (IntegerValue, [Value::Integer(i)]) => Value::Int(*i),
             (GetClass, [receiver]) => Value::Class(self.class_of(p, *receiver)?),
             (GetClassLoader, [This]) if self.attached => Value::PackageLoader,
             (GetClassLoader, [Value::Application | Value::BaseContext])
@@ -219,7 +220,11 @@ impl State {
                     "clipboard" => Value::Clipboard,
                     "connectivity" => Value::ConnectivityManager,
                     "batterymanager" => Value::BatteryManager,
+                    "sensor" => Value::SensorManager,
+                    "vibrator" => Value::Haptic(crate::dex::HapticKind::Motor),
+                    "vibrator_manager" => Value::Haptic(crate::dex::HapticKind::Manager),
                     "download" => Value::DownloadManager,
+                    "notification" => Value::NotificationManager,
                     _ => return Err(Error::Framework),
                 }
             }

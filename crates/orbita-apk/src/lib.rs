@@ -35,9 +35,10 @@ mod xml;
 
 pub use activity::{
     APK_MIME, Activity, Battery, BatteryStatus, BrowserReply, BrowserRoute, CameraRequest,
+    SensorSample, SensorSource, Vibration, Vibrator,
     CameraThumbnail, Download, ExternalIntent, Foreground, FrameLayout, KeyCode, KeyEvent,
     MAX_DROP_BYTES, MAX_KEY_EVENTS, MediaBitmap, MediaRequest, Network, Preferences, ShareText,
-    TextInput, Toast, View, Viewport, VisiblePackage, WebRequest, Widget,
+    NotificationAction, NotificationChange, NotificationKey, TextInput, Toast, View, Viewport, VisiblePackage, WebRequest, Widget,
 };
 #[cfg(any(unix, windows))]
 pub use dex::AndroidApi;
@@ -610,6 +611,10 @@ impl Info {
         }
         program.browser_callback = self.browser_callback.clone();
         program.legacy_power = self.target_sdk.or(self.min_sdk).unwrap_or(1) < 28;
+        program.vibration_declared = self
+            .permissions
+            .iter()
+            .any(|p| p == activity::haptics::PERMISSION);
         program.install_declared = self
             .permissions
             .iter()
@@ -618,6 +623,10 @@ impl Info {
             .permissions
             .iter()
             .any(|p| p == activity::network::PERMISSION);
+        program.notices_declared = self
+            .permissions
+            .iter()
+            .any(|p| p == activity::notifications::PERMISSION);
         program.camera_declared = self
             .permissions
             .iter()

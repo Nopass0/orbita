@@ -270,9 +270,20 @@ impl Snapshot {
     }
 }
 
+/// Time of reception in the guest, independent of the host's wall clock.
+/// A new source or a stale interval starts a distinct session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stamp {
+    /// Identity scoped to this Hub. This never comes from host payload bytes.
+    pub session: u64,
+    /// Guest monotonic time of the last accepted reply.
+    pub ms: u64,
+}
+
 /// Nonblocking receiver used by the guest. There is at most one request
 /// outstanding, one fixed reply buffer and one most recent reading.
 pub struct Hub {
+    session: u64,
     next: Query,
     pending: Option<(Query, u64)>,
     last: Option<(Snapshot, u64)>,
@@ -283,6 +294,7 @@ pub struct Hub {
 impl Default for Hub {
     fn default() -> Self {
         Self {
+            session: 0,
             next: Query(1),
             pending: None,
             last: None,
@@ -300,6 +312,12 @@ impl Hub {
         self.last = None;
         self.data.fill(0);
         self.used = 0;
+    }
+
+    /// Return the timestamp belonging to the snapshot just supplied by
+    /// poll or service. Repainting does not change a cached sample's age.
+    pub fn stamp(&self) -> Option<Stamp> {
+        self.last.map(|(_, ms)| Stamp { session: self.session, ms })
     }
 
     /// Parse any number of partial deliveries. Only a complete and canonical
@@ -323,6 +341,9 @@ impl Hub {
             if self.used == RECORD {
                 if let Some(read) = request.read(&self.data) {
                     self.pending = None;
+                    if self.last.is_none_or(|(_, t)| now < t || now - t > AGE_MS) {
+                        self.session = self.session.wrapping_add(1).max(1);
+                    }
                     self.last = Some((read, now));
                     self.used = 0;
                     return;
@@ -410,6 +431,32 @@ mod tests {
             true
         });
         q.unwrap()
+    }
+
+    #[test]
+    fn sensor_timestamps_follow_valid_replies_and_change_session_after_disconnect() {
+        let mut hub = Hub::default();
+        let q = issue(&mut hub, 1);
+        assert_eq!(hub.stamp(), None);
+        let sample = Snapshot { lux: Some(300), ..Default::default() };
+        let frame = q.answer(sample).unwrap();
+        hub.input(2, &frame[..16]);
+        assert_eq!(hub.stamp(), None);
+        hub.input(3, &frame[16..]);
+        let first = hub.stamp().unwrap();
+        assert_eq!(first.ms, 3);
+        assert_eq!(hub.poll(20, |_| panic!()), Some(sample));
+        assert_eq!(hub.stamp(), Some(first));
+        let q = issue(&mut hub, 60);
+        hub.input(61, &q.answer(sample).unwrap());
+        assert_eq!(hub.stamp(), Some(Stamp { ms: 61, ..first }));
+        hub.detach();
+        assert_eq!(hub.stamp(), None);
+        let q = issue(&mut hub, 62);
+        hub.input(63, &q.answer(sample).unwrap());
+        assert_ne!(hub.stamp().unwrap().session, first.session);
+        assert_eq!(hub.service(64 + AGE_MS, |_| false), None);
+        assert_eq!(hub.stamp(), None);
     }
 
     #[test]

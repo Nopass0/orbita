@@ -517,6 +517,9 @@ fn main() {
         | "seed-inherited" | "seed-inherited-multidex" | "seed-inherited-application"
         | "seed-inherited-base" | "seed-android-launchbase" | "seed-android-tickets"
         | "seed-android-launchcount" | "seed-android-sessionowner" | "seed-android-typenames"
+        | "seed-android-ballot" | "seed-android-stock" | "seed-android-haptics" | "seed-android-notices"
+        | "seed-android-sensors"
+        | "seed-android-pending"
         | "seed-android-pocket" | "seed-android-selfapk"
         | "seed-android-notebook" | "seed-android-readingmode" | "seed-android-mainqueue" | "seed-android-sharedqueue"
         | "seed-android-factory" | "seed-android-classlinks" | "seed-android-classpath" | "seed-android-members" | "seed-android-defaults" | "seed-android-panels" | "seed-android-voyage" | "seed-android-margin" | "seed-android-timepiece" | "seed-android-meridian" | "seed-android-epoch" | "seed-android-origin"
@@ -536,6 +539,18 @@ fn main() {
                 assert!(fs.write_file(&mut image, file, png));
                 assert_eq!(fs.read_file(&mut image, file).as_deref(), Some(png));
                 ("/home/user/inspector.apk", include_bytes!("../../orbita-apk/tests/inspector/Inspector.apk"))
+            } else if action == "seed-android-ballot" {
+                ("/home/user/Загрузки/Ballot.apk", include_bytes!("../../orbita-apk/tests/ballot/Ballot.apk"))
+            } else if action == "seed-android-stock" {
+                ("/home/user/Загрузки/Stock.apk", include_bytes!("../../orbita-apk/tests/stock/Stock.apk"))
+            } else if action == "seed-android-sensors" {
+                ("/home/user/Загрузки/Sensors.apk", include_bytes!("../../orbita-apk/tests/sensors/Sensors.apk"))
+            } else if action == "seed-android-haptics" {
+                ("/home/user/Загрузки/Haptics.apk", include_bytes!("../../orbita-apk/tests/haptics/Haptics.apk"))
+            } else if action == "seed-android-pending" {
+                ("/home/user/Загрузки/Pending.apk", include_bytes!("../../orbita-apk/tests/pending/Pending.apk"))
+            } else if action == "seed-android-notices" {
+                ("/home/user/Загрузки/Notices.apk", include_bytes!("../../orbita-apk/tests/notices/Notices.apk"))
             } else if action == "seed-android-factory" {
                 ("/home/user/Загрузки/Application.apk", include_bytes!("../../orbita-apk/tests/application/Application.apk"))
             } else if action == "seed-android-document" {

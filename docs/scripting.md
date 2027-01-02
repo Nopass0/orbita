@@ -54,10 +54,13 @@ Enter не запоминает разрешение. Ширину кнопки 
 sensors light auto
 ui sensors rotation lock
 sensors proximity on
+sensors haptics off
 ```
 
 Обратные действия — `sensors light manual`, `sensors rotation auto`,
-`sensors proximity off`. Автоповорот поддерживают приложения на виртуальном
+`sensors proximity off`, `sensors haptics on`. В статусе `haptics` обозначает настройку
+пользователя, `vibrator` — наличие [устройства виброотклика](apk-haptics.md).
+Автоповорот поддерживают приложения на виртуальном
 телефоне. `ui monitor edit`, `ui monitor reload` и `ui monitor reset`
 меняют оформление «Монитора». Передача тестовых значений выполняется
 только через [консоль хоста](sensors.md).

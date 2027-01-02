@@ -106,6 +106,14 @@ impl SystemPort for Services {
     fn mobile_action(&mut self, ms: u64, a: orbita_mobile::Action) -> bool {
         self.peripherals.as_mut().is_some_and(|m| m.act(ms, a))
     }
+    fn vibrate(
+        &mut self,
+        ms: u64,
+        device: orbita_mobile::haptics::Device,
+        action: orbita_mobile::haptics::Action,
+    ) -> bool {
+        self.peripherals.as_mut().is_some_and(|p| p.vibrate(ms, device, action))
+    }
     fn clock(&self) -> Option<WallClock> {
         self.local.clock()
     }

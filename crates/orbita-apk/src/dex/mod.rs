@@ -1,7 +1,9 @@
 //! Strict, finite DEX subset. All input offsets are turned into owned
 //! instructions, local method IDs or known framework calls before launch.
 mod collections;
-pub(crate) use collections::{GroupKind, GroupOp, ScalarKind, ScalarOp, SetOp};
+pub(crate) use collections::{
+    BulkOp, EntryOp, GroupKind, GroupOp, IterOp, IterSource, MapOp, ScalarKind, ScalarOp, SetOp,
+};
 mod bytes;
 pub(crate) use bytes::{ByteOp, Encoding};
 mod catalog;
@@ -33,6 +35,8 @@ mod display;
 pub(crate) use display::{Attribute, DisplayOp};
 mod download;
 pub(crate) use download::DownloadOp;
+mod notifications;
+pub(crate) use notifications::NotificationOp;
 mod drops;
 pub(crate) use drops::{CursorOp, DropOp};
 mod intents;
@@ -46,6 +50,10 @@ mod network;
 pub(crate) use network::NetworkOp;
 mod power;
 pub(crate) use power::PowerOp;
+mod sensors;
+pub(crate) use sensors::{SensorField, SensorOp};
+mod haptics;
+pub(crate) use haptics::{HapticKind, HapticOp};
 mod preferences;
 pub(crate) use preferences::Access;
 mod read;
@@ -288,6 +296,11 @@ pub(super) enum Field {
     Literal(u16),
     Strings(Option<u8>),
     Preferences,
+    SensorManager,
+    Sensor,
+    SensorEvent(SensorField),
+    Haptic(HapticKind),
+    VibrationEffect,
     Time(TimeKind),
     Group(GroupKind),
     Int,
@@ -351,6 +364,8 @@ pub(super) enum Call {
     TypedInit,
     Display(DisplayOp),
     Power(PowerOp),
+    Sensor(SensorOp),
+    Haptic(HapticOp),
     GetRuntime,
     AvailableProcessors,
     Civil(CivilOp),
@@ -361,6 +376,7 @@ pub(super) enum Call {
     Bytes(ByteOp),
     Group(GroupOp),
     Download(DownloadOp),
+    Notification(NotificationOp),
     Key(KeyOp),
     Initializer,
     DebugLog,
@@ -385,6 +401,7 @@ pub(super) enum Call {
     AppCreate,
     BaseInit,
     FilledArray,
+    FilledStrings,
     FilledInts,
     AdapterInit,
     SetAdapter,
@@ -395,6 +412,7 @@ pub(super) enum Call {
     OnItem,
     Format,
     Integer,
+    IntegerValue,
     GetApplication,
     ApplicationContext,
     GetPackageName,
@@ -639,6 +657,7 @@ pub(super) enum Op {
     },
     NewArray(u8, u8),
     NewProjection(u8, u8),
+    NewStringArray(u8, u8),
     // ContentResolver.query is an exact six-word invoke-virtual/range.
     Query(u8),
     // Event-local arrays are disjoint from private instance storage.
@@ -647,6 +666,9 @@ pub(super) enum Op {
     NewInts(u8, u8),
     PutInt(u8, u8, u8),
     NewGroup(u8, GroupKind),
+    MapCast(u8),
+    MapEntryCast(u8),
+    IntegerCast(u8),
     StringCast(u8),
     NewBytes(u8, u8),
     NewString(u8),
@@ -659,11 +681,20 @@ pub(super) enum Op {
     DownloadClass(u8),
     DownloadCast(u8),
     NewDownload(u8),
+    NotificationClass(u8),
+    NotificationCast(u8),
+    NewChannel(u8),
+    NewNotificationBuilder(u8),
     NewPrivate(u8, Flavor),
     ConnectivityClass(u8),
     ConnectivityCast(u8),
     BatteryClass(u8),
     BatteryCast(u8),
+    SensorClass(u8),
+    SensorCast(u8),
+    SensorRead { dst: u8, actor: u8, member: SensorField },
+    HapticClass(u8, HapticKind),
+    HapticCast(u8, HapticKind),
     NewFilter(u8),
     BitmapCast(u8),
     PackageCast(u8),
@@ -822,6 +853,9 @@ pub(super) struct Program {
     pub zone_lookup: Option<fn(&str) -> Option<crate::TimeZone>>,
     pub viewport: Option<crate::Viewport>,
     pub battery: Option<crate::Battery>,
+    pub vibration_declared: bool,
+    pub vibrator: Option<crate::Vibrator>,
+    pub sensor_source: Option<crate::SensorSource>,
     pub network_access: bool,
     pub network: Option<crate::Network>,
     pub browser_callback: Option<String>,
@@ -859,6 +893,7 @@ pub(super) struct Program {
     pub source: Option<orbita_fs::FileVersionView>,
     pub requires_internet: bool,
     pub camera_declared: bool,
+    pub notices_declared: bool,
     pub web_alert: Option<usize>,
 }
 
@@ -883,6 +918,7 @@ pub(super) struct Screen {
     pub permission_result: Option<usize>,
     pub activity_result: Option<usize>,
     pub configuration: Option<usize>,
+    pub sensor_listener: Option<usize>,
     pub changes: u32,
 }
 
@@ -950,7 +986,16 @@ impl Target {
         if let Some(target) = network::resolve(owner, name, p) {
             return Ok(target);
         }
+        if let Some(target) = sensors::resolve(owner, name, p) {
+            return Ok(target);
+        }
+        if let Some(target) = haptics::resolve(owner, name, p) {
+            return Ok(target);
+        }
         if let Some(target) = power::resolve(owner, own, name, p) {
+            return Ok(target);
+        }
+        if let Some(target) = notifications::resolve(owner, name, p) {
             return Ok(target);
         }
         if let Some(target) = download::resolve(owner, name, p) {
@@ -1071,6 +1116,7 @@ impl Target {
                 (LoadClass, false)
             }
             ("Ljava/lang/Integer;", "valueOf", "(I)Ljava/lang/Integer;") => (Integer, true),
+            ("Ljava/lang/Integer;" | "Ljava/lang/Number;", "intValue", "()I") => (IntegerValue, false),
             (_, "getString", "(I[Ljava/lang/Object;)Ljava/lang/String;")
                 if context_owner(owner, own) =>
             {
@@ -1344,6 +1390,7 @@ impl Target {
                     | GetClassLoader
                     | LoadClass
                     | Integer
+                    | IntegerValue
                     | Format
                     | GetApplication
                     | ApplicationContext

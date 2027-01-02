@@ -24,6 +24,9 @@ impl Android {
             cx.ui.p.scale,
             cx.ui.theme.mode == ThemeMode::Dark,
         );
+        let vibrator = cx.stats.devices.vibrator.map(|motor| orbita_apk::Vibrator {
+            variable: motor.variable,
+        });
         let battery = cx.stats.devices.battery.and_then(|sample| {
             let status = match sample.direction {
                 Direction::Charging => BatteryStatus::Charging,
@@ -37,6 +40,7 @@ impl Android {
             Page::Review { package, .. } => {
                 package.set_viewport(viewport);
                 package.set_battery(battery);
+                package.set_vibrator(vibrator);
                 package.set_network(cx.sys.android_network());
             }
             Page::TextShare(panel) => {
@@ -45,6 +49,7 @@ impl Android {
             Page::Running { activity, .. } => {
                 activity.set_viewport(viewport);
                 activity.set_battery(battery);
+                activity.set_vibrator(vibrator);
                 activity.set_network(cx.sys.android_network());
             }
             _ => {}

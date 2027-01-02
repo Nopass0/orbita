@@ -1,5 +1,6 @@
 //! Per-login sensor policy. Samples and simulated positions are transient.
-//! Only three preferences are persisted. The UI never owns a device port.
+//! Only preferences are persisted. The UI never owns a device port.
+pub(crate) mod haptics;
 use super::*;
 use crate::gfx::bitmap::crc32;
 use orbita_mobile::{
@@ -15,6 +16,7 @@ pub(crate) struct Preferences {
     pub automatic: bool,
     pub rotate: bool,
     pub proximity: bool,
+    pub haptics: bool,
 }
 
 impl Default for Preferences {
@@ -23,6 +25,7 @@ impl Default for Preferences {
             automatic: false,
             rotate: true,
             proximity: true,
+            haptics: true,
         }
     }
 }
@@ -31,6 +34,8 @@ impl Preferences {
     fn record(self) -> [u8; 12] {
         let mut bytes = *b"OSPR\x01\0\0\0\0\0\0\0";
         bytes[5] = self.automatic as u8 | (self.rotate as u8) << 1 | (self.proximity as u8) << 2;
+        // A clear mute bit preserves all existing records byte for byte.
+        bytes[5] |= u8::from(!self.haptics) << 3;
         let check = crc32(&bytes[..8]);
         bytes[8..].copy_from_slice(&check.to_le_bytes());
         bytes
@@ -42,6 +47,7 @@ impl Preferences {
             automatic: flags & 1 != 0,
             rotate: flags & 2 != 0,
             proximity: flags & 4 != 0,
+            haptics: flags & 8 == 0,
         };
         (prefs.record() == bytes).then_some(prefs)
     }
@@ -50,6 +56,7 @@ impl Preferences {
 #[derive(Default)]
 pub(crate) struct Panel {
     pub preferences: Preferences,
+    pub(crate) haptics: haptics::Queue,
     pub orientation: Orientation,
     candidate: Option<(Orientation, f64)>,
     ticket: Option<u8>,
@@ -63,12 +70,13 @@ pub(crate) struct Panel {
 
 impl Panel {
     pub(super) fn load(sys: &mut dyn SystemPort) -> Self {
-        let state = sys.read_limited(PREF, 12);
+        let muted = Preferences { haptics: false, ..Default::default() };
         Self {
-            preferences: state
-                .as_deref()
-                .and_then(Preferences::read)
-                .unwrap_or_default(),
+            preferences: match sys.read_optional(PREF, 12) {
+                Ok(None) => Preferences::default(),
+                Ok(Some(bytes)) => Preferences::read(&bytes).unwrap_or(muted),
+                Err(_) => muted,
+            },
             gain: 100,
             ..Self::default()
         }
@@ -203,9 +211,10 @@ impl Desktop {
             ["light", mode @ ("auto" | "manual")] => p.automatic = *mode == "auto",
             ["rotation", mode @ ("auto" | "lock")] => p.rotate = *mode == "auto",
             ["proximity", mode @ ("on" | "off")] => p.proximity = *mode == "on",
+            ["haptics", mode @ ("on" | "off")] => p.haptics = *mode == "on",
             _ => {
                 return Err(
-                    "sensors [show|status|light auto|manual|rotation auto|lock|proximity on|off]"
+                    "sensors [show|status|light auto|manual|rotation auto|lock|proximity on|off|haptics on|off]"
                         .into(),
                 );
             }
@@ -221,7 +230,7 @@ impl Desktop {
         };
         // Never include a coordinate fix in terminal history or log output.
         Ok(format!(
-            "sensors {} light={} gain={gain}% rotation={} proximity={} lux={} mm={} location={}",
+            "sensors {} light={} gain={gain}% rotation={} proximity={} lux={} mm={} location={} haptics={} vibrator={}",
             if sample.is_some() { "online" } else { "absent" },
             if p.automatic { "auto" } else { "manual" },
             if p.rotate { "auto" } else { "lock" },
@@ -233,7 +242,9 @@ impl Desktop {
                 "present"
             } else {
                 "off"
-            }
+            },
+            if p.haptics { "on" } else { "off" },
+            if self.stats.devices.vibrator.is_some() { "present" } else { "absent" }
         ))
     }
 
@@ -359,6 +370,7 @@ impl Desktop {
     }
 
     pub(super) fn sensor_overlay(&mut self, screen: Rect) -> bool {
+        self.finish_haptics();
         if self.ui.sensors.near {
             self.ui.p.rect(screen, 0., Paint::Solid(Color::BLACK));
             return true;
@@ -457,6 +469,7 @@ mod tests {
             automatic: true,
             rotate: false,
             proximity: false,
+            haptics: true,
         };
         assert_eq!(Panel::load(d.sys.as_mut()).preferences, p);
         let mut bad = p.record();
@@ -487,7 +500,8 @@ mod tests {
             Preferences {
                 automatic: true,
                 rotate: false,
-                proximity: false
+                proximity: false,
+                haptics: true,
             }
         );
         assert!(matches!(

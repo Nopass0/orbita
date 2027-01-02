@@ -48,6 +48,7 @@ fn apply(d: &mut Desktop, id: u64, action: Action) {
                 d.cancel_background();
             }
         }
+        Action::Sender if n.android.is_some() => d.focus_android_notice(id),
         Action::Sender if n.origin.is_some() => crate::shell::native_notices::focus(d, n.origin.unwrap()),
         Action::Sender if n.sender.is_some() => chrome::center::focus_sender(d, n.sender.unwrap()),
         Action::Dismiss(shift) if n.progress.is_none() => {
@@ -256,7 +257,9 @@ pub(super) fn show(
         let size = 42.-shrink*0.35;
         let glyph = Rect::new(body.x + 15., body.y + (80.-shrink-size)/2., size, size);
         let tx = if options.badges {
-            if let Some(ticket) = n.origin {
+            if let Some(sender) = &n.android {
+                sender.draw(ui, &d.windows, glyph);
+            } else if let Some(ticket) = n.origin {
                 ticket.channel.draw(ui, glyph);
             } else if let Some(app) = n.sender {
                 crate::apps::draw_app_icon(ui, app, glyph, false);

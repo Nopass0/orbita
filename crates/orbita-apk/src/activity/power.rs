@@ -107,10 +107,13 @@ impl State {
         use Value::{BatteryFilter, BatteryManager, Int, This};
         Ok(Some(match (op, args) {
             (Service, [This | Value::Application, Value::BatteryClass]) => BatteryManager,
+            (Service, [This | Value::Application, Value::SensorClass]) => Value::SensorManager,
+            (Service, [This | Value::Application, Value::HapticClass(k)]) => Value::Haptic(*k),
             (Service, [This | Value::Application, Value::ConnectivityClass]) => {
                 Value::ConnectivityManager
             }
             (Service, [This | Value::Application, Value::DownloadClass]) => Value::DownloadManager,
+            (Service, [This | Value::Application, Value::NotificationClass]) => Value::NotificationManager,
             (Property, [BatteryManager, Int(key)]) => {
                 Int(property(p.battery, *key, p.legacy_power))
             }

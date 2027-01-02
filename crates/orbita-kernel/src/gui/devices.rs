@@ -15,6 +15,7 @@ pub(super) struct PlatformDevices {
     link: orbita_mobile::nearby::Link,
     boot: Option<Battery>,
     sensors: (Option<Port>, orbita_mobile::sensors::Hub),
+    haptics: (Option<Port>, orbita_mobile::haptics::Hub),
     attached: Option<(Port, Modem)>,
     previous: Devices,
 }
@@ -30,6 +31,7 @@ impl PlatformDevices {
             link: Default::default(),
             boot,
             sensors: Default::default(),
+            haptics: Default::default(),
             attached: None,
             previous: Devices::default(),
         }
@@ -75,6 +77,16 @@ impl PlatformDevices {
         bus.poll();
         #[cfg(feature = "test-kit")]
         self.bluetooth.poll(bus, ms);
+        let (attached, hub) = &mut self.haptics;
+        let motor = bus.port(Service::Haptics);
+        if *attached != motor {
+            hub.detach();
+            *attached = motor;
+        }
+        if let Some(port) = motor {
+            bus.read(port, |part| hub.input(ms, part));
+            hub.poll(ms, |frame| bus.try_send(port, frame));
+        }
         let sharing = bus.port(Service::Nearby);
         if self.sharing != sharing {
             self.sharing = sharing;
@@ -115,10 +127,15 @@ impl PlatformDevices {
             if let Some(port) = sensor_port {
                 bus.read(port, |part| hub.input(ms, part));
                 data.sensors = hub.poll(ms, |frame| bus.try_send(port, frame));
+                data.sensor_stamp = hub.stamp();
             }
         }
         data.battery = data.battery.or(self.boot);
+        data.vibrator = self.haptics.1.device(ms);
         if self.previous != data {
+            if self.previous.vibrator != data.vibrator {
+                orbita_std::println!("Orbita OS: vibrator available={}", data.vibrator.is_some());
+            }
             if self.previous.sensors.is_some() != data.sensors.is_some() {
                 // Never emit locations or motion traces on the kernel console.
                 orbita_std::println!("Orbita OS: sensor samples available={}", data.sensors.is_some());
@@ -143,6 +160,18 @@ impl PlatformDevices {
             self.previous = data;
         }
         data
+    }
+
+    pub(super) fn vibrate(
+        &mut self,
+        ms: u64,
+        device: orbita_mobile::haptics::Device,
+        action: orbita_mobile::haptics::Action,
+    ) -> bool {
+        let (Some(bus), (Some(port), hub)) = (&mut self.serial, &mut self.haptics) else {
+            return false;
+        };
+        hub.submit(ms, device, action, |bytes| bus.try_send(*port, bytes))
     }
 
     pub(super) fn submit(&mut self, ms: u64, action: Action) -> bool {

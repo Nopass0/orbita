@@ -38,11 +38,17 @@ pub use display::Viewport;
 mod documents;
 mod download;
 pub use download::Download;
+pub(crate) mod notifications;
+pub use notifications::{NotificationAction, NotificationChange, NotificationKey};
 mod drops;
 pub use drops::MAX_DROP_BYTES;
 mod factory;
 mod frame;
 pub use frame::FrameLayout;
+mod sensors;
+pub use sensors::{SensorSample, SensorSource};
+pub(crate) mod haptics;
+pub use haptics::{Vibration, Vibrator};
 pub(crate) mod files;
 mod input;
 mod instances;
@@ -316,7 +322,8 @@ impl Activity {
         output: Option<&mut Option<ExternalIntent>>,
         allow_handoff: bool,
     ) -> Result<()> {
-        if self.closed || self.state.camera.pending.is_some() || self.state.media.is_some() {
+        self.state.vibration = None;
+        if self.closed || self.notification_request().is_some() || self.state.camera.pending.is_some() || self.state.media.is_some() {
             return Err(Bad);
         }
         let view = self.views.get(index).filter(|v| v.interactive).ok_or(Bad)?;
@@ -461,6 +468,9 @@ enum Value {
     // Opaque Context passed to Application.attachBaseContext only.
     BaseContext,
     Group(crate::dex::GroupKind, u8),
+    MapView(collections::MapView, u8),
+    MapEntry(u8, u8, u16),
+    Iterator(u8),
     WebSettings(usize),
     WebClient,
     Listener(u8),
@@ -532,6 +542,7 @@ enum Value {
     Integer(i32),
     Platform(&'static str),
     Array(u8),
+    StringArray(u8),
     Projection(u8),
     // A fresh, mutable String[] with event-local identity, never a File[]
     // or a handle to the package's immutable resource table.
@@ -549,6 +560,10 @@ enum Value {
     DownloadClass,
     DownloadManager,
     DownloadRequest,
+    NotificationClass,
+    NotificationManager,
+    Notification(u8),
+    NoticeNames,
     Private(u8),
     // An immutable File[] or String[] and its per-event File identity.
     Directory(u8),
@@ -560,6 +575,14 @@ enum Value {
     Capabilities(Network),
     BatteryClass,
     BatteryManager,
+    SensorClass,
+    SensorManager,
+    Sensor(sensors::Kind),
+    SensorEvent,
+    SensorValues,
+    HapticClass(crate::dex::HapticKind),
+    Haptic(crate::dex::HapticKind),
+    VibrationEffect(u32, Vibration),
     BatteryFilter(u8),
     BatterySnapshot(Option<Battery>),
     Resolver,
@@ -590,16 +613,23 @@ impl Value {
         Ok(self.non_null().string_ref(p, state)?.into_owned())
     }
     fn matches(self, kind: Field) -> bool {
+        if let (Self::Haptic(actual), Field::Haptic(expected)) = (self, kind) {
+            return actual == expected;
+        }
         if let (Self::Time(owner, _), Field::Time(expected)) = (self, kind) {
             return owner == expected;
         }
         if let (Self::Group(owner, _), Field::Group(expected)) = (self, kind) {
-            return owner == expected;
+            use crate::dex::GroupKind::{HashMap, LinkedHashMap};
+            return owner == expected || (owner == LinkedHashMap && expected == HashMap);
         }
         matches!(
             (self, kind),
             (Self::Int(0), _)
+                | (Self::SensorManager, Field::SensorManager)
+                | (Self::Sensor(_), Field::Sensor)
                 | (Self::ArchiveUri, Field::ArchiveUri)
+                | (Self::VibrationEffect(..), Field::VibrationEffect)
                 | (Self::Int(_), Field::Int)
                 | (Self::This, Field::ClientOwner)
                 | (Self::Object(_), Field::View)
@@ -713,6 +743,10 @@ struct State {
     main_queue: looper::Queue,
     web: web::WebState,
     camera: camera::CameraState,
+    notices: notifications::Delivery,
+    sensors: sensors::Session,
+    vibration: Option<Vibration>,
+    effect_serial: u32,
     keys: keys::Keys,
     media: Option<MediaRequest>,
     media_view: Option<usize>,
@@ -755,6 +789,7 @@ struct Budget {
     reservation: Option<Arc<()>>,
     clocks: u64,
     groups: [bool; collections::SLOTS],
+    iteration: collections::Iteration,
     steps: usize,
     text_bytes: usize,
     arrays: Vec<Vec<Value>>,
@@ -769,10 +804,12 @@ struct Budget {
     watching: bool,
     gesture: bool,
     configuration: Option<bool>,
+    sensor: Option<sensors::Event>,
     typed: Vec<Option<i32>>,
     filters: power::Filters,
     files: files::Handles,
     download: download::Draft,
+    notices: notifications::Drafts,
     editors: Vec<preferences::Editor>,
     preference_change: Option<(u8, Value)>,
     intents: Vec<Option<intents::Draft>>,
@@ -796,6 +833,7 @@ impl Budget {
         Ok(Self {
             clocks: state.clocks.mark(&state.fields)?,
             groups: state.groups.mark(&state.fields)?,
+            iteration: Default::default(),
             #[cfg(any(
                 test,
                 target_os = "uefi",
@@ -818,10 +856,12 @@ impl Budget {
             watching: false,
             gesture: false,
             configuration: None,
+            sensor: None,
             typed: Vec::new(),
             filters: Default::default(),
             files: Default::default(),
             download: Default::default(),
+            notices: Default::default(),
             editors: Vec::new(),
             preference_change: None,
             intents: Vec::new(),
@@ -1676,6 +1716,9 @@ impl State {
                         return Err(Bad);
                     }
                 }
+                Op::SensorRead { dst, actor, member } => {
+                    budget.sensor.ok_or(Bad)?.read(frame, dst, actor, member)?;
+                }
                 Op::DisplayRead { dst, actor, member } => {
                     let actor = frame.get(actor)?;
                     let value = match member {
@@ -1698,7 +1741,8 @@ impl State {
                 }
                 Op::ArrayLength(dst, array) => {
                     let len = match frame.get(array)? {
-                        Value::PermissionNames | Value::GrantResults(_) => 1,
+                        Value::PermissionNames | Value::NoticeNames | Value::GrantResults(_) => 1,
+                        Value::SensorValues => budget.sensor.ok_or(Bad)?.len(),
                         Value::Bytes(i) => budget.bytes(i)?.len(),
                         Value::IntArray(i) => budget.int_array(i)?.len(),
                         Value::Ints(i) => self.ints(frame, i)?.len(),
@@ -1706,7 +1750,7 @@ impl State {
                             self.preferences.check_private()?;
                             budget.arrays.get(usize::from(i)).ok_or(Bad)?.len()
                         }
-                        Value::Array(i) | Value::ResourceArray(i) => {
+                        Value::Array(i) | Value::ResourceArray(i) | Value::StringArray(i) => {
                             budget.arrays.get(usize::from(i)).ok_or(Bad)?.len()
                         }
                         a => p.words(a)?.len(),
@@ -1715,6 +1759,7 @@ impl State {
                 }
                 Op::GetInt(dst, array, index) => {
                     let value = match (frame.get(array)?, frame.get(index)?) {
+                        (Value::SensorValues, Value::Int(i)) => budget.sensor.ok_or(Bad)?.bits(i)?,
                         (Value::GrantResults(granted), Value::Int(0)) => {
                             if granted {
                                 0
@@ -1741,6 +1786,14 @@ impl State {
                     }
                 }
                 Op::NewDownload(dst) => frame.put(dst, budget.download.allocate()?),
+                Op::NotificationClass(dst) => frame.put(dst, Value::NotificationClass),
+                Op::NotificationCast(r) => {
+                    if !matches!(frame.get(r)?, Value::Int(0) | Value::NotificationManager) {
+                        return Err(Bad);
+                    }
+                }
+                Op::NewChannel(dst) => frame.put(dst, budget.notices.channel()?),
+                Op::NewNotificationBuilder(dst) => frame.put(dst, budget.notices.builder()?),
                 Op::NewPrivate(dst, kind) => frame.put(dst, budget.files.allocate(kind)?),
                 Op::ConnectivityClass(dst) => frame.put(dst, Value::ConnectivityClass),
                 Op::ConnectivityCast(r) => {
@@ -1749,6 +1802,19 @@ impl State {
                     }
                 }
                 Op::BatteryClass(dst) => frame.put(dst, Value::BatteryClass),
+                Op::SensorClass(dst) => frame.put(dst, Value::SensorClass),
+                Op::SensorCast(r) => {
+                    if !matches!(frame.get(r)?, Value::Int(0) | Value::SensorManager) {
+                        return Err(Bad);
+                    }
+                }
+                Op::HapticClass(dst, k) => frame.put(dst, Value::HapticClass(k)),
+                Op::HapticCast(r, k) => {
+                    let v = frame.get(r)?;
+                    if v != Value::Int(0) && v != Value::Haptic(k) {
+                        return Err(Bad);
+                    }
+                }
                 Op::BatteryCast(r) => {
                     if !matches!(frame.get(r)?, Value::Int(0) | Value::BatteryManager) {
                         return Err(Bad);
@@ -1884,6 +1950,7 @@ impl State {
                 }
                 Op::GetObject(dst, array, index) => {
                     let value = match (frame.get(array)?, frame.get(index)?) {
+                        (Value::NoticeNames, Value::Int(0)) => Value::Platform(notifications::PERMISSION),
                         (Value::PermissionNames, Value::Int(0)) => {
                             Value::Platform(camera::PERMISSION)
                         }
@@ -1891,7 +1958,9 @@ impl State {
                             self.preferences.check_private()?;
                             budget.directory_at(slot, index)?
                         }
-                        (Value::ResourceArray(slot), index) => budget.resource_item(slot, index)?,
+                        (Value::Array(slot) | Value::ResourceArray(slot) | Value::StringArray(slot), index) => {
+                            budget.resource_item(slot, index)?
+                        }
                         (a, i) => p.word(a, i)?,
                     };
                     frame.put(dst, value);
@@ -1900,6 +1969,21 @@ impl State {
                 Op::NewString(dst) => frame.put(dst, budget.new_string()?),
                 Op::NewBuffer(dst) => frame.put(dst, budget.new_buffer()?),
                 Op::NewGroup(dst, kind) => frame.put(dst, self.groups.allocate(kind, budget)?),
+                Op::MapCast(reg) => {
+                    if !frame.get(reg)?.matches(Field::Group(crate::dex::GroupKind::HashMap)) {
+                        return Err(Bad);
+                    }
+                }
+                Op::MapEntryCast(reg) => {
+                    if !matches!(frame.get(reg)?, Value::Int(0) | Value::MapEntry(..)) {
+                        return Err(Bad);
+                    }
+                }
+                Op::IntegerCast(reg) => {
+                    if !matches!(frame.get(reg)?, Value::Int(0) | Value::Integer(_)) {
+                        return Err(Bad);
+                    }
+                }
                 #[cfg(any(test, feature = "stream-launch"))]
                 Op::Startup(_) => return Err(Bad),
                 Op::ComponentCast(reg, kind) => {
@@ -1933,6 +2017,9 @@ impl State {
                     frame.get(index)?.int()?,
                     frame.get(value)?.int()?,
                 )?,
+                Op::NewStringArray(dst, count) => {
+                    frame.put(dst, budget.new_string_array(frame.get(count)?.int()?)?);
+                }
                 Op::NewProjection(dst, count) => {
                     frame.put(dst, budget.projection(frame.get(count)?.int()?)?);
                 }
@@ -2137,6 +2224,7 @@ impl State {
                         }
                         Call::Civil(op) => op.pairs(),
                         Call::LongString => 1,
+                        Call::Haptic(op) => op.pairs(),
                         Call::Looper(op) => op.pairs(),
                         Call::Strings(crate::dex::StringOp::AppendLong) => 0b10,
                         _ => 0,
@@ -2407,6 +2495,10 @@ impl State {
                             frame.result = self.span_call(p, op, params, budget)?;
                             None
                         }
+                        Call::Notification(op) => {
+                            frame.result = self.notification_call(p, op, params, budget)?;
+                            None
+                        }
                         Call::Download(op) => {
                             frame.result = self.download_call(p, op, params, budget)?;
                             None
@@ -2457,6 +2549,14 @@ impl State {
                             frame.result = Some(sample);
                             None
                         }
+                        Call::Sensor(op) => {
+                            frame.result = self.sensor_call(op, params)?;
+                            None
+                        }
+                        Call::Haptic(op) => {
+                            frame.result = self.haptic_call(p, op, params, budget)?;
+                            None
+                        }
                         Call::Power(op) => {
                             frame.result = self.power_call(p, op, params, budget)?;
                             None
@@ -2484,6 +2584,10 @@ impl State {
                                 Some(self.new_ints(frame, params.len() as i32, params)?);
                             None
                         }
+                        Call::FilledStrings => {
+                            frame.result = Some(budget.string_array(params.to_vec())?);
+                            None
+                        }
                         Call::FilledArray
                         | Call::GetClass
                         | Call::ClassName
@@ -2508,6 +2612,7 @@ impl State {
                         | Call::MakeTextToast
                         | Call::ShowToast
                         | Call::Integer
+                        | Call::IntegerValue
                         | Call::ObjectInit => {
                             frame.result = self.platform(p, target, params, budget)?;
                             None

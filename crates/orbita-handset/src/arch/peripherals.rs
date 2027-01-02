@@ -16,6 +16,7 @@ pub struct Peripherals {
     bus: Bus,
     modem: Option<Session>,
     sensors: Option<Session>,
+    haptics: (Option<Session>, orbita_mobile::haptics::Hub),
     camera: Option<Session>,
     sharing: Option<Session>,
     pub(super) nearby: orbita_mobile::nearby::Link,
@@ -42,6 +43,7 @@ impl Peripherals {
             bus,
             modem: None,
             sensors: None,
+            haptics: Default::default(),
             camera: None,
             sharing: None,
             nearby: Default::default(),
@@ -77,6 +79,11 @@ impl Peripherals {
             log!("ARM64 sensors connected={}", sensors.is_some());
         }
         let camera = self.bus.session(Service::Camera);
+        let motor = self.bus.session(Service::Haptics);
+        if self.haptics.0 != motor {
+            self.haptics.1.detach();
+            self.haptics.0 = motor;
+        }
         if self.camera != camera {
             self.camera = camera;
             self.receiver.reset();
@@ -101,6 +108,14 @@ impl Peripherals {
             self.state.poll(ms, |bytes| self.bus.write(modem, bytes));
         }
         let mut data = self.state.devices();
+        if let (Some(port), hub) = &mut self.haptics {
+            self.bus.read(*port, |part| hub.input(ms, part));
+            hub.poll(ms, |frame| self.bus.write(*port, frame));
+            data.vibrator = hub.device(ms);
+        }
+        if data.vibrator != self.previous.vibrator {
+            log!("ARM64 vibrator available={}", data.vibrator.is_some());
+        }
         if let Some(sensors) = self.sensors {
             self.bus.read(sensors, |bytes| self.hub.input(ms, bytes));
             let send = |bytes: &[u8]| self.bus.write(sensors, bytes);
@@ -109,6 +124,7 @@ impl Peripherals {
             } else {
                 self.hub.service(ms, send)
             };
+            data.sensor_stamp = self.hub.stamp();
         }
         if data.sensors.is_some() != self.previous.sensors.is_some() {
             log!("ARM64 sensor samples available={}", data.sensors.is_some());
@@ -157,6 +173,17 @@ impl Peripherals {
         self.capture = Some(self.now);
         self.receiver
             .poll(owner, self.now, |bytes| self.bus.write(port, bytes))
+    }
+
+    /// Transfer a foreground one-shot or stop to the current actuator.
+    pub fn vibrate(
+        &mut self,
+        ms: u64,
+        device: orbita_mobile::haptics::Device,
+        action: orbita_mobile::haptics::Action,
+    ) -> bool {
+        let (Some(port), hub) = &mut self.haptics else { return false };
+        hub.submit(ms, device, action, |bytes| self.bus.write(*port, bytes))
     }
 
     pub fn act(&mut self, ms: u64, action: Action) -> bool {

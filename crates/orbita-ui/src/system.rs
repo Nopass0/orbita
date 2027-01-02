@@ -560,6 +560,14 @@ pub trait SystemPort {
 
     /// Enqueue a typed modem action. A false result leaves the current state unchanged.
     fn mobile_action(&mut self, _ms: u64, _action: orbita_mobile::Action) -> bool { false }
+    /// Queue an immediate one-shot or cancellation for a confirmed device.
+    /// True denotes transport acceptance, never proof of a physical vibration.
+    fn vibrate(
+        &mut self,
+        _ms: u64,
+        _device: orbita_mobile::haptics::Device,
+        _action: orbita_mobile::haptics::Action,
+    ) -> bool { false }
     /// Report the availability of an optional, registered desktop program.
     fn desktop_program(&self, _name: &str) -> DesktopProgram { DesktopProgram::Missing }
 

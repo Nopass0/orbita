@@ -1,0 +1,8 @@
+<resources>
+    <string name="title">Notices</string>
+    <string name="intro">Parcel delivery</string>
+    <string name="post">Post</string>
+    <string name="update">Update</string>
+    <string name="cancel">Cancel</string>
+    <string name="remove">Cancel all</string>
+</resources>

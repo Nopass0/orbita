@@ -18,6 +18,8 @@ pub enum Service {
     Modem,
     /// A source of timestamped device measurements in the virtual machine.
     Sensors,
+    /// Bounded one-shot feedback on a dedicated actuator channel.
+    Haptics,
     /// Virtual camera input.
     Camera,
     /// A local VM-to-VM transfer link with explicit receiver consent.
@@ -32,6 +34,7 @@ fn identify(bytes: &[u8]) -> Option<Service> {
         b"org.orbita.modem.sim.v1" => Some(Service::SimulatedModem),
         b"org.orbita.modem.at.v1" => Some(Service::Modem),
         b"org.orbita.sensors.v1" => Some(Service::Sensors),
+        b"org.orbita.haptics.v1" => Some(Service::Haptics),
         b"org.orbita.camera.v1" => Some(Service::Camera),
         b"org.orbita.nearby.v1" => Some(Service::Nearby),
         #[cfg(feature = "bluetooth-lab")]
@@ -269,6 +272,13 @@ mod tests {
         assert_eq!(s, Some(Service::BluetoothLab));
         #[cfg(not(feature = "bluetooth-lab"))]
         assert_eq!(s, None);
+    }
+
+    #[test]
+    fn haptics_requires_its_own_complete_channel_name() {
+        assert_eq!(identify(b"org.orbita.haptics.v1\0"), Some(Service::Haptics));
+        assert_eq!(identify(b"org.orbita.haptics.v1.test"), None);
+        assert_eq!(identify(b"org.orbita.haptics.v1\0alias"), None);
     }
 
     #[test]

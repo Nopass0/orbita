@@ -24,6 +24,11 @@
 
 [![Панель сети браузера Orbita](docs/media/orbita-dec30-bytes.webp)](docs/screenshots.md#dec30-v8)
 
+[Уведомления, датчики, часы и коллекции в подписанных APK](docs/screenshots.md#jan02-70-apk)
+проверены на двух архитектурах. Нажатие на уведомление открывает экран заказа в приложении.
+
+<a href="docs/screenshots.md#jan02-70-apk"><img src="docs/media/orbita-jan02-70-pending.webp" width="200" alt="Центр уведомлений Orbita"> <img src="docs/media/orbita-jan02-70-detail.webp" width="200" alt="Заказ в Android-приложении"></a>
+
 [Очередь Android и личное хранилище приложения на двух архитектурах](docs/screenshots.md#dec30-mainqueue)
 
 [Общий файл Linux и Windows, Steam и APK](docs/screenshots.md#dec30-shared) · [Замеры Telegram с USB](docs/telegram-short-click.md)

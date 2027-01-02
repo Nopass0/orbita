@@ -367,6 +367,15 @@ impl SystemPort for KernelPort {
         self.devices.submit(ms, action)
     }
 
+    fn vibrate(
+        &mut self,
+        ms: u64,
+        device: orbita_mobile::haptics::Device,
+        action: orbita_mobile::haptics::Action,
+    ) -> bool {
+        self.devices.vibrate(ms, device, action)
+    }
+
     fn terminal_window(&mut self, id: u64, attached: bool) {
         let state = if attached { "opened" } else { "closed" };
         raster::log_desktop(format_args!("desktop: builtin terminal {state} window={id}"));

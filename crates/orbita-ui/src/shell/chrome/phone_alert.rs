@@ -49,7 +49,12 @@ pub(super) fn render(d: &mut Desktop, n: &Notice, key: u64, alpha: f32) -> bool 
     ui.lens(r,20.,if resp.down {t.surface_overlay} else {t.surface_raised.with_alpha(0.89)});
     let (badge, rest) = r.split_left(if options.badges {40.} else {12.});
     if options.badges {
-        status_badge(ui, badge.center_box(28., 28.), n.status, n.icon);
+        let glyph = badge.center_box(28., 28.);
+        if let Some(sender) = &n.android {
+            sender.draw(ui, &d.windows, glyph);
+        } else {
+            status_badge(ui, glyph, n.status, n.icon);
+        }
     }
     let (text_area, _) = rest.split_right(11.);
     let label = if let Some(file) = &n.file

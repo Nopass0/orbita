@@ -2,6 +2,8 @@ use super::*;
 use crate::dex::{Op, Unary};
 use alloc::vec;
 
+mod notices;
+
 fn body(ops: Vec<Op>) -> Option<Method> {
     Some(Method {
         pairs: 0,
@@ -1510,6 +1512,152 @@ fn signed_application_inputs_preserve_io_handlers_on_both_targets() {
 }
 
 #[test]
+fn orders_list_iterator_and_array_copy_use_the_same_services_on_both_targets() {
+    let apk =
+        crate::Package::inspect(include_bytes!("../../tests/orders/Orders.apk").to_vec()).unwrap();
+    apk.installable().unwrap();
+    let p = apk.program.as_ref().unwrap();
+    let sites = inherited_services(p);
+    let count = bounded_event_counter(p, &sites, 220);
+    let screen = &p.screens[&p.entry];
+    let clicks = &p.xml_clicks[&screen.init];
+    let four = [false, false, false, false, true];
+    let events = [
+        count(screen.init, &[]),
+        count(screen.create, &four),
+        count(
+            clicks["advance"],
+            &[
+                false, true, false, true, false, true, false, false, true, false, false, false,
+                true,
+            ],
+        ),
+        count(
+            clicks["advance"],
+            &[
+                false, true, false, true, false, false, true, false, false, true,
+            ],
+        ),
+        count(
+            clicks["advance"],
+            &[false, true, false, false, true, false, true],
+        ),
+        count(clicks["advance"], &[false, false, true, true]),
+        count(clicks["advance"], &[true, true]),
+        count(clicks["fill"], &four),
+        count(clicks["clear"], &[true]),
+    ];
+    assert_eq!(
+        events,
+        [
+            (5, 5),
+            (76, 102),
+            (83, 118),
+            (69, 95),
+            (55, 72),
+            (41, 49),
+            (33, 37),
+            (68, 91),
+            (30, 33)
+        ]
+    );
+}
+
+#[test]
+fn stock_map_iterations_reach_the_same_native_services_on_both_targets() {
+    let apk =
+        crate::Package::inspect(include_bytes!("../../tests/stock/Stock.apk").to_vec()).unwrap();
+    apk.installable().unwrap();
+    let p = apk.program.as_ref().unwrap();
+    let sites = inherited_services(p);
+    let count = bounded_event_counter(p, &sites, 180);
+    let screen = &p.screens[&p.entry];
+    let clicks = &p.xml_clicks[&screen.init];
+    let three = [false, false, false, true];
+    let events = [
+        count(screen.init, &[]),
+        count(screen.create, &three),
+        count(
+            clicks["ship"],
+            &[
+                false, false, false, true, false, true, true, false, false, true,
+            ],
+        ),
+        count(
+            clicks["ship"],
+            &[false, false, false, true, true, false, true],
+        ),
+        count(clicks["ship"], &[false, false, true, true]),
+        count(clicks["ship"], &[true, true]),
+        count(clicks["fill"], &three),
+        count(clicks["clear"], &[true]),
+    ];
+    assert_eq!(
+        events,
+        [
+            (5, 5),
+            (75, 92),
+            (89, 110),
+            (69, 83),
+            (49, 56),
+            (38, 41),
+            (67, 81),
+            (35, 37)
+        ]
+    );
+}
+
+#[test]
+fn ballot_maps_return_checked_references_on_both_native_targets() {
+    use crate::dex::{Call, GroupKind, GroupOp, MapOp};
+    let apk =
+        crate::Package::inspect(include_bytes!("../../tests/ballot/Ballot.apk").to_vec()).unwrap();
+    apk.installable().unwrap();
+    let p = apk.program.as_ref().unwrap();
+    let sites = inherited_services(p);
+    let count = bounded_event_counter(p, &sites, 128);
+    let screen = &p.screens[&p.entry];
+    let clicks = &p.xml_clicks[&screen.init];
+    let mut observed = [0; 5];
+    for (id, method) in p.methods.iter().enumerate() {
+        let Some(method) = method else { continue };
+        for (index, op) in method.ops.iter().enumerate() {
+            let target = match op {
+                Op::NewGroup(_, GroupKind::HashMap) => 0,
+                Op::Invoke {
+                    target: Call::Group(GroupOp::MapVirtual(_)),
+                    ..
+                } => 1,
+                Op::Invoke {
+                    target: Call::Group(GroupOp::MapInterface(MapOp::Put)),
+                    ..
+                } => 2,
+                Op::IntegerCast(_) => 3,
+                Op::Invoke {
+                    target: Call::IntegerValue,
+                    ..
+                } => 4,
+                _ => continue,
+            };
+            observed[target] += 1;
+            assert!(sites[id][index]);
+        }
+    }
+    assert_eq!(observed, [2, 4, 2, 4, 4]);
+    let events = [
+        screen.init,
+        screen.create,
+        clicks["cedar"],
+        clicks["pine"],
+        clicks["reset"],
+    ];
+    assert_eq!(
+        events.map(|id| count(id, &[])),
+        [(5, 6), (42, 45), (49, 52), (49, 52), (38, 39)]
+    );
+}
+
+#[test]
 fn signed_members_monitors_and_both_button_outcomes_emit_native_service_sites() {
     use crate::dex::{Call, GroupOp, SetOp};
     let package =
@@ -2686,6 +2834,53 @@ fn main_queue_shared_task_paths_match_both_native_targets() {
     assert_eq!(repeat, (39, 51));
     assert_eq!((repeat.0 + init.0, repeat.1 + init.1), (43, 55));
     assert_eq!([run, first, last], [(6, 6), (12, 17), (12, 16)]);
+}
+
+#[test]
+fn signed_haptics_dispatches_identical_service_paths_on_both_targets() {
+    let apk = include_bytes!("../../tests/haptics/Haptics.apk");
+    let package = crate::Package::inspect(apk.to_vec()).unwrap();
+    package.installable().unwrap();
+    let p = package.program.as_ref().unwrap();
+    let table = inherited_services(p);
+    let home = &p.screens[&p.entry];
+    let count = bounded_event_counter(p, &table, 96);
+    let click = home.click.unwrap();
+    let init = count(home.init, &[]);
+    let present = count(home.create, &[false]);
+    let absent = count(home.create, &[true]);
+    let variable = count(click, &[false, false, false]);
+    let fixed = count(click, &[false, false, true]);
+    let unavailable = count(click, &[false, true, true, true]);
+    let cancel = count(click, &[true, false]);
+    let refresh = [false, true].map(|missing| count(click, &[true, true, missing]));
+    assert_eq!([init, present, absent], [(2, 2), (52, 57), (52, 56)]);
+    assert_eq!([variable, fixed, unavailable], [(16, 24), (14, 20), (20, 24)]);
+    assert_eq!(cancel, (11, 14));
+    assert_eq!(refresh, [(18, 22), (18, 21)]);
+}
+
+#[test]
+fn signed_sensor_listener_callback_and_registration_match_both_native_targets() {
+    let apk = include_bytes!("../../tests/sensors/Sensors.apk");
+    let package = crate::Package::inspect(apk.to_vec()).unwrap();
+    package.installable().unwrap();
+    let p = package.program.as_ref().unwrap();
+    let table = inherited_services(p);
+    let home = &p.screens[&p.entry];
+    let count = event_counter(p, &table);
+    let click = home.click.unwrap();
+    let changed = home.sensor_listener.unwrap();
+    assert_eq!(count(home.init, &[]), (2, 2));
+    assert_eq!(count(home.create, &[]), (49, 52));
+    // Light with and without hardware, switching to motion, and stop.
+    assert_eq!(count(click, &[false, true, true, false, true, false]), (17, 28));
+    assert_eq!(count(click, &[false, true, true, false, false]), (13, 21));
+    assert_eq!(count(click, &[true, false, true, true, false]), (19, 28));
+    assert_eq!(count(click, &[true, true, true, false]), (12, 18));
+    assert_eq!(count(click, &[false, false]), (12, 15));
+    assert_eq!(count(changed, &[true, false, false]), (26, 33));
+    assert_eq!(count(changed, &[true, true, false, false]), (29, 38));
 }
 
 #[test]

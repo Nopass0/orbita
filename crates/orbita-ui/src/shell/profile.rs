@@ -10,6 +10,7 @@ use crate::{
     ui::MotionPace,
 };
 
+/// Version 11 stores a global Android notification opt-out in bit 4 of byte 23.
 /// Version 10 stores Fast or Calm in bits 6..7 of byte 67. Standard retains the older version.
 /// Version 9 stores opt-outs for three application notice channels in bits 3..5 of byte 67.
 /// Version 8 uses bits 1 and 2 of byte 67 to block camera or microphone
@@ -81,6 +82,10 @@ pub fn encode(settings: &Settings) -> [u8; SIZE] {
         .position(|v| *v == s.ui_percent)
         .unwrap_or(0);
     bytes[23] = u8::from(s.mixer.muted) | ((scale as u8) << 1);
+    if !s.android_notifications_allowed() {
+        bytes[4] = 11;
+        bytes[23] |= 0x10;
+    }
     if let Some(zone) = s.region {
         let name = zone.name().as_bytes();
         bytes[24..24 + name.len()].copy_from_slice(name);
@@ -100,10 +105,14 @@ pub fn encode(settings: &Settings) -> [u8; SIZE] {
 
 /// Apply a complete valid record or leave the previous settings intact.
 pub fn restore(s: &mut Settings, b: &[u8]) -> bool {
+    let apk_blocked = b.len() == SIZE && b[4] == 11 && b[23] & 0x10 != 0;
+    let mut scale = b.get(23).copied().unwrap_or_default() >> 1;
+    if apk_blocked { scale &= !8; }
     let motion_pace = if b.len() == SIZE {
         match (b[4], b[67]) {
             (6, 0) | (7, 0..=1) | (8, 2..=7) | (9, 8..=63) => MotionPace::Standard,
-            (10, flags) => {
+            (11, 0..=63) if apk_blocked => MotionPace::Standard,
+            (10, flags) | (11, flags) if b[4] == 10 || apk_blocked => {
                 let Some(pace) = super::preferences::motion_override(flags >> 6) else {
                     return false;
                 };
@@ -125,7 +134,7 @@ pub fn restore(s: &mut Settings, b: &[u8]) -> bool {
                     && ((b.starts_with(b"OBDP\x04") && b[61..64] == [0; 3])
                         || ((b.starts_with(b"OBDP\x05") || b[4] >= 6) && b[61] <= 100 && b[62] <= 2
                             && (75..=115).contains(&b[63])))))
-                && b[23] >> 1 <= 5
+                && scale <= 5
                 && b[17..23].iter().all(|v| v & 127 <= 100) =>
         {
             let mut levels = [0; 6];
@@ -190,6 +199,7 @@ pub fn restore(s: &mut Settings, b: &[u8]) -> bool {
     s.look.hide_phone_labels = b[4] >= 7 && b[67] & 1 != 0;
     s.media_policy.restore(if b[4] >= 8 { (b[67] >> 1) & 3 } else { 0 });
     s.blocked_notices = if b[4] >= 9 { (b[67] >> 3) & 7 } else { 0 };
+    if apk_blocked { s.blocked_notices |= super::APK_NOTICES; }
     s.look.motion_pace = motion_pace;
     s.look.icon_size = if b[4] >= 5 { b[63] } else { 100 };
     s.region = region;
@@ -206,7 +216,7 @@ pub fn restore(s: &mut Settings, b: &[u8]) -> bool {
     s.mixer.levels = levels;
     s.mixer.muted = muted;
     s.ui_percent = if b.len() >= 28 {
-        [0, 100, 125, 150, 175, 200][usize::from(b[23] >> 1)]
+        [0, 100, 125, 150, 175, 200][usize::from(scale)]
     } else {
         0
     };
@@ -307,6 +317,41 @@ mod tests {
             assert!(restore(&mut loaded, &old));
             assert_eq!(loaded.look.motion_pace, MotionPace::Standard);
             assert_eq!(encode(&loaded), old);
+        }
+    }
+
+    #[test]
+    fn android_notices_opt_out_preserves_scale_mute_motion_and_other_channels() {
+        for flags in 0..16 {
+            for scale in [0, 100, 125, 150, 175, 200] {
+                for pace in [MotionPace::Standard, MotionPace::Fast, MotionPace::Calm] {
+                    let mut original = Settings::default();
+                    original.blocked_notices = flags;
+                    original.mixer.muted = flags & 1 == 1;
+                    original.ui_percent = scale;
+                    original.look.motion_pace = pace;
+                    let bytes = encode(&original);
+                    assert_eq!(bytes[4] == 11, !original.android_notifications_allowed());
+                    let mut loaded = Settings::default();
+                    assert!(restore(&mut loaded, &bytes));
+                    assert_eq!(original, loaded);
+                    assert_eq!(encode(&loaded), bytes);
+                }
+            }
+        }
+        for (version, volume, options) in [
+            (6, 16, 0), (10, 16, 64), (11, 0, 0), (11, 28, 0),
+            (11, 48, 0), (11, 16, 192),
+        ] {
+            let mut loaded = Settings::default();
+            let mut bytes = encode(&loaded);
+            bytes[4] = version;
+            bytes[23] = volume;
+            bytes[67] = options;
+            let checksum = crc32(&bytes[..SIZE - 4]);
+            bytes[SIZE - 4..].copy_from_slice(&checksum.to_le_bytes());
+            assert!(!restore(&mut loaded, &bytes));
+            assert_eq!(loaded, Settings::default());
         }
     }
 

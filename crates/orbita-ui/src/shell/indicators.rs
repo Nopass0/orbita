@@ -375,6 +375,8 @@ mod tests {
             let data = Devices {
                 battery: power,
                 sensors: None,
+                sensor_stamp: None,
+                vibrator: None,
                 radio: Some(Radio {
                     sim: Sim::Ready,
                     registration: Registration::Roaming,

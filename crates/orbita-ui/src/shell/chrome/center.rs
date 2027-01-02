@@ -519,6 +519,7 @@ pub(super) fn show(d: &mut Desktop) {
     let mut dismiss = None;
     let mut focus = None;
     let mut native = None;
+    let mut android = None;
     let mut file_action = None;
     let mut cancel_transfer = None;
     let mut cancel_background = false;
@@ -605,7 +606,9 @@ pub(super) fn show(d: &mut Desktop) {
         );
         let tx = if options.badges {
             let glyph=Rect::new(nr.x + 12.0, nr.y + 16.0 - reduction * 0.5, 32.0, 32.0);
-            if let Some(ticket) = n.origin {
+            if let Some(sender) = &n.android {
+                sender.draw(&mut d.ui, &d.windows, glyph);
+            } else if let Some(ticket) = n.origin {
                 ticket.channel.draw(&mut d.ui, glyph);
             } else if let Some(kind)=n.sender {
                 crate::apps::draw_app_icon(&mut d.ui, kind, glyph, false);
@@ -696,6 +699,8 @@ pub(super) fn show(d: &mut Desktop) {
         } else if resp.clicked && delta.length() < 12. && !d.ui.panning() {
             if let Some(path) = file {
                 file_action = Some((String::from(path), false));
+            } else if n.android.is_some() {
+                android = Some(n.id);
             } else if let Some(ticket) = n.origin {
                 native = Some(ticket);
             } else if let Some(sender) = n.sender {
@@ -720,7 +725,9 @@ pub(super) fn show(d: &mut Desktop) {
         d.notices.remove(i);
     }
 
-    if let Some(ticket) = native {
+    if let Some(id) = android {
+        d.focus_android_notice(id);
+    } else if let Some(ticket) = native {
         crate::shell::native_notices::focus(d, ticket);
     } else if let Some(sender) = focus {
         focus_sender(d, sender);
