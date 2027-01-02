@@ -230,8 +230,12 @@ impl Registry {
     pub(in crate::runtime) fn modified(&mut self, path: &str) {
         self.event(path, MODIFY, false);
     }
-    pub(in crate::runtime) fn accessed(&mut self, path: &str) {
-        self.event(path, ACCESS, false);
+    pub(in crate::runtime) fn accessed<'a>(&mut self, path: impl FnOnce() -> alloc::borrow::Cow<'a, str>) {
+        // A renamed or unlinked description can require an owned string.
+        // Resolve it only if a local queue might observe the access.
+        if !self.handles.is_empty() {
+            self.event(&path(), ACCESS, false);
+        }
     }
     pub(in crate::runtime) fn attributes(&mut self, path: &str, dir: bool) {
         self.event(path, ATTRIB, dir);

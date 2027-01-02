@@ -27,6 +27,8 @@ mod lookup;
 mod memfd;
 mod metadata;
 #[cfg(test)]
+mod read_lookup;
+#[cfg(test)]
 mod path_only;
 mod namespace;
 mod proc_status;
@@ -751,28 +753,26 @@ impl Machine<'_> {
                 .events
                 .read(&mut self.vm, n, at, want.min(MAX_IO as u64) as usize);
         }
+        let f = self.fds.get(&n).ok_or(9)?;
         #[cfg(not(feature = "tools"))]
-        if let Some(bytes) = &self.fd(n)?.input {
+        if let Some(bytes) = &f.input {
             if pos.is_some() {
                 return Err(29);
             }
-            // Clones share a cursor, including across dup2 and fork. Do
-            // not consume input if copying to the user mapping fails.
-            let offset = self.fd(n)?.offset.clone();
-            let start = offset.get();
-            let bytes = bytes.clone();
+            // Both the input and the shared offset remain borrowed while
+            // writing to the disjoint address space. Commit only on success.
+            let start = f.offset.get();
             let rest = bytes.get(start..).unwrap_or_default();
             let count = rest.len().min(want as usize).min(MAX_IO);
             if count > 0 {
                 self.vm.write(at, &rest[..count])?;
-                offset.set(start + count);
+                f.offset.set(start + count);
             }
             return Ok(count as u64);
         }
-        if self.fd(n)?.console() && self.fd(n)?.status() & 3 == 0 {
+        if f.console() && f.status() & 3 == 0 {
             return Ok(0);
         }
-        let f = self.fd(n)?;
         if f.status() & 3 == 1 || f.status() & 0x20_0000 != 0 {
             return Err(9);
         }
@@ -818,16 +818,20 @@ impl Machine<'_> {
                 }
             }
         };
-        if pos.is_none() {
-            self.fd(n)?.offset.set(start.saturating_add(size))
+        if size == 0 {
+            return Ok(0);
         }
-        if size != 0 && let Some(file) = self.fds.get(&n) && !file.desktop_deleted() {
+        let file = self.fds.get(&n).ok_or(9)?;
+        if pos.is_none() {
+            file.offset.set(start.saturating_add(size));
+        }
+        if !file.desktop_deleted() {
             #[cfg(all(feature = "source-widget", feature = "source-child-proof",
                       not(any(feature = "tools", target_os = "orbita"))))]
             if let Some(resources) = &self.fs.resources && file.desktop_file().is_none() {
                 resources.record_widget_read(&file.path, self.family.pid() == 1, pos.is_some(), start, size);
             }
-            self.changes.accessed(&file.current_path());
+            self.changes.accessed(|| file.current_path());
         }
         Ok(size as u64)
     }
