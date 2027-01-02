@@ -856,6 +856,15 @@ impl<'a> Event<'a> {
                             }
                             let initialized = runtime.completed();
                             let remaining = names.len().checked_sub(initialized).ok_or(Bad)?;
+                            if remaining == 0
+                                && let Some(body) = attach
+                                    .lifecycle
+                                    .as_ref()
+                                    .and_then(|l| l.callback.as_ref())
+                                    .and_then(|c| c.inherited.as_ref())
+                            {
+                                body.report(&mut out)?;
+                            }
                             write!(out,"APK prologue providers={} initialized={initialized} pending={remaining}. No provider published or Activity.",names.len()).map_err(|_|Bad)?;
                         } else {
                             write!(out,"APK prologue providers={} pending {at} attachInfo. No provider published or Activity.",names.len()).map_err(|_|Bad)?;

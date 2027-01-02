@@ -42,6 +42,16 @@ impl Event<'_> {
             };
             self.phase = Phase::ProvidersChecked;
             if count == 0 {
+                #[cfg(feature = "stream-launch")]
+                if let Some(callback) = &lifecycle.callback
+                    && let Some(body) = &callback.inherited
+                {
+                    let context = self.checked_context()?;
+                    context
+                        .loader
+                        .primary_class(&callback.owner, callback.owner_type)?;
+                    body.validate(callback.id, context.loader)?;
+                }
                 // The installed attach contract never grants entry to
                 // Application.onCreate, even once all providers returned.
                 return Ok(StreamStop::ProvidersComplete {

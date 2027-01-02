@@ -178,6 +178,18 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         let full=plan.native_image()?;
         assert_eq!(full.code(), original.code());
         assert_eq!(initial.process_methods().len(),134);
+        let create=plan.attach.as_ref().unwrap().lifecycle.as_ref().unwrap().callback.as_ref().unwrap();
+        assert_eq!(create.id,9446);
+        assert!(!create.linked);
+        let body=create.inherited.as_ref().expect("complete signed Application.onCreate including all protected ranges");
+        body.validate(create.id,plan.loader()?)?;
+        assert!(body.validate(9445,plan.loader()?).is_err());
+        let mut evidence=String::new();
+        body.report(&mut evidence)?;
+        assert_eq!(evidence,"APK prologue Application pending=1/9446 units=273 ops=126 handlers=4 imports=28 literals=8 loader=12133 native=13016 entered=false\n");
+        let sizes=body.generated_sizes();
+        assert_eq!(sizes,(2573,3632));
+        std::println!("{evidence}Application native sizes {sizes:?}");
         let predicate=&initial.process_methods()[21].as_ref().unwrap().ops;
         let end=predicate.len()-3;
         assert!(crate::dex::bootstrap::ProviderStart::valid_return(21,predicate,end));

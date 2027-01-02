@@ -33,6 +33,7 @@ fn checked(plan: &Bootstrap, ordinary: bool) -> Result<(u32, String)> {
     assert!(text.contains("provider observer_pop=3/21433 calls=5 steps=6 size=64224 remove=64219 parent=1 compare=21398 difference=0"));
     assert!(text.contains("provider observer_sync=3/21437 observers=1 eldest=10292 inherited=10329 calls=2 steps=2 newest=10295 inherited=10335 calls=2 steps=2 get_value=64553 target=10309 calls=4 steps=4"));
     assert!(text.contains("provider registry_add=3/21420 calls=43 steps=59"));
+    assert!(text.contains("Application pending=1/9446 units=273 ops=126 handlers=4 imports=28 literals=8 loader=12133 native=13016 entered=false"));
     assert!(text.contains("provider returned=3/24726 result=true cache_get=64561 hits=1 cached=2 visiting=0 startup_ended_step=2384"));
     assert_eq!(
         text.matches("APK prologue initialized provider=").count(),

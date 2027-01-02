@@ -241,6 +241,11 @@ class Contract(unittest.TestCase):
                 self.assertEqual(result["provider_metadata_entries"], 2)
                 self.assertIsNone(result["pending_trace_section"])
                 self.assertEqual(result["startup_ended_step"], 2384)
+                self.assertEqual(result["application_callback"], [1, 9446])
+                self.assertEqual(result["application_callback_units"], 273)
+                self.assertEqual(result["application_callback_handlers"], 4)
+                self.assertEqual(result["application_loader_import"], [1, 12133])
+                self.assertEqual(result["application_native_import"], [1, 13016])
                 self.assertTrue(result["provider_path_built"])
                 self.assertEqual(result["provider_xml_events"], 12)
                 self.assertEqual(result["provider_paths_added"], 4)
@@ -449,6 +454,10 @@ class Contract(unittest.TestCase):
                     ("boxed=3/63365", "waiting=3/63365"),
                     ("returned=3/24726 result=true", "returned=3/24726 result=false"),
                     ("cache_get=64561", "cache_get=64565"), ("hits=1 cached=2", "hits=0 cached=2"),
+                    ("Application pending=1/9446", "Application returned=1/9446"),
+                    ("units=273 ops=126", "units=13 ops=7"), ("handlers=4 imports=28", "handlers=3 imports=28"),
+                    ("literals=8 loader=12133", "literals=8 loader=12130"),
+                    ("native=13016", "native=13009"), ("entered=false", "entered=true"),
                     ("startup_ended_step=2384", "startup_ended_step=0"), (";->valueOf(Z)", ";->valueOf(I)"),
                     ("discoverAndInitialize()V", "onCreate()Z"),
                     ("inherited=4/6279", "inherited=3/6279"),

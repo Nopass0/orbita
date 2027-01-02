@@ -1,0 +1,123 @@
+//! The mutation checks operate on a private decoder input only. There
+//! is no installer, image entry or signature replacement on these paths.
+use super::*;
+
+#[test]
+fn inherited_application_callback_edges_allow_only_the_wide_result_pair() {
+    let ops = [Op::Long(Long::Math(1, 2, 2, 4)), Op::Return(None)];
+    let mut edges = early::Edges::default();
+    edges.trace_handlers(1, &ops, &[]).unwrap();
+    assert!(edges.allows(1, 0, 1, 2, 0b1100));
+    assert!(!edges.allows(1, 0, 1, 1, 0));
+    assert!(!edges.allows(1, 0, 1, 2, 0b10000));
+    assert!(!edges.allows(1, 0, 1, 2, 1));
+    assert!(edges.trace_handlers(2, &ops, &[2]).is_err());
+}
+
+pub(in crate::dex::read::api::directory::bootstrap) fn check(
+    index: &DexIndex<'_>,
+    unit: &Tables<'_>,
+    chain: &[&StartupClass],
+    bindings: &[Binding],
+) {
+    let owner = chain.last().unwrap();
+    let callback = owner
+        .methods
+        .iter()
+        .find(|m| m.name == "onCreate" && m.signature == "()V")
+        .unwrap();
+    let link = |t: &Tables<'_>| Inherited::link(index, t, chain, &owner.owner, callback, bindings);
+    let body = link(unit).unwrap();
+    assert_eq!(
+        (body.method, body.units, body.body.ops.len()),
+        (9446, 273, 126)
+    );
+    assert_eq!(
+        body.regions.map(|r| r.kind),
+        [None, Some(EXCEPTION), Some(LINK_ERROR), Some(EXCEPTION)]
+    );
+    assert_eq!((body.loader.method, body.native.method), (12133, 13016));
+    let last = body.body.ops.len() - 1;
+    assert!(matches!(
+        body.body.ops[last],
+        Op::Startup(StartupOp::Throw(_, 272))
+    ));
+    for region in &body.regions {
+        assert!(
+            body.edges
+                .allows(9446, region.handler, region.handler, 1, 0)
+        );
+        assert!(
+            !body
+                .edges
+                .allows(9446, region.handler, region.handler + 1, 1, 0)
+        );
+        assert!(
+            !body
+                .edges
+                .allows(9446, region.handler, region.handler, 1, 1)
+        );
+    }
+    let code = body.at + 16;
+    let mut bytes = unit.d.0.to_vec();
+    let check = |data: &[u8]| {
+        let changed = namespace(data, "", chain).unwrap();
+        link(&changed).is_err()
+    };
+    // Wrong owner fields, receiver, short jump, wide source, imports,
+    // native argument, package read, setup and exceptional return.
+    for (pc, word) in [
+        (1, 772u16),
+        (4, 5),
+        (8, 0x0128),
+        (10, 0x106e),
+        (14, 771),
+        (17, 70),
+        (31, 0x060b),
+        (36, 0x0220),
+        (55, 772),
+        (72, 0x2071),
+        (100, 13016),
+        (102, 0x1070),
+        (104, 0),
+        (110, 0x0600),
+        (131, 0x32bc),
+        (146, 0x106f),
+        (154, 771),
+        (156, 772),
+        (159, 2),
+        (185, 7),
+        (186, 0x2107),
+        (214, 8990),
+        (229, 0x046e),
+        (234, 0),
+        (249, 7),
+        (259, 12133),
+        (272, 0x000e),
+    ] {
+        let at = code + 2 * pc;
+        let original = &unit.d.0[at..at + 2];
+        bytes[at..at + 2].copy_from_slice(&word.to_le_bytes());
+        assert!(check(&bytes), "accepted altered code unit {pc}");
+        bytes[at..at + 2].copy_from_slice(original);
+    }
+    let tries = code + 2 * body.units.next_multiple_of(2);
+    for at in [
+        tries - 2,
+        tries,
+        tries + 4,
+        tries + 6,
+        tries + 10,
+        tries + 20,
+        tries + 30,
+        tries + 32,
+        tries + 33,
+        tries + 39,
+        tries + 41,
+        body.end - 1,
+    ] {
+        bytes[at] ^= 1;
+        assert!(check(&bytes), "accepted altered handler byte {at}");
+        bytes[at] ^= 1;
+    }
+}

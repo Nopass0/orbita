@@ -228,6 +228,7 @@ def expected(arm, level, providers=False):
             "newest=10295 inherited=10335 calls=2 steps=2 get_value=64553 target=10309 calls=4 steps=4",
             "provider boxed=3/63365 Ljava/lang/Boolean;->valueOf(Z)Ljava/lang/Boolean; result=true",
             "provider returned=3/24726 result=true cache_get=64561 hits=1 cached=2 visiting=0 startup_ended_step=2384",
+            "Application pending=1/9446 units=273 ops=126 handlers=4 imports=28 literals=8 loader=12133 native=13016 entered=false",
             ATTACHED,
         ]
     return rows + [
@@ -419,6 +420,11 @@ def validate(text, arm, level, providers=False):
             "provider_resolved_resource": "0x7f120007" if providers else None,
             "provider_cache_hit": False if providers else None,
             "uri_grants": 0,
+            "application_callback": [1, 9446] if providers else None,
+            "application_callback_units": 273 if providers else None,
+            "application_callback_handlers": 4 if providers else None,
+            "application_loader_import": [1, 12133] if providers else None,
+            "application_native_import": [1, 13016] if providers else None,
             "application_on_create": False, "activity": False}
 
 

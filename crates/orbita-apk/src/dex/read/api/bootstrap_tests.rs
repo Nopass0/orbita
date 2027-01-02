@@ -109,6 +109,8 @@ fn verified_foss_closed_prologue_compiles_without_execution() {
     let mut bound = Bootstrap::link_profile(&report, &index, Some(origin(size)), None).unwrap();
     reachability::check(&bound, &unit);
     foss_owner_prefix(&index, &unit);
+    #[cfg(feature = "stream-launch")]
+    create::check_inherited(&index, &unit, &chain, &bound.bindings);
     settings_body::check(&index, &unit);
     timer::check(&index, &unit);
     installation::check(&mut bound, &unit);

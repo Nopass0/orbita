@@ -786,8 +786,16 @@ impl Edges {
         ops: &[Op],
         handler: Option<usize>,
     ) -> Result<()> {
+        self.trace_handlers(id, ops, handler.as_slice())
+    }
+    pub(in crate::dex::read::api::directory::bootstrap) fn trace_handlers(
+        &mut self,
+        id: usize,
+        ops: &[Op],
+        handlers: &[usize],
+    ) -> Result<()> {
         let mut entries = vec![0usize];
-        entries.extend(handler);
+        entries.extend_from_slice(handlers);
         for (i, op) in ops.iter().enumerate() {
             if i + 1 < ops.len()
                 && !scalar(*op)
@@ -822,6 +830,12 @@ impl Edges {
                         }
                         writes |= 1u64 << dst;
                     }
+                    if let Op::Long(crate::dex::Long::Math(1, dst, _, _)) = op {
+                        if usize::from(dst) + 1 >= MAX_REGISTERS {
+                            return Err(Bad);
+                        }
+                        writes |= 3u64 << dst;
+                    }
                     if let Some(to) = op.branch_target() {
                         todo.push((usize::from(to), cost + 1, writes));
                     }
@@ -838,6 +852,7 @@ fn scalar(op: Op) -> bool {
     matches!(
         op,
         Op::Nop
+            | Op::Long(crate::dex::Long::Math(1, ..))
             | Op::Move(..)
             | Op::Const(..)
             | Op::Goto(_)

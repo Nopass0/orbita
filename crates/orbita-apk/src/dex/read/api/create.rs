@@ -2,6 +2,11 @@
 //! declaration even when a provider or a missing service prevents entry.
 //! No prefix or exceptional path can become a standalone native method.
 use super::*;
+#[cfg(feature = "stream-launch")]
+#[path = "create_inherited.rs"]
+mod inherited;
+#[cfg(all(test, feature = "stream-launch", any(unix, windows)))]
+pub(super) use inherited::tests::check as check_inherited;
 
 pub(crate) struct Lifecycle {
     pub providers: Vec<String>,
@@ -13,6 +18,8 @@ pub(crate) struct Declaration {
     pub owner: String,
     pub owner_type: usize,
     pub linked: bool,
+    #[cfg(feature = "stream-launch")]
+    pub inherited: Option<alloc::boxed::Box<inherited::Inherited>>,
 }
 
 pub(super) fn link(
@@ -48,7 +55,25 @@ pub(super) fn link(
             owner: class.owner.clone(),
             owner_type: row.class,
             linked: false,
+            #[cfg(feature = "stream-launch")]
+            inherited: None,
         };
+        // Retain the whole verified body separately from callable methods.
+        // An unresolved native import must never become an entry site.
+        #[cfg(feature = "stream-launch")]
+        if !providers.is_empty() && chain.len() > 1 && class.parent.as_deref() == Some(APPLICATION)
+        {
+            target.inherited = inherited::Inherited::link(
+                index,
+                unit,
+                chain,
+                &class.owner,
+                method,
+                &plan.bindings,
+            )
+            .ok()
+            .map(alloc::boxed::Box::new);
+        }
         // A callback cannot be admitted when manifest startup work is
         // pending. Keep the same set of callable methods on that route.
         if providers.is_empty()

@@ -99,6 +99,11 @@ impl SignedClassPath {
         }
     }
 
+    #[cfg(feature = "stream-launch")]
+    pub(crate) fn external_definition(&self, descriptor: &str) -> bool {
+        self.directory.get(descriptor).is_none()
+    }
+
     /// Number of unique APK class definitions.
     pub fn classes(&self) -> usize {
         self.directory.rows.len()
