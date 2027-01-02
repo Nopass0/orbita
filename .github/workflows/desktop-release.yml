@@ -70,8 +70,8 @@ on:
         default: false
       verified_reads:
         type: choice
-        description: Measure the pinned offline owner with regular or paired verified reads
-        options: [default, control, wide]
+        description: Measure one offline owner or compare three pairs of boots for read width or SHA-256 dispatch
+        options: [default, control, wide, sha, compare, compare-sha]
         default: default
       resource_table:
         type: boolean
@@ -126,12 +126,20 @@ jobs:
           fi
           case "${{ inputs.verified_reads }}" in
             default) ;;
-            control|wide)
+            control|wide|sha|compare|compare-sha)
               [[ "$RETAIN_RESOURCES" == true && "${{ inputs.tools }}" == false ]]
               [[ "${{ inputs.app }}" == discord-client || ( "${{ inputs.app }}" == yandex && "${{ inputs.crashpad }}" == true ) ]]
               ;;
             *) exit 2 ;;
           esac
+          if [[ "${{ inputs.verified_reads }}" == compare* ]]; then
+            [[ "${{ inputs.origin_watch }}" == false ]]
+            if [[ "${{ inputs.app }}" == yandex ]]; then
+              [[ "${{ inputs.fast_typing }}" == true ]]
+            else
+              [[ "${{ inputs.origin_addon }}" == true && "${{ inputs.client_jitless }}" == true ]]
+            fi
+          fi
           if [[ "${{ inputs.origin_watch }}" == true ]]; then
             [[ "${{ inputs.app }}" == discord-client && "${{ inputs.resources }}" == true ]]
             [[ "${{ inputs.reexec }}" == true && "$RETAIN_RESOURCES" == true ]]
@@ -156,9 +164,9 @@ jobs:
             test_desktop_tool test_source_desktop_tool test_desktop_setup test_desktop_failure test_desktop_crashpad test_desktop_browser \
             test_desktop_usb_index test_desktop_usb_profile test_desktop_reuse test_desktop_browser_page test_desktop_browser_button test_desktop_browser_typing test_desktop_child_report test_desktop_resource_counts \
             test_desktop_vcpu test_desktop_kernel_site test_desktop_tool_public test_desktop_files_public \
-            test_desktop_usb_reads test_desktop_tool_reads test_desktop_verified_reads
+            test_desktop_usb_reads test_desktop_tool_reads test_desktop_verified_reads test_desktop_verified_pairs
       - name: Check paired reads through the pinned owner
-        if: inputs.verified_reads == 'wide'
+        if: inputs.verified_reads == 'wide' || inputs.verified_reads == 'compare'
         run: cargo test --locked --lib -p orbita-compat --features source-verified-pair -- source::pages
       - name: Verify pinned client and offline medium boundaries
         if: inputs.app == 'discord-client'
@@ -338,7 +346,14 @@ jobs:
           if [[ "${{ inputs.offline_page }}" != false ]]; then
             export RUSTFLAGS="$RUSTFLAGS -C link-arg=/lldmap:$RUNNER_TEMP/desktop.lldmap"
           fi
-          if [[ "${{ inputs.verified_reads }}" == wide ]]; then features+=,desktop-verified-reads; fi
+          if [[ "${{ inputs.verified_reads }}" == compare* ]]; then
+            cargo kernel --locked --no-default-features --features "$features"
+            cp target/x86_64-orbita-uefi/release/orbita-kernel.efi "$RUNNER_TEMP/verified-control.efi"
+          fi
+          case "${{ inputs.verified_reads }}" in
+            wide|compare) features+=,desktop-verified-reads ;;
+            sha|compare-sha) features+=,desktop-sha-admission ;;
+          esac
           cargo kernel --locked --no-default-features --features "$features"
           if [[ "${{ inputs.offline_page }}" != false ]]; then
             test -s "$RUNNER_TEMP/desktop.lldmap"
@@ -362,6 +377,9 @@ jobs:
             exit 0
           fi
           options=(--verified-reads "${{ inputs.verified_reads }}")
+          if [[ "${{ inputs.verified_reads }}" == compare* ]]; then
+            options+=(--verified-control-efi "$RUNNER_TEMP/verified-control.efi")
+          fi
           if [[ "${{ inputs.resources }}" == true ]]; then
             options+=(--resources)
             if [[ "$APP" == discord-client ]]; then

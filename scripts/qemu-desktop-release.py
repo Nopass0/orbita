@@ -24,6 +24,7 @@ import desktop_failure
 import desktop_setup
 import desktop_usb
 import desktop_usb_reads
+import desktop_verified_reads as verified_io
 import desktop_vcpu
 import discord_client
 from gui_fixture import actions, arguments, changed, run
@@ -514,6 +515,8 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
         raise ValueError("private browser payload not verified in the guest")
     if fast_typing and not report["keyboard_replay"]["confirmed"]:
         raise ValueError("rapid keyboard delivery or visible JavaScript response not confirmed")
+    if measure and origin and result == "no_window" and reads and requests:
+        raise verified_io.NoWindow("pinned client has no window")
     if not confirmed or reads == 0 or requests == 0:
         raise ValueError("upstream desktop interaction not confirmed")
 
@@ -560,7 +563,7 @@ def verify_inputs(pins, app, program, resources, tools=(), *, widget=None, origi
         raise ValueError("unexpected program or data on USB")
 
 
-def boot(args, program, *, arm=None):
+def boot(args, program, *, arm=None, compare_reads=False):
     pins = {}
     private = getattr(args, "origin_root", None) is not None
     resources = release.resources_for(args.app, program, origin=private) if args.resources else []
@@ -580,11 +583,17 @@ def boot(args, program, *, arm=None):
     def media(image):
         if pins:
             raise ValueError("require one fresh boot")
+        first = tuple(reuse.COMMON) if arm else ()
+        if compare_reads:
+            first = tuple(verified_io.common(args.app))
         report = BUILD["build"](image, args.efi, args.system, args.index, [program],
                                 extra=args.extra, resources=resources, tools=tools, widget=widget, origin=origin, addon=addon,
-                                first=tuple(reuse.COMMON) if arm else ())
+                                first=first)
         pins.update({name: (row["bytes"], row["sha256"]) for name, row in report["files"].items()})
         verify_inputs(pins, args.app, program, resources, tools, widget=widget, origin=origin, addon=addon)
+        if compare_reads:
+            # Trace slots must follow the exact physical order checked after launch.
+            pins[reuse.LOADER] = pins.pop(reuse.LOADER)
 
     verified_reads = getattr(args, "verified_reads", "default")
     args.pkg = media
@@ -600,13 +609,19 @@ def boot(args, program, *, arm=None):
 def page_requirements(args):
     """Keep the same pinned widget and offline checks with default V8 arguments."""
     mode = getattr(args, "verified_reads", "default")
+    if bool(getattr(args, "verified_control_efi", None)) != (mode in verified_io.PAIRS):
+        return "paired --verified-reads requires its own --verified-control-efi"
     if mode != "default":
         pinned = ((args.app == "yandex" and args.crashpad_root)
                   or (args.app == release.bundle.PROFILE and args.origin_root))
-        if (mode not in ("control", "wide") or not pinned or not args.resources
+        if (mode not in verified_io.MODES or not pinned or not args.resources
                 or not args.retain_resources or args.paired_efi or args.resource_pair
                 or args.cpu_accelerator != "kvm"):
             return "--verified-reads requires KVM and a single retained pinned owner"
+        if mode in verified_io.PAIRS and (args.origin_watch or not (
+                args.app == "yandex" and args.fast_typing
+                or args.app == release.bundle.PROFILE and args.origin_addon and args.jitless)):
+            return "paired --verified-reads requires fast interactive Yandex or the 45s jitless Discord addon trial"
     if getattr(args, "origin_watch", False) and not (
             getattr(args, "origin_root", None) and args.app == release.bundle.PROFILE and args.resources):
         return "--origin-watch requires discord-client with --origin-root and --resources"
@@ -641,8 +656,10 @@ if __name__ == "__main__":
                         help="add only the selected release's reviewed data files")
     for flag in ("--system", "--index", "--extra"):
         parser.add_argument(flag, type=Path)
-    parser.add_argument("--verified-reads", choices=("default", "control", "wide"), default="default",
-                        help="record verified owner loading and SCSI widths for one matching offline EFI")
+    parser.add_argument("--verified-reads", choices=verified_io.MODES, default="default",
+                        help="measure one pinned owner or compare three pairs of isolated offline boots")
+    parser.add_argument("--verified-control-efi", type=Path,
+                        help="same features without the read-width or SHA-256 dispatch change")
     parser.add_argument("--retain-resources", action="store_true",
                         help="expect desktop-usb-apps to reuse full, read-only mappings in one boot")
     parser.add_argument("--resource-pair", action="store_true",
@@ -691,14 +708,20 @@ if __name__ == "__main__":
         if args.app != "yandex" or not args.resources:
             parser.error("--crashpad-root requires Yandex and --resources")
         program = args.crashpad_root / release.private.BROWSER.owner
-        if args.paired_efi:
+        if args.verified_control_efi:
+            verified_io.compare(args, program, boot)
+        elif args.paired_efi:
             paired.compare(args, program, boot)
         else:
             boot(args, program)
     elif args.origin_root:
         if args.app != release.bundle.PROFILE or not args.resources:
             parser.error("--origin-root requires discord-client and --resources")
-        boot(args, args.origin_root / release.bundle.NAME)
+        program = args.origin_root / release.bundle.NAME
+        if args.verified_control_efi:
+            verified_io.compare(args, program, boot)
+        else:
+            boot(args, program)
     elif args.updater_root:
         if args.app != release.private.PARENT or not args.resources:
             parser.error("--updater-root requires Discord and --resources")

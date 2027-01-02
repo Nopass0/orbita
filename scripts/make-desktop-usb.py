@@ -225,14 +225,16 @@ def build(output, loader, system, index, programs, *, compact_fat=False, extra=N
         image = Path(temp) / "desktop.img"
         report = {}
         capacity = desktop_usb.CAPACITY
-        if widget is not None and (compact_fat or first):
+        # A full widget volume can compare the entire common payload before
+        # the varying loader. No partial reorder or smaller partition.
+        if widget is not None and (compact_fat or first and tuple(first) != tuple(name for _, name in files)):
             raise ValueError("private browser module requires its full-size layout")
         if first and compact_fat:
             raise ValueError("fixed payload order requires the full-size comparison medium")
         if compact_fat or widget is not None:
             sectors = (desktop_usb.LARGE_SECTORS if widget is not None else
                        desktop_usb.compact_sectors({name: size for name, (size, _) in expected.items()}))
-            report["fat32"] = desktop_usb.create(image, loader, files, sectors=sectors)
+            report["fat32"] = desktop_usb.create(image, loader, files, sectors=sectors, first=first)
             capacity = report["fat32"]["capacity"]
         elif first:
             desktop_usb.create(image, loader, files, first=first)

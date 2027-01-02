@@ -6,6 +6,7 @@ A SCSI read is a request. It cannot establish
 consumption by one client or confirm a visible window.
 """
 from collections import deque
+import hashlib
 import re
 
 import desktop_usb as disk
@@ -33,6 +34,9 @@ def summarize(data, window, layout, names, sectors, reads, *, widths=False):
     # Slot zero includes FAT, directories and commands spanning file boundaries.
     other = dict(commands=0, requested=0)
     if widths:
+        if sum(f["sectors"] for f in files) > min(sectors, disk.LARGE_SECTORS):
+            raise ValueError("invalid USB coverage geometry")
+        coverage = [bytearray(f["sectors"]) for f in files]
         for file in (*files, other):
             file["commands_128k"] = 0
     last = deque(maxlen=12)
@@ -50,6 +54,9 @@ def summarize(data, window, layout, names, sectors, reads, *, widths=False):
             continue
         for slot, file in enumerate(files, 1):
             if file["lba"] <= lba and lba+count <= file["lba"]+file["sectors"]:
+                if widths:
+                    start = lba - file["lba"]
+                    coverage[slot-1][start:start+count] = bytes([1])*count
                 last.append([slot, lba-file["lba"], count])
                 break
         else:
@@ -59,6 +66,9 @@ def summarize(data, window, layout, names, sectors, reads, *, widths=False):
             file["commands_128k"] += 1
         file["commands"] += 1
         file["requested"] += count
+    if widths:
+        for file, bitmap in zip(files, coverage, strict=True):
+            file.update(unique_sectors=bitmap.count(1), coverage_sha256=hashlib.sha256(bitmap).hexdigest())
     if reads and not total:
         raise ValueError("missing USB read trace")
     return dict(window_observed=window is not None, files=files, other=other, tail=list(last),
