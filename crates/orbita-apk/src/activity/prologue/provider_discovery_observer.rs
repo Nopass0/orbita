@@ -252,13 +252,31 @@ impl Event<'_> {
                         link.slot + site.slot,
                         &[frame.get(args[0])?, frame.get(args[1])?],
                     )?;
-                    if state.discovery.as_ref().ok_or(Bad)?.waiting != Some(a.pending()) {
+                    let r = state.discovery.as_mut().ok_or(Bad)?;
+                    if site
+                        .cleanup
+                        .as_ref()
+                        .and_then(|p| p.scan.as_ref())
+                        .is_some()
+                    {
+                        let d = &mut r.probe.deferred.delay;
+                        if r.waiting.is_some() || !d.observer.registration.returned() {
+                            return Err(Bad);
+                        }
+                        d.advance(Phase::Registering, Phase::Registered)?;
+                        return Ok(false);
+                    }
+                    if r.waiting != Some(a.pending()) {
                         return Err(Bad);
                     }
                 } else {
                     progress.phase = Phase::Waiting;
                     r.waiting = Some(o.implementation);
                 }
+                return Ok(true);
+            }
+            (0, Op::Return(None)) if status.registration.returned() => {
+                progress.advance(Phase::Registered, Phase::Delayed)?;
                 return Ok(true);
             }
             _ => return Err(Error::Framework),

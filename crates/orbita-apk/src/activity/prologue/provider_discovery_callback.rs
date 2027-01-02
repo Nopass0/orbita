@@ -451,7 +451,14 @@ impl Runtime {
             let heap = &self.probe.heap;
             if self.waiting != Some(site.pending())
                 || reg.stage
-                    != if site.cleanup.is_some() {
+                    != if site
+                        .cleanup
+                        .as_ref()
+                        .and_then(|c| c.scan.as_ref())
+                        .is_some()
+                    {
+                        Stage::Returned
+                    } else if site.cleanup.is_some() {
                         Stage::Synchronizing
                     } else {
                         Stage::Dispatched
@@ -482,12 +489,27 @@ impl Runtime {
                     || reg.first.is_none()
                     || !reg.target.caught_up()
                     || reg.target.returned()? != value
-                    || self.waiting != Some(cleanup.sync)
+                    || self.waiting != Some(site.pending())
                 {
                     return Err(Bad);
                 }
                 writeln!(out,"APK prologue provider observer_pop={}/{} calls={} steps={} size={} remove={} parent={} compare={} difference={}",
                     link.file,site.pop,calls,steps,cleanup.size,cleanup.remove,parent,b.compare,reg.target.difference()?).map_err(|_|Bad)?;
+                if let Some(scan) = cleanup.scan.as_ref() {
+                    let count = reg.scan.verified(value)?;
+                    let calls = self.calls.get(scan.slot..scan.slot + 3).ok_or(Bad)?;
+                    let steps = self.steps.get(scan.slot..scan.slot + 3).ok_or(Bad)?;
+                    if !reg.returned()
+                        || self.waiting != Some(scan.boxed)
+                        || calls.contains(&0)
+                        || steps.contains(&0)
+                    {
+                        return Err(Bad);
+                    }
+                    writeln!(out,"APK prologue provider observer_sync={}/{} observers={} eldest={} inherited={} calls={} steps={} newest={} inherited={} calls={} steps={} get_value={} target={} calls={} steps={}",
+                        link.file,cleanup.sync,count,scan.sites[0],scan.declared[0],calls[0],steps[0],scan.sites[1],scan.declared[1],calls[1],steps[1],scan.sites[2],scan.declared[2],calls[2],steps[2]).map_err(|_|Bad)?;
+                    return writeln!(out,"APK prologue provider waiting={}/{} Ljava/lang/Boolean;->valueOf(Z)Ljava/lang/Boolean;",link.file,scan.boxed).map_err(|_|Bad);
+                }
                 return writeln!(
                     out,
                     "APK prologue provider waiting={}/{} {}->{}()V",

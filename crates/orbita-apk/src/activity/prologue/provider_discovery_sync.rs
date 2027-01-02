@@ -1,6 +1,6 @@
 //! Keep the owner alive through its published singleton. size() reads the
 //! inherited private field from the actual map allocated by the registry.
-//! A nonempty map requires observer callbacks and is not completed here.
+//! Later registrations run the original nonempty predicate separately.
 use super::*;
 
 #[derive(Default)]
@@ -49,6 +49,9 @@ impl Event<'_> {
             .and_then(|b| b.initialize.as_ref())
             .ok_or(Bad)?;
         let r = state.discovery.as_mut().ok_or(Bad)?;
+        if r.probe.guard_owner.is_some() {
+            return self.resume_registered_sync(state, start, slot, op, frame);
+        }
         let current = r.probe.current(r.bundle.selected.ok_or(Bad)?);
         let entry = init.eager.iter().find(|b| b.index == current).ok_or(Bad)?;
         let owner = entry.objects.as_ref().ok_or(Bad)?;
@@ -243,7 +246,7 @@ impl Runtime {
         }
         writeln!(out,"APK prologue provider move={}/{} calls={} steps={} state_field={} handling={} counter={} returned=true",
             link.file,g.update,self.calls[t.slot],self.steps[t.slot],t.state,t.handling,t.counter).map_err(|_|Bad)?;
-        writeln!(out,"APK prologue provider sync={}/{} calls={} steps={} weak={} check={} calls={} steps={} size={} inherited={} calls={} steps={} observers={}",
+        writeln!(out,"APK prologue provider sync={}/{} calls={} steps={} weak={} check={} calls={} steps={} size={} inherited={} calls={} steps={} initial_observers={}",
             link.file,t.sync,calls[0],steps[0],b.weak,b.check,calls[1],steps[1],b.size,b.declaration,calls[2],steps[2],n).map_err(|_|Bad)?;
         if action.registration.is_some() {
             return self.report_registration(link, current, out);

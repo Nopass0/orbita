@@ -191,7 +191,9 @@ impl Registration {
                         self.dispatch.as_ref().map_or(p.dispatch, |d| {
                             d.callback.as_ref().map_or(d.target, |c| {
                                 if c.forward.is_some() {
-                                    self.cleanup.as_ref().map_or(self.pop, |p| p.sync)
+                                    self.cleanup.as_ref().map_or(self.pop, |p| {
+                                        p.scan.as_ref().map_or(p.sync, |s| s.boxed)
+                                    })
                                 } else {
                                     c.target
                                 }
@@ -204,7 +206,12 @@ impl Registration {
     }
     pub(crate) fn owns(&self, slot: usize) -> bool {
         self.slot == slot
-            || self.cleanup.as_ref().is_some_and(|p| p.slot == slot)
+            || self.cleanup.as_ref().is_some_and(|p| {
+                p.slot == slot
+                    || p.scan
+                        .as_ref()
+                        .is_some_and(|s| (s.slot..s.slot + 3).contains(&slot))
+            })
             || (self.push.is_some()
                 && self.dispatch.as_ref().is_some_and(|d| {
                     d.slot == slot || d.callback.as_ref().is_some_and(|c| c.owns(slot))
@@ -395,7 +402,16 @@ impl Registration {
         .ok();
         let append = wrap.as_ref().filter(|_| identity).and_then(|w| {
             append::Append::capture(
-                s, &map, map_def, put, sync.field, w.parent, owner, target, locate,
+                s,
+                &map,
+                map_def,
+                put,
+                sync.field,
+                sync.endpoints,
+                w.parent,
+                owner,
+                target,
+                locate,
             )
             .ok()
         });

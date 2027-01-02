@@ -259,7 +259,14 @@ impl Runtime {
             .ok_or(Bad)?;
         if self.waiting != Some(site.pending())
             || p.stage
-                != if site.cleanup.is_some() {
+                != if site
+                    .cleanup
+                    .as_ref()
+                    .and_then(|c| c.scan.as_ref())
+                    .is_some()
+                {
+                    Stage::Returned
+                } else if site.cleanup.is_some() {
                     Stage::Synchronizing
                 } else if p.dispatch.returned() {
                     Stage::Dispatched

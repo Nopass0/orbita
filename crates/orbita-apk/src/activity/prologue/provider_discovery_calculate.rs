@@ -472,7 +472,7 @@ impl Runtime {
                     || p.target.parents != Some(parents)
                     || p.target.returned()? != result))
             || difference >= 0
-            || heap.value(registry, t.counter)? != Value::Int(1)
+            || heap.value(registry, t.counter)? != Value::Int(if p.returned() { 0 } else { 1 })
             || result != heap.value(registry, t.state)?
             || heap.value(
                 p.wrapper.ok_or(Bad)?.0,

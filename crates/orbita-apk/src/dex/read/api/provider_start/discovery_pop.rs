@@ -16,6 +16,7 @@ pub(crate) struct Cleanup {
     pub remove: u16,
     pub sync: u16,
     pub name: String,
+    pub scan: Option<append::scan::Scan>,
 }
 
 impl Draft {
@@ -80,6 +81,7 @@ impl Draft {
             remove: self.remove,
             sync: self.sync,
             name: self.name,
+            scan: None,
         })
     }
 }

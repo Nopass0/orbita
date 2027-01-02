@@ -22,8 +22,8 @@ fn value(
     c: &mut Cursor<'_>,
     entry: u8,
     live: &[u8],
-) -> Result<(u8, u16, u16)> {
-    c.public_call(s, 0x72, &[entry], ENTRY, "getValue", "()Ljava/lang/Object;")?;
+) -> Result<(u8, u16, u16, u16)> {
+    let get = c.public_call(s, 0x72, &[entry], ENTRY, "getValue", "()Ljava/lang/Object;")?;
     let object = c.result()?;
     iteration::spare(object, live)?;
     if c.take(0x1f)? != object {
@@ -34,7 +34,7 @@ fn value(
         .push(Op::Startup(StartupOp::Cast { object, interface }));
     let (dst, field) = c.member(0x54, object)?;
     iteration::spare(dst, live)?;
-    Ok((dst, interface, field))
+    Ok((dst, interface, field, get))
 }
 
 fn state(
@@ -45,7 +45,7 @@ fn state(
     entry: u8,
     live: &[u8],
 ) -> Result<u8> {
-    let (dst, ty, field) = value(s, c, entry, live)?;
+    let (dst, ty, field, _) = value(s, c, entry, live)?;
     let member = observer.field(field)?;
     if ty != observer.ty
         || member.ty != map.state.ty
@@ -67,7 +67,7 @@ pub(super) fn check(
     m: &DexMethod,
     classes: &[Rc<Class>],
     locate: &impl Fn(&str) -> Option<usize>,
-) -> Result<(Method, u16, Rc<Class>)> {
+) -> Result<(Method, u16, Rc<Class>, [u16; 3])> {
     let mut c = Cursor::straight(s.d, &map.owner.class, m, 1, 1, 50)?;
     let collection = map.load(&mut c, map.movement.observer_map)?;
     let size = c.invoke(0x6e, &[collection])?;
@@ -81,7 +81,7 @@ pub(super) fn check(
     c.ops.push(Op::Return(Some(yes)));
     c.target(nonempty)?;
     let (first, eldest) = item(s, map, &mut c, &[yes])?;
-    let (start, ty, field) = value(s, &mut c, first, &[yes])?;
+    let (start, ty, field, get) = value(s, &mut c, first, &[yes])?;
     let mut graph = Graph {
         draft: Draft {
             link: Default::default(),
@@ -124,7 +124,7 @@ pub(super) fn check(
         return Err(Bad);
     }
     c.ops.push(Op::Return(Some(yes)));
-    Ok((c.finish(1)?, size, observer))
+    Ok((c.finish(1)?, size, observer, [eldest, newest, get]))
 }
 
 fn compare(

@@ -1,6 +1,8 @@
 //! Resolve a fast indexed map's protected virtual get and inherited put.
 //! The linked-list and hash-table paths must refer to the same entry type.
 use super::*;
+#[path = "discovery_scan.rs"]
+pub(super) mod scan;
 
 const ENTRY_INTERFACE: &str = "Ljava/util/Map$Entry;";
 const GET_VALUE: &str = "(Ljava/lang/Object;)Ljava/lang/Object;";
@@ -10,6 +12,7 @@ pub(crate) struct Append {
     methods: Option<[Method; 4]>,
     classes: [Local; 2],
     pub slot: usize,
+    pub readers: Option<scan::Draft>,
     pub allowance: usize,
     pub lookup: u16,
     pub insert: u16,
@@ -107,6 +110,7 @@ impl Append {
         def: usize,
         put: u16,
         count: u16,
+        endpoints: [u16; 3],
         parent: u16,
         registry: &DexClass,
         calculate: u16,
@@ -242,6 +246,8 @@ impl Append {
         Ok(Self {
             methods: Some([root, second, third, fourth]),
             classes: [base_local, entry_local],
+            readers: scan::Draft::capture(s, map, &base, &item, [first, last, value], endpoints)
+                .ok(),
             slot: 0,
             allowance: 0,
             lookup,

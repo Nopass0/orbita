@@ -31,6 +31,8 @@ enum Phase {
     Base,
     Ready,
     Registering,
+    Registered,
+    Delayed,
     Waiting,
 }
 
@@ -43,6 +45,12 @@ pub(super) struct Delay {
 }
 
 impl Delay {
+    pub(super) fn delayed(&self) -> bool {
+        self.phase == Phase::Delayed
+    }
+    pub(super) fn awaiting_box(&mut self) -> Result<()> {
+        self.advance(Phase::Delayed, Phase::Waiting)
+    }
     pub(super) fn start(
         &mut self,
         child: usize,
@@ -183,7 +191,11 @@ impl Event<'_> {
                 || slot == a.slot
                     && matches!(
                         progress.phase,
-                        Phase::Cast | Phase::Loaded | Phase::Allocated | Phase::Ready
+                        Phase::Cast
+                            | Phase::Loaded
+                            | Phase::Allocated
+                            | Phase::Ready
+                            | Phase::Registered
                     ))
         {
             return self.deferred_observer_service(state, start, slot, op, frame);

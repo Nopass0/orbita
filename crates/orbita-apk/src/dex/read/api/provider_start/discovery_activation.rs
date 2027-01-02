@@ -507,6 +507,25 @@ impl Discovery {
                                     {
                                         registration.cleanup =
                                             draft.install(start, f.slot + 2, &mut proofs);
+                                        if let Some(cleanup) = registration.cleanup.as_mut()
+                                            && let Some(sync) = action
+                                                .guard
+                                                .as_ref()
+                                                .and_then(|g| g.transition.as_ref())
+                                                .and_then(|t| t.observers.as_ref())
+                                            && let Some(draft) = registration
+                                                .append
+                                                .as_mut()
+                                                .and_then(|a| a.readers.take())
+                                        {
+                                            cleanup.scan = draft.install(
+                                                start,
+                                                cleanup.slot + 1,
+                                                &mut proofs,
+                                                sync.slot,
+                                                config.boxed,
+                                            );
+                                        }
                                     }
                                     listener_edges = Some((callback.slot, proofs));
                                     dispatch.callback = Some(callback);

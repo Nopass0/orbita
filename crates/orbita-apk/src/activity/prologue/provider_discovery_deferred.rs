@@ -125,6 +125,27 @@ impl Event<'_> {
         if d.glyph.requested.is_some() {
             let i = b.instance.as_ref().ok_or(Bad)?;
             let f = b.factory.as_ref().ok_or(Bad)?;
+            if d.delay.delayed() {
+                let Op::Invoke {
+                    target: Call::Local(id),
+                    argc: 1,
+                    args,
+                } = op
+                else {
+                    return Err(Bad);
+                };
+                if slot != b.slot
+                    || id != usize::from(b.boxed)
+                    || frame.get(args[0])? != Value::Int(1)
+                    || b.resume.as_ref().map(|a| a.pending()) != Some(b.boxed)
+                    || r.waiting.is_some()
+                {
+                    return Err(Bad);
+                }
+                d.delay.awaiting_box()?;
+                r.waiting = Some(b.boxed);
+                return Ok(true);
+            }
             let Op::Invoke {
                 target: Call::Local(id),
                 argc: 2,
@@ -153,7 +174,14 @@ impl Event<'_> {
                     link.slot + a.slot,
                     &[frame.get(args[0])?, frame.get(args[1])?],
                 )?;
-                if state.discovery.as_ref().ok_or(Bad)?.waiting != Some(a.pending()) {
+                let r = state.discovery.as_ref().ok_or(Bad)?;
+                if r.probe.deferred.delay.delayed() {
+                    if r.waiting.is_some() {
+                        return Err(Bad);
+                    }
+                    return Ok(false);
+                }
+                if r.waiting != Some(a.pending()) {
                     return Err(Bad);
                 }
             } else {

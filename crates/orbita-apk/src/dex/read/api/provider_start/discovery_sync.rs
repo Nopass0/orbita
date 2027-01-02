@@ -17,6 +17,7 @@ pub(crate) struct Sync {
     pub size: u16,
     pub declaration: u16,
     pub field: u16,
+    pub endpoints: [u16; 3],
 }
 
 struct Map<'a> {
@@ -158,7 +159,7 @@ pub(super) fn capture(
     if store(&mut c, 0x5c, zero)? != movement.pending {
         return Err(Bad);
     }
-    let (test, size, observer) = observers::check(s, &map, predicate, classes, locate)?;
+    let (test, size, observer, endpoints) = observers::check(s, &map, predicate, classes, locate)?;
     observers::passes(s, &map, &observer, &mut c, target, &name)?;
     backward(&mut c, again)?;
     c.target(done)?;
@@ -186,6 +187,7 @@ pub(super) fn capture(
         size,
         declaration,
         field,
+        endpoints,
     })
 }
 

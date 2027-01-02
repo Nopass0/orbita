@@ -13,11 +13,11 @@ fn checked(plan: &Bootstrap, ordinary: bool) -> Result<(u32, String)> {
     }
     let code = plan.native_image()?.code().len();
     assert!(text.contains(&alloc::format!(
-        "entered=13 completed=13 calls=1702 steps=2229 stores=10 code={code}"
+        "entered=13 completed=13 calls=1744 steps=2281 stores=10 code={code}"
     )));
-    assert!(text.contains("defer_resume=3/18884 calls=11 steps=11 component=24718 calls=3 steps=3 query=24715 calls=7 steps=8"));
+    assert!(text.contains("defer_resume=3/18884 calls=12 steps=12 component=24718 calls=3 steps=3 query=24715 calls=7 steps=8"));
     assert!(text.contains(
-        "provider waiting=3/21437 Landroidx/lifecycle/LifecycleRegistry;->sync()V"
+        "provider waiting=3/63365 Ljava/lang/Boolean;->valueOf(Z)Ljava/lang/Boolean;"
     ));
     assert!(
         text.contains("provider observer_map=3/10297 calls=7 steps=9 lookup=10293 calls=5 steps=5")
@@ -31,6 +31,8 @@ fn checked(plan: &Bootstrap, ordinary: bool) -> Result<(u32, String)> {
     assert!(text.contains("events=7 values=1/746 calls=10 steps=10"));
     assert!(text.contains("provider observer_listener=3/18862 calls=2 steps=2 companion=2955 method=21347 calls=1 steps=1 field=10982 ordinal=2"));
     assert!(text.contains("provider observer_pop=3/21433 calls=5 steps=6 size=64224 remove=64219 parent=1 compare=21398 difference=0"));
+    assert!(text.contains("provider observer_sync=3/21437 observers=1 eldest=10292 inherited=10329 calls=2 steps=2 newest=10295 inherited=10335 calls=2 steps=2 get_value=64553 target=10309 calls=4 steps=4"));
+    assert!(text.contains("provider registry_add=3/21420 calls=43 steps=59"));
     assert!(text.contains("providers=4 initialized=3 pending=1"));
     Ok((status, text))
 }

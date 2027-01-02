@@ -52,7 +52,7 @@ def counts(arm, providers=False):
     image = base["totals"](arm, True)[0]
     calls, steps = sum(m[3] for m in ROUTE), sum(m[4] for m in ROUTE)
     if providers:
-        return image + (53496 if arm else 38991), calls + 1614, steps + 2116
+        return image + (53676 if arm else 39120), calls + 1656, steps + 2168
     return image, calls, steps
 
 
@@ -177,8 +177,8 @@ def expected(arm, level, providers=False):
             "states=5 values=3/21402 calls=5 steps=5",
             "provider target_ref=3/21391 method=1/741 calls=12 steps=14 key=1 field=10974 state=CREATED",
             "provider move=3/21432 calls=12 steps=21 state_field=10990 handling=10985 counter=10983 returned=true",
-            "provider sync=3/21437 calls=8 steps=11 weak=10986 check=21429 calls=4 steps=6 size=10299 "
-            "inherited=10339 calls=2 steps=2 observers=0",
+            "provider sync=3/21437 calls=16 steps=22 weak=10986 check=21429 calls=23 steps=30 size=10299 "
+            "inherited=10339 calls=4 steps=4 initial_observers=0",
             "provider owner_listener=3/2998 constructor=21521 calls=3 steps=3 captured=11025 parent=21359 "
             "register=180 callbacks=7 delivered=0",
             "provider accessor=3/21535 calls=2 steps=2 singleton=11035 owner_type=2999 initializer=2994 "
@@ -187,7 +187,7 @@ def expected(arm, level, providers=False):
             "section=ProcessLifecycleInitializer ended_step=1701 returned=3/24716",
             "provider interface=24729 bridge=3/18883 calls=1 steps=1 invoking=3/18882 "
             "(Landroid/content/Context;)Ljava/lang/Boolean;",
-            f"provider deferred=3/18882 calls=5 steps=7 sdk={level} config=2657 constructor=18868 calls=5 steps=6",
+            f"provider deferred=3/18882 calls=6 steps=9 sdk={level} config=2657 constructor=18868 calls=5 steps=6",
             "provider loader=3/2660 constructor=18875 calls=5 steps=5 getApplicationContext=590 field=9247 returned=true",
             "provider configuration_base=3/18804 calls=10 steps=12 checker=2641 field=9197 loader_field=9200",
             "provider glyph_clinit=3/18780 calls=4 steps=4 thread_local=9188 constructor=18781 calls=6 steps=7 "
@@ -200,11 +200,11 @@ def expected(arm, level, providers=False):
             f"sized=10781 calls=7 steps=10 size=0 callbacks=9229 sdk={level}",
             "provider compat=3/2644 ctor=18787 calls=2 steps=2 parent=18796 calls=3 steps=3 backref=9193 helper=9228",
             "provider metadata=3/18848 calls=12 steps=15 strategy=1 getter=18836 calls=10 steps=10 state=3 released=true",
-            "provider defer_resume=3/18884 calls=11 steps=11 component=24718 calls=3 steps=3 "
+            "provider defer_resume=3/18884 calls=12 steps=12 component=24718 calls=3 steps=3 "
             "query=24715 calls=7 steps=8 map_get=64561 dependency=1 interface=2976",
             "provider registry_get=3/21415 target=21536 calls=2 steps=2 field=11031 listener=2656 "
             "ctor=18861 calls=4 steps=4 captures=9239,9240 add=21404",
-            "provider registry_add=3/21420 calls=40 steps=55 label=35504 destroyed=false observer_state=2977",
+            "provider registry_add=3/21420 calls=43 steps=59 label=35504 destroyed=false observer_state=2977",
             "provider observer_wrapper=3/21416 calls=6 steps=6 clinit=21442 calls=7 steps=7 caches=10994,10995 "
             "factory=21450 calls=6 steps=10 event=2974 full=2958",
             "provider observer_adapter=3/2960 ctor=21374 calls=4 steps=4 captures=10959,10960 fields=10981,10982",
@@ -225,7 +225,9 @@ def expected(arm, level, providers=False):
             "field=10982 ordinal=2",
             "provider observer_pop=3/21433 calls=5 steps=6 size=64224 remove=64219 parent=1 "
             "compare=21398 difference=0",
-            "provider waiting=3/21437 Landroidx/lifecycle/LifecycleRegistry;->sync()V",
+            "provider observer_sync=3/21437 observers=1 eldest=10292 inherited=10329 calls=2 steps=2 "
+            "newest=10295 inherited=10335 calls=2 steps=2 get_value=64553 target=10309 calls=4 steps=4",
+            "provider waiting=3/63365 Ljava/lang/Boolean;->valueOf(Z)Ljava/lang/Boolean;",
             ATTACHED,
         ]
     return rows + [
@@ -272,11 +274,11 @@ def validate(text, arm, level, providers=False):
             "ordinary_initialized_providers": 3, "ordinary_pending_providers": len(PROVIDERS) - 3,
             "ordinary_guest_open_ms": timings[1],
             "diagnostic_attach_api": level, "code_bytes": event[0], "calls": event[1], "steps": event[2],
-            "completed_methods": len(ROUTE) + (124 if providers else 0),
+            "completed_methods": len(ROUTE) + (129 if providers else 0),
             "pending_providers": len(PROVIDERS) - (3 if providers else 0),
             "provider_xml": "res/xml/provider_paths.xml", "declared_roots": 4,
-            "provider_methods_compiled": 131 if providers else 3,
-            "provider_code_bytes": (53496 if arm else 38991) if providers else (568 if arm else 400),
+            "provider_methods_compiled": 134 if providers else 3,
+            "provider_code_bytes": (53676 if arm else 39120) if providers else (568 if arm else 400),
             "provider_invoked": providers, "provider_attached": providers, "provider_published": False, "provider_on_create": providers,
             "provider_super_bound": providers, "pending_provider_method": 24726 if providers else None,
             "next_provider_constructed": providers,
@@ -398,7 +400,9 @@ def validate(text, arm, level, providers=False):
             "observer_listener": [3, 18862] if providers else None,
             "listener_default": [3, 21347] if providers else None,
             "observer_pop": [3, 21433] if providers else None,
-            "pending_initializer_method": [3, 21437] if providers else None,
+            "observer_endpoints": [[3, 10329], [3, 10335]] if providers else None,
+            "observer_entry_get": [3, 10309] if providers else None,
+            "pending_initializer_method": [3, 63365] if providers else None,
             "provider_metadata_entries": 2 if providers else None,
             "pending_trace_section": "Startup" if providers else None,
             "pending_static_target": None,

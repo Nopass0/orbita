@@ -12,6 +12,8 @@ mod dispatch;
 mod pop;
 #[path = "provider_discovery_push.rs"]
 mod push;
+#[path = "provider_discovery_scan.rs"]
+mod scan;
 #[path = "provider_discovery_wrap.rs"]
 mod wrap;
 
@@ -58,6 +60,10 @@ enum Stage {
     Popping,
     Popped,
     Synchronizing,
+    Synchronized,
+    Finishing,
+    Restored,
+    Returned,
     Pending,
 }
 
@@ -74,10 +80,15 @@ pub(super) struct Registration {
     push: push::Push,
     dispatch: dispatch::Dispatch,
     removal: pop::Removal,
+    scan: scan::Scan,
     first: Option<calculate::Target>,
 }
 
 impl Registration {
+    pub(super) fn returned(&self) -> bool {
+        self.stage == Stage::Returned
+    }
+
     pub(super) fn start(
         &mut self,
         cost: usize,
@@ -144,6 +155,14 @@ impl Event<'_> {
             .ok_or(Bad)?;
         let o = a.observer.as_ref().ok_or(Bad)?;
         let site = o.registration.as_ref().ok_or(Bad)?;
+        if site
+            .cleanup
+            .as_ref()
+            .and_then(|c| c.scan.as_ref())
+            .is_some_and(|s| (s.slot..s.slot + 3).contains(&slot))
+        {
+            return self.resume_registered_sync(state, start, slot, op, frame);
+        }
         if site.cleanup.as_ref().is_some_and(|b| slot == b.slot) {
             return self.resume_pop_service(state, start, slot, op, frame);
         }
@@ -455,12 +474,10 @@ impl Event<'_> {
                 field,
             }) if field == transition.counter && frame.get(receiver)? == registry => {
                 let count = heap.value(registry, field)?;
-                if count != Value::Int(0) {
-                    return Err(Bad);
-                }
-                p.stage = match p.stage {
-                    Stage::Owner => Stage::Counter,
-                    Stage::Calculated => Stage::Counting,
+                p.stage = match (p.stage, count) {
+                    (Stage::Owner, Value::Int(0)) => Stage::Counter,
+                    (Stage::Calculated, Value::Int(0)) if p.first.is_none() => Stage::Counting,
+                    (Stage::Synchronized, Value::Int(1)) => Stage::Finishing,
                     _ => return Err(Bad),
                 };
                 frame.put(dst, count);
@@ -761,8 +778,44 @@ impl Event<'_> {
                     return Err(Bad);
                 }
                 p.advance(Stage::Ordered, Stage::Synchronizing)?;
-                d.phase = Phase::Waiting;
-                r.waiting = Some(transition.sync);
+                if let Some(inspection) = site.cleanup.as_ref().and_then(|p| p.scan.as_ref()) {
+                    p.scan
+                        .begin(inspection.allowance, &mut self.capacity, &mut self.fuel)?;
+                    r.probe.guard_owner = Some(a.child);
+                    let outcome =
+                        self.provider_frame(state, start, link.slot + sync.slot, &[registry]);
+                    let r = state.discovery.as_mut().ok_or(Bad)?;
+                    if r.probe.guard_owner.take() != Some(a.child) || r.waiting.is_some() {
+                        return Err(Bad);
+                    }
+                    outcome?;
+                    let p = &mut r.probe.deferred.delay.observer.registration;
+                    p.scan.verified(active)?;
+                    p.advance(Stage::Synchronizing, Stage::Synchronized)?;
+                } else {
+                    d.phase = Phase::Waiting;
+                    r.waiting = Some(transition.sync);
+                    return Ok(true);
+                }
+            }
+            Op::Field {
+                store: true,
+                actor,
+                register,
+                field,
+            } if field == transition.counter
+                && frame.get(actor)? == registry
+                && frame.get(register)? == Value::Int(0) =>
+            {
+                p.advance(Stage::Finishing, Stage::Restored)?;
+                heap.replace(registry, field, Value::Int(1), frame.get(register)?)?;
+            }
+            Op::Return(None)
+                if heap.value(registry, transition.counter)? == Value::Int(0)
+                    && !heap.boolean(registry, transition.handling)?
+                    && !heap.boolean(registry, transition.pending)? =>
+            {
+                p.advance(Stage::Restored, Stage::Returned)?;
                 return Ok(true);
             }
             _ => return Err(Error::Framework),
