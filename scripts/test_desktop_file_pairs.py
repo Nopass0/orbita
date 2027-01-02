@@ -37,6 +37,8 @@ class StackProfiles(unittest.TestCase):
                 self.assertIn("orbita-arch-x86_64/stack-stop", active)
                 self.assertTrue({"command-root", "command-fixed", "command-image",
                                  "orbita-mm/compact-fixed", "orbita-mm/console-image"} <= active)
+                self.assertTrue({"command-source", "embedded-source", "orbita-shell/source-plan",
+                                 "orbita-compat/source-high-page"} <= active)
                 self.assertFalse(active & {"test-v2-stack-profile", "test-kit", "test-v2-root",
                                            "test-v2-fixed", "test-v2-image"})
         policies = {"command-root", "command-fixed", "command-image"}
@@ -54,7 +56,8 @@ class StackProfiles(unittest.TestCase):
         self.assertFalse(source & {"test-kit", "desktop-usb-files", "desktop-source-window",
                                    "desktop-source-reader-root", "orbita-compat/source-window"})
         self.assertTrue({"embedded-source", "test-kit"} <= enabled("test-source-embedded"))
-        self.assertNotIn("command-source", enabled("test-source-embedded"))
+        self.assertFalse({"command-source", "command-root", "orbita-compat/source-high-page"}
+                         & enabled("test-source-embedded"))
         self.assertNotIn("test-kit", enabled("embedded-source"))
         self.assertFalse(enabled("test-v2-stack") & policies)
         self.assertNotIn("command-stack", enabled("test-v2-stack-profile"))
