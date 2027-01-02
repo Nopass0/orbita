@@ -5,6 +5,9 @@ use super::*;
 use crate::SignatureError;
 use alloc::vec;
 
+#[cfg(feature = "stream-launch")]
+#[path = "create_activation.rs"]
+pub(super) mod activation;
 #[path = "attach.rs"]
 mod attach;
 #[path = "create.rs"]

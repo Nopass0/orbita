@@ -53,7 +53,7 @@ def counts(arm, providers=False):
     image = base["totals"](arm, True)[0]
     calls, steps = sum(m[3] for m in ROUTE), sum(m[4] for m in ROUTE)
     if providers:
-        return image + (53676 + 3632 + 1116 + 136 + 628 + 972 + 2528 if arm else 39120 + 2573 + 850 + 106 + 447 + 723 + 1748), calls + 1801, steps + 2370
+        return image + (53676 + 3632 + 1116 + 136 + 628 + 972 + 2528 + 256 if arm else 39120 + 2573 + 850 + 106 + 447 + 723 + 1748 + 184), calls + 1803, steps + 2372
     return image, calls, steps
 
 
@@ -90,7 +90,7 @@ def expected(arm, level, providers=False, *, sample=None):
         "Log.i MultiDex install done",
         "field=141 installedApk=Set(size=1)",
         "field=133 IS_VM_MULTIDEX_CAPABLE=Boolean(false)",
-        f"factory returned={base['APP']} entered={21 if providers else 13} completed={15 if providers else 13} calls={calls} steps={steps} stores={13 if providers else 10} code={size}",
+        f"factory returned={base['APP']} entered={23 if providers else 13} completed={15 if providers else 13} calls={calls} steps={steps} stores={13 if providers else 10} code={size}",
         f"BaseContext bound uid=1000 bytes={APK[1]}",
         *(f"{'initialized' if providers else 'pending'} provider={dex}/{ty} {name}"
           for dex, ty, name in PROVIDERS),
@@ -259,6 +259,7 @@ def expected(arm, level, providers=False, *, sample=None):
             "singleton entered=1/9913 field=955 reads=2 ctor=1/9898 base=1125 stores=9 flag=802 calls=18 steps=23 target=1/9916",
             "log_init entered=1/9916 flag=964 ready=false locale=221 pattern=14074 calls=6 steps=7 "
             "waiting=1/12856 factory=4/32927 format=4/32910 queue=4/22324",
+            "format_init entered=4/32905 fields=6 request=6145 parent=4/33086 fields=2 request=969 calls=2 steps=2 waiting=2/4126",
             ATTACHED,
         ]
     return rows + [
@@ -306,7 +307,7 @@ def validate(text, arm, level, providers=False):
             "ordinary_initialized_providers": len(PROVIDERS), "ordinary_pending_providers": 0,
             "ordinary_guest_open_ms": timings[1],
             "diagnostic_attach_api": level, "code_bytes": event[0], "calls": event[1], "steps": event[2],
-            "entered_methods": len(ROUTE) + (142 if providers else 0),
+            "entered_methods": len(ROUTE) + (144 if providers else 0),
             "completed_methods": len(ROUTE) + (136 if providers else 0),
             "initialized_providers": len(PROVIDERS) if providers else 0,
             "pending_providers": 0 if providers else len(PROVIDERS),
@@ -481,6 +482,9 @@ def validate(text, arm, level, providers=False):
             "log_init_locale": [1, 221] if providers else None,
             "log_init_pattern": [1, 14074] if providers else None,
             "log_init_targets": [[4, 32927], [4, 32910], [4, 22324]] if providers else [],
+            "format_initializers": [[4, 32905], [4, 33086]] if providers else [],
+            "format_initializer_bytes": (256 if arm else 184) if providers else None,
+            "format_pending_initializer": [2, 4126] if providers else None,
             "application_clock": [1, 345] if providers else None,
             "application_elapsed_realtime_ms": sample, "application_time_field": 791 if providers else None,
             "settings_initializer_bytes": (1116 if arm else 850) if providers else None,

@@ -1,6 +1,8 @@
 //! Enter the instance initializer with the constructor's live receiver.
 //! Its flag and Locale.US are independent of the user's display locale.
 use super::*;
+#[path = "opening_activation.rs"]
+mod activation;
 
 #[derive(Default)]
 pub(super) struct Progress {
@@ -10,9 +12,18 @@ pub(super) struct Progress {
     locale: Option<(u16, Value)>,
     pattern: Option<u16>,
     pending: Option<usize>,
+    chain: Option<activation::Chain>,
 }
 
 impl Progress {
+    pub(super) fn extra_entries(&self) -> usize {
+        self.chain.as_ref().map_or(0, activation::Chain::entered)
+    }
+    pub(super) fn total_calls(&self) -> Result<usize> {
+        self.calls
+            .checked_add(self.chain.as_ref().map_or(0, |c| c.calls))
+            .ok_or(Bad)
+    }
     pub(super) fn validate(&self, body: &Inherited) -> Result<usize> {
         let plan = &body.delivery.configure;
         if self.calls == 0
@@ -25,6 +36,12 @@ impl Progress {
         {
             return Err(Bad);
         }
+        if self.chain.is_some() != body.delivery.activation.is_some() {
+            return Err(Bad);
+        }
+        if let Some(chain) = &self.chain {
+            chain.validate(body)?
+        }
         self.pending.ok_or(Bad)
     }
     pub(super) fn report(&self, body: &Inherited, out: &mut dyn core::fmt::Write) -> Result<()> {
@@ -32,7 +49,11 @@ impl Progress {
         let [(dex, _, factory), (_, _, format), (worker, _, queue)] = plan.bound.ok_or(Bad)?;
         writeln!(out,"APK prologue log_init entered=1/{} flag={} ready={} locale={} pattern={} calls={} steps={} waiting=1/{} factory={}/{} format={}/{} queue={}/{}",
             body.delivery.initialize,self.ready.ok_or(Bad)?.0,self.ready.ok_or(Bad)?.1==Value::Int(1),
-            self.locale.ok_or(Bad)?.0,self.pattern.ok_or(Bad)?,self.calls,self.steps,self.validate(body)?,dex,factory,dex,format,worker,queue).map_err(|_|Bad)
+            self.locale.ok_or(Bad)?.0,self.pattern.ok_or(Bad)?,self.calls,self.steps,self.validate(body)?,dex,factory,dex,format,worker,queue).map_err(|_|Bad)?;
+        if let Some(chain) = &self.chain {
+            chain.report(body, out)?
+        }
+        Ok(())
     }
 }
 
@@ -101,6 +122,9 @@ impl Event<'_> {
                 }
                 _ => return Err(Bad),
             }
+        }
+        if d.activation.is_some() {
+            run.chain = Some(self.activate_format(body, app)?);
         }
         run.validate(body)?;
         Ok(run)

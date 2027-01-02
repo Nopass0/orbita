@@ -35,9 +35,14 @@ pub(super) struct Construction {
     configured: Option<initialization::Progress>,
 }
 impl Construction {
+    pub(super) fn extra_entries(&self) -> usize {
+        self.configured
+            .as_ref()
+            .map_or(0, initialization::Progress::extra_entries)
+    }
     pub(super) fn total_calls(&self) -> Result<usize> {
         self.calls
-            .checked_add(self.configured.as_ref().ok_or(Bad)?.calls)
+            .checked_add(self.configured.as_ref().ok_or(Bad)?.total_calls()?)
             .ok_or(Bad)
     }
     pub(super) fn validate(&self, body: &Inherited) -> Result<usize> {

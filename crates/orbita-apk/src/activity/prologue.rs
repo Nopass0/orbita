@@ -54,7 +54,8 @@ pub enum StreamStop {
         providers: usize,
         /// Inherited application method in the primary DEX.
         method: usize,
-        /// Next required method in that same DEX.
+        /// Outstanding method reference in that same DEX. A target in a
+        /// secondary DEX may first require nested class initialization.
         pending: usize,
     },
     /// The entire Application.onCreate callback returned. No Activity has been entered.
@@ -1003,7 +1004,7 @@ pub(crate) fn test_pinned_event(plan: &Bootstrap, ordinary: bool) -> Result<(u32
             pending: 12856
         })
     );
-    assert_eq!(worker.position(), (1889, Some((158, 7))));
+    assert_eq!(worker.position(), (1891, Some((160, 0))));
     Ok((status, report))
 }
 

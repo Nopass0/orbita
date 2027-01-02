@@ -84,6 +84,7 @@ struct Reference {
 pub(in crate::dex::read::api::directory::modules) struct Imports {
     wanted: BTreeMap<String, Vec<Reference>>,
     work: usize,
+    activation: bootstrap::activation::Catalog,
 }
 
 impl Imports {
@@ -146,7 +147,16 @@ impl Imports {
                 target: None,
             });
         }
-        Ok(Self { wanted, work })
+        let activation = if wanted.values().flatten().any(|m| m.kind == Kind::Prepare) {
+            bootstrap::activation::Catalog::new()
+        } else {
+            bootstrap::activation::Catalog::default()
+        };
+        Ok(Self {
+            wanted,
+            work,
+            activation,
+        })
     }
 
     pub(in crate::dex::read::api::directory::modules) fn capture(
@@ -157,6 +167,7 @@ impl Imports {
         parent: &str,
         file: usize,
     ) -> Result<()> {
+        self.activation.observe_map(d, def, owner, parent, file);
         let Some(requests) = self.wanted.get_mut(owner) else {
             return Ok(());
         };
@@ -172,6 +183,12 @@ impl Imports {
         };
         let mut symbols = Symbols::checked(d, &mut self.work)?;
         symbols.members(def, &mut members)?;
+        if requests
+            .iter()
+            .any(|r| r.kind == Kind::Prepare && r.kind.accepts(&members, &r.name).is_some())
+        {
+            self.activation.observe_factory(d, def, &members);
+        }
         for request in requests {
             if let Some(method) = request.kind.accepts(&members, &request.name) {
                 if request
@@ -212,6 +229,12 @@ impl Imports {
 }
 
 impl SignedClassPath {
+    pub(in crate::dex::read::api::directory) fn activate_format(
+        &self,
+        source: (u16, u16, u16),
+    ) -> Result<bootstrap::activation::Plan> {
+        self.directory.cross.activation.bind(self, source)
+    }
     pub(in crate::dex::read::api::directory) fn secondary_call(
         &self,
         owner: &str,

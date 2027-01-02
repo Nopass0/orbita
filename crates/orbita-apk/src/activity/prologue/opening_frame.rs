@@ -31,7 +31,13 @@ impl Event<'_> {
             d.initialize,
         ]
         .iter()
-        .position(|&m| m == id)
+        .copied()
+        .chain(
+            d.activation
+                .iter()
+                .flat_map(|a| a.entries.iter().map(|e| e.key())),
+        )
+        .position(|m| m == id)
         .ok_or(Bad)?
             + 3;
         let method = body.methods.get(slot).and_then(Option::as_ref).ok_or(Bad)?;

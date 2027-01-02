@@ -71,7 +71,11 @@ impl Opening {
             .ok_or(Bad)
     }
     pub(super) fn entered(&self) -> usize {
-        3 + 2 * usize::from(self.forwarded.is_some()) + 3 * usize::from(self.construction.is_some())
+        3 + 2 * usize::from(self.forwarded.is_some())
+            + self
+                .construction
+                .as_ref()
+                .map_or(0, |s| 3 + s.extra_entries())
     }
     fn pending(&self, body: &Inherited) -> Result<usize> {
         match (&self.forwarded, &self.construction, body.delivery.bound) {

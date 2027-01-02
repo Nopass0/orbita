@@ -42,6 +42,7 @@ pub(crate) struct Delivery {
     pub writer: u16,
     pub singleton: singleton::Link,
     pub configure: configure::Link,
+    pub activation: Option<activation::Plan>,
     pub queue: u16,
     pub units: [usize; 2],
     pub bound: Option<[Definition; 2]>,
@@ -87,15 +88,23 @@ impl Inherited {
             delivery.configure.bound = Some(targets);
             delivery.bound = Some(definitions);
             self.methods.append(&mut delivery.staged);
+            if let Ok(chain) = loader.activate_format(targets[0]) {
+                chain.append(&mut self.methods, &mut delivery.edges)?;
+                delivery.activation = Some(chain);
+            }
         }
         Ok(())
     }
     pub(super) fn validate_delivery(&self, loader: &SignedClassPath) -> Result<()> {
         let d = &self.delivery;
+        if let Some(chain) = &d.activation {
+            chain.validate(loader, d.configure.bound.ok_or(Bad)?[0])?;
+        }
         match d.bound {
             Some(pair)
                 if d.staged.is_empty()
-                    && self.methods.len() == 8
+                    && self.methods.len()
+                        == 8 + d.activation.as_ref().map_or(0, |plan| plan.entries.len())
                     && d.configure.bound == Some(d.configure.resolve(loader)?)
                     && d.resolve(loader)? == pair
                     && d.writer != d.queue
@@ -160,6 +169,10 @@ impl Inherited {
                     .is_err()
             );
         }
+    }
+    #[cfg(all(test, any(unix, windows)))]
+    pub(crate) fn activation_sizes(&self) -> [(usize, usize); 2] {
+        [8, 9].map(|i| Self::generated(self.methods[i].as_ref().unwrap()))
     }
     #[cfg(all(test, any(unix, windows)))]
     pub(crate) fn delivery_sizes(&self) -> [(usize, usize); 2] {
@@ -423,6 +436,7 @@ impl<'a, 'b> Cursor<'a, 'b> {
             &mut edges,
         )?;
         Ok(Delivery {
+            activation: None,
             configure,
             singleton,
             ensure: usize::from(ensure.method),
