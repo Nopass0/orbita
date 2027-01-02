@@ -1,4 +1,4 @@
-#[cfg(any(feature = "test-source-embedded", feature = "desktop-source-window"))]
+#[cfg(feature = "embedded-source")]
 #[path = "build/source_reader.rs"]
 mod source_reader;
 #[cfg(feature = "desktop-source-window")]
@@ -108,7 +108,7 @@ fn main() {
         println!("cargo:rustc-link-arg=/timestamp:0");
     }
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo OUT_DIR"));
-    #[cfg(any(feature = "test-source-embedded", feature = "desktop-source-window"))]
+    #[cfg(feature = "embedded-source")]
     source_reader::stage(&out);
     #[cfg(feature = "desktop-source-window")]
     source_system::stage(&out);

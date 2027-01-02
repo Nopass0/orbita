@@ -1,7 +1,7 @@
 //! A private admission retains only its immutable input and the checked system.
 //! The authenticated reader has already exited when the job is queued.
 use super::{Arc, Box, DesktopGrant, MemoryVolume, String, Vec, file::Window};
-use crate::abi::foreign::source::{Authority, launch};
+use crate::abi::foreign::source::{Authority, Request, launch};
 #[cfg(any(feature = "test-source-window", feature = "desktop-usb-profile"))]
 use crate::abi::foreign::source::micros;
 #[cfg(feature = "desktop-usb-profile")]
@@ -287,7 +287,7 @@ fn start_client(
     let mut counters = (0, 0, 0);
     #[cfg(all(feature = "test-source-disk", not(feature = "desktop-source-window")))]
     let mut counts = None;
-    let pid = launch(fs, uid, path, version, authority, |fs, entry, _records, authority| {
+    let pid = launch(fs, uid, path, version, Request::Window(authority), |fs, entry, _records, authority| {
         let Launch::Linked(main) = entry else {
             return Err("bg: expected a linked Wayland client".into());
         };

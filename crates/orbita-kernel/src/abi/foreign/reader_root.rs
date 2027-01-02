@@ -1,6 +1,8 @@
 //! Only Origin::Reader can request this address space. Its two authenticated
 //! images run synchronously on the BSP, before the selected process exists.
-use super::{CloneFrames, Host, Root, Startup, cpu, desktop, native, paging_setup, scheduler};
+#[cfg(feature = "desktop-source-reader-root")]
+use super::{Host, native};
+use super::{CloneFrames, Root, Startup, cpu, desktop, paging_setup, scheduler};
 
 pub(super) fn idle() -> bool {
     !cfg!(feature = "parallel-quantum")
@@ -10,29 +12,7 @@ pub(super) fn idle() -> bool {
 }
 
 pub(super) fn eligible(start: &Startup, entry: u64, stack_bytes: u64) -> bool {
-    entry == native::BASE
-        && stack_bytes == 2 * native::PAGE
-        && start.pid != 0
-        // Same unprivileged desktop identity required by DesktopFiles::bind.
-        && (1000..u32::MAX).contains(&start.uid)
-        && [
-            start.real_uid,
-            start.saved_uid,
-            start.gid,
-            start.real_gid,
-            start.saved_gid,
-        ]
-        .into_iter()
-        .all(|id| id == start.uid)
-        && (start.capabilities
-            | start.effective_capabilities
-            | start.inheritable_capabilities
-            | start.bounding_capabilities
-            | start.ambient_capabilities)
-            == 0
-        && start.environment.is_empty()
-        && start.cwd == b"/"
-        && idle()
+    super::reader_admission::eligible(start, entry, stack_bytes) && idle()
 }
 
 impl Root {
@@ -51,12 +31,14 @@ impl Root {
 
 /// The device fills a temporary kernel buffer. Check the stopped owner
 /// once again before copying any byte to the original reader's stack.
+#[cfg(feature = "desktop-source-reader-root")]
 pub(super) struct Destination<'a> {
     pub(super) guard: &'a Root,
     pub(super) root: u64,
     pub(super) memory: &'a mut super::Memory,
 }
 
+#[cfg(feature = "desktop-source-reader-root")]
 impl Host for Destination<'_> {
     fn write(&mut self, address: u64, bytes: &[u8]) -> bool {
         let top = native::STACK_BASE + native::STACK_SIZE;

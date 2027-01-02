@@ -3,16 +3,16 @@
 use super::{Arc, LaunchRecords, Origin, Startup, String, Vec, execute};
 use orbita_compat::native::image::{self, source};
 use orbita_fs::MemoryVolume;
-#[cfg(not(any(feature = "test-source-embedded", feature = "desktop-source-window")))]
+#[cfg(not(feature = "embedded-source"))]
 use sha2::{Digest, Sha256};
 
 // The embedded reader is part of the verified kernel. It remains data
 // until the ordinary v2 loader copies its text into a private user RX page.
-#[cfg(any(feature = "test-source-embedded", feature = "desktop-source-window"))]
+#[cfg(feature = "embedded-source")]
 static EMBEDDED: &[u8; source::READER_BYTES] = include_bytes!(concat!(env!("OUT_DIR"), "/source-reader.orbimg"));
-#[cfg(any(feature = "test-source-embedded", feature = "desktop-source-window"))]
+#[cfg(feature = "embedded-source")]
 const READER: &str = "/sys/source-reader.orbimg";
-#[cfg(not(any(feature = "test-source-embedded", feature = "desktop-source-window")))]
+#[cfg(not(feature = "embedded-source"))]
 const READER: &str = "/pkg/source-reader.orbimg";
 const DENIED: &str = "run: executable or user-mode reader unavailable";
 
@@ -20,6 +20,8 @@ const DENIED: &str = "run: executable or user-mode reader unavailable";
 /// Its profile is selected by the launcher before the ring transition.
 pub(super) enum Input {
     Command(Arc<Vec<u8>>),
+    #[cfg(any(feature = "test-source-window", feature = "desktop-source-window"))]
+    Window(Arc<Vec<u8>>),
     #[cfg(any(feature = "test-source-desktop", feature = "desktop-usb-files"))]
     Desktop(Arc<Vec<u8>>),
     #[cfg(any(feature = "test-source-desktop-disk", feature = "desktop-usb-files"))]
@@ -59,20 +61,33 @@ impl Authority {
     }
 }
 
+/// The kernel caller selects the destination before consulting the file.
+/// A foreground command can never take a USB window's authority.
+pub(crate) enum Request {
+    Command,
+    #[cfg(any(feature = "test-source-window", feature = "desktop-source-window"))]
+    Window(Authority),
+}
+
 pub(crate) fn launch<T>(
     fs: &mut MemoryVolume,
     uid: u32,
     path: &str,
     version: Arc<Vec<u8>>,
-    authority: Authority,
+    request: Request,
     run: impl FnOnce(&mut MemoryVolume, source::Launch<'_>, &mut LaunchRecords, Authority) -> Result<T, String>,
 ) -> Result<T, String> {
     #[cfg(feature = "test-source-plan")]
     let begin = micros();
+    let (authority, input) = match request {
+        Request::Command => (Authority::Home, Input::Command(version.clone())),
+        #[cfg(any(feature = "test-source-window", feature = "desktop-source-window"))]
+        Request::Window(authority) => (authority, Input::Window(version.clone())),
+    };
     authority.check(fs, uid, path, &version)?;
     #[cfg(feature = "test-source-plan")]
     let checked = micros();
-    #[cfg(not(any(feature = "test-source-embedded", feature = "desktop-source-window")))]
+    #[cfg(not(feature = "embedded-source"))]
     let external = {
         // Like EMBEDDED, check the complete container. image::read and
         // reader_address_space separately constrain the single RX page.
@@ -85,15 +100,21 @@ pub(crate) fn launch<T>(
         }
         bytes
     };
-    #[cfg(not(any(feature = "test-source-embedded", feature = "desktop-source-window")))]
+    #[cfg(not(feature = "embedded-source"))]
     let bytes = external.as_slice();
-    #[cfg(any(feature = "test-source-embedded", feature = "desktop-source-window"))]
+    #[cfg(feature = "embedded-source")]
     let bytes = EMBEDDED.as_slice();
     let reader = image::read(bytes).map_err(|_| DENIED)?;
     // Both delivery paths authenticate the complete original v2 image.
     // Only this reader is position independent. Never rebase the client.
-    #[cfg(any(feature = "test-source-high-page", feature = "desktop-source-reader-root"))]
-    let reader = reader.into_sparse_reader().map_err(|_| DENIED)?;
+    #[cfg(any(feature = "test-source-high-page", feature = "desktop-source-reader-root", feature = "command-source"))]
+    let reader = if cfg!(any(feature = "test-source-high-page", feature = "desktop-source-reader-root"))
+        || matches!(&input, Input::Command(_))
+    {
+        reader.into_sparse_reader().map_err(|_| DENIED)?
+    } else {
+        reader
+    };
     let mut startup = Startup::new(READER, [], [])?.with_identity(uid, uid);
     startup.bounding_capabilities = 0;
     #[cfg(feature = "test-source-plan")]
@@ -103,7 +124,7 @@ pub(crate) fn launch<T>(
     let mut stack = [0; 2];
     let mut records = LaunchRecords::default();
     let (status, console) = execute(
-        &reader, startup, Origin::Reader(Input::Command(version.clone()), &mut stack), None, None, Some(&mut records),
+        &reader, startup, Origin::Reader(input, &mut stack), None, None, Some(&mut records),
     )?.ok_or(DENIED)?;
     #[cfg(feature = "test-source-plan")]
     let finished = micros();
@@ -155,7 +176,7 @@ pub(crate) fn launch<T>(
             records.summary(format_args!(
                 "source-code: pid={pid} sparse_rx_bytes={}", reader.regions()[0].length(),
             ));
-            #[cfg(any(feature = "test-source-embedded", feature = "desktop-source-window"))]
+            #[cfg(feature = "embedded-source")]
             records.summary(format_args!(
                 "source-reader: pid={pid} embedded_bytes={}", bytes.len(),
             ));

@@ -2,7 +2,7 @@
 //! installing the image. No loader, runtime process or SDK dispatcher shares
 //! the launched program's user address space.
 pub(crate) mod android;
-#[cfg(any(feature = "test-source-plan", feature = "desktop-source-window"))]
+#[cfg(any(feature = "test-source-plan", feature = "embedded-source"))]
 pub(crate) mod source;
 pub(super) mod desktop;
 pub(crate) use desktop::wall_ns as file_clock;
@@ -11,8 +11,10 @@ pub(crate) use desktop::private_fault_owner;
 mod dialog;
 #[cfg(any(feature = "test-source-desktop-disk", feature = "desktop-usb-files"))]
 mod source_io;
-#[cfg(feature = "desktop-source-reader-root")]
+#[cfg(any(feature = "desktop-source-reader-root", feature = "command-source"))]
 mod reader_root;
+#[cfg(any(feature = "desktop-source-reader-root", feature = "command-source"))]
+mod reader_admission;
 #[cfg(feature = "command-root")]
 mod v2_root;
 #[cfg(feature = "command-fixed")]
@@ -658,15 +660,15 @@ impl Root {
     /// Decide once, before switching. A failed private activation must not
     /// re-enter an SDK root or attempt to execute the program a second time.
     fn console(
-        source: u64, entry: u64, stack: u64, startup: Startup, reader: bool,
+        source: u64, entry: u64, stack: u64, startup: Startup, private_reader: bool,
         #[cfg(feature = "command-root")] client: Option<v2_root::Layout>,
     ) -> Result<(Self, u64), &'static str> {
         #[cfg(feature = "command-root")]
         if client.is_some() {
             return Self::private(source, entry, stack, startup);
         }
-        match reader {
-            #[cfg(any(feature = "test-source-direct-root", feature = "desktop-source-reader-root"))]
+        match private_reader {
+            #[cfg(any(feature = "test-source-direct-root", feature = "desktop-source-reader-root", feature = "command-source"))]
             true => Self::private(source, entry, stack, startup),
             _ => Ok((Self::open(source, entry, stack, startup)?, source)),
         }
@@ -915,7 +917,7 @@ enum Origin<'a> {
         files: Option<orbita_fs::DesktopFiles<'a>>,
     },
     Reviewed(&'a orbita_compat::Task),
-    #[cfg(any(feature = "test-source-plan", feature = "desktop-source-window"))]
+    #[cfg(any(feature = "test-source-plan", feature = "embedded-source"))]
     Reader(source::Input, &'a mut [u64; 2]),
     #[cfg(feature = "v8-runtime")]
     Script,
@@ -1317,15 +1319,17 @@ fn execute(
     #[cfg(feature = "v8-runtime")]
     let role = match origin {
         Origin::Script => Role::Script,
-        #[cfg(any(feature = "test-source-plan", feature = "desktop-source-window"))]
+        #[cfg(any(feature = "test-source-plan", feature = "embedded-source"))]
         Origin::Reader(..) => Role::Program,
         Origin::Command { .. } | Origin::Reviewed(_) => Role::Program,
     };
     let mut console = Console::new(program, pid, startup.uid, startup.gid);
-    #[cfg(any(feature = "test-source-plan", feature = "desktop-source-window"))]
+    #[cfg(any(feature = "test-source-plan", feature = "embedded-source"))]
     let compact = if let Origin::Reader(input, sizes) = &mut origin {
         match input {
             source::Input::Command(bytes) => console.bind_source(bytes.clone()),
+            #[cfg(any(feature = "test-source-window", feature = "desktop-source-window"))]
+            source::Input::Window(bytes) => console.bind_source(bytes.clone()),
             #[cfg(any(feature = "test-source-desktop", feature = "desktop-usb-files"))]
             source::Input::Desktop(bytes) => console.bind_desktop_source(bytes.clone()),
             #[cfg(any(feature = "test-source-desktop-disk", feature = "desktop-usb-files"))]
@@ -1338,11 +1342,18 @@ fn execute(
     } else {
         None
     };
-    #[cfg(not(any(feature = "test-source-plan", feature = "desktop-source-window")))]
+    #[cfg(not(any(feature = "test-source-plan", feature = "embedded-source")))]
     let compact: Option<(AddressSpace, u64)> = None;
     let reader = compact.is_some();
-    #[cfg(feature = "desktop-source-reader-root")]
-    if let Some((_, bytes)) = &compact {
+    // Only an explicit shell launch opts into command-source. A small
+    // window can use the same embedded reader without changing its root.
+    #[cfg(any(feature = "desktop-source-reader-root", feature = "command-source"))]
+    let protected_reader = reader && (cfg!(feature = "desktop-source-reader-root")
+        || matches!(&origin, Origin::Reader(source::Input::Command(_), _)));
+    #[cfg(not(any(feature = "desktop-source-reader-root", feature = "command-source")))]
+    let protected_reader = false;
+    #[cfg(any(feature = "desktop-source-reader-root", feature = "command-source"))]
+    if protected_reader && let Some((_, bytes)) = &compact {
         // Origin::Reader and reader_address_space already checked the input,
         // the borrowed RX page, its entry and the complete stack suffix.
         if answer.is_some() || stdin.is_some() || program.ia32()
@@ -1419,7 +1430,8 @@ fn execute(
     #[cfg(feature = "test-source-leaves-profile")]
     let reader_root_us = source_reader.then(source::micros);
     let (guard, root) = Root::console(
-        root, program.entry(), stack.pointer(), startup, reader,
+        root, program.entry(), stack.pointer(), startup,
+        protected_reader || (reader && cfg!(feature = "test-source-direct-root")),
         #[cfg(feature = "command-root")]
         direct_client,
     )?;
@@ -1480,8 +1492,8 @@ fn execute(
     };
     #[cfg(not(feature = "command-image"))]
     let initial = install(root, program, &stack, stack_bytes)?;
-    #[cfg(feature = "desktop-source-reader-root")]
-    if reader && !guard.owns_reader(root) {
+    #[cfg(any(feature = "desktop-source-reader-root", feature = "command-source"))]
+    if protected_reader && !guard.owns_reader(root) {
         return Err("run: cannot publish private reader".into());
     }
     #[cfg(feature = "command-root")]
@@ -1611,8 +1623,8 @@ fn execute(
     drop(mode);
     ACTIVE.store(false, Ordering::Relaxed);
     let process = PROCESS.lock().take().expect("console return");
-    #[cfg(feature = "desktop-source-reader-root")]
-    if reader && (process.root != root || process.memory.root != root || !guard.owns_reader(root)) {
+    #[cfg(any(feature = "desktop-source-reader-root", feature = "command-source"))]
+    if protected_reader && (process.root != root || process.memory.root != root || !guard.owns_reader(root)) {
         return Err("run: private reader lost its address space".into());
     }
     let end = super::monotonic_ms();
@@ -1702,8 +1714,8 @@ fn execute(
     } else {
         process.exit.ok_or("run: process did not exit")?
     };
-    #[cfg(feature = "desktop-source-reader-root")]
-    if reader {
+    #[cfg(any(feature = "desktop-source-reader-root", feature = "command-source"))]
+    if protected_reader {
         // The selected client cannot be admitted until all private tables
         // have been retired and the kernel has regained its foreground slot.
         if !reader_root::idle() {

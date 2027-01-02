@@ -147,7 +147,7 @@ impl orbita_shell::ShellHost for KernelShellHost<'_> {
         ));
     }
 
-    #[cfg(any(feature = "test-source-plan", feature = "desktop-source-window"))]
+    #[cfg(any(feature = "test-source-plan", feature = "embedded-source"))]
     fn exec_source(
         &mut self, env: &orbita_shell::ShellEnvironment, fs: &mut orbita_fs::MemoryVolume, path: &str,
         source: Arc<Vec<u8>>, args: &[String], stdin: Option<Arc<Vec<u8>>>,
@@ -156,8 +156,8 @@ impl orbita_shell::ShellHost for KernelShellHost<'_> {
             return Err("run: foreground execution required".into());
         }
         let uid = env.login_uid().unwrap_or(1000);
-        use crate::abi::foreign::source::{Authority, launch};
-        launch(fs, uid, path, source, Authority::Home, |fs, launch, records, _| {
+        use crate::abi::foreign::source::{Request, launch};
+        launch(fs, uid, path, source, Request::Command, |fs, launch, records, _| {
             #[cfg(any(feature = "test-source-dynamic", feature = "desktop-source-window"))]
             if let orbita_compat::native::image::source::Launch::Linked(main) = launch {
                 #[cfg(not(feature = "desktop-source-window"))]

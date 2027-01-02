@@ -12,7 +12,7 @@ desktop-breakpoint = ["orbita-hw/desktop-breakpoint"]
 # reviewed system volume. No test kit, application payload or autostart.
 desktop-source-window = [
     "orbita-linux-abi/source-system", "orbita-shell/source-window",
-    "orbita-compat/source-window", "orbita-ui/source-window", "dep:sha2",
+    "orbita-compat/source-window", "orbita-ui/source-window", "embedded-source",
 ]
 # One protected FAT32 boot volume. No diagnostic kit, bundled client,
 # secondary program drive or autorun. Small home clients keep the embedded
@@ -264,7 +264,7 @@ test-source-catalog = ["test-source-dynamic", "orbita-linux-abi/source-catalog",
 # Queue checked source files on the existing private Wayland desktop.
 test-source-window = ["test-source-catalog", "orbita-linux-abi/source-window", "orbita-shell/source-window", "orbita-compat/source-window", "orbita-ui/source-window"]
 # The same single-use ring-3 reader, pinned and packaged by the kernel build.
-test-source-embedded = ["test-source-plan", "dep:sha2"]
+test-source-embedded = ["test-source-plan", "embedded-source"]
 # Only explicit paths, verified system files, no registered profile or TCP grant.
 # Verify the system volume once on the transfer's final allocation.
 test-source-desktop-volume = ["test-source-desktop", "package-pipeline", "orbita-linux-abi/source-desktop-volume"]
@@ -408,6 +408,10 @@ test-v2-stack-profile = ["test-kit"]
 # Compare separate and combined NX validation/flush on private console data.
 test-v2-commit-profile = ["test-v2-root"]
 test-v2-commit = ["test-v2-commit-profile"]
+# The original command stays in its home inode. Only the one-page
+# unprivileged reader is embedded, with no test kit or desktop libraries.
+embedded-source = ["orbita-shell/source-plan", "orbita-compat/source-plan", "dep:sha2"]
+command-source = ["embedded-source", "command-root", "orbita-compat/source-high-page"]
 # Standalone foreground Linux policies. The three gates are independent
 # of the stack measurement and of the isolated executable reader.
 command-root = []

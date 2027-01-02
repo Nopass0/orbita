@@ -48,6 +48,14 @@ class StackProfiles(unittest.TestCase):
                 self.assertEqual(production & policies, measured & policies)
                 self.assertTrue({"test-v2-stack-profile", "test-kit"} <= measured)
         self.assertTrue(policies <= enabled("command-image"))
+        source = enabled("command-source")
+        self.assertTrue({"embedded-source", "command-root", "orbita-compat/source-high-page",
+                         "orbita-shell/source-plan"} <= source)
+        self.assertFalse(source & {"test-kit", "desktop-usb-files", "desktop-source-window",
+                                   "desktop-source-reader-root", "orbita-compat/source-window"})
+        self.assertTrue({"embedded-source", "test-kit"} <= enabled("test-source-embedded"))
+        self.assertNotIn("command-source", enabled("test-source-embedded"))
+        self.assertNotIn("test-kit", enabled("embedded-source"))
         self.assertFalse(enabled("test-v2-stack") & policies)
         self.assertNotIn("command-stack", enabled("test-v2-stack-profile"))
         self.assertIn("command-stack", enabled("test-v2-stack"))

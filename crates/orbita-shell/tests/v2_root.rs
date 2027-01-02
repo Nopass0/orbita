@@ -6,6 +6,8 @@ extern crate self as orbita_process;
 
 #[path = "../../orbita-kernel/src/hosts/console_startup.rs"]
 mod console_startup;
+#[path = "../../orbita-kernel/src/abi/foreign/reader_admission.rs"]
+mod reader_admission;
 #[path = "../../orbita-process/src/startup.rs"]
 pub mod startup;
 #[path = "../../orbita-kernel/src/abi/foreign/v2_fixed.rs"]
@@ -18,6 +20,58 @@ use orbita_compat::native;
 use orbita_shell::{RedirectKind, ShellEnvironment, ShellParser, ShellSystemInfo};
 use startup::Startup;
 use v2_root::{Layout, select};
+
+fn reader_start() -> Startup {
+    let mut start = Startup::new("/sys/source-reader.orbimg", [], [])
+        .unwrap()
+        .with_identity(1000, 1000);
+    start.bounding_capabilities = 0;
+    start
+}
+
+#[test]
+fn only_the_reader_entry_and_compact_stack_are_admitted() {
+    let start = reader_start();
+    let accepts = |entry, size| reader_admission::eligible(&start, entry, size);
+    assert!(accepts(native::BASE, 2 * native::PAGE));
+    for entry in [0, native::LOW, native::BASE - 1, native::BASE + 1, u64::MAX] {
+        assert!(!accepts(entry, 2 * native::PAGE));
+    }
+    for size in [0, native::PAGE, 8191, 8193, native::STACK_SIZE, u64::MAX] {
+        assert!(!accepts(native::BASE, size));
+    }
+}
+
+#[test]
+fn reader_cannot_borrow_a_launchers_privileges_or_environment() {
+    let accepts = |s: &Startup| reader_admission::eligible(s, native::BASE, 2 * native::PAGE);
+    for uid in [0, 1, 999, 1000, 5001, u32::MAX - 1, u32::MAX] {
+        let mut start = reader_start().with_identity(uid, uid);
+        start.bounding_capabilities = 0;
+        assert_eq!(accepts(&start), (1000..u32::MAX).contains(&uid));
+    }
+    let edits: &[fn(&mut Startup)] = &[
+        |s| s.pid = 0,
+        |s| s.uid = 1001,
+        |s| s.real_uid = 1001,
+        |s| s.saved_uid = 1001,
+        |s| s.gid = 1001,
+        |s| s.real_gid = 1001,
+        |s| s.saved_gid = 1001,
+        |s| s.capabilities = 1,
+        |s| s.effective_capabilities = 1,
+        |s| s.inheritable_capabilities = 1,
+        |s| s.bounding_capabilities = 1,
+        |s| s.ambient_capabilities = 1,
+        |s| s.environment.extend_from_slice(b"PWD=/\0"),
+        |s| s.cwd.extend_from_slice(b"home/user"),
+    ];
+    for edit in edits {
+        let mut start = reader_start();
+        edit(&mut start);
+        assert!(!accepts(&start));
+    }
+}
 
 fn ordinary_shell() -> ShellEnvironment {
     let mut env = ShellEnvironment::new(ShellSystemInfo::new("orbita", "gpu", "mem", "screen", 1));
