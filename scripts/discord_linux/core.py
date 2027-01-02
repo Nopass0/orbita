@@ -1,5 +1,7 @@
 """Pinned, offline Desktop Core experiment for one specific Linux reference."""
+from collections import Counter
 from hashlib import sha256
+import re
 from pathlib import PurePosixPath
 import tempfile
 
@@ -22,25 +24,51 @@ PACKED = 2 << 20
 UNPACKED = 32 << 20
 
 
+# The reviewed, hash-pinned package contains 152 nested resources in addition
+# to the three module files and the distribution manifest. Never flatten names.
+INVENTORY = dict(regular=156, bytes=2_450_792, links=0, directories=0)
+ROOT_FILES = {"core.asar": 2_171_168, "index.js": 41, "package.json": 91}
+RESOURCES = {"png": 139, "svg": 2, "resource": 11}
+
+
+def category(key, size):
+    if key == PurePosixPath("delta_manifest.json") and size == 21_008:
+        return "manifest"
+    if (key.parts[0] == "files" and all(re.fullmatch(r"[A-Za-z0-9_@.+ ()-]{1,128}", part)
+                                        for part in key.parts[1:])):
+        if len(key.parts) == 2 and ROOT_FILES.get(key.name) == size:
+            return "module"
+        if len(key.parts) == 6 and key.suffix == ".png" and 153 <= size <= 3881:
+            return "png"
+        if len(key.parts) == 4 and key.suffix == ".svg" and size in (1081, 2403):
+            return "svg"
+        if (len(key.parts) == 5 and size == 15_086
+                and key.suffix.lower() not in (".js", ".json", ".node", ".asar", ".so", ".sh", ".exe")):
+            return "resource"
+    raise ValueError("unreviewed Desktop Core layout")
+
+
 def members(raw):
     result = {}
+    resources = Counter()
 
     def read(key, item, archive):
-        if key == PurePosixPath("delta_manifest.json"):
+        kind = category(key, item.size)
+        if kind == "manifest":
             return
-        if (len(key.parts) != 2 or key.parts[0] != "files"
-                or key.name not in ("index.js", "core.asar", "manifest.json", "package.json")
-                or not 0 < item.size <= UNPACKED):
-            raise ValueError("unreviewed Desktop Core layout")
+        if kind != "module":
+            resources[kind] += 1
         with archive.extractfile(item) as stream:
             data = stream.read(item.size)
-        if len(data) != item.size or data.startswith((b"\x7fELF", b"MZ", b"#!")):
+        if (len(data) != item.size or data.startswith((b"\x7fELF", b"MZ", b"#!"))
+                or kind == "png" and not data.startswith(b"\x89PNG\r\n\x1a\n")):
             raise ValueError("unexpected Desktop Core member")
-        result[MODULE + "/" + key.name] = data
+        result[str(PurePosixPath(MODULE) / key.relative_to("files"))] = data
 
     counts = client.archive_members(raw, read)
-    if (counts["links"] or counts["bytes"] > UNPACKED or
-            not {MODULE + "/index.js", MODULE + "/core.asar"} <= result.keys()):
+    if (counts != INVENTORY or resources != RESOURCES
+            or not all(MODULE + "/" + name in result for name in ROOT_FILES)
+            or any(str(parent) in result for path in result for parent in PurePosixPath(path).parents)):
         raise ValueError("missing or linked Desktop Core files")
     # This installation record describes only the module actually present.
     result["installed.json"] = INDEX

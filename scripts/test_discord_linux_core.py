@@ -14,9 +14,17 @@ import brotli
 from discord_linux import core, core_inventory, guest, image, run
 
 
-def distribution(extra=(), *, exclude=None):
+def distribution(extra=(), *, exclude=None, reviewed=False):
     regular = [("delta_manifest.json", b"index"), ("files/core.asar", b"archive"),
                ("files/index.js", b"entry")]
+    if reviewed:
+        regular = [("delta_manifest.json", bytes(21008)), ("files/core.asar", bytes(2171168)),
+                   ("files/index.js", bytes(41)), ("files/package.json", bytes(91))]
+        regular.extend((f"files/assets/icons/{i}.svg", bytes(size))
+                       for i, size in enumerate((1081, 2403)))
+        regular.extend((f"files/assets/icons/other/{i}.ico", bytes(15086)) for i in range(11))
+        regular.extend((f"files/assets/icons/set/size/{i}.png", b"\x89PNG\r\n\x1a\n" + bytes(632 + (i < 94)))
+                       for i in range(139))
     raw = io.BytesIO()
     with tarfile.open(mode="w", fileobj=raw) as archive:
         for name, data in regular + list(extra):
@@ -49,7 +57,7 @@ class Module(unittest.TestCase):
             self.assertNotIn(hidden, json.dumps(report))
 
     def test_approved_release_url_and_full_hash_precede_brotli(self):
-        original = brotli.compress(distribution().read(), quality=1)
+        original = brotli.compress(distribution(reviewed=True).read(), quality=1)
         digest = sha256(original).hexdigest()
 
         def download(url, hosts, path, limit):
@@ -64,10 +72,10 @@ class Module(unittest.TestCase):
             data = original
             with tempfile.TemporaryDirectory() as root:
                 files = core.fetch(Path(root))
-            self.assertEqual(files["discord_desktop_core/index.js"], b"entry")
-            self.assertEqual(files["discord_desktop_core/core.asar"], b"archive")
+            self.assertEqual(files["discord_desktop_core/index.js"], bytes(41))
+            self.assertEqual(files["discord_desktop_core/core.asar"], bytes(2171168))
             self.assertEqual(json.loads(files["installed.json"]), {"discord_desktop_core": {"installedVersion": 1}})
-            self.assertEqual(len(files), 3)
+            self.assertEqual(len(files), 156)
             data = bytes(len(original))
             with tempfile.TemporaryDirectory() as root, patch.object(core.client, "unpack") as unpack:
                 with self.assertRaises(ValueError):
@@ -103,8 +111,26 @@ class Module(unittest.TestCase):
             with self.assertRaises(ValueError):
                 core.members(distribution(exclude=skip))
 
+    def test_nested_resources_keep_their_paths_and_cannot_supply_code(self):
+        original = "files/assets/icons/set/size/0.png"
+        modules = core.members(distribution(reviewed=True))
+        self.assertIn("discord_desktop_core/assets/icons/set/size/0.png", modules)
+        self.assertNotIn("discord_desktop_core/0.png", modules)
+        self.assertNotIn("delta_manifest.json", modules)
+        with self.assertRaises(ValueError):
+            core.members(distribution(exclude=original, reviewed=True))
+        for name, data in ((original, bytes(641)), (original, b"\x7fELF" + bytes(637)),
+                           ("files/assets/../set/size/0.png", bytes(641)),
+                           ("files/assets/icons/set/size/0.png", None)):
+            with self.assertRaises(ValueError):
+                core.members(distribution([(name, data)], exclude=original, reviewed=True))
+        for name in ("alternate.node", "other.js", "unknown.so"):
+            with self.assertRaises(ValueError):
+                core.members(distribution([("files/assets/icons/other/" + name, bytes(15086))],
+                                          exclude="files/assets/icons/other/0.ico", reviewed=True))
+
     def test_only_the_explicit_mode_installs_private_unprivileged_files(self):
-        modules = core.members(distribution())
+        modules = core.members(distribution(reviewed=True))
         for layout in ("full", "core"):
             target = io.BytesIO()
             with patch.object(image, "validated", return_value={}), patch.object(core, "fetch", return_value=modules) as fetch:
@@ -124,8 +150,12 @@ class Module(unittest.TestCase):
                 if stat.S_ISREG(row[1]):
                     staged["/" + name] = target.read(row[6])
                 target.read(-target.tell() % 4)
-            expected = {str(path) for path in guest.CORE_WATCH.values()} if layout == "core" else set()
-            self.assertEqual(staged.keys(), expected)
+            expected = {"/" + str(core.DIRECTORY / path): data for path, data in modules.items()}
+            if layout == "core":
+                self.assertLessEqual({str(path) for path in guest.CORE_WATCH.values()}, staged.keys())
+                self.assertEqual(staged, expected)
+            else:
+                self.assertEqual(staged, {})
 
     def test_only_linux_with_the_reviewed_module_can_report_its_open(self):
         for mode in run.CORE:
