@@ -3,6 +3,8 @@
 //! declaring type through the same DEX's numeric strategy and abstract base.
 use super::*;
 
+#[path = "create_calendar.rs"]
+mod calendar;
 #[path = "create_date_strategies.rs"]
 mod strategies;
 
@@ -29,6 +31,7 @@ pub(crate) struct Parsing {
     pub pattern: u16,
     pub caches: u16,
     pub classes: [Strategy; 5],
+    pub instance: Option<alloc::boxed::Box<calendar::Construction>>,
     pub constructors: Option<alloc::boxed::Box<strategies::Constructors>>,
     pub stores: Vec<(u16, u16)>,
     pub defaults: BTreeMap<u16, StaticValue>,
@@ -39,7 +42,9 @@ impl Parsing {
         self.initializer.key(self.file)
     }
     pub(crate) fn bodies(&self) -> impl Iterator<Item = &Body> + '_ {
-        core::iter::once(&self.initializer).chain(self.constructors.iter().flat_map(|c| c.bodies()))
+        core::iter::once(&self.initializer)
+            .chain(self.constructors.iter().flat_map(|c| c.bodies()))
+            .chain(self.instance.iter().map(|c| &c.method))
     }
     pub(crate) fn keys(&self) -> impl Iterator<Item = usize> + '_ {
         self.bodies().map(|m| m.key(self.file))
@@ -62,6 +67,10 @@ impl Parsing {
             || self.constructor == self.compile
         {
             return Err(Bad);
+        }
+        if let Some(instance) = &self.instance {
+            self.constructors.as_ref().ok_or(Bad)?;
+            instance.validate(loader, creation)?;
         }
         if let Some(ctors) = &self.constructors {
             if ctors.object != creation.printing.as_ref().ok_or(Bad)?.object
@@ -317,6 +326,7 @@ pub(super) fn link(s: &mut Symbols<'_, '_>, file: usize, part: &Part) -> Result<
     c.fixed(0x000e, Op::Return(None))?;
     let labels = core::mem::take(&mut c.labels);
     let mut parser = Parsing {
+        instance: None,
         constructors: None,
         file: u16::try_from(file).map_err(|_| Bad)?,
         initializer: c.finish(init)?,
@@ -336,5 +346,10 @@ pub(super) fn link(s: &mut Symbols<'_, '_>, file: usize, part: &Part) -> Result<
     parser.constructors = strategies::link(s, &parser)
         .ok()
         .map(alloc::boxed::Box::new);
+    if parser.constructors.is_some() {
+        parser.instance = calendar::bind(s, def, &class, part, imperial)
+            .ok()
+            .map(alloc::boxed::Box::new);
+    }
     Ok(parser)
 }

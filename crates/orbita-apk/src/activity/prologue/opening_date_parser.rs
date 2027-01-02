@@ -1,6 +1,8 @@
 //! The formatter requests a parser only after storing its printer. Keep
 //! the class's static values private until the initializer really returns.
 use super::*;
+#[path = "opening_calendar.rs"]
+mod calendar;
 #[path = "opening_date_regex.rs"]
 mod regex;
 #[path = "opening_date_strategies.rs"]
@@ -57,15 +59,23 @@ pub(super) struct Parsing {
     compile: (usize, u16),
     compiled: Option<Compiled>,
     strategies: Option<strategies::Table>,
+    instance: Option<calendar::Instance>,
 }
 impl Parsing {
     pub(super) fn keys(&self) -> impl Iterator<Item = usize> + '_ {
-        core::iter::once(self.key).chain(self.strategies.iter().flat_map(|s| s.keys()))
+        core::iter::once(self.key)
+            .chain(self.strategies.iter().flat_map(|s| s.keys()))
+            .chain(self.instance.iter().map(|i| i.key))
     }
     pub(super) fn completed(&self) -> usize {
         self.strategies.as_ref().map_or(0, |s| s.keys().count() + 1)
     }
-    pub(super) fn validate(&self, body: &Inherited, request: (u8, u16)) -> Result<()> {
+    pub(super) fn validate(
+        &self,
+        body: &Inherited,
+        request: (u8, u16),
+        params: [Value; 2],
+    ) -> Result<()> {
         let plan = body.delivery.activation.as_ref().ok_or(Bad)?;
         let link = plan.parsing().ok_or(Bad)?;
         let part = &plan.creation().ok_or(Bad)?.parser;
@@ -100,6 +110,12 @@ impl Parsing {
                     .is_some_and(|&(_, kind)| kind == state.request.1))
         {
             return Err(Bad);
+        }
+        if self.instance.is_some() != (self.strategies.is_some() && link.instance.is_some()) {
+            return Err(Bad);
+        }
+        if let Some(state) = &self.instance {
+            state.validate(body, params)?;
         }
         if let Some(table) = &self.strategies {
             table.validate(body, &self.fields)?;
@@ -139,6 +155,9 @@ impl Parsing {
         if let Some(state) = &self.strategies {
             state.report(body, out)?;
         }
+        if let Some(state) = &self.instance {
+            state.report(body, out)?;
+        }
         Ok(())
     }
 }
@@ -174,6 +193,7 @@ impl Formatting {
         body: &Inherited,
         app: usize,
         request: (u8, u16),
+        caller: &mut linked::Active<'_>,
     ) -> Result<Parsing> {
         let plan = body.delivery.activation.as_ref().ok_or(Bad)?;
         let link = plan.parsing().ok_or(Bad)?;
@@ -301,7 +321,8 @@ impl Formatting {
             )?),
             _ => None,
         };
-        let state = Parsing {
+        let mut state = Parsing {
+            instance: None,
             strategies,
             compiled,
             request,
@@ -311,7 +332,10 @@ impl Formatting {
             arguments,
             compile: (id, source),
         };
-        state.validate(body, request)?;
+        if state.strategies.is_some() && link.instance.is_some() {
+            state.instance = Some(self.construct_parser(event, body, app, caller, &state)?);
+        }
+        state.validate(body, request, self.params)?;
         Ok(state)
     }
 }

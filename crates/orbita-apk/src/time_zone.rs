@@ -65,6 +65,11 @@ impl TimeZone {
         Cow::Owned(format!("GMT{sign}{:02}:{:02}", offset / 60, offset % 60))
     }
 
+    #[cfg(any(test, feature = "stream-launch"))]
+    pub(crate) fn fixed_offset(self) -> bool {
+        self.region.is_none()
+    }
+
     /// Selected fixed UTC offset, also used outside the rule database.
     pub fn fallback_minutes(self) -> i16 {
         self.offset

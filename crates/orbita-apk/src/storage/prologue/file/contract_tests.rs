@@ -1059,6 +1059,18 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
             assert!(!d.allows(key,0,0,1,1));
             assert!(!d.allows(key,0,1,2,0));
         }
+        let date=parser.instance.as_deref().expect("Calendar constructor");
+        assert_eq!(date.members,[42972,42976,42969,42966,42974]);
+        assert_eq!((date.object,date.get_instance,date.set_time,date.get,date.equals),(5617,6229,6235,6227,6382));
+        assert_eq!((date.date_init,date.init),(6268,32991));
+        let ctor=date.key(4);
+        assert_eq!(ctor,(4<<16)|32972);
+        assert!(d.allows(ctor,6,12,3,2));
+        assert!(!d.allows(ctor,6,12,3,4));
+        assert!(!d.allows(ctor,6,12,4,2));
+        assert!(d.allows(ctor,23,26,4,6));
+        assert!(!d.allows(ctor,23,26,4,8));
+        assert!(!d.allows(ctor,23,26,3,6));
         let format_sizes=body.formatter_sizes();
         std::println!("formatter body sizes x86_64/aarch64 {format_sizes:?}");
         let cache_sizes=body.cache_constructor_sizes();

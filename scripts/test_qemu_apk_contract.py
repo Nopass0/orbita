@@ -28,10 +28,10 @@ def lines(arm, level, providers=False):
     records = ["Orbita Phone ARM64 EL1", probe["arm_fixture"].READY] if arm else ["UEFI entry reached"]
     records += [
         "APK stream Install elapsed_ms=Some(100) result=Ok(None)",
-        event(arm, 7, (98908 if arm else 74095, 2816, 4270)),
+        event(arm, 7, (99864 if arm else 74840, 2834, 4295)),
         "APK stream Open elapsed_ms=Some(3) result=Ok(Some(ApplicationEntered { providers: 4, method: 9446, pending: 12856 }))",
         "APK prologue refused File unavailable in this home",
-        event(arm, 8, (98908 if arm else 74095, 2816, 4270) if providers else (8932 if arm else 6561, 88, 113)),
+        event(arm, 8, (99864 if arm else 74840, 2834, 4295) if providers else (8932 if arm else 6561, 88, 113)),
     ]
     expected = probe["expected"](arm, level, providers, sample=4_294_967_298 if providers else None)
     return records + ["APK prologue " + line for line in expected]
@@ -258,7 +258,7 @@ class Contract(unittest.TestCase):
                     [4, 32960], [4, 32959], [4, 32954], [4, 32960], [4, 32959], [4, 32954], [4, 32960],
                     [4, 32959], [4, 32954], [4, 32960], [4, 32959], [4, 32954], [4, 32960], [4, 32959],
                 ])
-                self.assertEqual(result["formatter_bytes"], 21440 if arm else 17530)
+                self.assertEqual(result["formatter_bytes"], 22396 if arm else 18275)
                 self.assertEqual(result["formatter_arguments"], {"pattern": 14074, "locale": 221})
                 self.assertEqual(result["formatter_zone_returned"], [4, 6455])
                 self.assertEqual(result["formatter_allocation"], [4, 6174])
@@ -320,6 +320,10 @@ class Contract(unittest.TestCase):
                 self.assertEqual(result["parser_initializer_returned"], [4, 32970])
                 self.assertEqual(result["parser_strategy_values"], [1, 2, 1, 3, 4, 6, 5, 8, 11, 11, 10, 10, 12, 13, 14])
                 self.assertEqual(result["parser_constructor_returns"], 49)
+                self.assertEqual(result["parser_constructor_entered"], [4, 32972])
+                self.assertEqual(result["parser_calendar_calls"], [6229, 6382, 6268, 6235, 6227])
+                self.assertEqual(result["parser_century_fields"], [42966, 42974])
+                self.assertEqual(result["parser_init_requested"], [4, 32991])
                 self.assertEqual(result["pattern_literal_class"], [4, 6157])
                 self.assertEqual(result["time_zone_id"], "GMT")
                 self.assertEqual(result["time_zone_fallback"], 0)
@@ -329,8 +333,8 @@ class Contract(unittest.TestCase):
                 self.assertEqual(result["settings_initializer_bytes"], 1116 if arm else 850)
                 self.assertEqual(result["settings_stores"], 12)
                 self.assertEqual(result["settings_context_reads"], 2)
-                self.assertEqual(result["calls"], 2816)
-                self.assertEqual(result["steps"], 4270)
+                self.assertEqual(result["calls"], 2834)
+                self.assertEqual(result["steps"], 4295)
                 self.assertEqual(result["provider_code_bytes"], 53676 if arm else 39120)
                 self.assertTrue(result["provider_invoked"])
                 self.assertTrue(result["provider_attached"])
@@ -490,7 +494,7 @@ class Contract(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     probe["validate"](text, arm, level)
                 for a, b in [
-                    ("calls=2816", "calls=673"), ("steps=4270", "steps=968"),
+                    ("calls=2834", "calls=673"), ("steps=4295", "steps=968"),
                     ("next=4/5487", "next=4/6279"), ("fields=3 uid=1000", "fields=2 uid=1000"),
                     ("inherited_attach=true", "inherited_attach=false"), ("init=29653", "init=29661"),
                     ("onCreate=29661", "onCreate=12757"), ("invoking=4/31331", "invoking=1/31331"),
@@ -693,7 +697,7 @@ class Contract(unittest.TestCase):
                     ("native=13016", "native=13009"), ("completed=false", "completed=true"),
                     ("field=774 applicationLoaderInstance=Application", "field=774 applicationLoaderInstance=Null"),
                     ("field=771 applicationContext=Application", "field=771 applicationContext=Null"),
-                    ("entered=145 completed=133", "entered=145 completed=14"),
+                    ("entered=146 completed=133", "entered=146 completed=14"),
                     ("Application entered=1/9446", "Application entered=1/9447"),
                     ("calls=17 steps=20 completed=false", "calls=6 steps=8 completed=false"),
                     ("getter=9425 super=41", "getter=9424 super=41"),
@@ -848,6 +852,9 @@ class Contract(unittest.TestCase):
                     ("alternatives=23 groups=1", "alternatives=23 groups=2"),
                     ("atoms=30 stored=42968", "atoms=29 stored=42968"),
                     ("size=17 requested=4/6147", "size=16 requested=4/6147"),
+                    ("parser_ctor entered=4/32972", "parser_ctor returned=4/32972"),
+                    ("calendar=6229", "calendar=6235"), ("set_time=6235 year=6227", "set_time=6235 year=6228"),
+                    ("century=42966", "century=42974"), ("requested=4/32991", "returned=4/32991"),
                     ("parser_class returned=4/32970", "parser_class entered=4/32970"),
                     ("strategies=15 constructors=49", "strategies=15 constructors=48"),
                     ("bridge=32960 base=32959", "bridge=32959 base=32960"),
@@ -940,7 +947,7 @@ class Contract(unittest.TestCase):
                 ("text_defaults=11", "text_defaults=10"), ("ops=19", "ops=18"),
                 ("pending attachInfo=12745", "attached"), ("no entry", "started"),
                 ("calls=88", "calls=87"), ("steps=113", "steps=112"),
-                ("calls=2816", "calls=88"), ("steps=4270", "steps=113"),
+                ("calls=2834", "calls=88"), ("steps=4295", "steps=113"),
                 ("ApplicationEntered { providers: 4, method: 9446, pending: 12856 }", "Providers { count: 4 }"),
                 (probe["CERT"], "0"*64), (probe["APK"][2], "1"*64),
                 ("ApplicationEntered { providers: 4, method: 9446, pending: 12856 }", "ProvidersComplete { count: 4 }"),

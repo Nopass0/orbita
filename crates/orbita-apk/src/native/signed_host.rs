@@ -252,7 +252,13 @@ impl Executor for Worker {
     fn clock_ns(&self, source: Clock) -> Option<u64> {
         match source {
             Clock::Elapsed => boot_time_ns(&fs::read_to_string("/proc/uptime").ok()?),
-            _ => None,
+            Clock::Unix => std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()?
+                .as_nanos()
+                .try_into()
+                .ok(),
+            Clock::Awake => None,
         }
     }
 

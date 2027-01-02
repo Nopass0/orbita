@@ -596,6 +596,28 @@ fn verified_foss_initializer_bodies_reject_wrong_cross_file_calls() {
         copied[pos] ^= 1;
     }
     assert!(strategies(&copied));
+    // Exercise both branches of the date constructor, including code
+    // unreachable with the usual null reference date and Locale.US.
+    let constructor = |bytes: &[u8]| {
+        check(bytes)
+            .ok()
+            .and_then(|p| p.dispatch)
+            .and_then(|d| d.creation)
+            .and_then(|c| c.parsing)
+            .and_then(|p| p.instance)
+            .is_some()
+    };
+    assert!(constructor(&copied));
+    let at = 0x3e226c;
+    for pos in (0..62 * 2)
+        .map(|i| at + 16 + i)
+        .chain([0, 2, 4, 6, 12].map(|i| at + i))
+    {
+        copied[pos] ^= 1;
+        assert!(!constructor(&copied), "accepted calendar binding at {pos}");
+        copied[pos] ^= 1;
+    }
+    assert!(constructor(&copied));
     let hash = call.hash.as_ref().expect("key hash method");
     assert_eq!((hash.file, hash.method.id, hash.element), (4, 33085, 5622));
     for pos in (0..31)

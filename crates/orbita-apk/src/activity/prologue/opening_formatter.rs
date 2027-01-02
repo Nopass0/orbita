@@ -128,7 +128,11 @@ impl Formatting {
             state.validate(body, self.parsed.as_ref().ok_or(Bad)?)?
         }
         if let Some(state) = &self.parsing {
-            state.validate(body, self.initialized.as_ref().ok_or(Bad)?.parser())?
+            state.validate(
+                body,
+                self.initialized.as_ref().ok_or(Bad)?.parser(),
+                self.params,
+            )?
         }
         Ok(())
     }

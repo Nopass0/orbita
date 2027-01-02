@@ -56,8 +56,8 @@ def counts(arm, providers=False):
         provider = 53676 if arm else 39120
         application = 3632 + 1116 if arm else 2573 + 850
         logger = 136 + 628 + 972 + 2528 if arm else 106 + 447 + 723 + 1748
-        formatter = 256 + 2588 + 1452 + 1324 + 228 + 21440 if arm else 184 + 1864 + 1062 + 1162 + 165 + 17530
-        return image + provider + application + logger + formatter, calls + 2728, steps + 4157
+        formatter = 256 + 2588 + 1452 + 1324 + 228 + 22396 if arm else 184 + 1864 + 1062 + 1162 + 165 + 18275
+        return image + provider + application + logger + formatter, calls + 2746, steps + 4182
     return image, calls, steps
 
 
@@ -188,7 +188,7 @@ def expected(arm, level, providers=False, *, sample=None, processors=None):
         "Log.i MultiDex install done",
         "field=141 installedApk=Set(size=1)",
         "field=133 IS_VM_MULTIDEX_CAPABLE=Boolean(false)",
-        f"factory returned={base['APP']} entered={145 if providers else 13} completed={133 if providers else 13} calls={calls} steps={steps} stores={13 if providers else 10} code={size}",
+        f"factory returned={base['APP']} entered={146 if providers else 13} completed={133 if providers else 13} calls={calls} steps={steps} stores={13 if providers else 10} code={size}",
         f"BaseContext bound uid=1000 bytes={APK[1]}",
         *(f"{'initialized' if providers else 'pending'} provider={dex}/{ty} {name}"
           for dex, ty, name in PROVIDERS),
@@ -369,7 +369,7 @@ def expected(arm, level, providers=False, *, sample=None, processors=None):
             "cache_object allocated=4/6145 parent=4/33087 returned=4/32902 base=5617 member=43015 "
             "map=2/4128 capacity=7 control=16 calls=13 steps=36",
             "format_class returned=4/32905 field=42934 next_call=4/32927",
-            "format_call entered=4/32927 cache=42934 virtual=4/33093 pattern=14074 locale=221 calls=815 steps=1614 "
+            "format_call entered=4/32927 cache=42934 virtual=4/33093 pattern=14074 locale=221 calls=833 steps=1639 "
             "returned=4/6455 Ljava/util/TimeZone;->getDefault()Ljava/util/TimeZone;",
             "time_zone id=GMT fallback=0 allocated=4/6174",
             "format_key returned=4/33083 base=5617 values=3 field=43012 cache_member=43015 invoking=4/6521 "
@@ -395,6 +395,8 @@ def expected(arm, level, providers=False, *, sample=None, processors=None):
             "parser_pattern returned=4/6659 alternatives=23 groups=1 atoms=30 stored=42968 caches=42965 size=17 requested=4/6147",
             "parser_class returned=4/32970 strategies=15 constructors=49 numeric=32954 bridge=32960 base=32959 object=5617 member=42939",
             "parser_strategies fields=" + ",".join(f"{field}:{value}" for field, value, _ in STRATEGIES),
+            "parser_ctor entered=4/32972 base=5617 fields=42972,42976,42969 calendar=6229 equals=6382 date=6268 "
+            "set_time=6235 year=6227 century=42966 start_year=42974 requested=4/32991",
             "format_bindings dex=4 locale=6384 key=6174 ctor=33083 get=6521 create=33088 bridge=32903 put=6522",
             ATTACHED,
         ]
@@ -661,7 +663,7 @@ def validate(text, arm, level, providers=False, *, cpus=None):
                                   [4, 33078], *pattern_methods(),
                                   *([4, key] for key, _ in ESTIMATES), [4, 32970],
                                   *strategy_methods()] if providers else [],
-            "formatter_bytes": (21440 if arm else 17530) if providers else None,
+            "formatter_bytes": (22396 if arm else 18275) if providers else None,
             "formatter_arguments": {"pattern": 14074, "locale": 221} if providers else None,
             "formatter_zone_returned": [4, 6455] if providers else None,
             "formatter_allocation": [4, 6174] if providers else None,
@@ -723,6 +725,10 @@ def validate(text, arm, level, providers=False, *, cpus=None):
             "parser_initializer_returned": [4, 32970] if providers else None,
             "parser_strategy_values": [n for _, n, _ in STRATEGIES] if providers else [],
             "parser_constructor_returns": len(list(strategy_methods())) if providers else 0,
+            "parser_constructor_entered": [4, 32972] if providers else None,
+            "parser_calendar_calls": [6229, 6382, 6268, 6235, 6227] if providers else [],
+            "parser_century_fields": [42966, 42974] if providers else [],
+            "parser_init_requested": [4, 32991] if providers else None,
             "pattern_literal_class": [4, 6157] if providers else None,
             "time_zone_id": "GMT" if providers else None,
             "time_zone_fallback": 0 if providers else None,
