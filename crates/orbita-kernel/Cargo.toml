@@ -34,6 +34,11 @@ desktop-usb-fast = [
 desktop-usb-release = ["desktop-usb-scan", "desktop-tcp-slices", "desktop-usb-hold"]
 # Fixed control with transient scan bytes only until the first frame.
 desktop-usb-scan = ["desktop-usb-tcp256", "desktop-tcp-cache"]
+# Release media carrying the reviewed Telegram original. Authenticate
+# pages on first access, then reuse only the verified bytes of this version.
+desktop-usb-telegram = [
+    "desktop-usb-tcp128", "desktop-tcp-verified", "desktop-tcp-retain", "desktop-usb-hold",
+]
 # A fixed 256 KiB control without retention for same-revision trials.
 desktop-usb-tcp256 = ["desktop-usb-tcp128", "desktop-tcp-quad"]
 # Freeze the 128 KiB control for same-revision comparisons, including

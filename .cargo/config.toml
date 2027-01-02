@@ -13,6 +13,7 @@ RAYON_NUM_THREADS = "2"
 [alias]
 kernel = "build --release -p orbita-kernel --target targets/x86_64-orbita-uefi.json -Z json-target-spec -Z build-std=core,alloc,compiler_builtins -Z build-std-features=compiler-builtins-mem"
 desktop-usb = "kernel --locked --no-default-features --features v8-browser,v8-inline-url,desktop-screenshots,package-pipeline,desktop-usb-release"
+desktop-usb-telegram = "kernel --locked --no-default-features --features v8-browser,v8-inline-url,desktop-screenshots,package-pipeline,desktop-usb-telegram"
 desktop-usb-scan = "kernel --locked --no-default-features --features v8-browser,v8-inline-url,desktop-screenshots,package-pipeline,desktop-usb-scan"
 desktop-usb-tcp128 = "kernel --locked --no-default-features --features v8-browser,v8-inline-url,desktop-screenshots,package-pipeline,desktop-usb-tcp128"
 desktop-usb-tcp256 = "kernel --locked --no-default-features --features v8-browser,v8-inline-url,desktop-screenshots,package-pipeline,desktop-usb-tcp256"

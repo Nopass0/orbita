@@ -813,7 +813,10 @@ class Pairs(unittest.TestCase):
         self.assertIn("policies=(cache recent)", trial)
         self.assertIn("policies=(recent sealed)", trial)
         self.assertIn("--sealed-efi target/desktop-files-tcp-sealed.efi", trial)
-        self.assertIn("cargo desktop-usb-tcp128 --features desktop-tcp-verified,desktop-tcp-retain,desktop-usb-hold", build)
+        self.assertIn('RUSTFLAGS="-D warnings" cargo desktop-usb-telegram\n', build)
+        self.assertEqual(kernel["desktop-usb-telegram"], [
+            "desktop-usb-tcp128", "desktop-tcp-verified", "desktop-tcp-retain", "desktop-usb-hold"])
+        self.assertRegex(build, r"cargo desktop-usb\n +fi\n +cp target/[^\n]+ target/desktop-files-tcp\.efi\n")
         self.assertIn("policies=(recent slices)", trial)
         self.assertIn("--slices-efi target/desktop-files-tcp-slices.efi", trial)
         for policy in ("slices", "reopen"):
@@ -834,6 +837,8 @@ class Pairs(unittest.TestCase):
         self.assertEqual(abi["source-tcp-work"], ["source-tcp-pair", "orbita-fs/protected-file-work"])
         self.assertIn("cargo desktop-usb-tcp128 --features desktop-tcp-work", build)
         aliases = tomllib.loads((root / ".cargo/config.toml").read_text())["alias"]
+        self.assertEqual(aliases["desktop-usb-telegram"],
+                         aliases["desktop-usb"].replace("desktop-usb-release", "desktop-usb-telegram"))
         common = aliases["desktop-usb"].split()[-1].split(",")
         self.assertEqual(common.pop(), "desktop-usb-release")
         self.assertEqual(aliases["desktop-usb-scan"],

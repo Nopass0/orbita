@@ -280,7 +280,7 @@ jobs:
               control=v8-browser,v8-inline-url,desktop-screenshots,package-pipeline,desktop-usb-fast,desktop-r128-seq,desktop-worker-series,desktop-usb-pair-port
               RUSTFLAGS="-D warnings" cargo kernel --locked --no-default-features --features "$control"
             else
-              RUSTFLAGS="-D warnings" cargo desktop-usb-scan
+              RUSTFLAGS="-D warnings" cargo desktop-usb
             fi
             cp target/x86_64-orbita-uefi/release/orbita-kernel.efi target/desktop-files-tcp.efi
           fi
@@ -396,7 +396,7 @@ jobs:
               export ORBITA_DESKTOP_CLIENT_PAGES="$RUNNER_TEMP/client.pages"
               python3 -B scripts/desktop_client_pages.py target/Telegram "$ORBITA_DESKTOP_CLIENT_PAGES"
               if [[ "$RELEASE_PAIR" == files-tcp-sealed ]]; then
-                RUSTFLAGS="-D warnings" cargo desktop-usb-tcp128 --features desktop-tcp-verified,desktop-tcp-retain,desktop-usb-hold
+                RUSTFLAGS="-D warnings" cargo desktop-usb-telegram
                 cp target/x86_64-orbita-uefi/release/orbita-kernel.efi target/desktop-files-tcp-sealed.efi
               elif [[ "$RELEASE_PAIR" == files-tcp-verified ]]; then
                 RUSTFLAGS="-D warnings" cargo desktop-usb-tcp128 --features desktop-tcp-verified

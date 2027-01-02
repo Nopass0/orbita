@@ -29,7 +29,8 @@ class StackProfiles(unittest.TestCase):
                     result.add(item)
             return result
 
-        for mode in ("default", "installed", "live-usb-ram-only", "desktop-usb-release", "live-telegram"):
+        for mode in ("default", "installed", "live-usb-ram-only", "desktop-usb-release",
+                     "desktop-usb-telegram", "live-telegram"):
             with self.subTest(mode=mode):
                 active = enabled(mode)
                 self.assertIn("command-stack", active)
