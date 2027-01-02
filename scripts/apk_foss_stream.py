@@ -250,7 +250,7 @@ def exercise(phone, read, android, apk, cert, package, totals, *, arm, cpus=2, c
         stopped = phone.frame("providers-" + str(attempt + 1),
                               lambda f: delta(installed, f, card, 35) > 0.025
                               and android["contrast"](f, (26, 265, 235, 287), 45) > 140
-                              and (not visual or retail.matches(f, retail.PENDING_ONE)))
+                              and (not visual or retail.completed(f)))
         if visual:
             visual.observed(phone, start)
         require(read(ref) == expected and read(copy) is None, "opening changed the registration")

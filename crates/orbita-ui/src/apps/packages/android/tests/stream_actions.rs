@@ -39,15 +39,34 @@ fn phone_stream_only_a_foreground_confirmation_installs_or_opens_a_large_apk() {
     let mut cx = context(&mut d, &mut requests);
     let mut app = Android::default();
     assert!(app.route(PATH, cx.sys));
-    for _ in 0..512 {
+    // Loading hands the source to the metadata card. Verification
+    // starts on the following poll, after the UI can display progress.
+    app.poll(&mut cx);
+    assert!(matches!(app.page, Page::Metadata { .. }));
+    assert!(app.stream.status().is_none());
+    app.event(&mut cx, Event::Confirm);
+    // The demo port has neither a verification worker nor a clock. In
+    // that case the card consumes one 64 KiB range per UI poll. Drive
+    // exactly one full pass over this version, even on a slow source.
+    assert_eq!(cx.sys.android_uptime_ms(), None);
+    let pages = source.range_len().unwrap().div_ceil(64 << 10);
+    for page in 0..pages {
         cx.ui.now += 0.016;
         app.poll(&mut cx);
         app.event(&mut cx, Event::Confirm);
-        if app.stream.status().is_some() {
-            break;
+        if let Page::Failed(error) = &app.page {
+            panic!("APK review failed at page {page} of {pages}: {error:?}");
+        }
+        if page + 1 < pages {
+            assert!(app.stream.status().is_none());
         }
     }
-    assert!(!app.stream.status().unwrap().registered);
+    assert!(
+        !app.stream
+            .status()
+            .expect("review after the final page")
+            .registered
+    );
     assert!(cx.sys.android_stream_catalog().unwrap().is_empty());
     let before = reads();
     cx.ui.now += 1.;

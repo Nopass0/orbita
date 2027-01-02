@@ -336,6 +336,11 @@ class Prologue(unittest.TestCase):
             item.samples.extend([50, 48, 17, 21])
             r = item.report(probe["APK"], probe["CERT"], 140)
             self.assertEqual("el0" in r, arm)
+            self.assertEqual(r["completed_label"], retail.COMPLETE)
+            self.assertEqual(r["stopped_label"], retail.STOPPED)
+            self.assertEqual((r["initialized_providers"], r["pending_providers"]), (4, 0))
+            self.assertIs(r["application_on_create"], False)
+            self.assertIs(r["activity"], False)
             self.assertNotIn("guest_open_ms", r)
             self.assertNotIn("calls", r)
             self.assertEqual(r["host_tap_to_frame_ns"]["open"], [48, 17])
@@ -345,7 +350,15 @@ class Prologue(unittest.TestCase):
         from hashlib import sha256
         black = sha256(bytes((234 - 26)*(287 - 225)*3)).hexdigest()
         frame = bytearray(480*1040*3)
-        self.assertFalse(retail.matches(frame, retail.PENDING_ONE))
+        self.assertFalse(retail.completed(frame))
+        header = sha256(bytes((268 - 26)*(287 - 225)*3)).hexdigest()
+        bottom = sha256(bytes((250 - 24)*(908 - 860)*3)).hexdigest()
+        with patch.object(retail, "COMPLETE", header), patch.object(retail, "STOPPED", bottom):
+            self.assertTrue(retail.completed(frame))
+            for x, y in [(267, 286), (249, 907)]:
+                sample = bytearray(frame)
+                sample[3*(480*y + x)] = 1
+                self.assertFalse(retail.completed(sample))
         self.assertFalse(retail.matches(frame[:-1], black))
         frame[33] = 234
         self.assertTrue(retail.matches(frame, black))

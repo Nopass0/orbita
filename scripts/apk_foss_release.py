@@ -7,21 +7,28 @@ import check_android_native as x86
 
 require = arm_fixture.require
 
-# Approved dark 480 x 1040 card. The rectangle contains only the two
-# status lines. It excludes file data, action buttons, clocks and pointers.
-# Both markers were cross-checked against two diagnostic openings.
+# Approved dark 480 x 1040 card. Verify both the onCreate count and
+# the separate warning that startup stopped before the Activity.
+# These rectangles exclude action buttons, clocks and pointers.
 INSTALLED = "772def9fc085e6d1254a00d1c0ed45f0f1b64bcc0eb36ce4f37af699ff34133b"
-PENDING_ONE = "6a1fd0e425a074c85205448c23de06b5b291345e95ea412badc3bc2322e22821"
+COMPLETE = "8609b031883646b8ece9ec70d860fb0be1268662b399706b42c36254f27cb82f"
+STOPPED = "ed211ecbc498e8f05f1f9429af77743ebc29a8b84dea8e94c8334a0a4db9be27"
 
 
-def matches(frame, expected):
+def matches(frame, expected, bounds=(26, 225, 234, 287)):
     """An intermediate drawing or any other stop must fail."""
     if len(frame) != 480 * 1040 * 3:
         return False
     data = sha256()
-    for y in range(225, 287):
-        data.update(frame[3*(480*y+26):3*(480*y+234)])
+    left, top, right, bottom = bounds
+    for y in range(top, bottom):
+        data.update(frame[3*(480*y+left):3*(480*y+right)])
     return data.hexdigest() == expected
+
+
+def completed(frame):
+    return (matches(frame, COMPLETE, (26, 225, 268, 287))
+            and matches(frame, STOPPED, (24, 860, 250, 908)))
 
 
 def boot(text, arm, totals, openings):
@@ -68,7 +75,9 @@ class Observations:
                 "incomplete release observations")
         report = dict(architecture="aarch64" if self.arm else "x86_64",
                       file_sha256=apk[2], certificate_sha256=cert, apk_bytes=apk[1],
-                      reference_bytes=size, pending_label=PENDING_ONE,
+                      reference_bytes=size, completed_label=COMPLETE, stopped_label=STOPPED,
+                      initialized_providers=4, pending_providers=0,
+                      application_on_create=False, activity=False,
                       host_tap_to_frame_ns=dict(install=self.samples[0], open=self.samples[1:3],
                                                 unlink=self.samples[3]))
         if self.arm:
