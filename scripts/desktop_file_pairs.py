@@ -45,17 +45,27 @@ def mapping(log, row, compact):
     row.update(image_pages=int(image[2]), image_regions=int(image[1]), fixed_shadows=int(table[1]))
 
 
-def summary(records, *, image=False):
+def summary(records, *, image=False, windows_first=False):
     """Fail closed if a cold boot, program, argument or memory check is missing."""
+    if windows_first and not image:
+        raise ValueError("fresh PE comparison requires both image policies")
     modes, orders = (IMAGES, IMAGE_ORDERS) if image else (MODES, ORDERS)
     expected = [(n, mode) for n, order in enumerate(orders, 1) for mode in order]
     if [(n, mode) for n, mode, _ in records] != expected:
         raise ValueError("missing or reordered pair")
     challenges = set()
     for _, mode, result in records:
-        if set(result) != {"Linux", "Windows"}:
+        expected_keys = {"Linux", "Windows", "boots"} if windows_first else {"Linux", "Windows"}
+        if set(result) != expected_keys:
             raise ValueError("expected both foreground processes")
         pe = result["Windows"]
+        if windows_first:
+            if (result["boots"] != 2 or pe.get("after_reboot") is not True
+                    or result["Linux"].get("pid") != 1 or pe.get("pid") != 1
+                    or "after_reboot" in result["Linux"]):
+                raise ValueError("expected one first command on each of two boots")
+        elif "after_reboot" in pe:
+            raise ValueError("unexpected separate Windows boot")
         words = pe["sent_arguments"]
         if (pe["direct"] is not True or pe["source"] != "/pkg/winhome.exe"
                 or pe["checked_arguments"] is not True or len(words) != 4
@@ -92,6 +102,9 @@ def measure(args):
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=False)
     image = bool(getattr(args, "compact", None))
+    windows_first = getattr(args, "windows_first", False)
+    if windows_first and not image:
+        raise ValueError("--windows-first needs --baseline and --compact")
     modes, orders = (IMAGES, IMAGE_ORDERS) if image else (MODES, ORDERS)
     paths = {k: getattr(args, k).resolve() for k in (*modes, "plain", "probe")}
     pins = {k: digest(v) for k, v in paths.items()}
@@ -105,10 +118,11 @@ def measure(args):
         dest = out / label
         disk = "probe" if probe else "plain"
         stack = "demand" if image else mode
+        extra = PROBE + ["--reboot"] if probe else (["--reboot"] if windows_first else [])
         subprocess.run(["bash", HERE / "qemu-ci-cpu.sh", "kvm"], check=True)
         subprocess.run([sys.executable, "-B", HERE / "qemu-desktop-files.py",
                         "--efi", paths[mode], "--pkg", paths[disk], "--cpu-accelerator", "kvm",
-                        "--out", dest, *BASE, *(PROBE + ["--reboot"] if probe else []),
+                        "--out", dest, *BASE, *extra,
                         "--stack-profile", stack if probe else "plain-" + stack],
                        check=True, timeout=350)
         if digest(paths[disk]) != pins[disk] or digest(paths[mode]) != pins[mode]:
@@ -118,6 +132,14 @@ def measure(args):
             mapping((dest / "serial.log").read_text(errors="replace"), result["Linux"], mode == "compact")
             if probe:
                 mapping((dest / "reboot.log").read_text(errors="replace"), result["LinuxReader"], mode == "compact")
+            elif windows_first:
+                # After the disk changes hands a clean kernel sees only the PE.
+                # The normal growth probe still ends with the Linux reader.
+                reboot = (dest / "reboot.log").read_text(errors="replace")
+                mapping(reboot, result["Windows"], False)
+                if (reboot.count("native: Windows ring3 pid=1 ") != 1
+                        or "native: Linux ring3" in reboot):
+                    raise ValueError("expected Windows first on the second boot")
             if mode == "compact":
                 mappings[label] = {
                     app: {key: result[app][key] for key in ("image_pages", "image_regions", "fixed_shadows")}
@@ -126,7 +148,7 @@ def measure(args):
         return result
 
     rows = [(n, m, boot(n, m)) for n, order in enumerate(orders, 1) for m in order]
-    comparison = summary(rows, image=image)
+    comparison = summary(rows, image=image, windows_first=windows_first)
     # Preserve the completed cold measurements independently. Never claim
     # a successful reboot or publish comparison.json before both readers.
     (out / "cold.json").write_text(json.dumps(comparison, indent=2) + "\n")
@@ -137,6 +159,8 @@ def measure(args):
                   pairs=comparison, hashes=pins)
     if image:
         report["compact_mappings"] = mappings
+        if windows_first:
+            report["windows_first"] = True
     text = json.dumps(report, indent=2) + "\n"
     (out / "comparison.json").write_text(text)
     print(text)
@@ -148,6 +172,8 @@ if __name__ == "__main__":
         parser.add_argument("--" + flag, type=Path, required=True)
     for flag in (*MODES, *IMAGES):
         parser.add_argument("--" + flag, type=Path)
+    parser.add_argument("--windows-first", action="store_true",
+                        help="reboot before each plain PE, preserving the Linux-written input")
     args = parser.parse_args()
     if {name for name in (*MODES, *IMAGES) if getattr(args, name)} not in (set(MODES), set(IMAGES)):
         parser.error("compare --eager with --demand or --baseline with --compact")

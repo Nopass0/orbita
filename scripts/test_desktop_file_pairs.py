@@ -124,6 +124,68 @@ class ColdPairs(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "inconsistent"):
             summary(rows, image=True)
 
+    def windows_rows(self):
+        rows = []
+        for n, mode, record in self.rows:
+            for row in record.values():
+                row.update(initial_bytes=32768, committed_bytes=32768, pid=1)
+            record["Windows"]["after_reboot"] = True
+            record["boots"] = 2
+            rows.append((n, "baseline" if mode == "eager" else "compact", record))
+        return rows
+
+    def test_both_programs_must_be_first_on_their_own_boot(self):
+        rows = self.windows_rows()
+        result = summary(rows, image=True, windows_first=True)
+        self.assertEqual(result["Windows"]["setup_us"]["compact_minus_baseline"], [-1, -2, -3, -4])
+        with self.assertRaisesRegex(ValueError, "requires both"):
+            summary(rows, windows_first=True)
+        with self.assertRaises(ValueError):
+            summary(rows, image=True)
+        standard = rows[0][2]
+        for row, key, bad in [(standard, "boots", 1),
+                              (standard["Windows"], "after_reboot", False),
+                              (standard["Windows"], "pid", 2),
+                              (standard["Linux"], "pid", 2)]:
+            with self.subTest(key=key, row=row):
+                with patch.dict(row, {key: bad}), self.assertRaisesRegex(ValueError, "first command"):
+                    summary(rows, image=True, windows_first=True)
+        standard["Linux"]["after_reboot"] = True
+        with self.assertRaises(ValueError):
+            summary(rows, image=True, windows_first=True)
+
+    def test_first_windows_rejects_mixed_or_unexpected_image_logs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            args = Namespace(out=root / "report", windows_first=True)
+            for key in ("baseline", "compact", "plain", "probe"):
+                path = root / key
+                path.write_text(key)
+                setattr(args, key, path)
+            rows = self.windows_rows()
+            pe = "native: Windows ring3 pid=1 calls=33 exit=0\n"
+
+            def guest(command, **kwargs):
+                if command[0] == "bash":
+                    return
+                self.assertEqual(command.count("--reboot"), 1)
+                self.assertIn("plain-demand", command)
+                dest = command[command.index("--out") + 1]
+                self.assertEqual(dest.name, "1-baseline")
+                dest.mkdir()
+                (dest / "desktop-files.json").write_text(json.dumps(rows[0][2]))
+                (dest / "serial.log").write_text("native: Linux ring3 pid=1 calls=13 exit=0\n")
+                (dest / "reboot.log").write_text(bad_log)
+
+            for n, bad_log in enumerate(["", pe + pe, pe + "native: Linux ring3 pid=2",
+                                         pe + "v2-image: pid=1", pe.replace("pid=1", "pid=2")]):
+                args.out = root / f"bad-{n}"
+                with patch("desktop_file_pairs.subprocess.run", side_effect=guest):
+                    with self.assertRaises(ValueError):
+                        measure(args)
+                self.assertFalse((args.out / "cold.json").exists())
+                self.assertFalse((args.out / "comparison.json").exists())
+
     def test_image_installation_must_match_the_linux_process_and_program(self):
         command = ("native: ORBIMG console bytes=1787 regions=3\n"
                    "v2-stack: pid=1 initial_bytes=32768 committed_bytes=425984 faults=2\n")
