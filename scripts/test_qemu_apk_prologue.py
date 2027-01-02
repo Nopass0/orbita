@@ -274,13 +274,13 @@ class Prologue(unittest.TestCase):
         stream = probe["apk_foss_stream"]
         for arm in (False, True):
             code, calls, steps = totals = stream.installed_totals(arm)
-            self.assertEqual(totals, (62608 if arm else 45681, 1820, 2392))
+            self.assertEqual(totals, (66240 if arm else 48254, 1826, 2399))
             boot = trace(arm)[:1 + int(arm)]
             records = boot + ["APK stream Install elapsed_ms=Some(100) result=Ok(None)"]
             for pid in (7, 8):
                 native = (f"ARM64 APK EL0 code={code} calls={calls} steps={steps}" if arm else
                           f"native: Android ring3 pid={pid} code={code} calls={calls} steps={steps} elapsed_ms=1")
-                records.extend((native, "APK stream Open elapsed_ms=Some(3) result=" + stream.COMPLETE))
+                records.extend((native, "APK stream Open elapsed_ms=Some(3) result=" + stream.ENTERED))
             records.append("APK stream Remove elapsed_ms=Some(0) result=Ok(None)")
             text = "\n".join(records)
             for n, end in enumerate((0, 1, 3, 5, 6)):
@@ -296,10 +296,12 @@ class Prologue(unittest.TestCase):
                 for changed in (records[:k] + records[k+1:], records[:k] + [records[k]] + records[k:]):
                     with self.assertRaises(RuntimeError):
                         stream.trace("\n".join(changed), arm, totals, 4)
-            for old, new in (("Install", "Remove"), ("Some(3)", "None"), ("count: 4", "count: 1"),
-                             (stream.COMPLETE, "Ok(Some(Created))"), (stream.COMPLETE, "Ok(Some(Attached))"),
-                             ("calls=1820 steps=2392", "calls=88 steps=113"), ("calls=", "lost="),
-                             (stream.COMPLETE, 'Ok(Some(Exception { method: 779, unit: 139, message: "SDK 0" }))')):
+            for old, new in (("Install", "Remove"), ("Some(3)", "None"), ("providers: 4", "providers: 1"),
+                             ("pending: 9492", "pending: 9491"), ("method: 9446", "method: 9447"),
+                             (stream.ENTERED, "Ok(Some(ProvidersComplete { count: 4 }))"),
+                             (stream.ENTERED, "Ok(Some(Created))"), (stream.ENTERED, "Ok(Some(Attached))"),
+                             ("calls=1826 steps=2399", "calls=88 steps=113"), ("calls=", "lost="),
+                             (stream.ENTERED, 'Ok(Some(Exception { method: 779, unit: 139, message: "SDK 0" }))')):
                 with self.assertRaises(RuntimeError):
                     stream.trace(text.replace(old, new), arm, totals, 4)
             with self.assertRaises(RuntimeError):

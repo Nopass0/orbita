@@ -5,6 +5,8 @@ use super::*;
 #[cfg(feature = "stream-launch")]
 #[path = "create_inherited.rs"]
 mod inherited;
+#[cfg(feature = "stream-launch")]
+pub(crate) use inherited::Inherited;
 #[cfg(all(test, feature = "stream-launch", any(unix, windows)))]
 pub(super) use inherited::tests::check as check_inherited;
 
@@ -22,6 +24,37 @@ pub(crate) struct Declaration {
     pub inherited: Option<alloc::boxed::Box<inherited::Inherited>>,
 }
 
+#[cfg(feature = "stream-launch")]
+impl Bootstrap {
+    // A complete inherited callback may follow the final declared
+    // provider. A caller must also verify all returns before entering it.
+    pub(crate) fn inherited_target(&self, providers: &ProviderStart) -> Result<Option<&Inherited>> {
+        let Some(discovery) = &providers.discovery else {
+            return Ok(None);
+        };
+        let lifecycle = self
+            .attach
+            .as_ref()
+            .and_then(|a| a.lifecycle.as_ref())
+            .ok_or(Bad)?;
+        if discovery.index.checked_add(1) != Some(lifecycle.providers.len()) {
+            return Ok(None);
+        }
+        let Some(callback) = &lifecycle.callback else {
+            return Ok(None);
+        };
+        let Some(body) = &callback.inherited else {
+            return Ok(None);
+        };
+        if callback.linked || self.bindings.iter().any(|m| m.id == callback.id) {
+            return Err(Bad);
+        }
+        let loader = self.loader()?;
+        loader.primary_class(&callback.owner, callback.owner_type)?;
+        body.validate(callback.id, loader)?;
+        Ok(Some(body))
+    }
+}
 pub(super) fn link(
     plan: &mut Bootstrap,
     chain: &[&StartupClass],

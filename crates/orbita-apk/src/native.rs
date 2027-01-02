@@ -163,11 +163,26 @@ impl Image {
         methods: &[Option<Method>],
         tail: &[Option<Method>],
     ) -> Result<Self> {
+        Self::compile_linked(methods, tail, &[])
+    }
+
+    // The callback follows the provider tail so that enabling it leaves
+    // every existing trusted method number and return site unchanged.
+    pub(crate) fn compile_linked(
+        methods: &[Option<Method>],
+        tail: &[Option<Method>],
+        callbacks: &[Option<Method>],
+    ) -> Result<Self> {
         let mut code = Vec::new();
         emit::gate(&mut code, 0);
         emit::gate(&mut code, u32::MAX);
-        let mut sites = Vec::with_capacity(methods.len().checked_add(tail.len()).ok_or(Bad)?);
-        for body in methods.iter().chain(tail) {
+        let count = methods
+            .len()
+            .checked_add(tail.len())
+            .and_then(|n| n.checked_add(callbacks.len()))
+            .ok_or(Bad)?;
+        let mut sites = Vec::with_capacity(count);
+        for body in methods.iter().chain(tail).chain(callbacks) {
             sites.push(match body {
                 Some(method) => emit::method(&mut code, method)?,
                 None => Vec::new(),

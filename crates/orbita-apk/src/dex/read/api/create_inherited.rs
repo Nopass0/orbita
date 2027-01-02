@@ -75,12 +75,25 @@ struct Bindings {
     owners: BTreeMap<u16, String>,
 }
 
+pub(crate) struct Setup {
+    pub receiver: u16,
+    pub context: u16,
+    pub getter: u16,
+    pub parent: u16,
+    pub flag: u16,
+    pub owner: u16,
+    pub initializer: u16,
+    pub site: usize,
+    pub unit: usize,
+}
+
 pub(crate) struct Inherited {
-    method: usize,
-    at: usize,
-    units: usize,
+    pub method: usize,
+    pub at: usize,
+    pub units: usize,
     end: usize,
-    body: Method,
+    pub setup: Setup,
+    pub methods: Vec<Option<Method>>,
     regions: [Region; 4],
     edges: early::Edges,
     names: Bindings,
@@ -159,7 +172,7 @@ impl Inherited {
             names: Bindings::default(),
             classes: BTreeMap::new(),
         };
-        let (ranges, loader, native) = c.callback()?;
+        let (ranges, loader, native, setup) = c.callback()?;
         if c.pc != units {
             return Err(Bad);
         }
@@ -182,7 +195,8 @@ impl Inherited {
             at,
             units,
             end,
-            body,
+            setup,
+            methods: vec![Some(body)],
             regions,
             edges,
             names: c.names,
@@ -191,10 +205,23 @@ impl Inherited {
         })
     }
 
+    pub(crate) fn body(&self) -> Result<&Method> {
+        self.methods.first().and_then(Option::as_ref).ok_or(Bad)
+    }
+    pub(crate) fn allows(&self, entry: usize, site: usize, cost: usize, writes: u64) -> bool {
+        self.edges.allows(self.method, entry, site, cost, writes)
+    }
+    pub(crate) fn settings_owner(&self) -> Result<&str> {
+        self.names
+            .owners
+            .get(&self.setup.owner)
+            .map(String::as_str)
+            .ok_or(Bad)
+    }
     pub(crate) fn validate(&self, id: usize, loader: &SignedClassPath) -> Result<()> {
         if self.method != id
             || self.at + 16 + self.units * 2 >= self.end
-            || self.body.ops.is_empty()
+            || self.body()?.ops.is_empty()
             || self.names.imports.get(&self.loader.method) != Some(&self.loader)
             || self.names.imports.get(&self.native.method) != Some(&self.native)
             || self.loader.kind != Dispatch::Static
@@ -236,11 +263,12 @@ impl Inherited {
     }
     #[cfg(all(test, any(unix, windows)))]
     pub(crate) fn generated_sizes(&self) -> (usize, usize) {
+        let existing = self.body().unwrap();
         let body = Method {
-            registers: self.body.registers,
+            registers: existing.registers,
             params: 1,
             pairs: 0,
-            ops: self.body.ops.clone(),
+            ops: existing.ops.clone(),
             guard: None,
         };
         let expected = body
@@ -261,7 +289,7 @@ impl Inherited {
         crate::native::method_sizes(body, expected)
     }
     pub(crate) fn report(&self, out: &mut dyn core::fmt::Write) -> Result<()> {
-        writeln!(out,"APK prologue Application pending=1/{} units={} ops={} handlers={} imports={} literals={} loader={} native={} entered=false",
-            self.method,self.units,self.body.ops.len(),self.regions.len(),self.names.imports.len(),self.names.literals.len(),self.loader.method,self.native.method).map_err(|_|Bad)
+        writeln!(out,"APK prologue Application linked=1/{} units={} ops={} handlers={} imports={} literals={} loader={} native={}",
+            self.method,self.units,self.body()?.ops.len(),self.regions.len(),self.names.imports.len(),self.names.literals.len(),self.loader.method,self.native.method).map_err(|_|Bad)
     }
 }

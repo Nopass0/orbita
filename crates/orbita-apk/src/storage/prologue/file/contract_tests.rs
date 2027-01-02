@@ -186,7 +186,7 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert!(body.validate(9445,plan.loader()?).is_err());
         let mut evidence=String::new();
         body.report(&mut evidence)?;
-        assert_eq!(evidence,"APK prologue Application pending=1/9446 units=273 ops=126 handlers=4 imports=28 literals=8 loader=12133 native=13016 entered=false\n");
+        assert_eq!(evidence,"APK prologue Application linked=1/9446 units=273 ops=126 handlers=4 imports=28 literals=8 loader=12133 native=13016\n");
         let sizes=body.generated_sizes();
         assert_eq!(sizes,(2573,3632));
         std::println!("{evidence}Application native sizes {sizes:?}");
@@ -772,7 +772,16 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert_eq!(binding.strategy,12751);
         assert_eq!(binding.strategy_name,"getPathStrategy");
         assert_eq!(initial.create_id(),12757);
-        assert_eq!(full.code().len()-6561,39120);
+        assert_eq!(full.code().len()-6561,39120+2573);
+        let setup=&body.setup;
+        assert_eq!((setup.receiver,setup.context,setup.getter,setup.parent),(774,771,9425,41));
+        assert_eq!((setup.flag,setup.site,setup.unit,setup.initializer),(802,7,13,9492));
+        assert_eq!(body.settings_owner()?,"Lorg/telegram/messenger/BuildVars;");
+        assert!(body.allows(4,6,2,0));
+        assert!(!body.allows(4,5,2,0));
+        assert!(!body.allows(4,6,2,1));
+        assert!(body.allows(7,7,1,0));
+        assert!(!body.allows(7,8,2,0));
         assert_eq!(full.starts.load(Ordering::Relaxed),0);
         let (ids, pending)=initial.ids();
         assert_eq!(ids,[12742,12743]);
@@ -788,7 +797,7 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert!(plan.checked_attach_contract(19).is_err());
         assert!(ordinary.provider_target()?.is_some());
         assert_eq!(original.starts.load(Ordering::Relaxed),0);
-        std::println!("provider process has {} native bytes, one hundred and thirty-four complete methods appended, no host entry",full.code().len());
+        std::println!("provider process has {} native bytes, 134 provider methods and one complete Application callback appended, no host entry",full.code().len());
         Ok((0,String::new()))
     }).unwrap();
     assert!(constructed);

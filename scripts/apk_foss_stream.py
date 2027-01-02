@@ -10,13 +10,13 @@ import check_android_native as x86
 
 require = arm_fixture.require
 MARK = "APK stream "
-COMPLETE = "Ok(Some(ProvidersComplete { count: 4 }))"
+ENTERED = "Ok(Some(ApplicationEntered { providers: 4, method: 9446, pending: 9492 }))"
 ACTIONS = ("Install", "Open", "Open", "Remove")
 
 
 def installed_totals(arm):
     """Installed open runs the signed Application and verified provider chain."""
-    return (62608 if arm else 45681, 1820, 2392)
+    return (66240 if arm else 48254, 1826, 2399)
 
 
 def receipt(apk, cert, package):
@@ -62,7 +62,7 @@ def trace(text, arm, totals, count):
             require(match and len(times) < count and match[1] == ACTIONS[len(times)],
                     "unexpected, repeated or incomplete card action")
             opening = match[1] == "Open"
-            require(pending == opening and match[3] == (COMPLETE if opening else "Ok(None)"),
+            require(pending == opening and match[3] == (ENTERED if opening else "Ok(None)"),
                     "missing native event or unexpected stop")
             times.append(int(match[2]))
             pending = False
@@ -304,4 +304,6 @@ def exercise(phone, read, android, apk, cert, package, totals, *, arm, cpus=2, c
             "guest_scan": scan, "guest_install_ms": times[0], "guest_open_ms": times[1:3], "guest_unlink_ms": times[3],
             "code_bytes": totals[0], "calls": totals[1], "steps": totals[2], "dex_files": 6,
             "platform_sdk": 0, "attach_api": 19, "initialized_providers": 4, "pending_providers": 0,
+            "application_on_create_entered": True, "application_on_create_returned": False,
+            "application_callback": [1, 9446], "application_pending_method": [1, 9492],
             "application_on_create": False, "activity": False}

@@ -17,6 +17,8 @@ use core::fmt::Write;
 mod create;
 mod early;
 #[cfg(feature = "stream-launch")]
+mod opening;
+#[cfg(feature = "stream-launch")]
 mod provider;
 pub(crate) use early::Contract;
 #[cfg(all(test, feature = "stream-launch"))]
@@ -44,6 +46,16 @@ pub enum StreamStop {
     ProvidersComplete {
         /// Number of actual onCreate returns verified for this event.
         count: usize,
+    },
+    /// A verified Application.onCreate entered after all provider
+    /// callbacks returned. The callback itself is still suspended.
+    ApplicationEntered {
+        /// Number of completed provider callbacks.
+        providers: usize,
+        /// Inherited application method in the primary DEX.
+        method: usize,
+        /// Next required method in that same DEX.
+        pending: usize,
     },
     /// The entire Application.onCreate callback returned. No Activity has been entered.
     Created,
@@ -162,6 +174,8 @@ struct Event<'a> {
     #[cfg(feature = "stream-launch")]
     provider: Option<provider::State>,
     #[cfg(feature = "stream-launch")]
+    opening: Option<opening::Opening>,
+    #[cfg(feature = "stream-launch")]
     provider_xml: Option<crate::providers::Document<'a>>,
 }
 
@@ -183,6 +197,8 @@ impl<'a> Event<'a> {
             installed_contract: None,
             #[cfg(feature = "stream-launch")]
             provider: None,
+            #[cfg(feature = "stream-launch")]
+            opening: None,
             #[cfg(feature = "stream-launch")]
             provider_xml: None,
         }
@@ -230,7 +246,9 @@ impl<'a> Event<'a> {
                 let stop = self.after_attach()?;
                 if matches!(
                     stop,
-                    StreamStop::Providers { .. } | StreamStop::Dependency { .. }
+                    StreamStop::Providers { .. }
+                        | StreamStop::Dependency { .. }
+                        | StreamStop::ApplicationEntered { .. }
                 ) {
                     status = 2;
                 }
@@ -661,6 +679,15 @@ impl<'a> Event<'a> {
 
     fn report(self) -> Result<String> {
         let completed = self.completed()?;
+        #[cfg(feature = "stream-launch")]
+        if let Some(run) = &self.opening {
+            let target = self.plan.provider_target()?.ok_or(Bad)?;
+            let body = self.plan.inherited_target(target)?.ok_or(Bad)?;
+            if self.phase != Phase::SuperCreated {
+                return Err(Bad);
+            }
+            run.validate(body, self.provider.as_ref().ok_or(Bad)?.completed())?;
+        }
         if self.installed_contract.is_some() {
             // after_attach validated any provider returns with the same
             // signed XML. Phone consumes that boundary without a transcript.
@@ -727,6 +754,14 @@ impl<'a> Event<'a> {
             )
             .map_err(|_| Bad)?;
         }
+        let entered = self.entries.len();
+        #[cfg(feature = "stream-launch")]
+        let entered = if let Some(run) = &self.opening {
+            calls += run.calls;
+            entered + 1
+        } else {
+            entered
+        };
         if let Some(implemented) = self.implements {
             let interface = plan.interface.as_ref().ok_or(Bad)?;
             writeln!(
@@ -756,7 +791,7 @@ impl<'a> Event<'a> {
                 out,
                 "APK prologue factory returned={} entered={} completed={} calls={calls} steps={} stores={} code={}",
                 plan.classes[0].owner.escape_default(),
-                self.entries.len(),
+                entered,
                 completed,
                 self.capacity-self.fuel,
                 self.stores.len()+extra,
@@ -805,7 +840,7 @@ impl<'a> Event<'a> {
                 (Phase::Attached, _) => {
                     out.push_str("APK prologue attachBaseContext returned. No installation, permissions or Activity.");
                 }
-                (Phase::ProvidersChecked, _) => {
+                (Phase::ProvidersChecked | Phase::SuperCreated, _) => {
                     let names = &attach.lifecycle.as_ref().ok_or(Bad)?.providers;
                     #[cfg(any(test, feature = "startup-probe"))]
                     if attach.contract.is_some() {
@@ -864,6 +899,7 @@ impl<'a> Event<'a> {
                                     .and_then(|c| c.inherited.as_ref())
                             {
                                 body.report(&mut out)?;
+                                self.opening.as_ref().ok_or(Bad)?.report(body, &mut out)?;
                             }
                             write!(out,"APK prologue providers={} initialized={initialized} pending={remaining}. No provider published or Activity.",names.len()).map_err(|_|Bad)?;
                         } else {
@@ -956,8 +992,15 @@ pub(crate) fn test_pinned_event(plan: &Bootstrap, ordinary: bool) -> Result<(u32
         worker.position()
     );
     let (status, report, stop) = result?;
-    assert_eq!(stop, Some(StreamStop::ProvidersComplete { count: 4 }));
-    assert_eq!(worker.position(), (1820, Some((42, 14))));
+    assert_eq!(
+        stop,
+        Some(StreamStop::ApplicationEntered {
+            providers: 4,
+            method: 9446,
+            pending: 9492
+        })
+    );
+    assert_eq!(worker.position(), (1826, Some((151, 7))));
     Ok((status, report))
 }
 

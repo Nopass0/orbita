@@ -29,7 +29,7 @@ pub(in crate::dex::read::api::directory::bootstrap) fn check(
     let link = |t: &Tables<'_>| Inherited::link(index, t, chain, &owner.owner, callback, bindings);
     let body = link(unit).unwrap();
     assert_eq!(
-        (body.method, body.units, body.body.ops.len()),
+        (body.method, body.units, body.body().unwrap().ops.len()),
         (9446, 273, 126)
     );
     assert_eq!(
@@ -37,9 +37,9 @@ pub(in crate::dex::read::api::directory::bootstrap) fn check(
         [None, Some(EXCEPTION), Some(LINK_ERROR), Some(EXCEPTION)]
     );
     assert_eq!((body.loader.method, body.native.method), (12133, 13016));
-    let last = body.body.ops.len() - 1;
+    let last = body.body().unwrap().ops.len() - 1;
     assert!(matches!(
-        body.body.ops[last],
+        body.body().unwrap().ops[last],
         Op::Startup(StartupOp::Throw(_, 272))
     ));
     for region in &body.regions {

@@ -6,14 +6,14 @@ use crate::activity::prologue::test_pinned_event;
 fn checked(plan: &Bootstrap, ordinary: bool) -> Result<(u32, String)> {
     let (status, text) = test_pinned_event(plan, ordinary)?;
     std::println!("verified signed native event status={status} ordinary={ordinary}\n{text}");
-    assert_eq!(status, 0);
+    assert_eq!(status, 2);
     if ordinary {
         assert!(text.is_empty());
         return Ok((status, text));
     }
     let code = plan.native_image()?.code().len();
     assert!(text.contains(&alloc::format!(
-        "entered=13 completed=13 calls=1820 steps=2392 stores=10 code={code}"
+        "entered=14 completed=13 calls=1826 steps=2399 stores=12 code={code}"
     )));
     assert!(text.contains("defer_resume=3/18884 calls=12 steps=12 component=24718 calls=3 steps=3 query=24715 calls=7 steps=8"));
     assert!(text.contains(
@@ -33,7 +33,10 @@ fn checked(plan: &Bootstrap, ordinary: bool) -> Result<(u32, String)> {
     assert!(text.contains("provider observer_pop=3/21433 calls=5 steps=6 size=64224 remove=64219 parent=1 compare=21398 difference=0"));
     assert!(text.contains("provider observer_sync=3/21437 observers=1 eldest=10292 inherited=10329 calls=2 steps=2 newest=10295 inherited=10335 calls=2 steps=2 get_value=64553 target=10309 calls=4 steps=4"));
     assert!(text.contains("provider registry_add=3/21420 calls=43 steps=59"));
-    assert!(text.contains("Application pending=1/9446 units=273 ops=126 handlers=4 imports=28 literals=8 loader=12133 native=13016 entered=false"));
+    assert!(text.contains("Application entered=1/9446 calls=6 steps=7 completed=false providers=4 receiver=774 context=771 getter=9425 super=41 field=802 unit=13 waiting=1/9492 Lorg/telegram/messenger/BuildVars;-><clinit>()V"));
+    assert!(text.contains("field=774 applicationLoaderInstance=Application"));
+    assert!(text.contains("field=771 applicationContext=Application"));
+    assert!(text.contains("Application linked=1/9446 units=273 ops=126 handlers=4 imports=28 literals=8 loader=12133 native=13016"));
     assert!(text.contains("provider returned=3/24726 result=true cache_get=64561 hits=1 cached=2 visiting=0 startup_ended_step=2384"));
     assert_eq!(
         text.matches("APK prologue initialized provider=").count(),

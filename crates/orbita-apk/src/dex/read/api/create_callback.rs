@@ -5,14 +5,14 @@ use Dispatch::*;
 type RegionSites = (Point, Point, Point);
 
 impl Cursor<'_, '_> {
-    fn context(&mut self) -> Result<Operand> {
-        self.invoke(
+    fn context(&mut self) -> Result<(Operand, u16)> {
+        let target = self.invoke(
             0x6e,
             Inherited("getApplicationContext"),
             &[self.this],
             "()Landroid/content/Context;",
         )?;
-        self.result(0x0c)
+        Ok((self.result(0x0c)?, target.method))
     }
     fn clock(&mut self) -> Result<(Operand, Operand)> {
         self.platform(CLOCK, "elapsedRealtime", &[], "()J")?;
@@ -172,21 +172,46 @@ impl Cursor<'_, '_> {
         Ok(())
     }
 
-    pub(super) fn callback(&mut self) -> Result<([RegionSites; 4], Target, Target)> {
-        self.store(self.this, 0x69, self.callback, 9)?;
+    pub(super) fn callback(&mut self) -> Result<([RegionSites; 4], Target, Target, Setup)> {
+        let receiver = self.store(self.this, 0x69, self.callback, 9)?;
         let first = self.mark();
-        let read = self.context()?;
+        let (read, getter) = self.context()?;
         let context = self.store(read, 0x69, CONTEXT, 0x49)?;
         let limit = self.mark();
         let ok = self.jump()?;
         let problem = self.mark();
         self.catch()?;
         self.target(ok)?;
-        self.platform(APPLICATION, "onCreate", &[self.this], "()V")?;
+        let parent = self
+            .platform(APPLICATION, "onCreate", &[self.this], "()V")?
+            .method;
         let owner = (first, limit, problem);
+        let access = self.mark();
         let (enabled, flag) = self.read(0x63)?;
         let declaring = self.unit.d.u16(self.fields.at(usize::from(flag))?)?;
         self.field(flag, self.unit.class(declaring)?, "Z", 9)?;
+        let init = self
+            .class(declaring as u16)?
+            .method("<clinit>", "()V")
+            .ok_or(Bad)?;
+        if init.access != 0x10008
+            || !init.direct
+            || init.code_offset.is_none()
+            || init.code_units == 0
+        {
+            return Err(Bad);
+        }
+        let setup = Setup {
+            receiver,
+            context,
+            getter,
+            parent,
+            flag,
+            owner: declaring as u16,
+            initializer: init.id,
+            site: access.op,
+            unit: access.pc,
+        };
         let zero = self.zero()?;
         let skip = self.branch(0x38, enabled)?;
         let builder = self.builder()?;
@@ -224,7 +249,10 @@ impl Cursor<'_, '_> {
         let version_code = (first, limit, problem);
         let current = self.read_known(0x62, context)?;
         let attached = self.branch(0x39, current)?;
-        let fallback = self.context()?;
+        let (fallback, second) = self.context()?;
+        if second != getter {
+            return Err(Bad);
+        }
         if self.store(fallback, 0x69, CONTEXT, 0x49)? != context {
             return Err(Bad);
         }
@@ -320,6 +348,7 @@ impl Cursor<'_, '_> {
             ],
             loader,
             native,
+            setup,
         ))
     }
 }

@@ -10,6 +10,8 @@ mod attach;
 #[path = "create.rs"]
 mod create;
 pub(crate) use attach::{Attachment, Origin};
+#[cfg(feature = "stream-launch")]
+pub(crate) use create::Inherited;
 #[path = "early.rs"]
 mod early;
 #[cfg(feature = "stream-launch")]
@@ -81,6 +83,8 @@ pub(crate) enum StaticValue {
     Int(i32),
     Long(i64),
     Null,
+    #[cfg(feature = "stream-launch")]
+    Application,
 }
 
 pub(crate) struct Slot {
@@ -111,8 +115,8 @@ pub(crate) struct Bootstrap {
     pub bindings: Vec<Binding>,
     pub methods: Vec<Option<Method>>,
     #[cfg(feature = "stream-launch")]
-    // The second member binds the cached entry table to its provider tail.
-    image: core::cell::OnceCell<(crate::native::Image, usize)>,
+    // Both tail lengths belong to the cached entry table.
+    image: core::cell::OnceCell<(crate::native::Image, (usize, usize))>,
 }
 
 impl Bootstrap {
@@ -128,16 +132,23 @@ impl Bootstrap {
             Ok(())
         };
         check()?;
-        let tail = self
-            .provider_target()?
+        let providers = self.provider_target()?;
+        let tail = providers
             .map(ProviderStart::process_methods)
             .unwrap_or_default();
+        let callbacks = providers
+            .map(|p| self.inherited_target(p))
+            .transpose()?
+            .flatten()
+            .map(|callback| callback.methods.as_slice())
+            .unwrap_or_default();
+        let layout = (tail.len(), callbacks.len());
         if let Some((image, linked)) = self.image.get() {
-            return (*linked == tail.len()).then_some(image).ok_or(Error::Changed);
+            return (*linked == layout).then_some(image).ok_or(Error::Changed);
         }
-        let image = crate::native::Image::compile_with(&self.methods, tail)?;
+        let image = crate::native::Image::compile_linked(&self.methods, tail, callbacks)?;
         check()?;
-        self.image.set((image, tail.len())).map_err(|_| Error::State)?;
+        self.image.set((image, layout)).map_err(|_| Error::State)?;
         self.image.get().map(|(image, _)| image).ok_or(Error::State)
     }
 

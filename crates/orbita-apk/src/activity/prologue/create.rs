@@ -26,7 +26,7 @@ impl Event<'_> {
                 let target = self.plan.provider_target()?.ok_or(Bad)?;
                 self.construct_provider(target)?;
                 let state = self.provider.as_ref().ok_or(Bad)?;
-                if self.installed_contract.is_some() {
+                if self.installed_contract.is_some() || state.completed() == count {
                     // Validate the same returns and XML cursor as the console
                     // without building a transcript or inflating a second XML.
                     let at = state.report(target, &mut provider::Validate)?;
@@ -43,17 +43,9 @@ impl Event<'_> {
             self.phase = Phase::ProvidersChecked;
             if count == 0 {
                 #[cfg(feature = "stream-launch")]
-                if let Some(callback) = &lifecycle.callback
-                    && let Some(body) = &callback.inherited
-                {
-                    let context = self.checked_context()?;
-                    context
-                        .loader
-                        .primary_class(&callback.owner, callback.owner_type)?;
-                    body.validate(callback.id, context.loader)?;
+                if let Some(stop) = self.start_application()? {
+                    return Ok(stop);
                 }
-                // The installed attach contract never grants entry to
-                // Application.onCreate, even once all providers returned.
                 return Ok(StreamStop::ProvidersComplete {
                     count: lifecycle.providers.len(),
                 });
@@ -114,8 +106,20 @@ impl Event<'_> {
                 .callback
                 .as_ref()
                 .is_some_and(|c| c.linked && c.id == id)
-            || args != [Value::Application]
+            || (self.phase == Phase::Creating && target != Call::AppCreate)
         {
+            return Err(Bad);
+        }
+        self.framework_creation(target, args)
+    }
+    // Only a caller with a verified body and a bound context can dispatch
+    // here. An inherited callback can fetch its context before calling super.
+    pub(super) fn framework_creation(
+        &mut self,
+        target: Call,
+        args: &[Value],
+    ) -> Result<Option<Value>> {
+        if args != [Value::Application] {
             return Err(Bad);
         }
         self.checked_context()?;
@@ -124,7 +128,9 @@ impl Event<'_> {
                 self.phase = Phase::SuperCreated;
                 Ok(None)
             }
-            (Phase::SuperCreated, Call::ApplicationContext) => Ok(Some(Value::Application)),
+            (Phase::Creating | Phase::SuperCreated, Call::ApplicationContext) => {
+                Ok(Some(Value::Application))
+            }
             (Phase::SuperCreated, Call::GetClassLoader) => Ok(Some(Value::PackageLoader)),
             (Phase::SuperCreated, Call::GetClass) => {
                 self.plan.application_class()?;

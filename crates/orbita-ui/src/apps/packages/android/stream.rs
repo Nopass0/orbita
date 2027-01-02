@@ -323,7 +323,7 @@ impl Status<'_> {
             Some(StreamStop::Providers { .. }) => {
                 l.text("Нужен запуск провайдеров", "Providers required")
             }
-            Some(StreamStop::ProvidersComplete { .. }) => {
+            Some(StreamStop::ProvidersComplete { .. } | StreamStop::ApplicationEntered { .. }) => {
                 l.text("Провайдеры завершили запуск", "Providers finished startup")
             }
             Some(StreamStop::Created) => l.text("onCreate завершён", "onCreate returned"),
@@ -380,6 +380,14 @@ impl Status<'_> {
             StreamStop::Attached | StreamStop::Created => return rows,
             StreamStop::Providers { count } => format!("ContentProvider × {count}"),
             StreamStop::ProvidersComplete { count } => format!("onCreate × {count}"),
+            StreamStop::ApplicationEntered {
+                providers,
+                method,
+                pending,
+            } => {
+                rows.push(format!("onCreate × {providers}"));
+                format!("Application.onCreate #{method} → #{pending}")
+            }
             StreamStop::Dependency {
                 method,
                 owner,
@@ -482,6 +490,41 @@ fn provider_returns_keep_the_application_and_activity_boundary_visible() {
     );
 }
 
+#[cfg(test)]
+#[test]
+fn inherited_callback_entry_never_claims_callback_return_or_activity() {
+    let stop = StreamStop::ApplicationEntered {
+        providers: 4,
+        method: 9446,
+        pending: 9492,
+    };
+    let status = Status {
+        registered: true,
+        deleting: false,
+        stopped: Some(&stop),
+    };
+    assert_eq!(
+        status.heading(Language::Russian),
+        "Провайдеры завершили запуск"
+    );
+    assert_eq!(
+        status.details(50),
+        ["onCreate × 4", "Application.onCreate #9446 → #9492"]
+    );
+    assert_eq!(
+        status.note(Language::English, Color::WHITE, Color::BLACK).1,
+        "Activity was not reached"
+    );
+    let returned = StreamStop::Created;
+    let completed = Status {
+        stopped: Some(&returned),
+        ..status
+    };
+    assert_ne!(
+        status.heading(Language::English),
+        completed.heading(Language::English)
+    );
+}
 #[cfg(test)]
 #[test]
 fn a_local_dex_check_still_presents_one_busy_frame() {
