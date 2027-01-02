@@ -295,6 +295,8 @@ impl Program {
             ))]
             image: None,
             device: Default::default(),
+            zone: Default::default(),
+            zone_lookup: None,
             viewport: None,
             battery: None,
             network: None,

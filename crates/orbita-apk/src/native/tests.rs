@@ -2687,3 +2687,57 @@ fn main_queue_shared_task_paths_match_both_native_targets() {
     assert_eq!((repeat.0 + init.0, repeat.1 + init.1), (43, 55));
     assert_eq!([run, first, last], [(6, 6), (12, 17), (12, 16)]);
 }
+
+#[test]
+fn meridian_time_calls_and_wide_pairs_use_native_service_sites() {
+    use crate::dex::{Call, CivilOp};
+    let package =
+        crate::Package::inspect(include_bytes!("../../tests/meridian/Meridian.apk").to_vec())
+            .unwrap();
+    package.installable().unwrap();
+    let p = package.program.as_ref().unwrap();
+    let sites = inherited_services(p);
+    let count = bounded_event_counter(p, &sites, 160);
+    let home = &p.screens[&p.entry];
+    let tap = p.xml_clicks[&home.init]["show"];
+    let mut kinds = Vec::new();
+    for (id, method) in p.methods.iter().enumerate() {
+        if let Some(method) = method {
+            for (pc, op) in method.ops.iter().enumerate() {
+                if let Op::Invoke {
+                    target: Call::Civil(kind),
+                    ..
+                } = op
+                {
+                    assert!(sites[id][pc]);
+                    kinds.push(*kind);
+                }
+            }
+        }
+    }
+    for kind in [
+        CivilOp::DateInit,
+        CivilOp::DateMillis,
+        CivilOp::GetDate,
+        CivilOp::DateSet,
+        CivilOp::Millis,
+        CivilOp::Get,
+        CivilOp::SetZone,
+        CivilOp::SetDate,
+        CivilOp::DateBefore,
+    ] {
+        assert!(kinds.contains(&kind));
+    }
+    let path = [
+        count(home.init, &[]),
+        count(home.create, &[]),
+        count(tap, &[false, false, false, true]),
+        count(tap, &[true, false, true, false, true]),
+        count(tap, &[true, true, true, false, true]),
+        count(tap, &[false, true, false, true]),
+    ];
+    assert_eq!(
+        path,
+        [(5, 6), (10, 12), (70, 85), (66, 83), (65, 80), (64, 78)]
+    );
+}

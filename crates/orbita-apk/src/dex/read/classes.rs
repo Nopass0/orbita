@@ -693,6 +693,9 @@ pub(super) fn read(
                     (false, collections::SET | collections::HASH_SET) if screen => {
                         Field::Group(GroupKind::HashSet)
                     }
+                    (false, ty) if screen && TimeKind::field(ty).is_some() => {
+                        Field::Time(TimeKind::field(ty).ok_or(Bad)?)
+                    }
                     (false, collections::ATOMIC) if screen => Field::Group(GroupKind::Atomic),
                     (false, ty @ (collections::NUMBER | collections::FLAG)) if screen => {
                         Field::Group(GroupKind::Scalar(ScalarKind::of(ty).ok_or(Bad)?))

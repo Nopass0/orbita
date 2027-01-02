@@ -141,6 +141,9 @@ impl Compiler<'_> {
                 0x04 => long(Long::Move(x()?, y()?))?,
                 0x05 => long(Long::Move(a()?, self.reg(take()?)?))?,
                 0x06 if high == 0 => long(Long::Move(self.reg(take()?)?, self.reg(take()?)?))?,
+                0x0a | 0x0c if matches!(ops.last(), Some(Op::Invoke { target: Call::Civil(op), .. }) if op.object() != (code == 0x0c)) => {
+                    return Err(Bad);
+                }
                 0x0a | 0x0c if matches!(ops.last(), Some(Op::Invoke { target:Call::Looper(op), .. }) if op.object_result() != (code == 0x0c)) =>
                 {
                     return Err(Bad);
@@ -491,6 +494,10 @@ impl Compiler<'_> {
                         Op::NewBundle(a()?)
                     } else if ty == intents::INTENT {
                         Op::NewIntent(a()?)
+                    } else if ty == civil::DATE {
+                        Op::NewTime(a()?, TimeKind::Date)
+                    } else if ty == civil::GREGORIAN {
+                        Op::NewTime(a()?, TimeKind::Calendar)
                     } else if ty == display::TYPED {
                         Op::NewTyped(a()?)
                     } else if ty == strings::BUILDER {
@@ -1112,6 +1119,14 @@ impl Compiler<'_> {
                                 .ok_or(Bad)?
                         };
                         width.check_words(info.is_static, &args[..usize::from(argc)])?;
+                        if let Call::Civil(op) = info.call
+                            && (!op.accepts(code)
+                                || width.result != op.wide()
+                                || width.pairs(info.is_static) != op.pairs()
+                                || op.pairs() != 0 && (argc != 3 || args[1..3].contains(&args[0])))
+                        {
+                            return Err(Bad);
+                        }
                         if let Call::Looper(op) = info.call
                             && (width.result
                                 || width.pairs(false) != op.pairs()

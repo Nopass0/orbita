@@ -476,7 +476,13 @@ impl Android {
                 } else {
                     orbita_apk::DeviceProfile::Desktop
                 };
-                let package = package.with_language(tag).with_device_profile(profile);
+                let package = package
+                    .with_language(tag)
+                    .with_device_profile(profile)
+                    .with_time_zone(
+                        cx.settings.android_time_zone(),
+                        Some(crate::shell::Settings::android_named_zone),
+                    );
                 let installed =
                     installed_path(&package.info().id).as_deref() == Some(job.path.as_str());
                 let in_library = job

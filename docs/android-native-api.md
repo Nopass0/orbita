@@ -39,6 +39,7 @@ flowchart TD
 
 | Вызов Android | Что делает Orbita | Проверяемый пример и граница |
 |---|---|---|
+| `Date`, `Calendar`, `GregorianCalendar`, `TimeZone` | Читает часы Orbita, использует часовой пояс пользователя или выбранный по имени регион. Раздельные объекты сохраняют своё мгновение. | [Meridian](../crates/orbita-apk/tests/meridian/MeridianActivity.java) переключает пояс в високосный день. Поддерживается часть григорианских полей 1583–9999 годов. |
 | `Application.attachBaseContext`, `Application.onCreate`, `getApplicationContext` | Один раз до первого экрана вызывает проверенные методы приложения, включая унаследованные из другого DEX | [Launch journal](../crates/orbita-apk/tests/application/JournalApplication.java) передаёт двум Activity номер запуска через `SharedPreferences`. [LaunchBase](apk-multidex.md#inherited-application) проверяет порядок вызовов в четырёх классах без полей и интерфейсов. |
 | `String.getBytes`, `InputStream.read`, `OutputStream.write` | Кодирует и декодирует UTF‑8, читает и пишет границы заданного блока с проверкой смещения | [Byte streams](../crates/orbita-apk/tests/bytes/BytesActivity.java) сохраняет файл и получает текст обратно. Буферы до 16 КиБ на время одного события. |
 | `Activity.onCreate`, `View.OnClickListener`, `TextView` | Строит элементы из ресурсов и кода, передаёт нажатия в DEX | [Integer](apk.md) считает внутри приложения, [Hello World Self-Aware](apk-release.md) обрабатывает удержание. Произвольный Android UI пока не поддержан. |

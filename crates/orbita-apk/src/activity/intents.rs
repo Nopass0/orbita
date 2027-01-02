@@ -355,6 +355,7 @@ impl State {
         let screen = *p.screens.get(&intent.target).ok_or(Bad)?;
         Ok(Self {
             fragments: Default::default(),
+            clocks: Default::default(),
             groups: Default::default(),
             provider: p.provider.as_ref().map(|provider| {
                 if running.is_some() {

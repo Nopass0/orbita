@@ -28,6 +28,7 @@ EXAMPLES = {
     "epoch": ("Epoch", "EpochActivity"),
     "origin": ("Origin", "OriginActivity"),
     "timepiece": ("Timepiece", "TimepieceActivity"),
+    "meridian": ("Meridian", "MeridianActivity"),
     "mainqueue": ("MainQueue", "MainQueueActivity"),
     "sharedqueue": ("SharedQueue", "SharedQueueActivity"),
     "measure": ("Measure", "MeasureActivity"),
@@ -397,6 +398,8 @@ if __name__ == "__main__":
                          help="verify main-thread Handler ordering, cancellation and delayed delivery")
     samples.add_argument("--shared-queue", action="store_const", dest="example", const="sharedqueue",
                          help="post one static Runnable and cancel by identity across callbacks")
+    samples.add_argument("--meridian", action="store_const", dest="example", const="meridian",
+                         help="Date and Calendar across a leap day and time zones")
     samples.add_argument("--timepiece", action="store_const", dest="example", const="timepiece",
                          help="sample Android and Java clocks in one button callback")
     samples.add_argument("--png-info", action="store_const", dest="example", const="pnginfo",

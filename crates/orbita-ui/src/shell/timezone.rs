@@ -131,6 +131,13 @@ impl NightHours {
 }
 
 impl Settings {
+    pub(crate) fn android_named_zone(name: &str) -> Option<orbita_apk::TimeZone> {
+        let region = Region::find(name)?;
+        orbita_apk::TimeZone::regional(region.name(), region.at(0), |id, minute| {
+            Some(Region::find(id)?.at(minute))
+        })
+    }
+
     /// Snapshot the active session for an explicit native APK launch. The
     /// process retains no reference to the desktop or mutable preferences.
     pub fn android_time_zone(&self) -> orbita_apk::TimeZone {

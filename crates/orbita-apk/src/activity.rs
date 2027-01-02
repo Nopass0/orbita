@@ -74,6 +74,7 @@ mod picker_tests;
 mod platform;
 mod power;
 mod processors;
+mod civil;
 mod time;
 pub use power::{Battery, BatteryStatus};
 pub(crate) mod preferences;
@@ -494,6 +495,7 @@ enum Value {
     Resources,
     Metrics,
     Theme,
+    Time(crate::dex::TimeKind, u8),
     Typed(u8),
     Configuration,
     Locale,
@@ -588,6 +590,9 @@ impl Value {
         Ok(self.non_null().string_ref(p, state)?.into_owned())
     }
     fn matches(self, kind: Field) -> bool {
+        if let (Self::Time(owner, _), Field::Time(expected)) = (self, kind) {
+            return owner == expected;
+        }
         if let (Self::Group(owner, _), Field::Group(expected)) = (self, kind) {
             return owner == expected;
         }
@@ -700,6 +705,7 @@ struct State {
     fragments: fragments::Manager,
     factory: Option<factory::Phase>,
     provider: Option<factory::ProviderPhase>,
+    clocks: civil::Clocks,
     groups: collections::Groups,
     instances: Vec<instances::Instance>,
     listener_owner: Option<Arc<()>>,
@@ -747,6 +753,7 @@ struct Budget {
     executor: Option<alloc::boxed::Box<dyn crate::native::Executor>>,
     #[cfg(test)]
     reservation: Option<Arc<()>>,
+    clocks: u64,
     groups: [bool; collections::SLOTS],
     steps: usize,
     text_bytes: usize,
@@ -787,6 +794,7 @@ struct Budget {
 impl Budget {
     fn new(state: &State) -> Result<Self> {
         Ok(Self {
+            clocks: state.clocks.mark(&state.fields)?,
             groups: state.groups.mark(&state.fields)?,
             #[cfg(any(
                 test,
@@ -1756,6 +1764,9 @@ impl State {
                     frame.put(dst, java::loader_test(class, frame.get(object)?)?);
                 }
                 Op::Class(dst, id) => frame.put(dst, Value::Class(id)),
+                Op::NewTime(dst, kind) => {
+                    frame.put(dst, self.clocks.reserve(kind, budget)?);
+                }
                 Op::NewTyped(dst) => frame.put(dst, budget.new_typed()?),
                 Op::NewBuilder(dst) => frame.put(dst, budget.new_builder()?),
                 Op::ProviderAuthority { dst, actor } => {
@@ -2011,6 +2022,9 @@ impl State {
                         if !value.matches(p.fields[index]) {
                             return Err(Bad);
                         }
+                        if let Value::Time(kind, _) = value {
+                            self.clocks.read(value, kind)?;
+                        }
                         if let Value::Group(kind, id) = value {
                             // An uninitialized receiver must not become a root
                             // for a later event or another Activity.
@@ -2121,6 +2135,7 @@ impl State {
                         Call::Local(id) => {
                             p.methods.get(id).and_then(Option::as_ref).ok_or(Bad)?.pairs
                         }
+                        Call::Civil(op) => op.pairs(),
                         Call::LongString => 1,
                         Call::Looper(op) => op.pairs(),
                         Call::Strings(crate::dex::StringOp::AppendLong) => 0b10,
@@ -2429,6 +2444,10 @@ impl State {
                         }
                         Call::GetRuntime | Call::AvailableProcessors => {
                             frame.result = Some(budget.runtime_call(target, params)?);
+                            None
+                        }
+                        Call::Civil(op) => {
+                            frame.result = self.civil(p, op, params, budget)?;
                             None
                         }
                         Call::Millis(source) | Call::Nanos(source) => {

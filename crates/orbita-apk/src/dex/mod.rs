@@ -8,6 +8,8 @@ mod catalog;
 pub(crate) use catalog::{CatalogOp, Member};
 mod camera;
 pub(crate) use camera::CameraOp;
+mod civil;
+pub(crate) use civil::{CivilOp, Options as TimeOptions, TimeKind};
 mod code;
 mod looper;
 pub(crate) use looper::LooperOp;
@@ -286,6 +288,7 @@ pub(super) enum Field {
     Literal(u16),
     Strings(Option<u8>),
     Preferences,
+    Time(TimeKind),
     Group(GroupKind),
     Int,
     ClientOwner,
@@ -350,6 +353,7 @@ pub(super) enum Call {
     Power(PowerOp),
     GetRuntime,
     AvailableProcessors,
+    Civil(CivilOp),
     Millis(Clock),
     Nanos(Clock),
     Network(NetworkOp),
@@ -602,6 +606,7 @@ pub(super) enum Op {
         field: u16,
         init: usize,
     },
+    NewTime(u8, TimeKind),
     NewTyped(u8),
     NewBuilder(u8),
     ComponentCast(u8, Component),
@@ -813,6 +818,8 @@ pub(super) struct Program {
     ))]
     pub image: Option<crate::native::Image>,
     pub device: crate::DeviceProfile,
+    pub zone: crate::TimeZone,
+    pub zone_lookup: Option<fn(&str) -> Option<crate::TimeZone>>,
     pub viewport: Option<crate::Viewport>,
     pub battery: Option<crate::Battery>,
     pub network_access: bool,
@@ -951,6 +958,9 @@ impl Target {
         }
         if own && name == "getTheme" && p.descriptor == "()Landroid/content/res/Resources$Theme;" {
             return display::resolve(ACTIVITY, name, p).ok_or(Error::Framework);
+        }
+        if let Some(target) = civil::resolve(owner, name, p) {
+            return Ok(target);
         }
         if let Some(target) = display::resolve(owner, name, p) {
             return Ok(target);

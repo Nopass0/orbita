@@ -28,7 +28,6 @@ mod resources;
 mod signature;
 #[cfg(feature = "storage")]
 pub mod storage;
-#[cfg(any(test, feature = "stream-launch"))]
 mod calendar;
 mod time_zone;
 pub use time_zone::TimeZone;

@@ -65,7 +65,6 @@ impl TimeZone {
         Cow::Owned(format!("GMT{sign}{:02}:{:02}", offset / 60, offset % 60))
     }
 
-    #[cfg(any(test, feature = "stream-launch"))]
     pub(crate) fn fixed_offset(self) -> bool {
         self.region.is_none()
     }
@@ -152,5 +151,22 @@ mod tests {
             assert!(TimeZone::regional(id, 0, |_, _| Some(0)).is_none());
         }
         assert!(TimeZone::regional("A/B", 0, |_, _| Some(841)).is_none());
+    }
+}
+
+impl crate::Package {
+    /// Supply an immutable default timezone and an optional read-only IANA
+    /// lookup. Only approved Date, Calendar and TimeZone methods see these
+    /// rules. A DEX program never receives the callback or any host pointer.
+    pub fn with_time_zone(
+        mut self,
+        zone: TimeZone,
+        lookup: Option<fn(&str) -> Option<TimeZone>>,
+    ) -> Self {
+        if let Ok(program) = &mut self.program {
+            program.zone = zone;
+            program.zone_lookup = lookup;
+        }
+        self
     }
 }
