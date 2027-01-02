@@ -4,21 +4,29 @@ import re
 
 # Only public names in the source. No Javascript execution, arbitrary
 # identifiers, matches, source snippets or archive offsets are returned.
+SYSTEM_API = (
+    "networkInterfaces", "userInfo", "homedir", "hostname", "cpus", "totalmem", "freemem",
+    "availableParallelism", "getSystemMemoryInfo", "getSystemVersion", "getCPUUsage",
+    "getLocale", "getLocaleCountryCode", "getPreferredSystemLanguages", "getSystemLocale",
+    "getPathForFile", "getuid", "getgid", "getgroups", "geteuid", "getegid",
+)
 ANCHORS = (
+    "networkInterfaces", "userInfo", "cpus", "getSystemVersion", "whenReady",
     "build_info.json", "blackbox", "crashReporter", "requestSingleInstanceLock",
     "updater.node", "globalPaths", "_resolveFilename", "moduleDataPath",
     "modulesPath", "discord_desktop_core",
 )
 WORDS = (*ANCHORS, "appData", "userData", "resourcesPath", "logs", "crashDumps",
-         "getAppPath", "getPath", "getVersion", "setPath", "getSystemVersion",
+         "getAppPath", "getPath", "getVersion", "setPath",
          "platform", "releaseChannel", "settings.json", "existsSync", "mkdirSync",
          "readFileSync", "writeFileSync", "appendFileSync", "openSync", "realpathSync",
-         "readFile", "writeFile", "createWriteStream", "start", "whenReady", "isReady",
+         "readFile", "writeFile", "createWriteStream", "start", "isReady",
          "ready", "second-instance", "showErrorBox", "showMessageBox", "BrowserWindow",
          "join", "resolve", "push", "unshift", "splice", "require", "paths",
          "_nodeModulePaths", "_resolveLookupPaths", "node_modules", "modules",
          "package.json", "installed.json", "index.js", "core.asar", "app.asar",
-         "XDG_CONFIG_HOME", "DISCORD_USER_DATA_DIR")
+         "XDG_CONFIG_HOME", "DISCORD_USER_DATA_DIR",
+         *(name for name in SYSTEM_API if name not in ANCHORS))
 LIMIT = 32
 
 

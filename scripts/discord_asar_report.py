@@ -16,6 +16,7 @@ _LITERAL_GROUPS = {
     ),
     "events": ("did-finish-load", "ready-to-show", "second-instance", "window-all-closed"),
     "runtime": ("WebAssembly", "dlopen", "nextTick", "queueMicrotask", "setImmediate", "setTimeout"),
+    "system_api": discord_asar_context.SYSTEM_API,
     "resources": ("app.asar", "build_info.json", "libffmpeg.so", "updater.node"),
     "module_files": (
         "app.asar.unpacked", "core.asar", "discord_desktop_core", "index.js", "installed.json",

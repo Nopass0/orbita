@@ -86,7 +86,7 @@ class StaticArchive(unittest.TestCase):
         self.assertEqual(result, dict(bytes=len(raw), sha256=pin(raw)[1], layout=dict(
             prefix_bytes=prefix, packed_files=2, manifest=dict(offset=prefix + body, bytes=meta),
             main=dict(offset=prefix, bytes=body),
-            main_literals=dict(electron=[], events=[], runtime=[], resources=[],
+            main_literals=dict(electron=[], events=[], runtime=[], system_api=[], resources=[],
                                module_files=[], module_api=[], path_names=[]))))
         self.assertGreater(body, 1 << 20)
         for detail in ("private", "dist", "alias", "local", "never read"):
@@ -110,7 +110,7 @@ class StaticArchive(unittest.TestCase):
             report = asar.inspect(BytesIO(raw[20:]), raw[:20], len(raw))
         self.assertEqual(report["layout"]["main_literals"], dict(
             electron=["BrowserWindow", "whenReady"], events=["ready-to-show"],
-            runtime=["WebAssembly", "nextTick"], resources=["updater.node"],
+            runtime=["WebAssembly", "nextTick"], system_api=[], resources=["updater.node"],
             module_files=[], module_api=[], path_names=[]))
         for hidden in ("safe", "private", "showErrorBox", "libffmpeg.so", "loadURL", "getPath"):
             self.assertNotIn(hidden, json.dumps(report))
@@ -140,6 +140,18 @@ class StaticArchive(unittest.TestCase):
         self.assertEqual(names["module_api"], ["_initPaths", "userData"])
         for hidden in ("private-location", "unused", "MY_DISCORD_CONFIG_PATH", "node_modules"):
             self.assertNotIn(hidden, json.dumps(names))
+
+    def test_system_names_are_only_fixed_literals_and_do_not_call_the_guest(self):
+        import discord_asar_context as context
+        body = (b'os.networkInterfaces() privateValue os.userInfo() /* whenReady */ '
+                b'prefix_cpus hostname2 $getgid process.geteuid() "cpu"')
+        result = asar._literals(body)
+        self.assertEqual(result["system_api"], ["networkInterfaces", "userInfo", "geteuid"])
+        sites = context.nearby(body)
+        self.assertEqual(set(sites), {"networkInterfaces", "userInfo", "whenReady"})
+        self.assertEqual(sites["networkInterfaces"]["close"], ["userInfo", "whenReady", "geteuid"])
+        self.assertNotIn("privateValue", json.dumps((sites, result)))
+        self.assertEqual(len(context.WORDS), len(set(context.WORDS)))
 
     def test_pin_is_verified_before_any_internal_parsing(self):
         raw = fixture()[0]
