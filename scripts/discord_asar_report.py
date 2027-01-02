@@ -15,6 +15,21 @@ _LITERAL_GROUPS = {
     "events": ("did-finish-load", "ready-to-show", "second-instance", "window-all-closed"),
     "runtime": ("WebAssembly", "dlopen", "nextTick", "queueMicrotask", "setImmediate", "setTimeout"),
     "resources": ("app.asar", "build_info.json", "libffmpeg.so", "updater.node"),
+    "module_files": (
+        "app.asar.unpacked", "core.asar", "discord_desktop_core", "index.js", "installed.json",
+        "manifest.json", "modules", "node_modules", "package.json", "updater_launcher",
+    ),
+    "module_api": (
+        "_initPaths", "_nodeModulePaths", "_resolveFilename", "appData", "createRequire",
+        "getModulePath", "getModulesPath", "globalPaths", "moduleDataPath", "moduleInstallPath",
+        "modulePath", "modulesPath", "require.resolve", "resourcesPath", "userData",
+    ),
+    # Test only for the spelling of these public configuration names in
+    # the reviewed archive. Never read a process environment or a value.
+    "path_names": (
+        "DISCORD_APP_PATH", "DISCORD_CONFIG_PATH", "DISCORD_MODULES_PATH",
+        "DISCORD_USER_DATA_DIR", "NODE_PATH", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
+    ),
 }
 
 
@@ -22,7 +37,8 @@ def _literals(entry):
     result = {}
     for kind, names in _LITERAL_GROUPS.items():
         # A neighboring non-ASCII byte might also belong to an identifier.
-        word = rb"[a-zA-Z0-9_$\x80-\xff.-]" if kind in ("resources", "events") else rb"[a-zA-Z0-9_$\x80-\xff]"
+        file_like = kind in ("resources", "events", "module_files")
+        word = rb"[a-zA-Z0-9_$\x80-\xff.-]" if file_like else rb"[a-zA-Z0-9_$\x80-\xff]"
         choices = b"|".join(re.escape(name.encode("ascii")) for name in names)
         pattern = rb"(?<!" + word + rb")(?:" + choices + rb")(?!" + word + rb")"
         seen = {m.group() for m in re.finditer(pattern, entry)}

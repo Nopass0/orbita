@@ -47,7 +47,8 @@ class StaticArchive(unittest.TestCase):
         self.assertEqual(result, dict(bytes=len(raw), sha256=pin(raw)[1], layout=dict(
             prefix_bytes=prefix, packed_files=2, manifest=dict(offset=prefix + body, bytes=meta),
             main=dict(offset=prefix, bytes=body),
-            main_literals=dict(electron=[], events=[], runtime=[], resources=[]))))
+            main_literals=dict(electron=[], events=[], runtime=[], resources=[],
+                               module_files=[], module_api=[], path_names=[]))))
         self.assertGreater(body, 1 << 20)
         for detail in ("private", "dist", "alias", "local", "never read"):
             self.assertNotIn(detail, json.dumps(result))
@@ -70,7 +71,8 @@ class StaticArchive(unittest.TestCase):
             report = asar.inspect(BytesIO(raw[20:]), raw[:20], len(raw))
         self.assertEqual(report["layout"]["main_literals"], dict(
             electron=["BrowserWindow", "whenReady"], events=["ready-to-show"],
-            runtime=["WebAssembly", "nextTick"], resources=["updater.node"]))
+            runtime=["WebAssembly", "nextTick"], resources=["updater.node"],
+            module_files=[], module_api=[], path_names=[]))
         for hidden in ("safe", "private", "showErrorBox", "libffmpeg.so", "loadURL", "getPath"):
             self.assertNotIn(hidden, json.dumps(report))
 
@@ -87,6 +89,18 @@ class StaticArchive(unittest.TestCase):
             groups = asar._literals(body + b" " + body)
             self.assertEqual(groups[kind], list(names))
             self.assertEqual(sum(map(len, groups.values())), len(names))
+
+    def test_module_location_matches_only_closed_names_and_reports_no_values(self):
+        source = (b'process.env.NODE_PATH="private-location" module._initPaths() "userData" '
+                  b'"/unused/modules/discord_desktop_core/index.js" "installed.json" '
+                  b'XDG_CONFIG_HOME_EXTRA MY_DISCORD_CONFIG_PATH my-installed.json '
+                  b'core.asar.bak other-node_modules requireXresolve ../node_modules-old')
+        names = asar._literals(source)
+        self.assertEqual(names["module_files"], ["discord_desktop_core", "index.js", "installed.json", "modules"])
+        self.assertEqual(names["path_names"], ["NODE_PATH"])
+        self.assertEqual(names["module_api"], ["_initPaths", "userData"])
+        for hidden in ("private-location", "unused", "MY_DISCORD_CONFIG_PATH", "node_modules"):
+            self.assertNotIn(hidden, json.dumps(names))
 
     def test_pin_is_verified_before_any_internal_parsing(self):
         raw = fixture()[0]
