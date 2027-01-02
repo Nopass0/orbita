@@ -448,6 +448,8 @@ test-win-input = ["test-kit", "orbita-ui/test-win-input"]
 test-win-relayout = ["test-win-input"]
 # Match AP raster costs and damage to the confirmed command's output.
 test-win-raster = ["test-win-input"]
+# A/B measurement of fully covered linear panel interiors.
+test-win-gradient = ["test-win-raster", "orbita-ui/test-panel-gradient"]
 # One 13-page initial stack for ordinary direct x64 commands.
 test-v2-stack-extent = ["test-v2-stack", "test-v2-buffers"]
 # Update the existing per-source digest while the next FAT batch is in flight.

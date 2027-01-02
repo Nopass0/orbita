@@ -2038,7 +2038,7 @@ impl BackdropRows {
             return false;
         }
         let whole = fully_covered_rect(inst, area);
-        let core = if whole { Some(area) } else { coverage_core(inst, area, 0., Margin::Backdrop) };
+        let core = if whole { Some(area) } else { coverage_core(inst, area, 0., Margin::WideStrip) };
         let Some(core) = core.filter(|c| (32.0..=4096.0).contains(&c.w) && c.h >= 16.0)
         else { return false; };
         if !whole {
@@ -2460,7 +2460,13 @@ fn flat_rect_core(inst: &Instance, area: Rect) -> Option<Rect> {
     if inst.extra[3] != 0.0 || !inst.border.iter().all(|&v| (0.0..=1.0).contains(&v)) {
         return None;
     }
-    let margin = if inst.grad0[0] == 0. { Margin::Solid } else { Margin::Radius };
+    let margin = if inst.grad0[0] == 0. {
+        Margin::Solid
+    } else if cfg!(feature = "test-panel-gradient") && inst.grad0[0] == 1. {
+        Margin::WideStrip
+    } else {
+        Margin::Radius
+    };
     coverage_core(inst, area, inst.params[1], margin)
 }
 
@@ -2478,7 +2484,7 @@ fn rounded_coverage_core(inst: &Instance, area: Rect, inset_extra: f32) -> Optio
 enum Margin {
     Radius,
     Solid,
-    Backdrop,
+    WideStrip,
 }
 
 fn coverage_core(inst: &Instance, area: Rect, inset_extra: f32, margin: Margin) -> Option<Rect> {
@@ -2505,11 +2511,12 @@ fn coverage_core(inst: &Instance, area: Rect, inset_extra: f32, margin: Margin) 
     };
     let inset = r * factor + inset_extra + 2.0;
     let clip_inset = inst.extra[0] * factor + 2.0;
-    // A title strip already clears the full radius at both horizontal
+    // A wide strip already clears the full radius at both horizontal
     // ends of the shape AND clip. For both SDFs qx <= 0, so no corner
-    // distance is needed and a two-pixel vertical inset proves coverage.
-    // Keep the full margins for shadow exclusion and ordinary pane fills.
-    let (vertical, clip_vertical) = if matches!(margin, Margin::Backdrop)
+    // distance is needed. Vertically retain the border and the same
+    // two-pixel allowance. Paint coordinates and edge sampling are unchanged.
+    // Keep the full margins for shadow exclusion.
+    let (vertical, clip_vertical) = if matches!(margin, Margin::WideStrip)
         && area.w >= 128. && area.w >= 2. * area.h
     {
         (inset_extra + 2., 2.)
@@ -4035,6 +4042,72 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "test-panel-gradient")]
+    #[test]
+    fn linear_panels_keep_full_radius_at_both_ends() {
+        let mut inst = Instance {
+            rect: [5., 21., 128., 64.],
+            radii: [11., 13., 9., 11.],
+            clip: [6., 22., 132., 83.],
+            extra: [16., 0., 0., 0.],
+            params: [Kind::Rect as u32 as f32, 2., 0., 0.],
+            grad0: [1., 5., 21., 0.5],
+            grad1: [133., 85., 1., 0.],
+            ..Default::default()
+        };
+        let area = Rect::new(5., 21., 128., 64.);
+        assert_eq!(flat_rect_core(&inst, area), Some(Rect::new(24., 25., 90., 56.)));
+        let full = |i: &Instance, a| coverage_core(i, a, i.params[1], Margin::Radius);
+        for small in [Rect::new(5., 21., 127., 60.), Rect::new(5., 21., 128., 65.)] {
+            assert_eq!(flat_rect_core(&inst, small), full(&inst, small));
+        }
+        inst.grad0[0] = 2.;
+        assert_eq!(flat_rect_core(&inst, area), full(&inst, area));
+        inst.grad0[0] = 1.;
+        inst.extra[3] = 1.;
+        assert!(flat_rect_core(&inst, area).is_none());
+    }
+
+    #[cfg(feature = "test-panel-gradient")]
+    #[test]
+    fn linear_panels_match_full_sampling_with_split_rows_and_clips() {
+        let atlas = &Painter::new().fonts.atlas;
+        let rows = Rows { first: 17, stride: 243 };
+        let seed: Vec<_> = (0..rows.stride * 62).map(|i| (i as u32).wrapping_mul(0x7103_b569)).collect();
+        let area = Rect::new(5., 21., 224., 52.);
+        let bg = |_, _| Px::default();
+        for (radius, clip, border) in [(16., 0., 0.), (0., 17., 1.), (18.75, 13.25, 2.375)] {
+            for (dx, dy) in [(211., 0.), (0., 51.), (171.25, 36.), (-182., -28.5)] {
+                for alpha in [0.0005, 0.43, 1.] {
+                    let inst = Instance {
+                        rect: [5.25, 21.125, 223.5, 51.75],
+                        radii: [radius, 0., radius * 0.5, radius],
+                        clip: [8.125, 21.75, 225.25, 72.875],
+                        extra: [clip, 0., 0., 0.],
+                        params: [Kind::Rect as u32 as f32, border, 0., 0.],
+                        grad0: [1., 117. - dx * 0.5, 47. - dy * 0.5, 0.44],
+                        grad1: [117. + dx * 0.5, 47. + dy * 0.5, 1., 0.],
+                        color0: [0.27, 0.54, 0.91, alpha],
+                        color1: [0.61, 0.22, 0.35, alpha],
+                        color2: [0.33, 0.73, 0.86, alpha],
+                        border: [0.41, 0.57, 0.88, 0.81],
+                        ..Default::default()
+                    };
+                    let mut expected = seed.clone();
+                    let mut actual = seed.clone();
+                    draw_sampled(&inst, &[], atlas, area, &mut expected, rows, &bg);
+                    for y in [21., 47.] {
+                        let band = Rect::new(5., y, 224., 26.);
+                        let core = flat_rect_core(&inst, band).unwrap();
+                        assert!(core.h > 19.);
+                        draw_instance(&inst, &[], atlas, band, &mut actual, rows, &bg, &mut Vec::new());
+                    }
+                    assert!(actual == expected, "{radius} {clip} {border} {dx} {dy} {alpha}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn rect_core_matches_generic_for_clipped_bordered_flat_and_gradient_layers() {
         let p = Painter::new();
@@ -4513,7 +4586,7 @@ mod tests {
             extra: [20., 1.16, 0., 0.],
             ..Default::default()
         };
-        assert_eq!(coverage_core(&inst, area, 0., Margin::Backdrop), Some(Rect::new(27., 23., 676., 42.)));
+        assert_eq!(coverage_core(&inst, area, 0., Margin::WideStrip), Some(Rect::new(27., 23., 676., 42.)));
         for (radius, edge) in [(0., 20.), (16.75, 4.25), (24., 29.375)] {
             inst.radii = [radius, 0., radius * 0.5, radius];
             inst.extra[0] = edge;

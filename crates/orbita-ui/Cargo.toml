@@ -26,6 +26,8 @@ web-request-profile = ["web-timing"]
 test-kit = []
 # Correlate a Win64 review with its own foreground output frame.
 test-win-input = ["test-kit", "system"]
+# Reuse the strip coverage proof for wide linear-gradient panels.
+test-panel-gradient = []
 # Explicit user gestures on literal home executables. No loader at listing time.
 source-window = ["system", "orbita-compat/source-plan"]
 source-desktop = ["source-window", "orbita-compat/source-desktop"]
