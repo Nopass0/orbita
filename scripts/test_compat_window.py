@@ -18,8 +18,11 @@ class WindowFixture(unittest.TestCase):
         program = b"MZ static test data"
         digest = sha256(program).hexdigest()
         document, reply = window["document_data"](digest)
-        self.assertEqual(document[16384:], reply)
-        self.assertNotIn(reply, document[:16384])
+        self.assertEqual(document[:19], b"Orbita-" + digest[16:28].encode("ascii"))
+        self.assertEqual(document[19:32], b"-" + digest[28:40].encode("ascii"))
+        self.assertEqual(document[16384:], b"-APPROVED-" + digest[:16].encode("ascii"))
+        self.assertEqual(document[:32] + document[16384:], reply)
+        self.assertNotIn(reply, document)
         self.assertNotIn(reply, program)
         self.assertNotEqual(reply, window["document_data"](sha256(program + b"x").hexdigest())[1])
         files = {"drop/source.txt": document, "drop/unshared.txt": window["HIDDEN"],
@@ -31,6 +34,28 @@ class WindowFixture(unittest.TestCase):
             changed = {**files, name: files[name][:-1] + b"!"}
             with self.subTest(name=name), self.assertRaises(RuntimeError):
                 check(changed.__getitem__, digest)
+
+        for offset in (0, 18, 19, 31, 32, len(reply) - 1):
+            altered = reply[:offset] + b"!" + reply[offset + 1:]
+            with self.subTest(offset=offset), self.assertRaisesRegex(RuntimeError, "header and tail"):
+                check({**files, "approved": altered}.__getitem__, digest)
+
+    def test_document_continuation_requires_both_readers_and_one_process(self):
+        check = window["check_document_calls"]
+        pending = "native: Windows dialog parked pid=7 calls=43 saved_bytes=4096\r\n"
+        resumed = "native: Windows dialog resumed pid=7 calls=43\r\n"
+        done = "native: Windows ring3 pid=7 calls=52 exit=0 load_ms=1 run_ms=2 unknown=0\r\n"
+        check(pending, pending=True)
+        check(pending + resumed + done, pending=False)
+        for wrong in (
+            pending.replace("43", "39") + resumed.replace("43", "39") + done,
+            pending + resumed + done.replace("52", "44"),
+            pending + resumed.replace("pid=7", "pid=8") + done,
+            pending + resumed + done.replace("exit=0", "exit=24"),
+            pending + resumed + done.replace("unknown=0", "unknown=1"),
+        ):
+            with self.subTest(log=wrong), self.assertRaises(RuntimeError):
+                check(wrong, pending=False)
 
     def test_direct_win64_commands_and_source_integrity(self):
         from hashlib import sha256

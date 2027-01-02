@@ -50,9 +50,13 @@ WIZARD = "d21ac1c99bd12192a3866c35d1599f075732b36a6fb0b53115fab82e6131f53b"
 
 def document_data(digest):
     # The expected output is derived from the actual PE after linking.
-    # No prefix, expected text or digest is compiled into the reader.
-    reply = b"APPROVED-" + digest[:16].encode("ascii")
-    return b"Orbita".ljust(16384, b".") + reply, reply
+    # Only the file contains these three segments. The preview handle
+    # supplies the first two, the independent main handle supplies the tail.
+    preview = b"Orbita-" + digest[16:28].encode("ascii")
+    continuation = b"-" + digest[28:40].encode("ascii")
+    tail = b"-APPROVED-" + digest[:16].encode("ascii")
+    header = preview + continuation
+    return header.ljust(16384, b".") + tail, header + tail
 
 
 HIDDEN = b"Hidden sibling"
@@ -69,7 +73,7 @@ def prepare_document(work):
         subprocess.run(args, cwd=work, check=True, timeout=60)
 
     libraries = {
-        "KERNEL32": "GetCommandLineW GetLastError CreateFileW ReadFile CloseHandle "
+        "KERNEL32": "GetCommandLineW GetLastError CreateFileW CreateFileA ReadFile CloseHandle "
                     "GetStdHandle WriteFile ExitProcess",
         "USER32": "MessageBoxW",
     }
@@ -87,7 +91,8 @@ def prepare_document(work):
     binary = (work / "viewer.exe").read_bytes()
     digest = sha256(binary).hexdigest()
     document, reply = document_data(digest)
-    require(reply not in binary, "document tail is present in the reader")
+    for piece in (reply[:19], reply[19:32], reply[32:]):
+        require(piece not in binary, "document fragment is present in the reader")
     (work / "drop").mkdir()
     (work / "drop/source.txt").write_bytes(document)
     (work / "drop/unshared.txt").write_bytes(HIDDEN)
@@ -227,8 +232,19 @@ def check_document_files(persisted, digest):
     data, reply = document_data(digest)
     require(persisted("drop/source.txt") == data, "selected document moved or changed")
     require(persisted("drop/unshared.txt") == HIDDEN, "sibling moved or changed")
-    require(persisted("approved") == reply, "reply does not match the selected document tail")
+    require(persisted("approved") == reply, "reply does not match the selected header and tail")
     check_source(persisted, "viewer.exe", digest)
+
+
+def check_document_calls(log, *, pending):
+    """The reader opens A after 32 reads on W, then resumes both positions."""
+    check_dialog(log, [] if pending else [0], pending=pending)
+    calls = re.findall(r"^native: Windows (dialog parked|dialog resumed|ring3) "
+                       r"pid=\d+ calls=(\d+)\b", log, re.M)
+    expected = [("dialog parked", "43")]
+    if not pending:
+        expected += [("dialog resumed", "43"), ("ring3", "52")]
+    require(calls == expected, f"unexpected shared reader calls {calls!r}")
 
 
 def exercise(qmp, out, root, verifier, *, launcher=False, wizard=False, x86=False, direct=False,
@@ -312,13 +328,11 @@ def exercise(qmp, out, root, verifier, *, launcher=False, wizard=False, x86=Fals
         touch(qmp, 1624, 755)
         prompt = capture("document-prompt")
         log = serial.read_text(errors="replace")
-        check_dialog(log, [], pending=True)
-        parked = re.search(r"^native: Windows dialog parked pid=\d+ calls=(\d+)", log, re.M)
-        require(parked and int(parked[1]) >= 32, "missing reads before MessageBoxW")
+        check_document_calls(log, pending=True)
         touch(qmp, 1640, button_row(prompt, (1597, 532, 1701, 717)))
         result = capture("document-result")
         require(changed(prompt, result, (1275, 379, 1815, 724)) > 0.02, "no reader result")
-        check_dialog(serial.read_text(errors="replace"), [0])
+        check_document_calls(serial.read_text(errors="replace"), pending=False)
         touch(qmp, 1560, 755)
         settle()
         touch(qmp, 1060, 490)
@@ -328,7 +342,7 @@ def exercise(qmp, out, root, verifier, *, launcher=False, wizard=False, x86=Fals
         command(" > approved")
         check_document_files(persisted, document)
         capture("document-verified")
-        check_dialog(serial.read_text(errors="replace"), [0])
+        check_document_calls(serial.read_text(errors="replace"), pending=False)
         verify_guest(serial)
         print("DIRECT_WIN64_DOCUMENT_PASS", document, flush=True)
         return
