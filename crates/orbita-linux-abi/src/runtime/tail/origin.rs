@@ -15,6 +15,7 @@ enum Request {
     Access,
     ReadLink,
     CreateLink,
+    Directory,
 }
 
 // Bit order shared with scripts/desktop_failure.py. The two enum options
@@ -32,11 +33,14 @@ enum Asset {
     OtherAddon,
     UnpackedData,
     OtherArchive,
-    // Bit 12 remains reserved. The high bit has operation-specific
-    // semantics and is never decoded as an ordinary file observation.
+    // Bits 12 and 15 have operation-specific meanings. They are never
+    // decoded as ordinary observations on files.
     ProfileModule = 13,
     ProfileAddon = 14,
     SingletonLock = 15,
+    Configuration,
+    Profile,
+    Logs,
 }
 
 fn asset(path: &str) -> Option<Asset> {
@@ -86,6 +90,7 @@ impl Assets {
             2 | 257 => Some(Request::Open),
             4 | 6 | 262 | 332 => Some(Request::Stat),
             21 | 269 | 439 => Some(Request::Access),
+            83 | 258 => Some(Request::Directory),
             88 | 266 => Some(Request::CreateLink),
             89 | 267 => Some(Request::ReadLink),
             _ => None,
@@ -94,7 +99,14 @@ impl Assets {
     }
 
     pub(in crate::runtime) fn resolved(&mut self, path: &str) {
-        if let Some(request) = &self.pending {
+        if matches!(self.pending, Some(Request::Directory)) {
+            self.selected = match path {
+                "/home/.config" => Some(Asset::Configuration),
+                "/home/.config/discord" | "/home/.config/Discord" => Some(Asset::Profile),
+                "/home/.config/discord/logs" | "/home/.config/Discord/logs" => Some(Asset::Logs),
+                _ => None,
+            };
+        } else if let Some(request) = &self.pending {
             self.selected = asset(path).filter(|kind| match kind {
                 Asset::SingletonLock => matches!(request, Request::ReadLink | Request::CreateLink),
                 _ => !matches!(request, Request::CreateLink),
@@ -106,6 +118,22 @@ impl Assets {
         let (Some(request), Some(resource)) = (self.pending.take(), self.selected.take()) else {
             return;
         };
+        if matches!(request, Request::Directory) {
+            // The first word tags this encoding. The other four report
+            // completed private mkdir calls. EEXIST alone proves neither
+            // creation nor that the existing entry is a directory.
+            let word = match (resource, error) {
+                (Asset::Configuration, None) => 1,
+                (Asset::Profile, None) => 2,
+                (Asset::Logs, None) => 3,
+                (_, Some(17)) => return,
+                (_, Some(_)) => 4,
+                _ => return,
+            };
+            self.masks[0] |= 1 << 12;
+            self.masks[word] |= 1 << 12;
+            return;
+        }
         if matches!(resource, Asset::SingletonLock) {
             // The same five words hold five distinct link outcomes. Never
             // inspect the link target or count a link operation as an open.
@@ -126,7 +154,7 @@ impl Assets {
                 Request::Access => 5,
                 // Neither a symlink target nor an ordinary realpath
                 // component proves that the application opened a file.
-                Request::ReadLink | Request::CreateLink => return,
+                Request::ReadLink | Request::CreateLink | Request::Directory => return,
             },
             Some(22) if matches!(request, Request::ReadLink) => return,
             Some(2) => 2,

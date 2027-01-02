@@ -23,6 +23,13 @@ class ChildReport(unittest.TestCase):
         self.assertEqual(main["origin_assets"]["missing"], ["updater_addon"])
         self.assertEqual(main["recent"][0], [2, 202, 0, 1])
         self.assertNotIn("access", main["origin_assets"])
+        with_dirs = dict(pid=2, mapping_ms=0)
+        report.startup(base + suffix.replace("assets=1/1/128/0/0", "assets=4097/36865/4224/4096/0"), with_dirs)
+        obs = with_dirs["startup"][0]["activity"]["primary"]["origin_assets"]
+        self.assertEqual(obs["profile_mkdir"], ["configuration", "profile", "logs"])
+        self.assertEqual(obs["singleton_lock"], ["created"])
+        self.assertEqual(obs["open"], ["app_archive"])
+        self.assertEqual(obs["missing"], ["updater_addon"])
         with_lock = dict(pid=2, mapping_ms=0)
         report.startup(base + suffix.replace("assets=1/1/128/0/0", "assets=1/32769/57472/0/0"), with_lock)
         profile = with_lock["startup"][0]["activity"]["primary"]["origin_assets"]

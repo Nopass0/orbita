@@ -55,6 +55,17 @@ class OriginAssets(unittest.TestCase):
         with self.assertRaises(ValueError):
             failure.origin_assets("32768/32768/32768/32768/0", 3)
 
+    def test_profile_mkdir_uses_a_tag_but_never_counts_it_as_another_call(self):
+        fields = failure.origin_assets("4096/4096/4096/4096/4096", 4)
+        self.assertEqual(fields["profile_mkdir"], ["configuration", "profile", "logs", "error"])
+        self.assertEqual(fields["missing"], [])
+        self.assertEqual(fields["denied"], [])
+        self.assertEqual(fields["other_error"], [])
+        for raw in ("4096/0/0/0/0", "0/0/4096/0/0", "1/0/0/4096/0", "4096/4096/0/0/0/4096",
+                    "4096/4096/4096/4096/4096"):
+            with self.assertRaises(ValueError):
+                failure.origin_assets(raw, 3)
+
     def test_profile_modules_have_distinct_bounded_classes(self):
         fields = failure.origin_assets("0/128/24576/0/32768/24576", 6)
         self.assertEqual(fields["open"], ["updater_addon"])

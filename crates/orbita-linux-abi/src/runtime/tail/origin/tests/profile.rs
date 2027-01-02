@@ -91,3 +91,55 @@ fn private_module_queries_remain_separate_from_verified_addons_and_lock_probes()
     }
     assert_eq!(a.masks, [0, 128, 24576, 0, 32768, 24576]);
 }
+
+#[test]
+fn private_directories_count_creation_and_failures_without_probing_any_file() {
+    let mut fs = Store::new();
+    fs.mkdir_all("/home/user/.config/discord");
+    let mut m = Machine::new(&mut fs, false);
+    let p = m.vm.allocate(4096, 4096, 3).unwrap();
+    let mkdir = |m: &mut Machine<'_>, path: &[u8], at: bool| {
+        m.vm.write(p, path).unwrap();
+        let (n, args) = if at {
+            (258, [(-100_i64) as u64, p, 0o700, 0, 0, 0])
+        } else {
+            (83, [p, 0o700, 0, 0, 0, 0])
+        };
+        m.dispatch(&mut Registers { rax: n, ..Default::default() }, args).unwrap()
+    };
+    assert_eq!(mkdir(&mut m, b"/home/.config/discord/logs\0", false), Err(2));
+    m.fs.pending.origin = Some(Rc::new(DesktopFile::open(Synthetic::new(1 << 20)).unwrap()));
+    assert_eq!(mkdir(&mut m, b"/home/user/.config/discord/logs\0", true), Ok(0));
+    assert_eq!(mkdir(&mut m, b"/home/.config\0", false), Ok(0));
+    assert_eq!(mkdir(&mut m, b"/home/.config\0", true), Err(17));
+    assert_eq!(m.tail.origin.masks, [4096, 4096, 0, 0, 0, 0]);
+    assert_eq!(mkdir(&mut m, b"/home/.config/Discord/logs\0", false), Err(2));
+    assert_eq!(m.tail.origin.masks, [4096, 4096, 0, 0, 4096, 0]);
+    assert_eq!(mkdir(&mut m, b"/home/.config/Discord\0", true), Ok(0));
+    assert_eq!(mkdir(&mut m, b"/home/.config/Discord/logs\0", false), Ok(0));
+    let report = m.tail.outcome(m.family.current_lookups()).to_string();
+    assert!(report.ends_with(" assets=4096/4096/4096/4096/4096"));
+    for detail in ["/home", ".config", "Discord", "discord", "logs"] {
+        assert!(!report.contains(detail));
+    }
+}
+
+#[test]
+fn ordinary_stats_cannot_be_mistaken_for_private_directory_creation() {
+    let mut assets = Assets::default();
+    for n in [2, 4, 21, 88, 89, 257, 262, 266, 267, 269, 332, 439] {
+        assets.begin(n);
+        assets.resolved("/home/.config/discord/logs");
+        assets.complete(None);
+    }
+    for path in ["/home/.config/other/logs", "/opt/Discord/resources/app.asar"] {
+        assets.begin(83);
+        assets.resolved(path);
+        assets.complete(None);
+    }
+    assert_eq!(assets.masks, [0; 6]);
+    assets.begin(83);
+    assets.resolved("/home/.config/discord/logs");
+    assets.complete(None);
+    assert_eq!(assets.masks, [4096, 0, 0, 4096, 0, 0]);
+}

@@ -1633,6 +1633,9 @@ impl Machine<'_> {
                     self.changes.created(&key, true);
                     return Ok(0);
                 }
+                #[cfg(all(feature = "source-origin", feature = "source-outcome",
+                          not(any(feature = "tools", target_os = "orbita"))))]
+                self.tail.origin.resolved(&key);
                 if key == audio::PATH {
                     return Err(13);
                 }

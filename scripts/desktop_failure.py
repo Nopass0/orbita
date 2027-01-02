@@ -408,7 +408,9 @@ ASSETS = ("app_archive", "fallback_archive", "loose_package", "build_info",
 
 
 # The high bit of each of the five original words describes one link
-# outcome, never an asset stat/open. Bit 12 remains unassigned.
+# outcome, never an asset stat/open. Bit 12 in the first word tags
+# four private directory outcomes in the remaining original words.
+MKDIR = ("configuration", "profile", "logs", "error")
 PROFILE_ASSETS = {13: "profile_module", 14: "profile_addon"}
 LOCK_OUTCOMES = ("read", "created", "absent", "occupied", "other_error")
 
@@ -422,14 +424,22 @@ def origin_assets(value, calls):
         if masks[-1] == "0":
             raise ValueError("empty origin access mask")
         keys += ("access",)
+    directories = False
     for slot, (key, text) in enumerate(zip(keys, masks, strict=True)):
         bits = number(text, 0xffff)
-        if bits & (1 << 12) or (key == "access" and bits & (1 << 15)):
+        if key == "access" and bits & ((1 << 12) | (1 << 15)):
             raise ValueError("unknown origin observation")
         result[key] = [name for i, name in enumerate(ASSETS) if bits & (1 << i)]
         result[key].extend(name for i, name in PROFILE_ASSETS.items() if bits & (1 << i))
         if bits & (1 << 15):
             result.setdefault("singleton_lock", []).append(LOCK_OUTCOMES[slot])
+        if bits & (1 << 12):
+            if slot == 0:
+                directories = True
+            else:
+                result.setdefault("profile_mkdir", []).append(MKDIR[slot - 1])
+    if directories != ("profile_mkdir" in result):
+        raise ValueError("incomplete private mkdir observation")
     if not 0 < sum(map(len, result.values())) <= calls:
         raise ValueError("inconsistent origin resource observations")
     return result
