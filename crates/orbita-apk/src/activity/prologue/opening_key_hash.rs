@@ -10,7 +10,7 @@ fn text_hash(text: &str, initial: i32) -> i32 {
 
 pub(super) struct Hashed {
     parts: [i32; 3],
-    value: i32,
+    pub(super) value: i32,
     spread: usize,
 }
 impl Hashed {
@@ -25,9 +25,9 @@ impl Hashed {
         let plan = body.delivery.activation.as_ref().ok_or(Bad)?;
         let hash = plan.key_hash().ok_or(Bad)?;
         let field = plan.dispatch.as_ref().ok_or(Bad)?.hash_field;
-        writeln!(out,"APK prologue key_hash returned={}/{} field={} invoke={} elements={},{},{} result={} waiting={}/{}",
+        writeln!(out,"APK prologue key_hash returned={}/{} field={} invoke={} elements={},{},{} result={} {}={}/{}",
             hash.file,hash.method.id,field,hash.element,self.parts[0],self.parts[1],self.parts[2],self.value,
-            plan.search().ok_or(Bad)?.file,self.spread).map_err(|_|Bad)
+            if plan.spread_key().is_some(){"invoking"}else{"waiting"},plan.search().ok_or(Bad)?.file,self.spread).map_err(|_|Bad)
     }
 }
 

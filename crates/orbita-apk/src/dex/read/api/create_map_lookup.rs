@@ -8,6 +8,7 @@ pub(crate) struct Lookup {
     pub method: Body,
     pub hash: usize,
     pub spread: usize,
+    pub helper: Option<Body>,
     pub table: u16,
     pub index: usize,
     pub node: u16,
@@ -20,6 +21,10 @@ impl Lookup {
     pub(super) fn validate(&self, link: &Link, file: u16) -> Result<()> {
         if file != self.file
             || self.hash == self.spread
+            || self
+                .helper
+                .as_ref()
+                .is_some_and(|h| usize::from(h.id) != self.spread)
             || self.index >= link.layout.map_fields
             || link
                 .layout
@@ -87,6 +92,47 @@ fn require_method(
         return Err(Bad);
     }
     Ok(usize::from(method.id))
+}
+
+fn spread_body(s: &mut Symbols<'_, '_>, class: &DexClass) -> Result<Body> {
+    let method = class.method("spread", "(I)I").ok_or(Bad)?;
+    if !method.direct || method.access != 0x18 {
+        return Err(Bad);
+    }
+    let mut c = Decoder::plain(s, class, method, (3, 1, 0, 8))?;
+    c.fixed(
+        0x00e2,
+        Op::Literal {
+            operation: 10,
+            dst: 0,
+            left: 2,
+            right: 16,
+        },
+    )?;
+    c.require(0x1002)?;
+    c.fixed(
+        0x20b7,
+        Op::Math {
+            operation: 7,
+            dst: 0,
+            left: 0,
+            right: 2,
+        },
+    )?;
+    c.fixed(0x0114, Op::Const(1, i32::MAX))?;
+    c.require(0xffff)?;
+    c.require(0x7fff)?;
+    c.fixed(
+        0x10b5,
+        Op::Math {
+            operation: 5,
+            dst: 0,
+            left: 0,
+            right: 1,
+        },
+    )?;
+    c.fixed(0x000f, Op::Return(Some(0)))?;
+    c.finish(method)
 }
 
 pub(super) fn link(
@@ -217,6 +263,7 @@ pub(super) fn link(
         Lookup {
             file: u16::try_from(class.file).map_err(|_| Bad)?,
             method: c.finish(method)?,
+            helper: spread_body(s, class).ok(),
             hash,
             spread,
             table,

@@ -31,6 +31,13 @@ impl Instance {
         }
         Ok(record.receiver)
     }
+    pub(super) fn word(&self, receiver: Value, index: usize) -> Result<u64> {
+        let record = self.record.as_ref().ok_or(Bad)?;
+        if receiver != record.receiver || record.build.is_none() {
+            return Err(Bad);
+        }
+        record.payload.word(index)
+    }
     pub(super) fn total_calls(&self) -> usize {
         self.calls + self.build().map_or(0, |s| s.calls)
     }

@@ -74,6 +74,23 @@ fn verified_foss_initializer_bodies_reject_wrong_cross_file_calls() {
     let mut map = review.map;
     let plan = check_map(&map).unwrap();
     let search = plan.search.as_ref().expect("concurrent lookup");
+    assert_eq!(search.helper.as_ref().unwrap().id, 4178);
+    for offset in (0..8).map(|i| 16 + 2 * i).chain([0, 2, 4, 6, 12]) {
+        let pos = 0x77968 + offset;
+        map[pos] ^= 1;
+        assert!(
+            check_map(&map)
+                .ok()
+                .and_then(|m| m.search)
+                .is_none_or(|s| s.helper.is_none()),
+            "accepted spread body {offset}"
+        );
+        map[pos] ^= 1;
+    }
+    assert_eq!(
+        check_map(&map).unwrap().search.unwrap().helper.unwrap().id,
+        4178
+    );
     assert_eq!(
         (
             search.file,

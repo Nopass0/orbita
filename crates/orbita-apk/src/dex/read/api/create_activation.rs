@@ -149,6 +149,11 @@ pub(crate) struct Plan {
     pub source: Definition,
 }
 impl Plan {
+    pub(crate) fn spread_key(&self) -> Option<usize> {
+        self.key_hash()?;
+        let search = self.search()?;
+        Some(search.helper.as_ref()?.key(search.file))
+    }
     pub(crate) fn key_hash(&self) -> Option<&formatter::HashMethod> {
         self.search()?;
         self.dispatch.as_ref()?.hash.as_ref()
@@ -166,6 +171,7 @@ impl Plan {
             .chain(self.dispatch.iter().flat_map(|m| m.keys()))
             .chain(self.search().map(|m| m.key()))
             .chain(self.key_hash().map(|m| m.key()))
+            .chain(self.spread_key())
     }
     pub(super) fn append(
         &self,
@@ -198,7 +204,11 @@ impl Plan {
             search.method.append(search.file, methods, edges)?
         }
         if let Some(hash) = self.key_hash() {
-            hash.method.append(hash.file, methods, edges)?
+            hash.method.append(hash.file, methods, edges)?;
+            let search = self.search().ok_or(Bad)?;
+            if let Some(helper) = &search.helper {
+                helper.append(search.file, methods, edges)?;
+            }
         }
         Ok(())
     }

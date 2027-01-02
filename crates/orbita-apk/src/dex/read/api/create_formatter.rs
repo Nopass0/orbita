@@ -20,6 +20,7 @@ pub(crate) struct Dispatch {
     pub lookup: Body,
     pub zone: usize,
     pub locale: usize,
+    pub format: u16,
     pub key: u16,
     pub key_ctor: usize,
     pub constructor: Body,
@@ -63,7 +64,7 @@ impl Dispatch {
             || self.zone == self.locale
             || self.get == self.insert
             || self.create == usize::from(self.bridge)
-            || [ZONE, LOCALE, NULL, "Ljava/lang/String;"]
+            || [ZONE, LOCALE, NULL, FORMAT, "Ljava/lang/String;"]
                 .iter()
                 .any(|n| !loader.external_definition(n))
         {
@@ -367,6 +368,7 @@ pub(super) fn link(
         lookup: lookup_body,
         zone,
         locale,
+        format,
         key,
         key_ctor,
         constructor,

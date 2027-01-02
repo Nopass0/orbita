@@ -862,7 +862,7 @@ fn scalar(op: Op) -> bool {
             | Op::If { .. }
             | Op::Case { .. }
             | Op::Math {
-                operation: 0 | 1 | 5 | 6,
+                operation: 0 | 1 | 5 | 6 | 7,
                 ..
             }
             | Op::Literal {

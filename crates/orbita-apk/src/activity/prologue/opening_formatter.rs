@@ -4,6 +4,8 @@
 use super::*;
 #[path = "opening_key_hash.rs"]
 mod key_hash;
+#[path = "opening_lookup.rs"]
+mod lookup;
 
 pub(super) struct Formatting {
     pub(super) calls: usize,
@@ -20,6 +22,7 @@ pub(super) struct Formatting {
     request: Option<(usize, Value, Value)>,
     hash: Option<(usize, Value)>,
     computed: Option<key_hash::Hashed>,
+    miss: Option<lookup::Miss>,
 }
 impl Formatting {
     fn step(&mut self, event: &mut Event<'_>, active: &mut linked::Active<'_>) -> Result<Op> {
@@ -29,7 +32,9 @@ impl Formatting {
         Ok(op)
     }
     pub(super) fn completed(&self) -> usize {
-        usize::from(self.returned.is_some()) + usize::from(self.computed.is_some())
+        usize::from(self.returned.is_some())
+            + usize::from(self.computed.is_some())
+            + 2 * usize::from(self.miss.is_some())
     }
 
     pub(super) fn validate(&self, body: &Inherited, chain: &Chain) -> Result<()> {
@@ -43,7 +48,9 @@ impl Formatting {
                 .keys()
                 .into_iter()
                 .chain(plan.search().map(|s| s.key()))
-                .chain(plan.key_hash().map(|h| h.key())))
+                .chain(plan.key_hash().map(|h| h.key()))
+                .chain(plan.spread_key()))
+            || self.miss.is_some() != plan.spread_key().is_some()
             || self.computed.is_some() != plan.key_hash().is_some()
             || self.hash != plan.search().map(|s| (s.hash, Value::FormatKey))
             || !matches!(pattern, Value::NewString(_))
@@ -66,6 +73,9 @@ impl Formatting {
         }
         if let Some(state) = &self.computed {
             state.validate(body)?
+        }
+        if let Some(miss) = &self.miss {
+            miss.validate(body, instance.receiver, self.params)?
         }
         Ok(())
     }
@@ -96,6 +106,9 @@ impl Formatting {
         }
         if let Some(state) = &self.computed {
             state.report(body, out)?
+        }
+        if let Some(miss) = &self.miss {
+            miss.report(body, out)?
         }
         writeln!(out,"APK prologue format_bindings dex={} locale={} key={} ctor={} get={} create={} bridge={} put={}",
             link.file,link.locale,link.key,link.key_ctor,link.get,link.create,link.bridge,link.insert).map_err(|_|Bad)
@@ -134,6 +147,7 @@ impl Event<'_> {
             request: None,
             hash: None,
             computed: None,
+            miss: None,
         };
         let mut active = self.enter_linked(body, app, factory, &params)?;
         let Op::Startup(StartupOp::ReadStatic {
@@ -326,6 +340,10 @@ impl Event<'_> {
             run.hash = Some((id, get.frame.get(args[0])?));
             if plan.key_hash().is_some() {
                 run.computed = Some(run.hash_key(self, body, app, &mut get)?);
+                if plan.spread_key().is_some() {
+                    run.miss =
+                        Some(run.finish_get(self, body, app, chain, &mut get, &mut search)?);
+                }
             }
         }
         run.validate(body, chain)?;

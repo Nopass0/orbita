@@ -43,6 +43,10 @@ impl Payload {
         }
         self.0.get(1 + within / SCALE).ok_or(Bad)
     }
+    pub(crate) fn word(&self, index: usize) -> Result<u64> {
+        let offset = Self::offset(index, self.count()?)?;
+        Ok(self.slot(offset)?.load(Ordering::Acquire))
+    }
     pub(crate) fn initialize_int(&self, offset: i64, value: i32) -> Result<()> {
         self.slot(offset)?
             .compare_exchange(
@@ -262,6 +266,22 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_table_load_observes_the_selected_instance_and_slot() {
+        let a = Payload::new(10).unwrap();
+        let b = Payload::new(10).unwrap();
+        a.initialize_int(Payload::offset(6, 10).unwrap(), 16)
+            .unwrap();
+        assert_eq!(a.word(7), Ok(0));
+        assert_eq!(a.word(6), Ok(16));
+        a.slot(Payload::offset(7, 10).unwrap())
+            .unwrap()
+            .store(u64::MAX, Ordering::Release);
+        assert_eq!(a.word(7), Ok(u64::MAX));
+        assert_eq!(b.word(7), Ok(0));
+        assert!(a.word(10).is_err());
+        assert!(a.word(usize::MAX).is_err());
+    }
     #[test]
     fn offsets_resolve_only_complete_current_payload_slots() {
         let a = Payload::new(10).unwrap();
