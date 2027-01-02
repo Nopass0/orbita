@@ -1,7 +1,8 @@
 //! Standalone Win64 document reader for scripts/qemu-compat-window.py.
 //! The standard case uses "viewer.exe source.txt" and MessageBoxW.
 //! The viewer_utf8 variant parses a quoted filename and uses MessageBoxA.
-//! Both hold two independent read offsets. Only OK publishes the result.
+//! viewer_series reads the rest of the header before a second MessageBoxW.
+//! All variants hold independent read offsets. Only OK publishes the result.
 #![no_std]
 
 use core::mem::MaybeUninit;
@@ -29,7 +30,7 @@ unsafe extern "system" {
     ) -> usize;
     fn ReadFile(handle: usize, data: *mut u8, bytes: u32, read: &mut u32, extra: usize) -> i32;
     fn CloseHandle(handle: usize) -> i32;
-    #[cfg(not(viewer_utf8))]
+    #[cfg(any(not(viewer_utf8), viewer_series))]
     fn MessageBoxW(owner: usize, body: *const u16, title: *const u16, flags: u32) -> i32;
     fn GetStdHandle(which: u32) -> usize;
     fn WriteFile(
@@ -166,6 +167,26 @@ pub extern "system" fn WinMainCRTStartup() -> ! {
             const { assert!(PREVIEW + QUESTION.len() <= HEADER + 512) };
             core::ptr::copy_nonoverlapping(QUESTION.as_ptr(), data.add(PREVIEW), QUESTION.len());
             let answer = MessageBoxA(0, data, narrow, 1);
+            #[cfg(viewer_series)]
+            let answer = if answer == 1 {
+                // Read the rest of the header at offset 19 only after the
+                // first answer. Both handles and argv must survive both boxes.
+                let rest = (HEADER - PREVIEW) as u32;
+                if ReadFile(preview, data.add(PREVIEW), rest, &mut count, 0) == 0 || count != rest {
+                    ExitProcess(22);
+                }
+                let mut prompt = [0u16; 64];
+                for (i, ch) in prompt[..HEADER].iter_mut().enumerate() {
+                    *ch = u16::from(*data.add(i));
+                }
+                let question = "\nСкопировать результат?".encode_utf16();
+                for (ch, unit) in prompt[HEADER..].iter_mut().zip(question) {
+                    *ch = unit;
+                }
+                MessageBoxW(0, prompt.as_ptr(), name, 0x21)
+            } else {
+                answer
+            };
             // The private argv page must still be readable after either
             // answer. Release the whole array only after the final use.
             let ptr = core::ptr::read_volatile(argv.add(1));
@@ -188,9 +209,12 @@ pub extern "system" fn WinMainCRTStartup() -> ! {
         }
         // Resume both cursors in reverse order. The response depends on
         // the header read before and after the pause and the distant tail.
-        let rest = (HEADER - PREVIEW) as u32;
-        if ReadFile(preview, data.add(PREVIEW), rest, &mut count, 0) == 0 || count != rest {
-            ExitProcess(22);
+        #[cfg(not(viewer_series))]
+        {
+            let rest = (HEADER - PREVIEW) as u32;
+            if ReadFile(preview, data.add(PREVIEW), rest, &mut count, 0) == 0 || count != rest {
+                ExitProcess(22);
+            }
         }
         if CloseHandle(preview) == 0 {
             ExitProcess(23);

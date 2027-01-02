@@ -9,7 +9,9 @@ builds a Win64 GUI reader, drops a file and checks its reply after resume.
 --document-files opens that same executable directly in Files and launches
 the terminal only after the reader has completed, to verify its output.
 --document-utf8 opens a quoted non-ASCII filename in Files and accepts a
-UTF-8 message. Add --cancel-document to test refusal and cleanup instead.
+UTF-8 message. --document-series continues to a second UTF-16 question
+with the same process, two open handles and live argv. --cancel-document
+chooses Cancel in the final question and checks that no data was copied.
 No host program runs guest code.
 """
 from hashlib import sha256
@@ -67,7 +69,7 @@ HIDDEN = b"Hidden sibling"
 UTF8_DOCUMENT = "drop/data Отчёт.txt"
 
 
-def prepare_document(work, *, utf8=False):
+def prepare_document(work, *, utf8=False, series=False):
     """Build a standalone Microsoft x64 PE. Never execute guest code here."""
     source = Path(__file__).resolve().parents[1] / "crates/orbita-compat/tests/examples/viewer.rs"
     sysroot = Path(subprocess.check_output(["rustc", "--print", "sysroot"], text=True).strip())
@@ -77,6 +79,7 @@ def prepare_document(work, *, utf8=False):
     def build(*args):
         subprocess.run(args, cwd=work, check=True, timeout=60)
 
+    require(not series or utf8, "a second question requires the UTF-8 reader")
     libraries = {
         "KERNEL32": "GetCommandLineW GetLastError CreateFileW CreateFileA ReadFile CloseHandle "
                     "GetStdHandle WriteFile ExitProcess",
@@ -85,7 +88,7 @@ def prepare_document(work, *, utf8=False):
     if utf8:
         libraries["KERNEL32"] += " WideCharToMultiByte LocalFree"
         libraries["SHELL32"] = "CommandLineToArgvW"
-        libraries["USER32"] = "MessageBoxA"
+        libraries["USER32"] = "MessageBoxA MessageBoxW" if series else "MessageBoxA"
     for name, functions in libraries.items():
         definition = f"LIBRARY {name}.dll\nEXPORTS\n" + "\n".join(functions.split()) + "\n"
         (work / (name + ".def")).write_text(definition, encoding="ascii")
@@ -94,7 +97,7 @@ def prepare_document(work, *, utf8=False):
     build(rustc, "--edition=2024", "--crate-type=lib", "--emit=obj",
           "--target", "x86_64-pc-windows-msvc", "-Cpanic=abort", "-Copt-level=s",
           "-Ccodegen-units=1", *(["--cfg", "viewer_utf8"] if utf8 else []),
-          source, "-o", "viewer.obj")
+          *(["--cfg", "viewer_series"] if series else []), source, "-o", "viewer.obj")
     build(lld, "-flavor", "link", "/machine:x64", "/subsystem:windows", "/nodefaultlib",
           "/entry:WinMainCRTStartup", "/Brepro", "/out:viewer.exe",
           "viewer.obj", *(name + ".lib" for name in libraries))
@@ -248,9 +251,36 @@ def check_document_files(persisted, digest, *, utf8=False, cancel=False):
     check_source(persisted, "viewer.exe", digest)
 
 
-def check_document_calls(log, *, pending, utf8=False, cancel=False):
+def check_document_series(log, *, pending, cancel):
+    """One PID must stop twice, with a header read between the two stops."""
+    require("compat offloaded to AP worker" not in log, "unexpected interpreter")
+    events = [line for line in log.splitlines() if line.startswith("native: Windows ")]
+    require(len(events) == (3 if pending else 5), f"wrong event count {events!r}")
+    first = re.fullmatch(r"native: Windows dialog parked pid=([1-9]\d*) calls=45 "
+                         r"saved_bytes=([1-9]\d*)", events[0])
+    require(first, f"missing first question {events!r}")
+    pid = first[1]
+    prefix = f"native: Windows dialog resumed pid={pid} calls="
+    require(events[1] == prefix + "45", f"wrong first continuation {events!r}")
+    second = re.fullmatch(rf"native: Windows dialog parked pid={pid} calls=47 "
+                          r"saved_bytes=([1-9]\d*)", events[2])
+    require(second, f"missing second question {events!r}")
+    if pending:
+        require(not any(line.startswith(("desktop: builtin terminal", "shell-clock:"))
+                        for line in log.splitlines()), "terminal before second answer")
+        return
+    require(events[3] == prefix + "47", f"wrong second continuation {events!r}")
+    end = "52 exit=2" if cancel else "57 exit=0"
+    require(re.fullmatch(rf"native: Windows ring3 pid={pid} calls={end} "
+                         r"load_ms=\d+ run_ms=\d+ peak_threads=1 unknown=0", events[4]),
+            f"wrong reader result {events!r}")
+
+
+def check_document_calls(log, *, pending, utf8=False, cancel=False, series=False):
     """The reader opens A after 32 reads on W, then resumes both positions."""
-    require(not cancel or utf8, "cancellation requires the UTF-8 reader")
+    require(utf8 or not (cancel or series), "cancellation and a second question require UTF-8")
+    if series:
+        return check_document_series(log, pending=pending, cancel=cancel)
     check_dialog(log, [] if pending else [2 if cancel else 0], pending=pending)
     calls = re.findall(r"^native: Windows (dialog parked|dialog resumed|ring3) "
                        r"pid=\d+ calls=(\d+)\b", log, re.M)
@@ -272,18 +302,19 @@ def check_document_boot(log):
             "document test needs the seeded OrbitaFS disk, use a desktop test-kit EFI without Live USB")
 
 
-def check_files_history(log, *, copied=False, utf8=False, cancel=False):
+def check_files_history(log, *, copied=False, utf8=False, cancel=False, series=False):
     """There must be no terminal or other program behind a launch from Files."""
     events = [line for line in log.splitlines()
               if line.startswith(("desktop: builtin terminal", "native:", "shell-clock:"))]
     if copied or cancel:
-        check_document_calls(log, pending=False, utf8=utf8, cancel=cancel)
+        check_document_calls(log, pending=False, utf8=utf8, cancel=cancel, series=series)
+        total = 5 if series else 3
         if cancel:
-            require(not copied and len(events) == 3, f"unexpected copy after cancellation {events!r}")
+            require(not copied and len(events) == total, f"unexpected copy after cancellation {events!r}")
         else:
-            require(len(events) >= 4 and events[3].startswith("desktop: builtin terminal opened "),
+            require(len(events) > total and events[total].startswith("desktop: builtin terminal opened "),
                     f"terminal was not opened after the document reader {events!r}")
-            events = events[:3]
+            events = events[:total]
         require(all(line.startswith("native: Windows ") for line in events),
                 f"unexpected activity before the document reader {events!r}")
     else:
@@ -291,7 +322,7 @@ def check_files_history(log, *, copied=False, utf8=False, cancel=False):
 
 
 def exercise(qmp, out, root, verifier, *, launcher=False, wizard=False, x86=False, direct=False,
-             document=None, from_files=False, utf8=False, cancel=False,
+             document=None, from_files=False, utf8=False, cancel=False, series=False,
              document_program="viewer.exe", finish_document=None):
     serial = root / "serial.log"
     key, _, capture, persisted = actions(qmp, out, root, verifier, "window")
@@ -408,14 +439,22 @@ def exercise(qmp, out, root, verifier, *, launcher=False, wizard=False, x86=Fals
             return finish_document(qmp, serial, capture, persisted, prompt)
         log = serial.read_text(errors="replace")
         check_document_calls(log, pending=True, utf8=utf8, cancel=cancel)
+        if series:
+            touch(qmp, 1640, button_row(prompt, (1597, 532, 1701, 717)))
+            second = capture("document-second")
+            require(changed(prompt, second, (1314, 555, 1750, 623)) > 0.002,
+                    "the second question did not replace the first")
+            check_document_series(serial.read_text(errors="replace"), pending=True, cancel=cancel)
+            prompt = second
         touch(qmp, 1425 if cancel else 1640, button_row(prompt, (1597, 532, 1701, 717)))
         result = capture("document-result")
         require(changed(prompt, result, (1275, 379, 1815, 724)) > 0.02, "no reader result")
-        check_document_calls(serial.read_text(errors="replace"), pending=False, utf8=utf8, cancel=cancel)
+        check_document_calls(serial.read_text(errors="replace"), pending=False,
+                             utf8=utf8, cancel=cancel, series=series)
         if cancel:
             check_document_files(persisted, document, utf8=True, cancel=True)
             # Neither copying nor starting a terminal is part of Cancel.
-            check_files_history(serial.read_text(errors="replace"), utf8=True, cancel=True)
+            check_files_history(serial.read_text(errors="replace"), utf8=True, cancel=True, series=series)
             missing = subprocess.run([verifier, "read", root / "disk.img", "/home/user/approved"],
                                      capture_output=True, timeout=5)
             require(missing.returncode == 3 and not missing.stdout, "response persisted after Cancel")
@@ -427,7 +466,7 @@ def exercise(qmp, out, root, verifier, *, launcher=False, wizard=False, x86=Fals
         if from_files:
             key("ctrl", "alt", "t")
             settle()
-            check_files_history(serial.read_text(errors="replace"), copied=True, utf8=utf8)
+            check_files_history(serial.read_text(errors="replace"), copied=True, utf8=utf8, series=series)
         else:
             touch(qmp, 1060, 490)
             settle()
@@ -436,7 +475,7 @@ def exercise(qmp, out, root, verifier, *, launcher=False, wizard=False, x86=Fals
         command(" > approved")
         check_document_files(persisted, document, utf8=utf8)
         capture("document-verified")
-        check_document_calls(serial.read_text(errors="replace"), pending=False, utf8=utf8)
+        check_document_calls(serial.read_text(errors="replace"), pending=False, utf8=utf8, series=series)
         verify_guest(serial)
         if from_files:
             print("FILES_WIN64_DOCUMENT_PASS", document, flush=True)
@@ -534,8 +573,10 @@ if __name__ == "__main__":
                          help="open the Win64 document reader directly from Files before terminal use")
     profile.add_argument("--document-utf8", action="store_true",
                          help="open a quoted Unicode name through Files and resume a UTF-8 question")
+    profile.add_argument("--document-series", action="store_true",
+                         help="resume MessageBoxA and then MessageBoxW on one document")
     parser.add_argument("--cancel-document", action="store_true",
-                        help="choose Cancel in --document-utf8 and verify no answer was written")
+                        help="cancel the last UTF-8 reader question and verify no answer was written")
     profile.add_argument("--x86", action="store_true", help="use the same Rust dialog for 32-bit Windows")
     profile.add_argument("--wizard", type=Path, help="NSIS preview PE from build-compat-nsis.py")
     profile.add_argument("--launcher", type=Path, help="verified upstream w64devkit.exe, requires tesseract-ocr-eng")
@@ -543,18 +584,20 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.x86 and args.direct:
         parser.error("--direct requires a Win64 image")
-    from_files = args.document_files or args.document_utf8
+    utf8 = args.document_utf8 or args.document_series
+    from_files = args.document_files or utf8
     if from_files and args.direct:
         parser.error("Files opens the program without a terminal command")
-    if args.cancel_document and not args.document_utf8:
-        parser.error("--cancel-document requires --document-utf8")
+    if args.cancel_document and not utf8:
+        parser.error("--cancel-document requires --document-utf8 or --document-series")
     if args.document or from_files:
         with TemporaryDirectory(prefix="orbita-win-document-") as temp:
             work = Path(temp).resolve()
-            digest = prepare_document(work, utf8=args.document_utf8)
-            seed = "seed-win-document-utf8=" if args.document_utf8 else "seed-win-document="
+            digest = prepare_document(work, utf8=utf8, series=args.document_series)
+            seed = "seed-win-document-utf8=" if utf8 else "seed-win-document="
             run(args, lambda *a: exercise(*a, direct=True, document=digest, from_files=from_files,
-                                          utf8=args.document_utf8, cancel=args.cancel_document),
+                                          utf8=utf8, cancel=args.cancel_document,
+                                          series=args.document_series),
                 cpus=2, seed=seed + str(work))
     elif args.wizard:
         with TemporaryDirectory(prefix="orbita-nsis-") as temp:

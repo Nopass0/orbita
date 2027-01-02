@@ -102,6 +102,43 @@ class WindowFixture(unittest.TestCase):
                 history(prompt + reply + done + (terminal if cancel else ""),
                         copied=not cancel, utf8=True, cancel=cancel)
 
+    def test_two_messages_require_matching_calls_and_a_single_owner(self):
+        check = window["check_document_series"]
+        history = window["check_files_history"]
+        first = ("native: Windows dialog parked pid=7 calls=45 saved_bytes=8192\r\n"
+                 "native: Windows dialog resumed pid=7 calls=45\r\n")
+        second = "native: Windows dialog parked pid=7 calls=47 saved_bytes=8192\r\n"
+        reply = "native: Windows dialog resumed pid=7 calls=47\r\n"
+        terminal = "desktop: builtin terminal opened window=4\r\n"
+        for cancel in [False, True]:
+            status = "52 exit=2" if cancel else "57 exit=0"
+            done = (f"native: Windows ring3 pid=7 calls={status} load_ms=2 run_ms=1 "
+                    "peak_threads=1 unknown=0\r\n")
+            before = first + second
+            end = before + reply + done
+            check(before, pending=True, cancel=cancel)
+            check(end, pending=False, cancel=cancel)
+            history(end + ("" if cancel else terminal), copied=not cancel,
+                    utf8=True, cancel=cancel, series=True)
+            for bad in (first, before + terminal, before + reply, second + first,
+                        before.replace("calls=47", "calls=45"),
+                        first + second.replace("pid=7", "pid=8")):
+                with self.subTest(log=bad), self.assertRaises(RuntimeError):
+                    check(bad, pending=True, cancel=cancel)
+            for bad in (end + done, before + done, end.replace("calls=47", "calls=49"),
+                        before + reply.replace("pid=7", "pid=8") + done,
+                        before + reply + done.replace("pid=7", "pid=8"),
+                        before + reply + done.replace(status, "56 exit=0"),
+                        end.replace("unknown=0", "unknown=1"),
+                        end + "compat offloaded to AP worker"):
+                with self.subTest(log=bad), self.assertRaises(RuntimeError):
+                    check(bad, pending=False, cancel=cancel)
+            with self.assertRaises(RuntimeError):
+                check(end, pending=False, cancel=not cancel)
+            with self.assertRaises(RuntimeError):
+                history(end + (terminal if cancel else ""), copied=not cancel,
+                        utf8=True, cancel=cancel, series=True)
+
     def test_document_volume_must_be_mounted_before_opening_files(self):
         check = window["check_document_boot"]
         mounted = "Orbita OS: orbitafs medium=unknown capacity=15 MiB 955 KiB\r\n"
