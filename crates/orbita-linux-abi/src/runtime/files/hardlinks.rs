@@ -85,7 +85,7 @@ impl Machine<'_> {
                 return Err(18);
             }
             old
-        } else if flags & FOLLOW != 0 {
+        } else if flags & FOLLOW != 0 && !(from.is_empty() && self.held_link(source_dir, &old)) {
             self.resolve_file(&old)?
         } else {
             self.unfollowed(&old)?

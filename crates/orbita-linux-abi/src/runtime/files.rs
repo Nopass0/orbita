@@ -32,6 +32,7 @@ mod namespace;
 mod proc_status;
 mod proc_tasks;
 pub(super) mod native;
+mod path_links;
 mod range;
 mod root;
 mod sync;
@@ -545,7 +546,10 @@ impl Machine<'_> {
             }
             return Err(21);
         }
-        let key = self.resolve_proc(&path)?;
+        let (key, symbolic) = match self.private_link(&path, &raw, flags)? {
+            Some(leaf) => (leaf, true),
+            None => (self.resolve_proc(&path)?, false),
+        };
         #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
         self.family.probe_file(super::tail::Operation::Open, &key);
         #[cfg(all(feature = "source-origin", feature = "source-outcome",
@@ -554,6 +558,9 @@ impl Machine<'_> {
         #[cfg(all(feature = "source-resources", not(any(feature = "tools", target_os = "orbita"))))]
         if let Some(data) = &self.fs.resources {
             data.open(self.resource_access.as_ref(), &raw, &path, &key, flags)?;
+        }
+        if symbolic {
+            return self.open_link(key, flags);
         }
         if self.desktop_path(&key) {
             return self.desktop_open(key, &raw, flags, mode);
@@ -1052,13 +1059,22 @@ impl Machine<'_> {
     }
 
     fn stat_record(&mut self, dir: i32, path: &str, follow: bool) -> Result<[u8; 144]> {
-        if path.is_empty() && let Some(file) = &self.fd(dir)?.desktop {
-            let m = file.stat(self.desktop_files.as_ref().ok_or(9)?).map_err(desktop::errno)?;
-            let mut record = self.desktop_stat(m)?;
-            if file.is_deleted() {
-                record[16..24].fill(0);
+        if path.is_empty() {
+            let desc = self.fd(dir)?;
+            if let Some(file) = &desc.desktop {
+                let m = file.stat(self.desktop_files.as_ref().ok_or(9)?).map_err(desktop::errno)?;
+                let mut record = self.desktop_stat(m)?;
+                if file.is_deleted() {
+                    record[16..24].fill(0);
+                }
+                return Ok(record);
             }
-            return Ok(record);
+            if desc.may_be_link() {
+                let key = desc.current_path().into_owned();
+                if self.fs.links.contains_key(&key) {
+                    return self.stat_resolved(dir, path, false, key);
+                }
+            }
         }
         if self.family.root_owner().is_some() && !path.is_empty() && !path.starts_with('/') {
             if path.trim_end_matches('/') == "self/task"
@@ -1358,6 +1374,9 @@ impl Machine<'_> {
                     self.probe_rejected_lookup(super::tail::Operation::Access, dir, &raw);
                 }
                 let key = key?;
+                if raw.is_empty() && self.held_link(dir, &key) {
+                    return self.check_owner(&key, requested).map(|()| 0);
+                }
                 // Resolve the final component only when requested. A trailing
                 // slash still requires a directory, even on a dangling link.
                 if flags & NOFOLLOW != 0 && !raw.is_empty() && !lookup::directory_suffix(&raw) {

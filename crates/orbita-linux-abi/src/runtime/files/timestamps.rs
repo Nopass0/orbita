@@ -115,6 +115,9 @@ impl Machine<'_> {
             if flags & NOFOLLOW != 0 {
                 return Err(22);
             }
+            if self.fd(dir)?.status() & 0x20_0000 != 0 {
+                return Err(9);
+            }
             String::new()
         } else {
             let name = self.vm.string(path)?;
@@ -125,9 +128,6 @@ impl Machine<'_> {
         };
         if name.is_empty() && dir != CWD && let Some(file) = self.fd(dir)?.desktop.clone() {
             let desc = self.fd(dir)?;
-            if path == 0 && desc.status() & 0x20_0000 != 0 {
-                return Err(9);
-            }
             let key = (!file.is_deleted()).then(|| desc.current_path().into_owned());
             let request = native_pair(pair, touch)?;
             let now = orbita_fs::FileTimes::compose(t[0] as i64, t[1]).ok_or(75)?;
@@ -146,7 +146,9 @@ impl Machine<'_> {
         } else {
             self.key(dir, &name)?
         };
-        let key = if flags & NOFOLLOW != 0 {
+        let key = if name.is_empty() && self.held_link(dir, &key) {
+            key
+        } else if flags & NOFOLLOW != 0 {
             self.unfollowed(&key)?
         } else {
             self.resolve_file(&key)?

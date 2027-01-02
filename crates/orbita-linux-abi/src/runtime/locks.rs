@@ -187,6 +187,7 @@ impl Registry {
             fs.blocks.remove(key);
             fs.files.remove(key);
             fs.dirs.remove(key);
+            fs.links.remove(key);
             fs.modes.remove(key);
             fs.times.remove(key);
             self.open.remove(key);
