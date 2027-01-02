@@ -1031,6 +1031,22 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
                 assert!(!d.allows(key,0,1,1,1));
             }
         }
+        let parser=chain.parsing().expect("parser initializer");
+        assert_eq!((parser.key(),parser.ops(),parser.defaults.len()),((4<<16)|32970,70,19));
+        assert_eq!((parser.locale,parser.constructor,parser.imperial),(1230,6381,42955));
+        assert_eq!((parser.expression,parser.compile,parser.pattern,parser.caches),(10989,6659,42968,42965));
+        assert_eq!(parser.labels[&parser.expression].len(),96);
+        assert_eq!(parser.labels[&53203],"ja");
+        assert_eq!(parser.labels[&14689],"JP");
+        assert_eq!(parser.stores.len(),15);
+        assert_eq!(parser.stores[0],(42949,6147));
+        assert_eq!(parser.stores[14],(42957,6152));
+        assert!(d.allows(parser.key(),6,6,1,0));
+        assert!(!d.allows(parser.key(),6,6,1,1));
+        assert!(!d.allows(parser.key(),6,8,3,0));
+        assert!(!d.allows((3<<16)|32970,6,6,1,0));
+        assert!(d.allows(parser.key(),9,10,2,1));
+        assert!(!d.allows(parser.key(),9,10,2,2));
         let format_sizes=body.formatter_sizes();
         std::println!("formatter body sizes x86_64/aarch64 {format_sizes:?}");
         let cache_sizes=body.cache_constructor_sizes();

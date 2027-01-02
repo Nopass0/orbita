@@ -19,6 +19,9 @@ pub(super) struct Initialized {
     next: (u8, u16),
 }
 impl Initialized {
+    pub(super) fn parser(&self) -> (u8, u16) {
+        self.next
+    }
     pub(super) fn keys(&self) -> impl Iterator<Item = usize> + '_ {
         self.measured.iter().map(|m| m.key)
     }

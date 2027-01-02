@@ -64,12 +64,11 @@ impl Delivery {
         if self.bound.is_none() {
             return false;
         }
-        let edges = if self
-            .activation
-            .as_ref()
-            .and_then(|p| p.pattern())
-            .is_some_and(|p| p.keys().any(|k| k == id))
-        {
+        let edges = if self.activation.as_ref().is_some_and(|plan| {
+            plan.pattern()
+                .is_some_and(|pattern| pattern.keys().any(|key| key == id))
+                || plan.parsing().is_some_and(|parser| parser.key() == id)
+        }) {
             &self.pattern_edges
         } else {
             &self.edges
@@ -187,7 +186,7 @@ impl Inherited {
         }
     }
     #[cfg(all(test, any(unix, windows)))]
-    pub(crate) fn formatter_sizes(&self) -> [(usize, usize); 32] {
+    pub(crate) fn formatter_sizes(&self) -> [(usize, usize); 33] {
         core::array::from_fn(|i| Self::generated(self.methods[18 + i].as_ref().unwrap()))
     }
     #[cfg(all(test, any(unix, windows)))]

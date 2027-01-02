@@ -1,6 +1,9 @@
 //! Resolve the covariant factory bridge and both constructors in the
 //! formatter's own DEX. The printer and parser are separate active uses.
 use super::*;
+#[path = "create_date_parser.rs"]
+mod parser;
+pub(crate) use parser::Parsing;
 #[path = "create_printer.rs"]
 mod printer;
 pub(crate) use printer::{Pattern, Printing};
@@ -33,6 +36,7 @@ pub(crate) struct Creation {
     pub printer: Part,
     pub parser: Part,
     pub printing: Option<alloc::boxed::Box<Printing>>,
+    pub parsing: Option<alloc::boxed::Box<Parsing>>,
 }
 
 impl Creation {
@@ -74,6 +78,9 @@ impl Creation {
         }
         if let Some(printing) = &self.printing {
             printing.validate(self, link, plan, loader)?
+        }
+        if let Some(parsing) = &self.parsing {
+            parsing.validate(loader, self)?;
         }
         for part in [&self.printer, &self.parser] {
             for name in [&part.descriptor, &part.interface] {
@@ -298,6 +305,15 @@ pub(super) fn link(
     create_part(&mut c, &parser, &[0, 2, 3, 4, 5], WITH_DATE)?;
     c.fixed(0x000e, Op::Return(None))?;
     let second = c.finish(second)?;
+    let printing = printer::link(s, class.file, &printer)
+        .ok()
+        .map(alloc::boxed::Box::new);
+    let parsing = printing
+        .as_ref()
+        .and_then(|p| p.pattern.as_ref())
+        .and_then(|p| p.estimates.as_ref())
+        .and_then(|_| parser::link(s, class.file, &parser).ok())
+        .map(alloc::boxed::Box::new);
     Ok(Creation {
         file: u16::try_from(class.file).map_err(|_| Bad)?,
         format,
@@ -306,9 +322,8 @@ pub(super) fn link(
         first,
         second,
         parent,
-        printing: printer::link(s, class.file, &printer)
-            .ok()
-            .map(alloc::boxed::Box::new),
+        printing,
+        parsing,
         printer,
         parser,
     })

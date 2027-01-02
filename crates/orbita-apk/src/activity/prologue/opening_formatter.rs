@@ -10,6 +10,8 @@ mod key_hash;
 mod lookup;
 #[path = "opening_format_object.rs"]
 mod object;
+#[path = "opening_date_parser.rs"]
+mod parser;
 #[path = "opening_pattern.rs"]
 mod pattern;
 #[path = "opening_printer.rs"]
@@ -35,6 +37,7 @@ pub(super) struct Formatting {
     printer: Option<printer::Printer>,
     parsed: Option<pattern::Parsed>,
     initialized: Option<estimates::Initialized>,
+    parsing: Option<parser::Parsing>,
 }
 impl Formatting {
     fn step(&mut self, event: &mut Event<'_>, active: &mut linked::Active<'_>) -> Result<Op> {
@@ -75,7 +78,9 @@ impl Formatting {
                 .chain(plan.printing().into_iter().flat_map(|p| p.keys()))
                 .chain(plan.pattern().map(|p| p.key()))
                 .chain(self.parsed.iter().flat_map(|p| p.keys()))
-                .chain(self.initialized.iter().flat_map(|p| p.keys())))
+                .chain(self.initialized.iter().flat_map(|p| p.keys()))
+                .chain(self.parsing.iter().map(|p| p.key())))
+            || self.parsing.is_some() != (self.initialized.is_some() && plan.parsing().is_some())
             || self.initialized.is_some()
                 != (self.parsed.as_ref().and_then(|p| p.returned()).is_some()
                     && plan.pattern().is_some_and(|p| p.estimates.is_some()))
@@ -120,6 +125,9 @@ impl Formatting {
         }
         if let Some(state) = &self.initialized {
             state.validate(body, self.parsed.as_ref().ok_or(Bad)?)?
+        }
+        if let Some(state) = &self.parsing {
+            state.validate(body, self.initialized.as_ref().ok_or(Bad)?.parser())?
         }
         Ok(())
     }
@@ -166,6 +174,9 @@ impl Formatting {
         if let Some(state) = &self.initialized {
             state.report(body, out)?
         }
+        if let Some(state) = &self.parsing {
+            state.report(body, out)?
+        }
         writeln!(out,"APK prologue format_bindings dex={} locale={} key={} ctor={} get={} create={} bridge={} put={}",
             link.file,link.locale,link.key,link.key_ctor,link.get,link.create,link.bridge,link.insert).map_err(|_|Bad)
     }
@@ -208,6 +219,7 @@ impl Event<'_> {
             printer: None,
             parsed: None,
             initialized: None,
+            parsing: None,
         };
         let mut active = self.enter_linked(body, app, factory, &params)?;
         let Op::Startup(StartupOp::ReadStatic {

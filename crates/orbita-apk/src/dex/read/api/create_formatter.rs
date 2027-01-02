@@ -8,7 +8,7 @@ mod hash;
 pub(crate) use hash::HashMethod;
 #[path = "create_format_object.rs"]
 mod object;
-pub(crate) use object::{Creation, Pattern, Printing};
+pub(crate) use object::{Creation, Parsing, Pattern, Printing};
 
 const ZONE: &str = "Ljava/util/TimeZone;";
 const LOCALE: &str = "Ljava/util/Locale;";

@@ -172,6 +172,12 @@ impl Formatting {
                         &mut extended,
                     )?);
                 }
+                if let Some(initialized) = &self.initialized
+                    && plan.parsing().is_some()
+                {
+                    self.parsing =
+                        Some(self.begin_parser(event, body, app, initialized.parser())?);
+                }
                 self.parsed = Some(parsed);
             }
         }

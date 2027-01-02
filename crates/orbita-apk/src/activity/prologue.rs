@@ -1026,7 +1026,7 @@ pub(crate) fn test_pinned_event(
             pending: 12856
         })
     );
-    assert_eq!(worker.position(), (2646, Some((178, 4))));
+    assert_eq!(worker.position(), (2653, Some((201, 6))));
     Ok((status, report))
 }
 

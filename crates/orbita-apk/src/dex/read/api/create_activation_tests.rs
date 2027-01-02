@@ -527,6 +527,33 @@ fn verified_foss_initializer_bodies_reject_wrong_cross_file_calls() {
         }
     }
     assert!(estimates(&copied));
+    let parser = |bytes: &[u8]| {
+        check(bytes)
+            .ok()
+            .and_then(|p| p.dispatch)
+            .and_then(|d| d.creation)
+            .is_some_and(|c| c.parsing.is_some())
+    };
+    assert!(parser(&copied));
+    let at = 0x3e2114;
+    for pos in (0..2 * 149)
+        .filter(|i| ![3, 5, 12].contains(&(i / 2))) // The three string IDs are operands.
+        .map(|i| at + 16 + i)
+        .chain([0, 2, 4, 6, 12].map(|n| at + n))
+        .chain((9417889..=9417925).step_by(2))
+        .chain([
+            9417953, 9487338, 9487360, 9487382, 9487404, 9417769, 1367048, 1411944, 1457352,
+            1457384, 1457416, 1457448,
+        ])
+    {
+        copied[pos] ^= 1;
+        assert!(
+            !parser(&copied),
+            "accepted parser metadata or instruction at {pos}"
+        );
+        copied[pos] ^= 1;
+    }
+    assert!(parser(&copied));
     let hash = call.hash.as_ref().expect("key hash method");
     assert_eq!((hash.file, hash.method.id, hash.element), (4, 33085, 5622));
     for pos in (0..31)

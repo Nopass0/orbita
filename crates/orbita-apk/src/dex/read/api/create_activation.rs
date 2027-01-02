@@ -149,6 +149,9 @@ pub(crate) struct Plan {
     pub source: Definition,
 }
 impl Plan {
+    pub(crate) fn parsing(&self) -> Option<&formatter::Parsing> {
+        self.creation()?.parsing.as_deref()
+    }
     pub(crate) fn pattern(&self) -> Option<&formatter::Pattern> {
         self.printing()?.pattern.as_deref()
     }
@@ -183,6 +186,9 @@ impl Plan {
                     rule.method.append(p.file, methods, edges)?;
                 }
             }
+        }
+        if let Some(parser) = self.parsing() {
+            parser.initializer.append(parser.file, methods, edges)?;
         }
         Ok(())
     }
@@ -219,6 +225,7 @@ impl Plan {
             .chain(self.creation().into_iter().flat_map(|c| c.keys()))
             .chain(self.printing().into_iter().flat_map(|p| p.keys()))
             .chain(self.pattern().into_iter().flat_map(|p| p.keys()))
+            .chain(self.parsing().map(|p| p.key()))
     }
     pub(super) fn append(
         &self,

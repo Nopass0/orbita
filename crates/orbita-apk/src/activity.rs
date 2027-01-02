@@ -431,6 +431,8 @@ enum Value {
     RuleList,
     #[cfg(feature = "stream-launch")]
     RuleArray,
+    #[cfg(feature = "stream-launch")]
+    ParserLocale,
     Failure(crate::dex::ProviderFailure, Option<u16>),
     PackageLoader,
     Inflater,
