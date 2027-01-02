@@ -1,6 +1,6 @@
 //! Checked static initializers for data-only Java utility classes.
 //!
-//! A normal invoke never reaches <clinit>. Before the first static method
+//! A normal invoke never reaches `<clinit>`. Before the first static method
 //! enters, the caller installs a separate zero-argument frame. The restricted
 //! straight-line body cannot reenter user code, touch the system or access
 //! any other class's state. Every object field is written once, non-null.
