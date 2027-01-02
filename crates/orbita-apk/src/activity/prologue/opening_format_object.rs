@@ -1,0 +1,160 @@
+//! Continue the miss through the actual virtual bridge and constructor
+//! delegation. Neither the bridge nor either constructor has returned
+//! while the requested printer class still needs initialization.
+use super::*;
+
+pub(super) struct Creating {
+    kind: u16,
+    args: [Value; 5],
+    base: (usize, Value),
+    pending: u16,
+}
+
+impl Creating {
+    pub(super) fn validate(&self, body: &Inherited, params: [Value; 2]) -> Result<()> {
+        let creation = body
+            .delivery
+            .activation
+            .as_ref()
+            .and_then(|p| p.creation())
+            .ok_or(Bad)?;
+        if self.kind != creation.format
+            || self.args
+                != [
+                    Value::DateFormat,
+                    params[0],
+                    Value::DefaultTimeZone,
+                    params[1],
+                    Value::Int(0),
+                ]
+            || self.base != (creation.parent, self.args[0])
+            || self.pending != creation.printer.kind
+        {
+            return Err(Bad);
+        }
+        Ok(())
+    }
+
+    pub(super) fn report(&self, body: &Inherited, out: &mut dyn core::fmt::Write) -> Result<()> {
+        let c = body
+            .delivery
+            .activation
+            .as_ref()
+            .and_then(|p| p.creation())
+            .ok_or(Bad)?;
+        writeln!(out,"APK prologue format_object bridge={}/{} factory={} allocated={} constructors={},{} date=null base={} next_allocation={}/{} clinit={}",
+            c.file,c.bridge.id,c.factory.id,self.kind,c.first.id,c.second.id,self.base.0,c.file,self.pending,c.printer.initializer).map_err(|_|Bad)?;
+        writeln!(out,"APK prologue format_fields dex={} printer={} field={} ctor={} parser={} field={} ctor={} clinit={}",
+            c.file,c.printer.kind,c.printer.field,c.printer.constructor,c.parser.kind,c.parser.field,c.parser.constructor,c.parser.initializer).map_err(|_|Bad)
+    }
+}
+
+fn arguments<const N: usize>(frame: &Frame, regs: [u8; 5]) -> Result<[Value; N]> {
+    if N > regs.len() {
+        return Err(Bad);
+    }
+    let mut values = [Value::Int(0); N];
+    for (slot, r) in values.iter_mut().zip(regs) {
+        *slot = frame.get(r)?;
+    }
+    Ok(values)
+}
+
+impl Formatting {
+    pub(super) fn create_object(
+        &mut self,
+        event: &mut Event<'_>,
+        body: &Inherited,
+        app: usize,
+        chain: &Chain,
+    ) -> Result<Creating> {
+        let plan = body.delivery.activation.as_ref().ok_or(Bad)?;
+        let c = plan.creation().ok_or(Bad)?;
+        let [bridge, factory, first, second] = c.keys();
+        let args = self.miss.as_ref().ok_or(Bad)?.args;
+        let mut bridge_call = event.enter_linked(body, app, bridge, &args)?;
+        let Op::Invoke {
+            target: Call::Local(id),
+            args: regs,
+            argc: 4,
+        } = self.step(event, &mut bridge_call)?
+        else {
+            return Err(Bad);
+        };
+        self.entered.push(bridge);
+        let forwarded = arguments::<4>(&bridge_call.frame, regs)?;
+        if id != usize::from(c.factory.id) || forwarded != args {
+            return Err(Bad);
+        }
+        let mut make = event.enter_linked(body, app, factory, &forwarded)?;
+        let Op::Startup(StartupOp::Allocate { dst, kind }) = self.step(event, &mut make)? else {
+            return Err(Bad);
+        };
+        self.entered.push(factory);
+        let class = chain.started.first().ok_or(Bad)?;
+        if kind != c.format
+            || class.method != plan.entries[0].definition
+            || class.returned != Some(class.method.2)
+        {
+            return Err(Bad);
+        }
+        let receiver = Value::DateFormat;
+        make.frame.put(dst, receiver);
+        let Op::Invoke {
+            target: Call::Local(id),
+            args: regs,
+            argc: 4,
+        } = self.step(event, &mut make)?
+        else {
+            return Err(Bad);
+        };
+        let start = arguments::<4>(&make.frame, regs)?;
+        if id != usize::from(c.first.id) || start[0] != receiver || start[1..] != forwarded[1..] {
+            return Err(Bad);
+        }
+
+        let mut init = event.enter_linked(body, app, first, &start)?;
+        let Op::Invoke {
+            target: Call::Local(id),
+            args: regs,
+            argc: 5,
+        } = self.step(event, &mut init)?
+        else {
+            return Err(Bad);
+        };
+        self.entered.push(first);
+        let args = arguments::<5>(&init.frame, regs)?;
+        if id != usize::from(c.second.id) || args[..4] != start || args[4] != Value::Int(0) {
+            return Err(Bad);
+        }
+        let mut extended = event.enter_linked(body, app, second, &args)?;
+        let Op::Invoke {
+            target: Call::Local(id),
+            args: regs,
+            argc: 1,
+        } = self.step(event, &mut extended)?
+        else {
+            return Err(Bad);
+        };
+        self.entered.push(second);
+        // java.text.Format has no per-instance initialization beyond
+        // the identity already allocated for this exact receiver.
+        let base = (id, extended.frame.get(regs[0])?);
+        if base != (c.parent, receiver) {
+            return Err(Bad);
+        }
+        let Op::Startup(StartupOp::Allocate { kind: pending, .. }) =
+            self.step(event, &mut extended)?
+        else {
+            return Err(Bad);
+        };
+        let object = Creating {
+            kind,
+            args,
+            base,
+            pending,
+        };
+        object.validate(body, self.params)?;
+        Ok(object)
+    }
+}

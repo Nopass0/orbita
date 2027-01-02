@@ -927,6 +927,19 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert!(!d.allows((4<<16)|4178,0,4,5,3));
         assert!(d.allows(lookup,21,22,2,0));
         assert!(!d.allows(lookup,21,22,2,1));
+        let create=chain.creation().expect("formatter instantiation");
+        let [bridge,factory,first,second]=create.keys();
+        assert_eq!(create.keys(),[32903,32904,32906,32907].map(|id|(4<<16)|id));
+        assert_eq!((create.file,create.format,create.parent),(4,6146,6124));
+        assert_eq!((create.printer.field,create.printer.kind,create.printer.initializer,create.printer.constructor),(42936,6173,33058,33059));
+        assert_eq!((create.parser.field,create.parser.kind,create.parser.initializer,create.parser.constructor),(42935,6156,32970,32972));
+        assert!(d.allows(bridge,0,0,1,0));
+        assert!(d.allows(factory,0,0,1,0));
+        assert!(d.allows(first,0,1,2,1));
+        assert!(d.allows(second,1,1,1,0));
+        assert!(!d.allows(first,0,1,2,2));
+        assert!(!d.allows(second,1,1,2,0));
+        assert!(!d.allows((2<<16)|32907,1,1,1,0));
         let format_sizes=body.formatter_sizes();
         std::println!("formatter body sizes x86_64/aarch64 {format_sizes:?}");
         let cache_sizes=body.cache_constructor_sizes();
@@ -939,7 +952,7 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         std::println!("map body sizes x86_64/aarch64 {map:?}");
         let cross=body.activation_sizes();
         std::println!("activation body sizes x86_64/aarch64 {cross:?}");
-        assert_eq!(full.code().len()-6561,39120+2573+850+sizes.0+more[0].0+more[1].0+added[0].0+added[1].0+info.0+cross[0].0+cross[1].0+map.0+access[0].0+access[1].0+access[2].0+cc[0].0+cc[1].0+cache_sizes[0].0+cache_sizes[1].0+format_sizes[0].0+format_sizes[1].0+format_sizes[2].0+format_sizes[3].0+format_sizes[4].0+format_sizes[5].0);
+        assert_eq!(full.code().len()-6561,39120+2573+850+sizes.0+more[0].0+more[1].0+added[0].0+added[1].0+info.0+cross[0].0+cross[1].0+map.0+access[0].0+access[1].0+access[2].0+cc[0].0+cc[1].0+cache_sizes[0].0+cache_sizes[1].0+format_sizes.iter().map(|&(x,_)|x).sum::<usize>());
         assert_eq!((body.logging.units,body.logger()?.ops.len(), body.logging.fields.len(),body.logging.literals.len()),(7,5,7,2));
         assert_eq!((body.logging.flag,body.logging.instance),(957,955));
         assert!(body.logging.allows(9897,0,1,2,1));

@@ -6,6 +6,9 @@ use super::*;
 #[path = "create_key_hash.rs"]
 mod hash;
 pub(crate) use hash::HashMethod;
+#[path = "create_format_object.rs"]
+mod object;
+pub(crate) use object::Creation;
 
 const ZONE: &str = "Ljava/util/TimeZone;";
 const LOCALE: &str = "Ljava/util/Locale;";
@@ -28,6 +31,7 @@ pub(crate) struct Dispatch {
     pub keys_field: u16,
     pub hash_field: u16,
     pub hash: Option<HashMethod>,
+    pub creation: Option<Creation>,
     pub get: usize,
     pub create: usize,
     pub bridge: u16,
@@ -69,6 +73,9 @@ impl Dispatch {
                 .any(|n| !loader.external_definition(n))
         {
             return Err(Bad);
+        }
+        if let Some(creation) = &self.creation {
+            creation.validate(self, plan, loader)?;
         }
         let name = self
             .key_class
@@ -165,6 +172,7 @@ fn key_fields(s: &mut Symbols<'_, '_>, def: usize, component: &DexClass) -> Resu
 
 pub(super) fn link(
     s: &mut Symbols<'_, '_>,
+    def: usize,
     class: &DexClass,
     child: &DexClass,
     base: &DexClass,
@@ -362,6 +370,7 @@ pub(super) fn link(
     c.require(keys_field)?;
     c.fixed(0x000e, Op::Return(None))?;
     let constructor = c.finish(ctor)?;
+    let bridge = bridge.ok_or(Bad)?;
     Ok(Dispatch {
         file: outer.definition.0,
         factory,
@@ -378,7 +387,8 @@ pub(super) fn link(
         object,
         get,
         create: usize::from(create),
-        bridge: bridge.ok_or(Bad)?,
+        bridge,
+        creation: object::link(s, def, class, child, bridge).ok(),
         insert,
         key_class,
     })

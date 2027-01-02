@@ -8,7 +8,7 @@ pub(super) struct Miss {
     loaded: u64,
     result: Value,
     create: usize,
-    args: [Value; 4],
+    pub(super) args: [Value; 4],
 }
 
 impl Miss {
@@ -36,8 +36,8 @@ impl Miss {
         let plan = body.delivery.activation.as_ref().ok_or(Bad)?;
         let map = plan.search().ok_or(Bad)?;
         let link = plan.dispatch.as_ref().ok_or(Bad)?;
-        writeln!(out,"APK prologue map_miss spread={}/{} result={} field={} loaded={} returned={}/{} value=null waiting={}/{}",
-            map.file,map.spread,self.spread,self.table,self.loaded,map.file,map.method.id,link.file,self.create).map_err(|_|Bad)
+        writeln!(out,"APK prologue map_miss spread={}/{} result={} field={} loaded={} returned={}/{} value=null {}={}/{}",
+            map.file,map.spread,self.spread,self.table,self.loaded,map.file,map.method.id,if plan.creation().is_some(){"invoking"}else{"waiting"},link.file,self.create).map_err(|_|Bad)
     }
 }
 

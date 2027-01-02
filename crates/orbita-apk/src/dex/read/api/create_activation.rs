@@ -149,6 +149,10 @@ pub(crate) struct Plan {
     pub source: Definition,
 }
 impl Plan {
+    pub(crate) fn creation(&self) -> Option<&formatter::Creation> {
+        self.spread_key()?;
+        self.dispatch.as_ref()?.creation.as_ref()
+    }
     pub(crate) fn spread_key(&self) -> Option<usize> {
         self.key_hash()?;
         let search = self.search()?;
@@ -172,6 +176,7 @@ impl Plan {
             .chain(self.search().map(|m| m.key()))
             .chain(self.key_hash().map(|m| m.key()))
             .chain(self.spread_key())
+            .chain(self.creation().into_iter().flat_map(|c| c.keys()))
     }
     pub(super) fn append(
         &self,
@@ -209,6 +214,9 @@ impl Plan {
             if let Some(helper) = &search.helper {
                 helper.append(search.file, methods, edges)?;
             }
+        }
+        if let Some(creation) = self.creation() {
+            creation.append(methods, edges)?
         }
         Ok(())
     }
@@ -475,7 +483,7 @@ fn factory(d: &File<'_>, def: usize, class: &DexClass, work: &mut usize) -> Resu
     let cache = cache::link(&mut s, &child, &base, base_at, &outer, &inner).ok();
     let dispatch = match (&cache, methods.as_slice()) {
         (Some(cache), [id]) => {
-            formatter::link(&mut s, class, &child, &base, &outer, cache, *id).ok()
+            formatter::link(&mut s, def, class, &child, &base, &outer, cache, *id).ok()
         }
         _ => None,
     };

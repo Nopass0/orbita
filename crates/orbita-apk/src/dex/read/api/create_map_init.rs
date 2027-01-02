@@ -271,12 +271,21 @@ impl Decoder<'_, '_, '_> {
         name: &str,
         signature: &str,
     ) -> Result<usize> {
-        self.require(u16::from_le_bytes([opcode, (args.len() as u8) << 4]))?;
+        // DEX 35c packs the fifth register into the low nibble of
+        // the count byte, leaving four registers in the trailing word.
+        if args.len() > 5 || args.iter().any(|&r| r >= 16) {
+            return Err(Bad);
+        }
+        let fifth = args.get(4).copied().unwrap_or(0);
+        self.require(u16::from_le_bytes([
+            opcode,
+            ((args.len() as u8) << 4) | fifth,
+        ]))?;
         let id = usize::from(self.word()?);
         let mut slots = [0u8; 5];
         let mut packed = 0u16;
-        for (i, &arg) in args.iter().enumerate() {
-            slots[i] = arg;
+        slots[..args.len()].copy_from_slice(args);
+        for (i, &arg) in args.iter().take(4).enumerate() {
             packed |= u16::from(arg) << (4 * i)
         }
         self.require(packed)?;

@@ -286,6 +286,53 @@ fn verified_foss_initializer_bodies_reject_wrong_cross_file_calls() {
     assert_eq!(inner.defaults.get(&43013), Some(&StaticValue::Int(-1)));
     assert_eq!(inner.code.capacity, Some((1, 7)));
     let mut copied = review.bytes;
+    let creation = call
+        .creation
+        .as_ref()
+        .expect("factory bridge and date constructors");
+    assert_eq!(
+        creation.keys(),
+        [32903, 32904, 32906, 32907].map(|id| (4 << 16) | id)
+    );
+    for (start, units) in [(0x3e0cf8, 5), (0x3e0d14, 6), (0x3e1280, 5), (0x3e129c, 18)] {
+        for offset in (0..units).map(|i| 16 + 2 * i).chain([0, 2, 4, 6, 12]) {
+            copied[start + offset] ^= 1;
+            assert!(
+                check(&copied)
+                    .ok()
+                    .and_then(|p| p.dispatch)
+                    .is_none_or(|d| d.creation.is_none()),
+                "accepted formatter object {start:#x} at {offset}"
+            );
+            copied[start + offset] ^= 1;
+        }
+    }
+    for (pos, mask) in [
+        (9417485, 16u8),
+        (9417487, 8),
+        (798444, 1),
+        (798446, 1),
+        (798452, 1),
+        (798454, 1),
+        (9417499, 4),
+        (9417507, 4),
+        (9417969, 4),
+        (9418370, 8),
+        (9418378, 4),
+        (0x3e129c + 16 + 2 * 12 + 1, 1),
+        (0x3e1280 + 16 + 2 + 1, 1),
+    ] {
+        copied[pos] ^= mask;
+        assert!(
+            check(&copied)
+                .ok()
+                .and_then(|p| p.dispatch)
+                .is_none_or(|d| d.creation.is_none()),
+            "accepted formatter binding {pos}"
+        );
+        copied[pos] ^= mask;
+    }
+    assert!(check(&copied).unwrap().dispatch.unwrap().creation.is_some());
     let hash = call.hash.as_ref().expect("key hash method");
     assert_eq!((hash.file, hash.method.id, hash.element), (4, 33085, 5622));
     for pos in (0..31)
