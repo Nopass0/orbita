@@ -7,6 +7,8 @@ use super::*;
 mod cases;
 #[path = "create_literals.rs"]
 mod literals;
+#[path = "create_months.rs"]
+mod months;
 #[path = "create_numbers.rs"]
 mod numbers;
 #[path = "create_token.rs"]
@@ -39,6 +41,7 @@ pub(crate) struct Pattern {
     pub literals: [u16; 2],
     pub text_rules: Option<alloc::boxed::Box<[literals::Literal; 2]>>,
     pub months: [u16; 2],
+    pub month_rules: Option<alloc::boxed::Box<[months::Month; 2]>>,
     pub add: usize,
     pub codes: usize,
     pub cases: usize,
@@ -59,6 +62,12 @@ impl Pattern {
                     .iter()
                     .flat_map(|rules| rules.iter())
                     .map(|r| r.key(self.file)),
+            )
+            .chain(
+                self.month_rules
+                    .iter()
+                    .flat_map(|rules| rules.iter())
+                    .flat_map(|r| r.keys(self.file)),
             )
     }
     pub(crate) fn operations(&self) -> usize {
@@ -97,6 +106,16 @@ impl Pattern {
                 if rule.object != printing.object
                     || rule.kind != self.literals[index]
                     || rule.character != (index == 0)
+                {
+                    return Err(Bad);
+                }
+            }
+        }
+        if let Some(rules) = &self.month_rules {
+            for (index, rule) in rules.iter().enumerate() {
+                if rule.object != printing.object
+                    || rule.member != self.months[index]
+                    || rule.initializer.id == rule.constructor.id
                 {
                     return Err(Bad);
                 }
@@ -347,6 +366,10 @@ pub(super) fn link(
         .as_ref()
         .and_then(|_| literals::link(s, class, &bound).ok())
         .map(alloc::boxed::Box::new);
+    let month_rules = scanner
+        .as_ref()
+        .and_then(|_| months::link(s, class, &bound).ok())
+        .map(alloc::boxed::Box::new);
     Ok(Pattern {
         file: class.file as u16,
         method,
@@ -361,6 +384,7 @@ pub(super) fn link(
         scanner,
         numbers,
         text_rules,
+        month_rules,
         months: [
             *bound.constants.get("TwoDigitMonthField").ok_or(Bad)?,
             *bound.constants.get("UnpaddedMonthField").ok_or(Bad)?,

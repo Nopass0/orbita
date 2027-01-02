@@ -426,6 +426,8 @@ enum Value {
     #[cfg(feature = "stream-launch")]
     DateRule(usize),
     #[cfg(feature = "stream-launch")]
+    DateMonth(u8),
+    #[cfg(feature = "stream-launch")]
     RuleList,
     Failure(crate::dex::ProviderFailure, Option<u16>),
     PackageLoader,

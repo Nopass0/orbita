@@ -172,6 +172,12 @@ impl Plan {
                     rule.constructor.append(p.file, methods, edges)?;
                 }
             }
+            if let Some(months) = &p.month_rules {
+                for rule in months.iter() {
+                    rule.initializer.append(p.file, methods, edges)?;
+                    rule.constructor.append(p.file, methods, edges)?;
+                }
+            }
         }
         Ok(())
     }

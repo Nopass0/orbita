@@ -56,8 +56,8 @@ def counts(arm, providers=False):
         provider = 53676 if arm else 39120
         application = 3632 + 1116 if arm else 2573 + 850
         logger = 136 + 628 + 972 + 2528 if arm else 106 + 447 + 723 + 1748
-        formatter = 256 + 2588 + 1452 + 1324 + 228 + 18252 if arm else 184 + 1864 + 1062 + 1162 + 165 + 15209
-        return image + provider + application + logger + formatter, calls + 2097, steps + 2925
+        formatter = 256 + 2588 + 1452 + 1324 + 228 + 18604 if arm else 184 + 1864 + 1062 + 1162 + 165 + 15457
+        return image + provider + application + logger + formatter, calls + 2479, steps + 3812
     return image, calls, steps
 
 
@@ -79,6 +79,53 @@ def processor_sample(rows):
                          records[0])
     require(match and int(match[1]) < 2**31, "invalid processor count")
     return int(match[1])
+
+
+# Token, native service calls, operations and the Calendar field for
+# this exact APK. Both native targets must produce the same sequence.
+PATTERN = (
+    ("dd", 17, 37, 5), ("_", 17, 44, None), ("MM", 17, 33, None),
+    ("_", 17, 46, None), ("yyyy", 23, 57, 1), ("_", 17, 44, None),
+    ("HH", 17, 33, 11), ("_", 17, 46, None), ("mm", 17, 37, 12),
+    ("_", 17, 46, None), ("ss", 17, 37, 13), (".", 17, 42, None),
+    ("SSS", 18, 39, 14),
+)
+
+
+def pattern_rows():
+    for raw, calls, steps, field in PATTERN:
+        token = "'" + raw if raw in ("_", ".") else raw
+        head = (f"pattern_token returned=4/33079 units=119 ops=64 calls={calls} steps={steps} "
+                f"first={ord(token[0])} length={len(token)}")
+        if field is not None:
+            width = len(raw)
+            yield head + f" field={field} width={width} invoked=4/33081"
+            if width == 2:
+                yield ("pattern_number returned=4/33081 class=6169 constructor=33040 base=5617 "
+                       f"field=42996 value={field} size=None")
+            else:
+                yield ("pattern_number returned=4/33081 class=6159 constructor=33005 base=5617 "
+                       f"field=42978 value={field} size=Some((42979, {width}))")
+        elif raw == "MM":
+            yield head + " read_static=4/42995"
+            yield ("pattern_month returned=4/33035 class=6168 constructor=33036 base=5617 "
+                   "field=42995 first_slot=2")
+        else:
+            yield head + " substring=5696 units=1 allocated=4/6157"
+            yield f"pattern_literal returned=4/33000 base=5617 field=42977 char={ord(raw)}"
+
+
+def pattern_methods():
+    for raw, _, _, field in PATTERN:
+        yield [4, 33079]
+        if field is not None:
+            yield [4, 33081]
+            yield [4, 33040 if len(raw) == 2 else 33005]
+        elif raw == "MM":
+            yield [4, 33035]
+            yield [4, 33036]
+        else:
+            yield [4, 33000]
 
 
 def application_budget(rows, total):
@@ -118,7 +165,7 @@ def expected(arm, level, providers=False, *, sample=None, processors=None):
         "Log.i MultiDex install done",
         "field=141 installedApk=Set(size=1)",
         "field=133 IS_VM_MULTIDEX_CAPABLE=Boolean(false)",
-        f"factory returned={base['APP']} entered={55 if providers else 13} completed={40 if providers else 13} calls={calls} steps={steps} stores={13 if providers else 10} code={size}",
+        f"factory returned={base['APP']} entered={82 if providers else 13} completed={68 if providers else 13} calls={calls} steps={steps} stores={13 if providers else 10} code={size}",
         f"BaseContext bound uid=1000 bytes={APK[1]}",
         *(f"{'initialized' if providers else 'pending'} provider={dex}/{ty} {name}"
           for dex, ty, name in PROVIDERS),
@@ -299,7 +346,7 @@ def expected(arm, level, providers=False, *, sample=None, processors=None):
             "cache_object allocated=4/6145 parent=4/33087 returned=4/32902 base=5617 member=43015 "
             "map=2/4128 capacity=7 control=16 calls=13 steps=36",
             "format_class returned=4/32905 field=42934 next_call=4/32927",
-            "format_call entered=4/32927 cache=42934 virtual=4/33093 pattern=14074 locale=221 calls=184 steps=382 "
+            "format_call entered=4/32927 cache=42934 virtual=4/33093 pattern=14074 locale=221 calls=566 steps=1269 "
             "returned=4/6455 Ljava/util/TimeZone;->getDefault()Ljava/util/TimeZone;",
             "time_zone id=GMT fallback=0 allocated=4/6174",
             "format_key returned=4/33083 base=5617 values=3 field=43012 cache_member=43015 invoking=4/6521 "
@@ -313,13 +360,9 @@ def expected(arm, level, providers=False, *, sample=None, processors=None):
             "printer_cache returned=4/33058 field=43004 map=2/4128 capacity=7 control=16",
             "printer allocated=4/6173 constructor=33059 base=5617 fields=43007,43009,43005 init=33076 invoking=4/33078",
             "pattern entered=4/33078 units=630 ops=328 switch=21 symbols=1195 ctor=6110 list=1208 ctor=6158",
-            "pattern_symbols arrays=2,13,13,8,8,2 length=23 index=4 invoked=4/33079 select=33081 add=6355",
-            "pattern_token returned=4/33079 units=119 ops=64 calls=17 steps=37 first=100 length=2 field=5 width=2 invoked=4/33081",
-            "pattern_number returned=4/33081 class=6169 constructor=33040 base=5617 field=42996 value=5 size=None",
-            "pattern_token returned=4/33079 units=119 ops=64 calls=17 steps=44 first=39 length=2 substring=5696 units=1 allocated=4/6157",
-            "pattern_literal returned=4/33000 base=5617 field=42977 char=95",
-            "pattern_token returned=4/33079 units=119 ops=64 calls=17 steps=33 first=77 length=2 waiting_static=4/42995",
-            "pattern_rules tokens=3 added=2 returned=false",
+            "pattern_symbols arrays=2,13,13,8,8,2 length=23 index=22 invoked=4/33079 select=33081 add=6355",
+            *pattern_rows(),
+            "pattern_rules tokens=13 added=13 returned=true",
             "format_bindings dex=4 locale=6384 key=6174 ctor=33083 get=6521 create=33088 bridge=32903 put=6522",
             ATTACHED,
         ]
@@ -374,8 +417,8 @@ def validate(text, arm, level, providers=False, *, cpus=None):
             "ordinary_initialized_providers": len(PROVIDERS), "ordinary_pending_providers": 0,
             "ordinary_guest_open_ms": timings[1],
             "diagnostic_attach_api": level, "code_bytes": event[0], "calls": event[1], "steps": event[2],
-            "entered_methods": len(ROUTE) + (176 if providers else 0),
-            "completed_methods": len(ROUTE) + (161 if providers else 0),
+            "entered_methods": len(ROUTE) + (203 if providers else 0),
+            "completed_methods": len(ROUTE) + (189 if providers else 0),
             "initialized_providers": len(PROVIDERS) if providers else 0,
             "pending_providers": 0 if providers else len(PROVIDERS),
             "provider_xml": "res/xml/provider_paths.xml", "declared_roots": 4,
@@ -578,8 +621,11 @@ def validate(text, arm, level, providers=False, *, cpus=None):
             "format_initializer_returned": providers,
             "format_static_field": [4, 42934] if providers else None,
             "format_next_call": [4, 32927] if providers else None,
-            "formatter_entries": [[4, 32927], [4, 33093], [4, 33083], [2, 4152], [4, 33085], [2, 4178], [4, 32903], [4, 32904], [4, 32906], [4, 32907], [4, 33058], [2, 4128], [2, 4181], [4, 33059], [4, 33076], [4, 33078], [4, 33079], [4, 33081], [4, 33040], [4, 33079], [4, 33000], [4, 33079]] if providers else [],
-            "formatter_bytes": (18252 if arm else 15209) if providers else None,
+            "formatter_entries": [[4, 32927], [4, 33093], [4, 33083], [2, 4152], [4, 33085],
+                                  [2, 4178], [4, 32903], [4, 32904], [4, 32906], [4, 32907],
+                                  [4, 33058], [2, 4128], [2, 4181], [4, 33059], [4, 33076],
+                                  [4, 33078], *pattern_methods()] if providers else [],
+            "formatter_bytes": (18604 if arm else 15457) if providers else None,
             "formatter_arguments": {"pattern": 14074, "locale": 221} if providers else None,
             "formatter_zone_returned": [4, 6455] if providers else None,
             "formatter_allocation": [4, 6174] if providers else None,
@@ -609,17 +655,20 @@ def validate(text, arm, level, providers=False, *, cpus=None):
             "pattern_switch_keys": 21 if providers else None,
             "pattern_utf16_length": 23 if providers else None,
             "pattern_returned_token": [4, 33079] if providers else None,
-            "pattern_token_indices": [1, 2, 4] if providers else [],
-            "pattern_token_initials": [100, 39, 77] if providers else [],
-            "pattern_token_lengths": [2, 2, 2] if providers else [],
+            "pattern_token_indices": [1, 2, 4, 5, 9, 10, 12, 13, 15, 16, 18, 19, 22] if providers else [],
+            "pattern_token_initials": [100, 39, 77, 39, 121, 39, 72, 39, 109, 39, 115, 39, 83] if providers else [],
+            "pattern_token_lengths": [2, 2, 2, 2, 4, 2, 2, 2, 2, 2, 2, 2, 3] if providers else [],
             "pattern_returned_number": [4, 33081] if providers else None,
-            "pattern_number_arguments": [5, 2] if providers else [],
+            "pattern_number_arguments": [[5, 2], [1, 4], [11, 2], [12, 2], [13, 2], [14, 3]] if providers else [],
             "pattern_number_constructor": [4, 33040] if providers else None,
             "pattern_number_field": [4, 42996] if providers else None,
-            "pattern_rules_added": 2 if providers else None,
+            "pattern_rules_added": 13 if providers else None,
             "pattern_literal_constructor": [4, 33000] if providers else None,
             "pattern_literal_field": [4, 42977] if providers else None,
-            "pattern_pending_month": [4, 42995] if providers else None,
+            "pattern_month_field": [4, 42995] if providers else None,
+            "pattern_month_returned": [4, 33035] if providers else None,
+            "pattern_padded_constructor": [4, 33005] if providers else None,
+            "printer_pattern_returned": [4, 33078] if providers else None,
             "pattern_literal_class": [4, 6157] if providers else None,
             "time_zone_id": "GMT" if providers else None,
             "time_zone_fallback": 0 if providers else None,

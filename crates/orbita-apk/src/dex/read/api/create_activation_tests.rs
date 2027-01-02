@@ -459,6 +459,36 @@ fn verified_foss_initializer_bodies_reject_wrong_cross_file_calls() {
         copied[pos] ^= 1;
     }
     assert!(literal(&copied));
+    let month = |bytes: &[u8]| {
+        check(bytes)
+            .ok()
+            .and_then(|p| p.dispatch)
+            .and_then(|d| d.creation)
+            .and_then(|c| c.printing)
+            .and_then(|p| p.pattern)
+            .is_some_and(|p| p.month_rules.is_some())
+    };
+    assert!(month(&copied));
+    for (start, units) in [(0x3e2b3c, 8), (0x3e2b5c, 4), (0x3e2d2c, 8), (0x3e2d4c, 4)] {
+        for offset in (0..units * 2).map(|i| 16 + i).chain([0, 2, 4, 6, 12]) {
+            let pos = start + offset;
+            copied[pos] ^= 1;
+            assert!(
+                !month(&copied),
+                "accepted month body {start:#x} at {offset}"
+            );
+            copied[pos] ^= 1;
+        }
+    }
+    for pos in [
+        9487542, 9487546, 9487554, 9487672, 9487676, 9487684, 798924, 798926, 798948, 798950,
+        1457576, 1457672,
+    ] {
+        copied[pos] ^= 1;
+        assert!(!month(&copied), "accepted month member {pos}");
+        copied[pos] ^= 1;
+    }
+    assert!(month(&copied));
     let hash = call.hash.as_ref().expect("key hash method");
     assert_eq!((hash.file, hash.method.id, hash.element), (4, 33085, 5622));
     for pos in (0..31)

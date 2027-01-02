@@ -4,6 +4,8 @@ use super::*;
 
 #[path = "opening_literals.rs"]
 mod literals;
+#[path = "opening_months.rs"]
+mod months;
 #[path = "opening_numbers.rs"]
 mod numbers;
 
@@ -22,6 +24,7 @@ enum Branch {
     },
     Month {
         field: u16,
+        instance: Option<months::Month>,
     },
 }
 pub(super) struct Selection {
@@ -30,6 +33,7 @@ pub(super) struct Selection {
     steps: usize,
     scanner: usize,
     index: i32,
+    slot: usize,
     branch: Branch,
 }
 impl Selection {
@@ -45,15 +49,34 @@ impl Selection {
             _ => None,
         }
     }
+    fn singleton(&self) -> Option<&months::Month> {
+        match &self.branch {
+            Branch::Month { instance, .. } => instance.as_ref(),
+            _ => None,
+        }
+    }
+    fn month(&self, which: u16) -> Option<&months::Month> {
+        match &self.branch {
+            Branch::Month { field, instance } if *field == which => instance.as_ref(),
+            _ => None,
+        }
+    }
     pub(super) fn keys(&self) -> impl Iterator<Item = usize> + '_ {
         core::iter::once(self.scanner)
             .chain(self.number().into_iter().flat_map(|n| n.keys()))
             .chain(self.literal().map(|l| l.key))
+            .chain(
+                self.singleton()
+                    .and_then(|m| m.keys(self.slot))
+                    .into_iter()
+                    .flatten(),
+            )
     }
     pub(super) fn receiver(&self) -> Option<Value> {
         self.number()
             .map(|n| n.receiver)
             .or_else(|| self.literal().map(|l| l.receiver))
+            .or_else(|| self.singleton().map(|m| m.receiver))
     }
     pub(super) fn validate(&self, body: &Inherited, parsed: &Parsed, slot: usize) -> Result<()> {
         let link = body
@@ -72,7 +95,9 @@ impl Selection {
             || !(0..=parsed.length).contains(&self.index)
             || slot > 0 && self.index <= parsed.selected[slot - 1].index
             || self.receiver() != parsed.list.2.get(slot).copied()
-            || self.receiver().is_some_and(|v| v != Value::DateRule(slot))
+            || slot != self.slot
+            || self.singleton().is_none()
+                && self.receiver().is_some_and(|v| v != Value::DateRule(slot))
             || self.receiver().is_none() && slot + 1 != parsed.selected.len()
         {
             return Err(Bad);
@@ -113,9 +138,19 @@ impl Selection {
                     rule.validate(body, slot, text)?;
                 }
             }
-            Branch::Month { field } => {
-                if !link.months.contains(field) {
+            Branch::Month { field, instance } => {
+                if !link.months.contains(field) || instance.is_some() != link.month_rules.is_some()
+                {
                     return Err(Bad);
+                }
+                if let Some(value) = instance {
+                    value.validate(body, *field, slot)?;
+                    let first = parsed.selected[..slot]
+                        .iter()
+                        .all(|s| s.month(*field).is_none());
+                    if value.keys(slot).is_some() != first {
+                        return Err(Bad);
+                    }
                 }
             }
         }
@@ -179,8 +214,21 @@ impl Selection {
                     rule.report(out)?
                 }
             }
-            Branch::Month { field } => {
-                writeln!(out, " waiting_static={}/{field}", link.file).map_err(|_| Bad)?;
+            Branch::Month { field, instance } => {
+                writeln!(
+                    out,
+                    " {}={}/{field}",
+                    if instance.is_some() {
+                        "read_static"
+                    } else {
+                        "waiting_static"
+                    },
+                    link.file
+                )
+                .map_err(|_| Bad)?;
+                if let Some(value) = instance {
+                    value.report(out)?;
+                }
             }
         }
         Ok(())
@@ -452,8 +500,17 @@ impl Formatting {
             Op::Startup(StartupOp::ReadStatic {
                 field,
                 opcode: 0x62,
-                ..
-            }) if link.months.contains(&field) => Branch::Month { field },
+                dst,
+            }) if link.months.contains(&field) => {
+                let instance = if link.month_rules.is_some() {
+                    let result = self.read_month(event, body, app, parsed, field)?;
+                    caller.frame.put(dst, result.receiver);
+                    Some(result)
+                } else {
+                    None
+                };
+                Branch::Month { field, instance }
+            }
             _ => return Err(Error::Framework),
         };
         Ok(Selection {
@@ -462,6 +519,7 @@ impl Formatting {
             steps,
             scanner,
             index,
+            slot,
             branch,
         })
     }

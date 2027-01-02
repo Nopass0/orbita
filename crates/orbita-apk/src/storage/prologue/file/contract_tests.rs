@@ -1005,6 +1005,15 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert!(!d.allows(character.key(4),1,1,1,1));
         assert!(d.allows(string.key(4),1,1,1,0));
         assert!(!d.allows(string.key(2),1,1,1,0));
+        let [month,short]=pattern.month_rules.as_deref().expect("month singletons");
+        assert_eq!((month.kind,month.initializer.id,month.constructor.id,month.object,month.member),(6168,33035,33036,5617,42995));
+        assert_eq!((short.kind,short.initializer.id,short.constructor.id,short.object,short.member),(6171,33049,33050,5617,42998));
+        for (init,ctor) in [month,short].map(|rule| {let [a,b]=rule.keys(4);(a,b)}) {
+            assert!(d.allows(init,2,2,1,0));
+            assert!(d.allows(ctor,1,1,1,0));
+            assert!(!d.allows(ctor,2,2,1,0));
+            assert!(!d.allows(init,2,2,1,1));
+        }
         let format_sizes=body.formatter_sizes();
         std::println!("formatter body sizes x86_64/aarch64 {format_sizes:?}");
         let cache_sizes=body.cache_constructor_sizes();
