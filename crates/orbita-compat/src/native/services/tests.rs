@@ -10,6 +10,8 @@ use alloc::vec;
 struct User {
     data: Vec<u8>,
     allocations: usize,
+    release_attempts: usize,
+    can_release: bool,
     now: u64,
     utc: Option<u64>,
 }
@@ -19,6 +21,8 @@ impl User {
         Self {
             data: vec![0; 4 * PAGE as usize],
             allocations: 0,
+            release_attempts: 0,
+            can_release: false,
             now: 0,
             utc: None,
         }
@@ -32,6 +36,15 @@ impl Host for User {
         }
         self.allocations += 1;
         Some(LOW)
+    }
+    fn release(&mut self, base: u64) -> bool {
+        self.release_attempts += 1;
+        if !self.can_release || base != LOW || self.allocations != 1 {
+            return false;
+        }
+        self.allocations = 0;
+        self.data[..PAGE as usize].fill(0);
+        true
     }
     fn read(&self, address: u64, length: usize) -> Option<&[u8]> {
         self.data

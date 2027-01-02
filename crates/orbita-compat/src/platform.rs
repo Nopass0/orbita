@@ -73,6 +73,7 @@ pub(super) enum Api {
     WriteFile,
     ReadFile,
     ArgvW,
+    LocalFree,
     DirectoryA,
     DirectoryW,
     ConsoleMode,
@@ -108,6 +109,7 @@ impl Api {
             | Self::SetLastError
             | Self::CloseHandle
             | Self::FindClose
+            | Self::LocalFree
             | Self::GetFileAttributesW
             | Self::GetFileAttributesA
             | Self::GetStdHandle
@@ -293,6 +295,7 @@ impl Api {
             b"GetStdHandle" => Self::GetStdHandle,
             b"WriteFile" => Self::WriteFile,
             b"ReadFile" => Self::ReadFile,
+            b"LocalFree" => Self::LocalFree,
             b"GetCurrentDirectoryA" => Self::DirectoryA,
             b"GetCurrentDirectoryW" => Self::DirectoryW,
             b"GetConsoleMode" => Self::ConsoleMode,
@@ -360,6 +363,7 @@ impl Api {
             Self::WriteFile => "WriteFile",
             Self::ReadFile => "ReadFile",
             Self::ArgvW => "CommandLineToArgvW",
+            Self::LocalFree => "LocalFree",
             Self::DirectoryA => "GetCurrentDirectoryA",
             Self::DirectoryW => "GetCurrentDirectoryW",
             Self::ConsoleMode => "GetConsoleMode",
@@ -536,6 +540,7 @@ impl Console {
             Api::GetCommandLineA => Ok(Reply::Value(self.narrow)),
             Api::GetCommandLineW => Ok(Reply::Value(self.unicode)),
             Api::ArgvW => self.argv(mem, a, b),
+            Api::LocalFree => self.local_free(mem, a),
             Api::DirectoryA | Api::DirectoryW => {
                 Self::current_dir(mem, a, b, api == Api::DirectoryW)
             }

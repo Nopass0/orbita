@@ -124,6 +124,62 @@ fn command_line_is_not_rebuilt_and_user_edits_still_fail_the_argv_check() {
 }
 
 #[test]
+fn both_abis_free_only_the_exact_live_argv_block_and_allow_retry() {
+    use WinCall::*;
+    let imports = [CommandW, Argv, LocalFree, Release, LastError];
+    let stack = Stack::windows("reader.exe\0data Отчёт.txt\0".as_bytes(), &imports)
+        .unwrap()
+        .at(LOW + 3 * PAGE - STACK_SIZE);
+    for ia32 in [false, true] {
+        let mut engine = Services::windows(&stack, None, &imports, None).unwrap();
+        let mut host = User::new();
+        assert!(host.write(stack.pointer(), stack.data()));
+        let mut call =
+            |host: &mut User, api, args: &[u64]| invoke_abi(&mut engine, host, ia32, api, args);
+        let Action::Resume(line) = call(&mut host, CommandW, &[]) else {
+            panic!()
+        };
+        let original = wide("reader.exe \"data Отчёт.txt\"");
+        assert_eq!(host.read(line, original.len()).unwrap(), original);
+        let count = LOW + PAGE;
+        assert_eq!(call(&mut host, Argv, &[line, count]), Action::Resume(LOW));
+        let word = if ia32 { 4 } else { 8 };
+        let mem = Memory::stopped(&mut host);
+        assert_eq!(mem.number(count, 4), Ok(2));
+        let name = mem.number(LOW + word as u64, word).unwrap();
+        let text = wide("data Отчёт.txt");
+        assert_eq!(mem.read(name, text.len()).unwrap(), text);
+        assert_eq!(call(&mut host, LocalFree, &[0]), Action::Resume(0));
+        assert_eq!(call(&mut host, LocalFree, &[name]), Action::Resume(name));
+        assert_eq!(call(&mut host, LastError, &[]), Action::Resume(6));
+        assert_eq!(
+            call(&mut host, Release, &[LOW, 0, 0x8000]),
+            Action::Resume(0)
+        );
+        assert_eq!(call(&mut host, LastError, &[]), Action::Resume(487));
+        assert_eq!(host.release_attempts, 0);
+        assert_eq!(call(&mut host, LocalFree, &[LOW]), Action::Resume(LOW));
+        assert_eq!(host.release_attempts, 1);
+        assert_eq!(host.read(name, text.len()).unwrap(), text);
+        host.can_release = true;
+        assert_eq!(call(&mut host, LocalFree, &[LOW]), Action::Resume(0));
+        assert_eq!(host.release_attempts, 2);
+        assert_eq!(host.allocations, 0);
+        // A later VirtualAlloc may reuse the same address. The old argv
+        // handle must not free the new allocation.
+        assert_eq!(host.allocate(8), Some(LOW));
+        assert_eq!(call(&mut host, LocalFree, &[LOW]), Action::Resume(LOW));
+        assert_eq!(host.release_attempts, 2);
+        assert_eq!(host.allocations, 1);
+        assert_eq!(
+            call(&mut host, Release, &[LOW, 0, 0x8000]),
+            Action::Resume(1)
+        );
+        assert_eq!(host.allocations, 0);
+    }
+}
+
+#[test]
 fn module_paths_share_the_basename_without_splitting_utf8_or_utf16() {
     let narrow = "C:\\🪐.exe\0".as_bytes();
     let wide_name = wide("C:\\🪐.exe");

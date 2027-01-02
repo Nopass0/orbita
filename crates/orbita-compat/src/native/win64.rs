@@ -142,6 +142,7 @@ table! {
     FindFirstExA => FindFirstFileExA,
     FindNextA => FindNextFileA,
     MessageA => MessageBoxA,
+    LocalFree => LocalFree,
 }
 
 impl WinCall {

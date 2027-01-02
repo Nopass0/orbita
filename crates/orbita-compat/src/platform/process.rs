@@ -349,7 +349,9 @@ impl Console {
                 if b != 0 || c as u32 != 0x8000 {
                     return self.failure(87);
                 }
-                if mem.virtual_free(a) {
+                // VirtualFree cannot consume a live CommandLineToArgvW
+                // block, even when both use the native private arena.
+                if !self.arguments.owns(a) && mem.virtual_free(a) {
                     Ok(Reply::Value(1))
                 } else {
                     self.failure(487)

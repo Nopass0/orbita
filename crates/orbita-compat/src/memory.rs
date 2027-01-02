@@ -213,6 +213,15 @@ impl<'a> Memory<'a> {
         self.heap_next += size;
         Ok(self.external(base))
     }
+    // The caller has checked this exact base against its LocalFree ledger.
+    // Native hosts own the size, the reference interpreter tracks it here.
+    pub fn free_local(&mut self, base: u64, length: u64) -> bool {
+        match self.native.as_mut() {
+            Some(host) => host.release(base),
+            None => self.release(base, length).is_ok(),
+        }
+    }
+
     // Never release a program segment, the stack or part of an allocation.
     pub fn release(&mut self, base: u64, length: u64) -> Result<()> {
         if self.native.is_some() {

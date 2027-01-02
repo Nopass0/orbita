@@ -22,6 +22,19 @@ pub(super) struct Arguments {
     data: Box<[u8]>,
     line_len: usize,
     starts: Box<[usize]>,
+    // Only complete copies of this invocation's argv may be passed to LocalFree.
+    first: u64,
+    extra: Vec<u64>,
+}
+
+impl Arguments {
+    pub(super) fn owns(&self, base: u64) -> bool {
+        base != 0 && (self.first == base || self.extra.contains(&base))
+    }
+
+    fn block_size(&self, word: usize) -> usize {
+        word * (self.starts.len() + 1) + (self.data.len() - self.line_len)
+    }
 }
 
 const MAX_MODULE: usize = 128;
@@ -189,6 +202,8 @@ impl Console {
             data: data.into_boxed_slice(),
             line_len: line.len(),
             starts: starts.into_boxed_slice(),
+            first: 0,
+            extra: Vec::new(),
         };
     }
 
@@ -204,9 +219,13 @@ impl Console {
         {
             return Err(Error::Service);
         }
+        // The usual one live copy needs no allocation for bookkeeping.
+        if self.arguments.first != 0 && self.arguments.extra.try_reserve(1).is_err() {
+            return self.failure(8);
+        }
         let starts = &self.arguments.starts;
         let header = mem.word * (starts.len() + 1);
-        let size = header + words.len();
+        let size = self.arguments.block_size(mem.word);
         let base = match mem.allocate(size as u64) {
             Err(Error::Limit) => return self.failure(8), // ERROR_NOT_ENOUGH_MEMORY
             result => result?,
@@ -217,6 +236,29 @@ impl Console {
             mem.store(base + (mem.word * i) as u64, mem.word, data + offset as u64)?;
         }
         mem.store(count, 4, starts.len() as u64)?;
+        if self.arguments.first == 0 {
+            self.arguments.first = base;
+        } else {
+            self.arguments.extra.push(base);
+        }
+        Ok(Reply::Value(base))
+    }
+
+    // Success is NULL. A failed LocalFree returns the original handle.
+    pub(super) fn local_free(&mut self, mem: &mut Memory, base: u64) -> Result<Reply> {
+        if base == 0 {
+            return Ok(Reply::Value(0));
+        }
+        let args = &mut self.arguments;
+        if args.owns(base) && mem.free_local(base, args.block_size(mem.word) as u64) {
+            if args.first == base {
+                args.first = args.extra.pop().unwrap_or(0);
+            } else {
+                args.extra.retain(|&p| p != base);
+            }
+            return Ok(Reply::Value(0));
+        }
+        self.last_error = 6; // ERROR_INVALID_HANDLE
         Ok(Reply::Value(base))
     }
 
@@ -440,6 +482,8 @@ mod tests {
                 panic!()
             };
             assert_eq!(mem.number(count, 4), Ok(4));
+            assert_eq!(c.arguments.first, table);
+            assert_eq!(c.arguments.extra.capacity(), 0);
             let word = mem.word as u64;
             let mut cursor = table + 5 * word;
             for (i, arg) in args.iter().enumerate() {
@@ -457,11 +501,33 @@ mod tests {
                 panic!()
             };
             assert_ne!(again, table);
+            let Reply::Value(third) = c.argv(&mut mem, ptr, count).unwrap() else {
+                panic!()
+            };
+            assert_eq!(c.arguments.extra, [again, third]);
+            assert_eq!(c.local_free(&mut mem, third), Ok(Reply::Value(0)));
+            assert_eq!(c.arguments.extra, [again]);
             let fresh = mem.number(again, mem.word).unwrap();
             let name = utf16(&args[0]);
             assert_eq!(mem.read(fresh, name.len()).unwrap(), name);
             assert_eq!(mem.read(old, 2).unwrap(), [b'!', 0]);
             assert_eq!(mem.number(again + 4 * word, mem.word), Ok(0));
+            // Copies may be freed independently, including a multi-page
+            // array. A pointer to the contents is not the allocation handle.
+            for wrong in [old, fresh, table + word, count, ptr] {
+                assert_eq!(c.local_free(&mut mem, wrong), Ok(Reply::Value(wrong)));
+                assert_eq!(c.last_error, 6);
+            }
+            assert_eq!(c.local_free(&mut mem, 0), Ok(Reply::Value(0)));
+            assert_eq!(c.local_free(&mut mem, table), Ok(Reply::Value(0)));
+            assert_eq!(mem.read(table, 1), Err(Error::Address));
+            assert_eq!(mem.read(old, 1), Err(Error::Address));
+            assert_eq!(mem.read(fresh, name.len()).unwrap(), name);
+            assert_eq!(c.local_free(&mut mem, table), Ok(Reply::Value(table)));
+            assert_eq!(c.local_free(&mut mem, again), Ok(Reply::Value(0)));
+            assert_eq!(mem.read(fresh, 1), Err(Error::Address));
+            assert_eq!(c.arguments.first, 0);
+            assert!(c.arguments.extra.is_empty());
         }
     }
 

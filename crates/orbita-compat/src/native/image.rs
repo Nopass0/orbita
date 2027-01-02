@@ -508,6 +508,12 @@ mod tests {
         check_windows_import("FindNextFileA", WinCall::FindNextA, 106, 8);
     }
 
+    #[test]
+    fn local_free_appends_one_argument_after_the_narrow_message() {
+        assert_eq!(WinCall::MessageA as u8, 107);
+        check_windows_import("LocalFree", WinCall::LocalFree, 108, 4);
+    }
+
     fn check_windows_import(symbol: &str, call: WinCall, id: u8, cleanup: u16) {
         let win32 = include_bytes!("../../tests/examples/hello32.exe").as_slice();
         for (source, lookup, iat) in [(win32, 0x5c, 0x6c), (WIN64, 0x60, 0x80)] {

@@ -952,7 +952,7 @@ Windows GUI. Импорт функций возможен только по им
 | `KERNEL32.dll`, файлы | `CreateFileA/W` только для чтения выбранной копии, `GetFileSize`, `GetFileSizeEx`, `SetFilePointer`, `SetFilePointerEx`, `GetFileInformationByHandle` и `GetFinalPathNameByHandleA/W` для её открытого дескриптора |
 | `KERNEL32.dll`, [время](#время-в-программах-windows) | `QueryPerformanceCounter`, `QueryPerformanceFrequency`, `GetTickCount`, `GetTickCount64`, `GetSystemTimeAsFileTime` |
 | `KERNEL32.dll`, ошибки | `GetLastError` и `SetLastError` на одну задачу |
-| `KERNEL32.dll`, параметры | `SetEnvironmentVariableW`, `ExpandEnvironmentStringsW`, `GetFullPathNameA/W`, `SetCurrentDirectoryA/W`, `GetWindowsDirectoryW`, `GetVersion`, `VirtualFree` |
+| `KERNEL32.dll`, параметры | `SetEnvironmentVariableW`, `ExpandEnvironmentStringsW`, `GetFullPathNameA/W`, `SetCurrentDirectoryA/W`, `GetWindowsDirectoryW`, `GetVersion`, `VirtualFree`, `LocalFree` для массива аргументов |
 | `KERNEL32.dll`, явный отказ | `CreateProcessW`, `GetExitCodeProcess`, `WaitForSingleObject`, `SetConsoleTitleW` |
 | `USER32.dll` | `MessageBoxA/W` для файлов GUI и CUI после подтверждения в карточке |
 | `USER32.dll`, `GDI32.dll`, `COMCTL32.dll`, `KERNEL32.dll` | [Профиль `DialogBoxParamW` с дочерним шаблоном](#диалог-windows-из-ресурса-программы) для GUI |
@@ -970,6 +970,14 @@ Windows к нему не подключается. `GetConsoleMode` и `SetConso
 базовым адресом и нулевым размером. Интерпретатор не выдаёт освобождённый
 адрес повторно. В нативном процессе этот адрес можно снова получить
 для нового блока с нулевыми данными. Соседние данные сохраняются.
+
+Каждый успешный `CommandLineToArgvW` возвращает отдельный массив.
+Программа освобождает весь блок по исходному адресу одним вызовом
+`LocalFree`. Для `NULL` и успешно освобождённого блока результат равен
+`NULL`. Для неизвестного дескриптора возвращается переданное значение
+и устанавливается `ERROR_INVALID_HANDLE` (6). Указатели на элементы
+массива не являются дескрипторами блока. Вызов `VirtualFree` для самого
+массива завершается с `ERROR_INVALID_ADDRESS` (487).
 
 [Параметры процесса](../crates/orbita-compat/src/platform/process.rs)
 принадлежат одной задаче. Новое окружение пустое. До 32 имён ASCII
@@ -1192,7 +1200,13 @@ python3 -B scripts/qemu-win-clock.py --fixture target/clock-input --efi "$DESKTO
 использует системное соглашение вызова. Файл собирается как PE32 и PE32+ с подсистемой
 `WINDOWS_GUI` и импортами из `KERNEL32.dll` и `USER32.dll`. Для профиля
 обязательны `ExitProcess` и хотя бы один из вызовов `MessageBoxA`
-или `MessageBoxW`. Другие библиотеки не разрешены.
+или `MessageBoxW`. В Win64 программа может также импортировать
+`CommandLineToArgvW` из `SHELL32.dll` вместе с `GetCommandLineW`.
+Разбор доступен только для исходной строки этой задачи. Например,
+при выборе документа `data Отчёт.txt` приложение получает два слова
+`viewer.exe` и `data Отчёт.txt`. Кавычки из командной строки в имя
+файла не попадают. Доступ к файлу пользователь подтверждает отдельно.
+У PE32 с окном и у диалогов из ресурсов профиль библиотек не изменился.
 К файлам CUI с импортом `MessageBoxA/W` применяются те же требования
 явного подтверждения и ограничения профиля, что и к GUI.
 

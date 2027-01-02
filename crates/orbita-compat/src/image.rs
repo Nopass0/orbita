@@ -96,6 +96,7 @@ impl<'a> Plan<'a> {
         Info {
             orbimg: false,
             interface: match (crt, kernel, shell, debug) {
+                _ if shell && self.dialog() => "KERNEL32 · SHELL32 · USER32",
                 _ if self.dialog() => "KERNEL32 · USER32",
                 (false, false, false, false) => "Linux",
                 (true, false, false, false) => "MSVCRT",
@@ -383,9 +384,9 @@ impl<'a> Plan<'a> {
                 && !dll.eq_ignore_ascii_case(b"user32.dll")
                 && !dll.eq_ignore_ascii_case(b"gdi32.dll")
                 && !dll.eq_ignore_ascii_case(b"comctl32.dll")
+                && !((wide || !gui) && dll.eq_ignore_ascii_case(b"shell32.dll"))
                 && (gui
-                    || !(dll.eq_ignore_ascii_case(b"shell32.dll")
-                        || dll.eq_ignore_ascii_case(b"msvcrt.dll")
+                    || !(dll.eq_ignore_ascii_case(b"msvcrt.dll")
                         || dll.eq_ignore_ascii_case(b"dbghelp.dll")))
             {
                 return Err(Error::Import);
@@ -459,19 +460,20 @@ impl<'a> Plan<'a> {
         if gui && !plan.dialog() {
             return Err(Error::Subsystem);
         }
-        if plan.dialog()
-            && (!plan
-                .imports
-                .iter()
-                .any(|(_, api)| matches!(api, Api::ExitProcess))
-                || plan.imports.iter().any(|(_, api)| {
-                    matches!(
-                        api,
-                        Api::ArgvW | Api::Runtime(_) | Api::UnDecorateSymbolName
-                    )
-                }))
-        {
-            return Err(Error::Subsystem);
+        if plan.dialog() {
+            // Only the original Win64 command may be split for a plain
+            // message window. Resource-backed dialogs keep their own profile.
+            let has = |kind| plan.imports.iter().any(|(_, api)| *api == kind);
+            if !has(Api::ExitProcess)
+                || has(Api::ArgvW)
+                    && (!wide || !plan.pages.is_empty() || !has(Api::GetCommandLineW))
+                || plan
+                    .imports
+                    .iter()
+                    .any(|(_, api)| matches!(api, Api::Runtime(_) | Api::UnDecorateSymbolName))
+            {
+                return Err(Error::Subsystem);
+            }
         }
         if plan.imports.is_empty() {
             return Err(Error::Import);
@@ -571,6 +573,47 @@ mod tests {
             bytes[0x654..0x658].copy_from_slice(&first.to_le_bytes());
             assert!(matches!(Plan::read(&bytes), Err(Error::Layout)));
         }
+    }
+
+    #[test]
+    fn win64_message_accepts_the_original_shell_arguments_only() {
+        // Parser fixture. Reuse the greeting space of window.rs for
+        // three import descriptors and a separate SHELL32 thunk.
+        let mut bytes = include_bytes!("../tests/examples/window.exe").to_vec();
+        let nt = u32::from_le_bytes(bytes[60..64].try_into().unwrap()) as usize;
+        let import = nt + 24 + 112 + 8;
+        assert_eq!(&bytes[import..import + 4], &0x209cu32.to_le_bytes());
+        bytes[import..import + 4].copy_from_slice(&0x2000u32.to_le_bytes());
+        bytes[import + 4..import + 8].copy_from_slice(&80u32.to_le_bytes());
+        let data = &mut bytes[0x600..];
+        data[..0x80].fill(0);
+        data.copy_within(0x9c..0xc4, 0);
+        data[52..56].copy_from_slice(&0x2050u32.to_le_bytes());
+        data[56..60].copy_from_slice(&0x2060u32.to_le_bytes());
+        data[0x50..0x5c].copy_from_slice(b"SHELL32.dll\0");
+        data[0x60..0x68].copy_from_slice(&0x20b0u64.to_le_bytes());
+        let split = b"\0\0CommandLineToArgvW\0";
+        data[0xb0..0xb0 + split.len()].copy_from_slice(split);
+        assert!(matches!(Plan::read(&bytes), Err(Error::Subsystem)));
+        let data = &mut bytes[0x600..];
+        let command = b"\0\0GetCommandLineW\0";
+        data[0x9c..0x9c + command.len()].copy_from_slice(command);
+        for at in [0xe0, 0x110] {
+            data[at..at + 8].copy_from_slice(&0x209cu64.to_le_bytes());
+        }
+        let task = crate::Task::new("reader.exe", bytes.clone(), &[]).unwrap();
+        let info = task.inspect().unwrap();
+        assert_eq!(info.interface, "KERNEL32 · SHELL32 · USER32");
+        assert!(info.requires_window() && !info.accepts_window_document());
+        assert!(info.imports.contains(&"CommandLineToArgvW"));
+        assert_eq!(task.clone().run(), Err(Error::WindowRequired));
+        let bound = task.with_window().unwrap();
+        let native = bound.native_window().unwrap().unwrap();
+        assert!(native.imports().contains(&WinCall::Argv));
+        assert!(native.imports().contains(&WinCall::Message));
+        assert!(matches!(image::import(&bytes), Err(Error::WindowRequired)));
+        bytes[0x6b2..0x6c0].copy_from_slice(b"ShellExecuteW\0");
+        assert!(matches!(Plan::read(&bytes), Err(Error::Import)));
     }
 
     #[test]
