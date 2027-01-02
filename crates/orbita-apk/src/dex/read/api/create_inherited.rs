@@ -380,6 +380,7 @@ impl Inherited {
                     Op::Nop
                         | Op::Goto(_)
                         | Op::If { .. }
+                        | Op::Case { .. }
                         | Op::Const(..)
                         | Op::Move(..)
                         | Op::Long(..)

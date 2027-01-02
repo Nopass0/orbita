@@ -8,6 +8,8 @@ mod key_hash;
 mod lookup;
 #[path = "opening_format_object.rs"]
 mod object;
+#[path = "opening_pattern.rs"]
+mod pattern;
 #[path = "opening_printer.rs"]
 mod printer;
 
@@ -29,6 +31,7 @@ pub(super) struct Formatting {
     miss: Option<lookup::Miss>,
     creation: Option<object::Creating>,
     printer: Option<printer::Printer>,
+    parsed: Option<pattern::Parsed>,
 }
 impl Formatting {
     fn step(&mut self, event: &mut Event<'_>, active: &mut linked::Active<'_>) -> Result<Op> {
@@ -61,7 +64,9 @@ impl Formatting {
                 .chain(plan.key_hash().map(|h| h.key()))
                 .chain(plan.spread_key())
                 .chain(plan.creation().into_iter().flat_map(|c| c.keys()))
-                .chain(plan.printing().into_iter().flat_map(|p| p.keys())))
+                .chain(plan.printing().into_iter().flat_map(|p| p.keys()))
+                .chain(plan.pattern().map(|p| p.key())))
+            || self.parsed.is_some() != plan.pattern().is_some()
             || self.printer.is_some() != plan.printing().is_some()
             || self.creation.is_some() != plan.creation().is_some()
             || self.miss.is_some() != plan.spread_key().is_some()
@@ -96,6 +101,9 @@ impl Formatting {
         }
         if let Some(state) = &self.printer {
             state.validate(body, chain, self.params)?
+        }
+        if let Some(state) = &self.parsed {
+            state.validate(body, self.params)?
         }
         Ok(())
     }
@@ -134,6 +142,9 @@ impl Formatting {
             state.report(body, out)?
         }
         if let Some(state) = &self.printer {
+            state.report(body, out)?
+        }
+        if let Some(state) = &self.parsed {
             state.report(body, out)?
         }
         writeln!(out,"APK prologue format_bindings dex={} locale={} key={} ctor={} get={} create={} bridge={} put={}",
@@ -176,6 +187,7 @@ impl Event<'_> {
             miss: None,
             creation: None,
             printer: None,
+            parsed: None,
         };
         let mut active = self.enter_linked(body, app, factory, &params)?;
         let Op::Startup(StartupOp::ReadStatic {
@@ -376,6 +388,9 @@ impl Event<'_> {
         }
         if plan.creation().is_some() {
             run.creation = Some(run.create_object(self, body, app, chain)?);
+        }
+        if plan.pattern().is_some() {
+            run.parsed = Some(run.read_pattern(self, body, app)?);
         }
         run.validate(body, chain)?;
         Ok(run)

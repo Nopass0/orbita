@@ -132,11 +132,11 @@ impl Link {
 pub(super) struct Decoder<'a, 'b, 'c> {
     symbols: &'a mut Symbols<'b, 'c>,
     code: &'a [u8],
-    pc: usize,
-    ops: Vec<Op>,
+    pub(super) pc: usize,
+    pub(super) ops: Vec<Op>,
     fields: BTreeMap<u16, (u16, usize, StaticValue)>,
     stores: BTreeSet<u16>,
-    labels: BTreeMap<u16, String>,
+    pub(super) labels: BTreeMap<u16, String>,
     owners: BTreeMap<u16, String>,
 }
 impl<'a, 'b: 'a, 'c> Decoder<'a, 'b, 'c> {

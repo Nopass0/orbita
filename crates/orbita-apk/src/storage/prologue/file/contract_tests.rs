@@ -953,6 +953,23 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert!(d.allows(init,11,19,3,2));
         assert!(!d.allows(init,11,19,3,3));
         assert!(!d.allows((2<<16)|33076,0,0,1,0));
+        let pattern=chain.pattern().expect("pattern parser");
+        let parse=pattern.key();
+        assert_eq!(parse,(4<<16)|33078);
+        assert_eq!((pattern.codes,pattern.operations(),pattern.cases),(630,328,21));
+        assert_eq!((pattern.symbols,pattern.symbols_init,pattern.list,pattern.list_init),(1195,6110,1208,6158));
+        assert_eq!(pattern.getters,[6112,6114,6115,6117,6116,6111]);
+        assert_eq!((pattern.length,pattern.token,pattern.number,pattern.add),(5687,33079,33081,6355));
+        assert!(d.allows(parse,0,1,2,1));
+        assert!(!d.allows(parse,0,1,2,2));
+        assert!(!d.allows((2<<16)|33078,0,1,2,1));
+        assert!(d.allows(parse,23,26,4,(1<<12)|(1<<13)));
+        // The first switch arm saves the input registers before substring.
+        let mask=(1<<13)|(1<<17)|(1<<18)|2;
+        assert!(d.allows(parse,39,305,6,mask));
+        assert!(!d.allows(parse,39,305,7,mask));
+        assert!(d.allows(parse,39,305,6,mask^2));
+        assert!(!d.allows(parse,39,305,6,mask|4));
         let format_sizes=body.formatter_sizes();
         std::println!("formatter body sizes x86_64/aarch64 {format_sizes:?}");
         let cache_sizes=body.cache_constructor_sizes();

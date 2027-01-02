@@ -357,6 +357,27 @@ fn verified_foss_initializer_bodies_reject_wrong_cross_file_calls() {
         copied[pos] ^= 1;
     }
     assert!(bound(&copied));
+    let pattern = |bytes: &[u8]| {
+        check(bytes)
+            .ok()
+            .and_then(|p| p.dispatch)
+            .and_then(|d| d.creation)
+            .and_then(|c| c.printing)
+            .is_some_and(|p| p.pattern.is_some())
+    };
+    assert!(pattern(&copied));
+    // Include the switch payload, unexecuted arms and alignment padding.
+    for offset in (0..630)
+        .map(|i| 16 + 2 * i)
+        .chain([0, 2, 4, 6, 12])
+        .chain([0, 2, 4, 6, 14, 38, 47, 48, 56, 78, 107, 153, 251, 542].map(|i| 17 + 2 * i))
+    {
+        let pos = 0x3e3334 + offset;
+        copied[pos] ^= 1;
+        assert!(!pattern(&copied), "accepted parser at {offset}");
+        copied[pos] ^= 1;
+    }
+    assert!(pattern(&copied));
     let hash = call.hash.as_ref().expect("key hash method");
     assert_eq!((hash.file, hash.method.id, hash.element), (4, 33085, 5622));
     for pos in (0..31)

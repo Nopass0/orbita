@@ -49,6 +49,8 @@ pub(crate) struct Delivery {
     imports: [Import; 2],
     staged: Vec<Option<Method>>,
     edges: early::Edges,
+    // Check the sparse dispatcher independently under the same limits.
+    pattern_edges: early::Edges,
 }
 impl Delivery {
     pub(crate) fn allows(
@@ -59,7 +61,20 @@ impl Delivery {
         cost: usize,
         writes: u64,
     ) -> bool {
-        self.bound.is_some() && self.edges.allows(id, entry, site, cost, writes)
+        if self.bound.is_none() {
+            return false;
+        }
+        let edges = if self
+            .activation
+            .as_ref()
+            .and_then(|p| p.pattern())
+            .is_some_and(|p| p.key() == id)
+        {
+            &self.pattern_edges
+        } else {
+            &self.edges
+        };
+        edges.allows(id, entry, site, cost, writes)
     }
     fn resolve(&self, loader: &SignedClassPath) -> Result<[Definition; 2]> {
         if !loader.external_definition(PLATFORM_LOG) || !loader.external_definition(WRITER) {
@@ -90,6 +105,7 @@ impl Inherited {
             self.methods.append(&mut delivery.staged);
             if let Ok(chain) = loader.activate_format(targets[0]) {
                 chain.append(&mut self.methods, &mut delivery.edges)?;
+                chain.append_pattern(&mut self.methods, &mut delivery.pattern_edges)?;
                 delivery.activation = Some(chain);
             }
         }
@@ -171,9 +187,8 @@ impl Inherited {
         }
     }
     #[cfg(all(test, any(unix, windows)))]
-    pub(crate) fn formatter_sizes(&self) -> [(usize, usize); 13] {
-        core::array::from_fn::<usize, 13, _>(|i| 18 + i)
-            .map(|i| Self::generated(self.methods[i].as_ref().unwrap()))
+    pub(crate) fn formatter_sizes(&self) -> [(usize, usize); 14] {
+        core::array::from_fn(|i| Self::generated(self.methods[18 + i].as_ref().unwrap()))
     }
     #[cfg(all(test, any(unix, windows)))]
     pub(crate) fn cache_constructor_sizes(&self) -> [(usize, usize); 2] {
@@ -477,6 +492,7 @@ impl<'a, 'b> Cursor<'a, 'b> {
                 Some(write_log),
             ],
             edges,
+            pattern_edges: early::Edges::default(),
         })
     }
 }

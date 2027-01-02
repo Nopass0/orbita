@@ -12,6 +12,16 @@ pub(super) struct Printer {
 }
 
 impl Printer {
+    pub(super) fn member(&self, field: u16) -> Result<Value> {
+        self.fields
+            .iter()
+            .find_map(|&(id, v)| (id == field).then_some(v))
+            .ok_or(Bad)
+    }
+    pub(super) fn parse_request(&self) -> (usize, Value) {
+        self.pending
+    }
+
     pub(super) fn repeated(&self) -> usize {
         self.record
             .build
@@ -94,8 +104,8 @@ impl Printer {
             control
         )
         .map_err(|_| Bad)?;
-        writeln!(out,"APK prologue printer allocated={}/{} constructor={} base={} fields={},{},{} init={} waiting={}/{}",
-            file,self.state.request,printing.constructor.id,self.base.0,self.fields[0].0,self.fields[1].0,self.fields[2].0,printing.init.id,file,self.pending.0).map_err(|_|Bad)
+        writeln!(out,"APK prologue printer allocated={}/{} constructor={} base={} fields={},{},{} init={} {}={}/{}",
+            file,self.state.request,printing.constructor.id,self.base.0,self.fields[0].0,self.fields[1].0,self.fields[2].0,printing.init.id,if printing.pattern.is_some(){"invoking"}else{"waiting"},file,self.pending.0).map_err(|_|Bad)
     }
 }
 

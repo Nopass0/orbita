@@ -411,6 +411,14 @@ enum Value {
     DateFormat,
     #[cfg(feature = "stream-launch")]
     DatePrinter,
+    #[cfg(feature = "stream-launch")]
+    DateSymbols,
+    #[cfg(feature = "stream-launch")]
+    DateWords(u8),
+    #[cfg(feature = "stream-launch")]
+    DateOffset,
+    #[cfg(feature = "stream-launch")]
+    RuleList,
     Failure(crate::dex::ProviderFailure, Option<u16>),
     PackageLoader,
     Inflater,

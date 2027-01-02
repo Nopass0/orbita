@@ -3,7 +3,7 @@
 use super::*;
 #[path = "create_printer.rs"]
 mod printer;
-pub(crate) use printer::Printing;
+pub(crate) use printer::{Pattern, Printing};
 
 const DATE: &str = "Ljava/util/Date;";
 const SERIAL: &str = "Ljava/io/Serializable;";

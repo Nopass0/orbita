@@ -3,6 +3,10 @@
 //! desugared implementation that the enclosing formatter cache selected.
 use super::*;
 
+#[path = "create_pattern.rs"]
+mod pattern;
+pub(crate) use pattern::Pattern;
+
 const LIST: &str = "Ljava/util/List;";
 
 #[derive(Clone)]
@@ -13,6 +17,7 @@ pub(crate) struct Printing {
     pub object: usize,
     pub fields: [u16; 3],
     pub parse: usize,
+    pub pattern: Option<alloc::boxed::Box<Pattern>>,
     pub rule: u16,
     pub rules: u16,
     pub estimate: usize,
@@ -47,6 +52,9 @@ impl Printing {
         plan: &Plan,
         loader: &SignedClassPath,
     ) -> Result<()> {
+        if let Some(pattern) = &self.pattern {
+            pattern.validate(loader, self)?;
+        }
         let map = &plan.entries[1];
         let part = &creation.printer;
         let entry = &self.state;
@@ -261,6 +269,9 @@ pub(super) fn link(s: &mut Symbols<'_, '_>, file: usize, part: &Part) -> Result<
         object,
         fields: declared,
         parse: usize::from(parse.id),
+        pattern: pattern::link(s, &class, declared, parse)
+            .ok()
+            .map(alloc::boxed::Box::new),
         rule,
         rules,
         estimate: reference,

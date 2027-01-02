@@ -149,6 +149,19 @@ pub(crate) struct Plan {
     pub source: Definition,
 }
 impl Plan {
+    pub(crate) fn pattern(&self) -> Option<&formatter::Pattern> {
+        self.printing()?.pattern.as_deref()
+    }
+    pub(super) fn append_pattern(
+        &self,
+        methods: &mut Vec<Option<Method>>,
+        edges: &mut early::Edges,
+    ) -> Result<()> {
+        if let Some(p) = self.pattern() {
+            p.method.append(p.file, methods, edges)?;
+        }
+        Ok(())
+    }
     pub(crate) fn printing(&self) -> Option<&formatter::Printing> {
         self.creation()?.printing.as_deref()
     }
@@ -181,6 +194,7 @@ impl Plan {
             .chain(self.spread_key())
             .chain(self.creation().into_iter().flat_map(|c| c.keys()))
             .chain(self.printing().into_iter().flat_map(|p| p.keys()))
+            .chain(self.pattern().map(|p| p.key()))
     }
     pub(super) fn append(
         &self,
