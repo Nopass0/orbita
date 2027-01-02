@@ -174,6 +174,23 @@ class Packaging(unittest.TestCase):
         with patch.dict(image.TABLES, {"Discord": "0" * 64}), self.assertRaises(ValueError):
             image.validated(self.package())
 
+    def test_distribution_index_is_not_installed_and_other_siblings_are_rejected(self):
+        for leaf in ("delta_manifest.json", "not-reviewed"):
+            raw = io.BytesIO()
+            with tarfile.open(mode="w", fileobj=raw) as archive:
+                for name, data in self.files.items():
+                    info = tarfile.TarInfo("files/" + name)
+                    info.mode, info.size = 0o755, len(data)
+                    archive.addfile(info, io.BytesIO(data))
+                archive.addfile(tarfile.TarInfo(leaf))
+            raw.seek(0)
+            with patch.dict(image.INVENTORY, regular=4):
+                if leaf == "delta_manifest.json":
+                    self.assertEqual(image.validated(raw).keys(), self.files.keys())
+                else:
+                    with self.assertRaises(ValueError):
+                        image.validated(raw)
+
     def test_unrelated_wrapper_or_name_cannot_become_a_path(self):
         for bad in ("../Discord", "directory/Discord", "other"):
             self.files[bad] = self.files.pop("Discord")

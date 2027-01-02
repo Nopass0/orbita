@@ -45,6 +45,10 @@ def validated(raw):
     if client.archive_members(raw, register) != INVENTORY:
         raise ValueError("different inventory")
     (root,) = [name.parent for name in members if name.name == release.NAME]
+    # Discord 1.0.177 stores the distribution index beside files/.
+    # It is part of the pinned archive, never part of the installed tree.
+    if root == PurePosixPath("files"):
+        members.pop(PurePosixPath("delta_manifest.json"), None)
     files = {name.relative_to(root).as_posix(): m for name, m in members.items()}
     if (not PINS.keys() <= files.keys() or not files[release.NAME][2]
             or not files["chrome-sandbox"][2]
