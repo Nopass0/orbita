@@ -417,6 +417,8 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
         if release.bundle.ADDON_PATH in pins:
             # Media evidence only. Runtime probes remain distinct.
             report["addon_on_medium"] = True
+        if release.bundle.REPORTER_PATH in pins:
+            report["reporter_on_medium"] = True
         # Count periodic reports, never their payload or guest-generated text.
         report["gui_reports"] = sum("gui stats updates_per_s=" in row and row.endswith("\n")
                                     for row in after[len(before):].splitlines(keepends=True))
@@ -521,7 +523,7 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
         raise ValueError("upstream desktop interaction not confirmed")
 
 
-def verify_inputs(pins, app, program, resources, tools=(), *, widget=None, origin=None, addon=None):
+def verify_inputs(pins, app, program, resources, tools=(), *, widget=None, origin=None, addon=None, reporter=None):
     """Check the one selected program and the complete, fixed set of required data."""
     key = BUILD["program_path"](program)
     expected = {key: (release.PROGRAMS[app][3], release.deb.digest(program))}
@@ -547,6 +549,8 @@ def verify_inputs(pins, app, program, resources, tools=(), *, widget=None, origi
         if (source.stat().st_size, release.deb.digest(source)) != release.private.WIDGET_PIN:
             raise ValueError("incorrect browser library")
         expected[path] = release.private.WIDGET_PIN
+    if reporter is not None and addon is None:
+        raise ValueError("missing private addon for reporter")
     if addon is not None and origin is None:
         raise ValueError("missing origin for private addon")
     if origin is not None:
@@ -557,8 +561,12 @@ def verify_inputs(pins, app, program, resources, tools=(), *, widget=None, origi
         if addon is not None:
             source, path = release.bundle.binding([program], addon, addon=True)
             expected[path] = (source.stat().st_size, release.deb.digest(source))
+        if reporter is not None:
+            source, path = release.bundle.binding([program], reporter, reporter=True)
+            expected[path] = (source.stat().st_size, release.deb.digest(source))
     if app == release.bundle.PROFILE:
-        release.bundle.check_medium(expected, resources, origin=origin is not None, addon=addon is not None)
+        release.bundle.check_medium(expected, resources, origin=origin is not None,
+                                    addon=addon is not None, reporter=reporter is not None)
     if expected != {name: pin for name, pin in pins.items() if name.startswith("/programs/")}:
         raise ValueError("unexpected program or data on USB")
 
@@ -570,13 +578,17 @@ def boot(args, program, *, arm=None, compare_reads=False):
     tools = release.tools_for(args.app, program) if args.updater_root or args.crashpad_root else []
 
     widget = tools[0][2].with_name(release.private.WIDGET) if args.widget else None
-    origin = addon = None
+    origin = addon = reporter = None
+    if getattr(args, "origin_reporter", False) and not getattr(args, "origin_addon", False):
+        raise ValueError("--origin-reporter requires --origin-addon")
     if root := getattr(args, "origin_root", None):
         if program != root / release.bundle.NAME or args.app != release.bundle.PROFILE or not args.resources:
             raise ValueError("incorrect standalone client")
         origin = root / (program.name + ".tools") / release.bundle.LIBRARY
         if getattr(args, "origin_addon", False):
             addon = origin.with_name(release.bundle.ADDON)
+        if getattr(args, "origin_reporter", False):
+            reporter = origin.with_name(release.bundle.REPORTER)
     elif getattr(args, "origin_addon", False):
         raise ValueError("--origin-addon requires --origin-root")
 
@@ -585,12 +597,12 @@ def boot(args, program, *, arm=None, compare_reads=False):
             raise ValueError("require one fresh boot")
         first = tuple(reuse.COMMON) if arm else ()
         if compare_reads:
-            first = tuple(verified_io.common(args.app))
+            first = tuple(verified_io.common(args.app, reporter=reporter is not None))
         report = BUILD["build"](image, args.efi, args.system, args.index, [program],
                                 extra=args.extra, resources=resources, tools=tools, widget=widget, origin=origin, addon=addon,
-                                first=first)
+                                reporter=reporter, first=first)
         pins.update({name: (row["bytes"], row["sha256"]) for name, row in report["files"].items()})
-        verify_inputs(pins, args.app, program, resources, tools, widget=widget, origin=origin, addon=addon)
+        verify_inputs(pins, args.app, program, resources, tools, widget=widget, origin=origin, addon=addon, reporter=reporter)
         if compare_reads:
             # Trace slots must follow the exact physical order checked after launch.
             pins[reuse.LOADER] = pins.pop(reuse.LOADER)
@@ -688,9 +700,13 @@ if __name__ == "__main__":
     roots.add_argument("--origin-root", type=Path, help="folder created by desktop_release.py --with-origin")
     parser.add_argument("--origin-watch", action="store_true",
                         help="observe a timed-out pinned client up to 90s without accepting a late window")
+    parser.add_argument("--origin-reporter", action="store_true",
+                        help="include only the verified child from --with-origin-reporter")
     parser.add_argument("--origin-addon", action="store_true",
                         help="mount the pinned updater.node from --with-origin-addon for offline use")
     args = parser.parse_args()
+    if args.origin_reporter and not args.origin_addon:
+        parser.error("--origin-reporter requires --origin-addon")
     if args.origin_addon and not args.origin_root:
         parser.error("--origin-addon requires --origin-root")
     indexed = args.app in ("yandex", release.bundle.PROFILE)

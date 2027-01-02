@@ -19,6 +19,8 @@ source-desktop-crashpad = ["source-desktop-extra"]
 source-desktop-origin = ["source-desktop-extra", "source-verified-pages"]
 # Opt in to the pinned, private native extension of this owner only.
 source-desktop-origin-addon = ["source-desktop-origin"]
+# The independently verified child is available only with its complete owner set.
+source-desktop-origin-reporter = ["source-desktop-origin-addon"]
 source-desktop-extra = ["source-desktop-disk", "dep:sha2"]
 source-desktop = ["source-plan", "dep:orbita-abi"]
 source-dynamic = ["source-plan"]

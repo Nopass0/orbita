@@ -96,6 +96,16 @@ impl Console {
         gate.finish_crashpad(input.source, input.size, input.used, &reply, extra)
     }
 
+    /// Admit only the page-verified reporter attached to this exact owner.
+    #[cfg(feature = "source-desktop-origin-reporter")]
+    pub fn desktop_origin_reporter_launch(
+        self, status: i32, files: &crate::native::image::source::origin::Pair,
+        extra: &DesktopSupplement,
+    ) -> Result<crate::native::image::source::origin::reporter::Reporter> {
+        let (gate, input, reply) = self.disk_reply(status)?;
+        gate.finish_origin_reporter(input.source, input.size, input.used, &reply, files, extra)
+    }
+
     /// Accept the private origin profile only for its immutable registered pair.
     /// The result cannot be used as an ordinary desktop or executable helper.
     #[cfg(feature = "source-desktop-origin")]

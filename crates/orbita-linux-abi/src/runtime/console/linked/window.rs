@@ -258,6 +258,38 @@ impl SourceWindow {
         Ok(self)
     }
 
+    /// Keep the private distribution and its original reporting child on
+    /// exactly the same system archive. The ordinary tool path stays closed.
+    #[cfg(feature = "source-origin-reporter")]
+    pub fn with_origin_reporter(
+        mut self, fs: &orbita_fs::MemoryVolume, uid: u32, path: &str,
+        child: orbita_compat::native::image::source::origin::reporter::Reporter,
+    ) -> Result<Self, &'static str> {
+        use crate::store::desktop::file::resources::tools::Queued;
+        use orbita_compat::native::image::source::origin::{OWNER, OWNER_PATH, OWNER_BYTES};
+        let Libraries::Desktop(system) = &self.system else { return Err(INVALID) };
+        let parent = self.main.disk_source().ok_or(INVALID)?;
+        let image = child.image();
+        let child_extra = image.supplement().ok_or(INVALID)?;
+        let extra = system.supplement().ok_or(INVALID)?;
+        if self.tool.is_some() || self.resources.is_some()
+            || self.name != OWNER || path != OWNER_PATH
+            || self.origin_library().is_none_or(|f| f.range_failed())
+            || self.origin_addon().is_none_or(|f| f.range_failed())
+            || parent.range_failed() || parent.range_len() != Some(OWNER_BYTES)
+            || !Arc::ptr_eq(parent, child.owner())
+            || !Arc::ptr_eq(parent, &fs.file_source(path).map_err(|_| INVALID)?)
+            || Arc::ptr_eq(parent, image.source()) || image.source().range_failed()
+            || system.archive().is_none_or(|base| base.range_failed() || Arc::ptr_eq(base, image.source()))
+            || extra.archive().range_failed() || !Arc::ptr_eq(child_extra.archive(), extra.archive())
+            || !Arc::ptr_eq(child_extra.index(), extra.index())
+        {
+            return Err(INVALID);
+        }
+        self.tool = Some(Box::new(Queued::origin_reporter(fs, uid, child).map_err(|_| INVALID)?));
+        Ok(self)
+    }
+
     /// A selected helper still needs the private namespace even without data.
     #[cfg(feature = "source-tools")]
     pub fn has_source_tool(&self) -> bool { self.tool.is_some() }
@@ -477,12 +509,17 @@ impl SourceWindow {
         }
         #[cfg(feature = "source-origin")]
         if let Some(module) = self.origin_library() {
-            #[cfg(feature = "source-tools")]
+            #[cfg(all(feature = "source-tools", not(feature = "source-origin-reporter")))]
             if self.tool.is_some() { return Err(INVALID); }
             let plan = Plan::for_origin(fs, uid, path, data, module.clone()).map_err(|_| INVALID)?;
             #[cfg(feature = "source-origin-addon")]
             let plan = match self.origin_addon() {
                 Some(file) => plan.with_addon(fs, file.clone()).map_err(|_| INVALID)?,
+                None => plan,
+            };
+            #[cfg(feature = "source-origin-reporter")]
+            let plan = match self.tool.take() {
+                Some(tool) => plan.with_origin_reporter(fs, tool).map_err(|_| INVALID)?,
                 None => plan,
             };
             self.resources = Some(Box::new(plan));

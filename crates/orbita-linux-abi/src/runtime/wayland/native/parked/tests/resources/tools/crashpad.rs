@@ -98,3 +98,6 @@ fn helper_requires_the_same_live_browser_image_and_inherits_no_authority_from_ar
 
 #[cfg(feature = "source-widget")]
 mod widget;
+
+#[cfg(feature = "source-origin-reporter")]
+mod origin;

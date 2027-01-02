@@ -10,6 +10,8 @@ use orbita_compat::native::image::source::origin::{ADDON, ADDON_BYTES, ADDON_PAT
 use orbita_compat::native::image::source::origin::{
     LIBRARY, LIBRARY_BYTES, LIBRARY_PATH as FILE, OWNER_BYTES, Pair,
 };
+#[cfg(feature = "desktop-usb-origin-reporter")]
+use orbita_compat::native::image::source::origin::reporter;
 use orbita_fs::{AccessRequest, InodeId};
 
 const FOLDER: &str = "/programs/Discord.tools";
@@ -26,10 +28,18 @@ const ADDON_USB: &str = "/programs/Discord.tools/updater.node";
 const ADDON_PAGES: &[u8; ADDON_BYTES.div_ceil(4096) * 32] =
     include_bytes!(concat!(env!("OUT_DIR"), "/origin-addon-pages"));
 
+#[cfg(feature = "desktop-usb-origin-reporter")]
+const REPORTER_USB: &str = "/programs/Discord.tools/chrome_crashpad_handler";
+#[cfg(feature = "desktop-usb-origin-reporter")]
+const REPORTER_PAGES: &[u8; reporter::BYTES.div_ceil(4096) * 32] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/origin-reporter-pages"));
+
 pub(super) struct Selection {
     library: FatDirEntry,
     #[cfg(feature = "desktop-usb-origin-addon")]
     addon: FatDirEntry,
+    #[cfg(feature = "desktop-usb-origin-reporter")]
+    child: FatDirEntry,
 }
 
 pub(super) struct Registered {
@@ -38,6 +48,8 @@ pub(super) struct Registered {
     inode: InodeId,
     #[cfg(feature = "desktop-usb-origin-addon")]
     addon: InodeId,
+    #[cfg(feature = "desktop-usb-origin-reporter")]
+    child: InodeId,
 }
 
 fn select(
@@ -45,11 +57,8 @@ fn select(
     files: &[FatDirEntry],
     programs: &[(String, FatDirEntry)],
 ) -> Result<Selection, FsError> {
-    let count = if cfg!(feature = "desktop-usb-origin-addon") {
-        2
-    } else {
-        1
-    };
+    let count = 1 + usize::from(cfg!(feature = "desktop-usb-origin-addon"))
+        + usize::from(cfg!(feature = "desktop-usb-origin-reporter"));
     if files.len() != count
         || !folder.is_dir
         || folder.name != "Discord.tools"
@@ -87,10 +96,18 @@ fn select(
     if addon.first_cluster == library.first_cluster {
         return Err(FsError::Corrupted);
     }
+    #[cfg(feature = "desktop-usb-origin-reporter")]
+    let child = select(reporter::NAME, reporter::BYTES)?;
+    #[cfg(feature = "desktop-usb-origin-reporter")]
+    if [library.first_cluster, addon.first_cluster].contains(&child.first_cluster) {
+        return Err(FsError::Corrupted);
+    }
     Ok(Selection {
         library,
         #[cfg(feature = "desktop-usb-origin-addon")]
         addon,
+        #[cfg(feature = "desktop-usb-origin-reporter")]
+        child,
     })
 }
 
@@ -121,6 +138,8 @@ pub(super) fn register(
     let source = Arc::new(mount.deferred(USB, &entry.library)?);
     #[cfg(feature = "desktop-usb-origin-addon")]
     let addon = Arc::new(mount.deferred(ADDON_USB, &entry.addon)?);
+    #[cfg(feature = "desktop-usb-origin-reporter")]
+    let child = Arc::new(mount.deferred(REPORTER_USB, &entry.child)?);
     fs.create_dir_all(ROOT)?;
     let mut installed = false;
     let result = (|| {
@@ -129,7 +148,7 @@ pub(super) fn register(
         let folder = fs.stat_path_nofollow(ROOT)?.inode;
         #[cfg(not(feature = "desktop-usb-origin-addon"))]
         let pair = Pair::install(fs, main, OWNER_PAGES, source, LIBRARY_PAGES)?;
-        #[cfg(feature = "desktop-usb-origin-addon")]
+        #[cfg(all(feature = "desktop-usb-origin-addon", not(feature = "desktop-usb-origin-reporter")))]
         let pair = Pair::install_with_addon(
             fs,
             main,
@@ -139,7 +158,17 @@ pub(super) fn register(
             addon,
             ADDON_PAGES,
         )?;
+        #[cfg(feature = "desktop-usb-origin-reporter")]
+        let pair = Pair::install_with_reporter(
+            fs,
+            (main, OWNER_PAGES),
+            (source, LIBRARY_PAGES),
+            (addon, ADDON_PAGES),
+            (child, REPORTER_PAGES),
+        )?;
         installed = true;
+        #[cfg(feature = "desktop-usb-origin-reporter")]
+        finish_install(fs, reporter::PATH, 0o555)?;
         #[cfg(feature = "desktop-usb-origin-addon")]
         finish_install(fs, ADDON_PATH, 0o444)?;
         finish_install(fs, FILE, 0o444)?;
@@ -151,6 +180,8 @@ pub(super) fn register(
             inode,
             #[cfg(feature = "desktop-usb-origin-addon")]
             addon: fs.metadata_literal_file(ADDON_PATH)?.inode,
+            #[cfg(feature = "desktop-usb-origin-reporter")]
+            child: fs.metadata_literal_file(reporter::PATH)?.inode,
         })
     })();
     if result.is_err() {
@@ -163,6 +194,8 @@ pub(super) fn register(
 }
 
 fn remove(fs: &mut MemoryVolume) {
+    #[cfg(feature = "desktop-usb-origin-reporter")]
+    let _ = fs.remove_path(reporter::PATH);
     #[cfg(feature = "desktop-usb-origin-addon")]
     let _ = fs.remove_path(ADDON_PATH);
     let _ = fs.remove_path(FILE);
@@ -182,13 +215,13 @@ impl Registered {
     ) -> Result<(), FsError> {
         let folder = fs.stat_path_nofollow(ROOT)?;
         let check_file =
-            |path: &str, inode: InodeId, bytes: usize, source: &Arc<dyn FileSource>| {
+            |path: &str, inode: InodeId, bytes: usize, source: &Arc<dyn FileSource>, execute: bool| {
                 let file = fs.metadata_literal_file(path)?;
                 let caps = fs.capability_sets_path(path)?;
                 if file.inode != inode
                     || file.uid != 0
                     || file.gid != 0
-                    || file.permissions.0 != 0o444
+                    || file.permissions.0 != if execute { 0o555 } else { 0o444 }
                     || file.size_bytes != bytes as u64
                     || caps.permitted != 0
                     || caps.inheritable != 0
@@ -197,7 +230,7 @@ impl Registered {
                 {
                     return Err(FsError::PermissionDenied);
                 }
-                fs.check_access_path(path, uid, uid, AccessRequest::READ)
+                fs.check_access_path(path, uid, uid, AccessRequest { execute, ..AccessRequest::READ })
             };
         if !folder.is_directory()
             || folder.inode != self.folder
@@ -216,8 +249,17 @@ impl Registered {
             self.addon,
             ADDON_BYTES,
             self.pair.addon().ok_or(FsError::PermissionDenied)?,
+            false,
         )?;
-        check_file(FILE, self.inode, LIBRARY_BYTES, self.pair.library())
+        #[cfg(feature = "desktop-usb-origin-reporter")]
+        check_file(
+            reporter::PATH,
+            self.child,
+            reporter::BYTES,
+            self.pair.reporter().ok_or(FsError::PermissionDenied)?,
+            true,
+        )?;
+        check_file(FILE, self.inode, LIBRARY_BYTES, self.pair.library(), false)
     }
 }
 
@@ -268,14 +310,44 @@ fn exact_private_dependencies_and_no_shared_cluster() {
         first_cluster: 5,
         size: ADDON_BYTES as u32,
     };
+    #[cfg(feature = "desktop-usb-origin-reporter")]
+    let child = FatDirEntry {
+        name: reporter::NAME.into(),
+        is_dir: false,
+        first_cluster: 6,
+        size: reporter::BYTES as u32,
+    };
     let single = &[
         library.clone(),
         #[cfg(feature = "desktop-usb-origin-addon")]
         addon.clone(),
+        #[cfg(feature = "desktop-usb-origin-reporter")]
+        child.clone(),
     ];
+    #[cfg(feature = "desktop-usb-origin-reporter")]
+    {
+        assert!(select(&folder, &single[..2], &programs).is_err());
+        for cluster in [0, 1, 2, 3, 4, 5] {
+            let mut invalid = single.clone();
+            invalid[2].first_cluster = cluster;
+            assert!(select(&folder, &invalid, &programs).is_err());
+        }
+        for bad in [
+            FatDirEntry { name: "Chrome_crashpad_handler".into(), ..child.clone() },
+            FatDirEntry { size: 1_724_304, ..child.clone() },
+            FatDirEntry { is_dir: true, ..child.clone() },
+            addon.clone(),
+        ] {
+            let mut invalid = single.clone();
+            invalid[2] = bad;
+            assert!(select(&folder, &invalid, &programs).is_err());
+        }
+    }
     #[cfg(feature = "desktop-usb-origin-addon")]
     {
-        assert!(select(&folder, &[addon.clone(), library.clone()], &programs).is_ok());
+        let mut reversed = single.clone();
+        reversed.reverse();
+        assert!(select(&folder, &reversed, &programs).is_ok());
         assert!(select(&folder, core::slice::from_ref(&library), &programs).is_err());
         assert!(select(&folder, core::slice::from_ref(&addon), &programs).is_err());
         for bad in [
@@ -304,7 +376,9 @@ fn exact_private_dependencies_and_no_shared_cluster() {
                 ..addon.clone()
             },
         ] {
-            assert!(select(&folder, &[library.clone(), bad], &programs).is_err());
+            let mut invalid = single.clone();
+            invalid[1] = bad;
+            assert!(select(&folder, &invalid, &programs).is_err());
         }
         assert!(
             select(

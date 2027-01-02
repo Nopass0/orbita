@@ -23,6 +23,8 @@ fn pair(owner: Arc<dyn FileSource>, library: Arc<dyn FileSource>) -> Pair {
         owner, library,
         #[cfg(feature = "source-desktop-origin-addon")]
         addon: None,
+        #[cfg(feature = "source-desktop-origin-reporter")]
+        reporter: None,
     }
 }
 
@@ -157,5 +159,49 @@ fn optional_extension_has_a_distinct_slot_table_and_revocation() {
     fs.install_source(ADDON_PATH, ADDON_BYTES, addon.clone()).unwrap();
     assert!(!Arc::ptr_eq(original, &fs.file_source(ADDON_PATH).unwrap()));
     addon.1.store(true, Ordering::Relaxed);
+    assert!(!set.available());
+}
+
+#[cfg(feature = "source-desktop-origin-reporter")]
+#[test]
+fn verified_reporter_has_a_distinct_slot_table_and_revocation() {
+    use reporter::PAGES;
+    use orbita_fs::{BlockSize, FsCapabilities, VolumeId};
+    let mut fs = MemoryVolume::new(
+        VolumeId(9), BlockSize(4096), 262144,
+        FsCapabilities { block_size: BlockSize(4096), features: &[] },
+    );
+    fs.create_dir_all("/programs/.Discord.tools").unwrap();
+    assert_ne!(PAGES, OWNER_PAGES);
+    assert_ne!(PAGES, LIBRARY_PAGES);
+    let child = file(reporter::BYTES);
+    static BAD: [u8; reporter::BYTES.div_ceil(4096) * 32] = [0; reporter::BYTES.div_ceil(4096) * 32];
+    assert!(bind(child.clone(), &BAD, reporter::BYTES, PAGES).is_err());
+    assert_ne!(PAGES, ADDON_PAGES);
+    assert!(Pair::install_with_reporter(
+        &mut fs, (child.clone(), &[]), (file(LIBRARY_BYTES), &[]),
+        (file(ADDON_BYTES), &[]), (child.clone(), &BAD),
+    ).is_err());
+    let make = || {
+        let mut set = pair(file(OWNER_BYTES), file(LIBRARY_BYTES));
+        set.reporter = Some(child.clone());
+        assert!(!set.available());
+        set.addon = Some(file(ADDON_BYTES));
+        set
+    };
+    fs.install_source(reporter::PATH, reporter::BYTES, child.clone()).unwrap();
+    assert!(matches!(make().mount(&mut fs), Err(FsError::AlreadyExists)));
+    for path in [OWNER_PATH, LIBRARY_PATH, ADDON_PATH] {
+        assert!(matches!(fs.stat_path_nofollow(path), Err(FsError::NotFound)));
+    }
+    fs.remove_path(reporter::PATH).unwrap();
+    let set = make().mount(&mut fs).unwrap();
+    let original = set.reporter().unwrap();
+    assert!(Arc::ptr_eq(original, &fs.file_source(reporter::PATH).unwrap()));
+    assert!(set.available());
+    fs.remove_path(reporter::PATH).unwrap();
+    fs.install_source(reporter::PATH, reporter::BYTES, child.clone()).unwrap();
+    assert!(!Arc::ptr_eq(original, &fs.file_source(reporter::PATH).unwrap()));
+    child.1.store(true, Ordering::Relaxed);
     assert!(!set.available());
 }

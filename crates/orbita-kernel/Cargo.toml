@@ -235,6 +235,11 @@ desktop-usb-origin = [
 ]
 # Opt in to the pinned, private native extension of this owner only.
 desktop-usb-origin-addon = ["desktop-usb-origin", "orbita-linux-abi/source-origin-addon", "orbita-compat/source-desktop-origin-addon"]
+# Private, authenticated original reporting child. No network grant.
+desktop-usb-origin-reporter = [
+    "desktop-usb-origin-addon", "orbita-linux-abi/source-origin-reporter",
+    "orbita-compat/source-desktop-origin-reporter",
+]
 # Isolated comparison on the authenticated owner. No writable executable pages.
 desktop-usb-origin-jitless = ["desktop-usb-origin", "desktop-usb-outcome", "desktop-usb-reexec"]
 # Independent supplemental tar and index for checked four-span USB sources.

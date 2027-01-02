@@ -193,6 +193,28 @@ pub(crate) fn attach_tool(
         .map_err(String::from)
 }
 
+// Only the independently verified sibling of this exact installation
+// is passed through the standard reader. Execution still requires execve.
+#[cfg(feature = "desktop-usb-origin-reporter")]
+fn attach_origin_reporter(
+    fs: &mut MemoryVolume, uid: u32, path: &str, program: SourceWindow,
+    pair: &source::origin::Pair,
+) -> Result<SourceWindow, String> {
+    let source = pair.reporter().ok_or(DENIED)?.clone();
+    let size = source.range_len().ok_or(DENIED)?;
+    let extra = program.application_supplement().ok_or(DENIED)?;
+    let (_pid, status, console) = read_plan(uid, Input::Disk(source.clone()), size, micros())?;
+    let child = console.desktop_origin_reporter_launch(status, pair, extra)
+        .map_err(|_| "private reporter reader refused")?;
+    let version = program.disk_source().ok_or(DENIED)?;
+    let installed = crate::boot::packages::desktop::program_origin(fs, uid, path, version)
+        .map_err(|_| DENIED)?.ok_or(DENIED)?;
+    if !core::ptr::eq(installed, pair) || !Arc::ptr_eq(&source, child.image().source()) {
+        return Err(DENIED.into());
+    }
+    program.with_origin_reporter(fs, uid, path, child).map_err(String::from)
+}
+
 // The large, page-verified browser uses the same selected supplemental
 // archive for its private child. No compact runtime is opened or mounted.
 #[cfg(feature = "desktop-usb-crashpad")]
@@ -298,6 +320,11 @@ pub(crate) fn open_file(
     };
     #[cfg(not(feature = "desktop-usb-origin"))]
     let program = SourceWindow::application_file(image, path, system)?;
+    #[cfg(feature = "desktop-usb-origin-reporter")]
+    let program = match private {
+        Some(pair) => attach_origin_reporter(fs, uid, path, program, pair)?,
+        None => program,
+    };
     #[cfg(feature = "desktop-usb-profile")]
     { *boundaries = [checked, loaded]; }
     #[cfg(all(feature = "desktop-source-reader-root", feature = "desktop-usb-profile"))]

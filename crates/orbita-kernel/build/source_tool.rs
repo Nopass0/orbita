@@ -27,6 +27,12 @@ const ORIGIN_ADDON: Table = Table {
     pin: "32b2aa4185731d52c0fa4d039a90e601e6a706a4e310bfe50a4f53488944ef58",
 };
 
+#[cfg(feature = "desktop-usb-origin-reporter")]
+const ORIGIN_REPORTER: Table = Table {
+    bytes: 1_918_544,
+    pin: "5a05c2f3da7f3e6c223eb3e525d8e2cbdd3c3feb586d1d942bd1803df3548bae",
+};
+
 // Discord 1.0.177 amd64, /usr/share/discord/updater_bootstrap.
 // Source SHA-256 1fa17fe714efff36cf0d1c5334d2c4c897a73408c19df0eeb2f1164689ad740a.
 #[cfg(all(not(feature = "desktop-usb-crashpad"),
@@ -104,6 +110,8 @@ pub(super) fn stage(out: &Path) {
     }
     #[cfg(feature = "desktop-usb-origin-addon")]
     ORIGIN_ADDON.stage(out, "ORBITA_ORIGIN_ADDON_PAGES", "origin-addon-pages");
+    #[cfg(feature = "desktop-usb-origin-reporter")]
+    ORIGIN_REPORTER.stage(out, "ORBITA_ORIGIN_REPORTER_PAGES", "origin-reporter-pages");
     #[cfg(feature = "desktop-tcp-pages")]
     CLIENT.stage(out, "ORBITA_DESKTOP_CLIENT_PAGES", "desktop-client-pages");
     #[cfg(any(feature = "desktop-usb-tools", feature = "desktop-usb-crashpad",
@@ -127,6 +135,17 @@ mod tests {
             assert_eq!(table.pin.len(), 64);
             assert!(!verified(&vec![0; table.len()], table.len(), table.pin));
         }
+    }
+
+    #[cfg(feature = "desktop-usb-origin-reporter")]
+    #[test]
+    fn the_private_reporter_has_a_separate_pin_and_short_final_page() {
+        let length = ORIGIN_REPORTER.len();
+        assert_eq!(length, 469 * 32);
+        for table in [ORIGIN_OWNER, ORIGIN_LIBRARY, ORIGIN_ADDON, TOOL] {
+            assert_ne!(ORIGIN_REPORTER.pin, table.pin);
+        }
+        assert!(!verified(&vec![0; length], length, ORIGIN_REPORTER.pin));
     }
 
     #[cfg(feature = "desktop-usb-origin-addon")]

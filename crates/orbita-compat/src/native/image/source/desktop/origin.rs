@@ -9,6 +9,9 @@ use super::super::pages::Verified;
 use orbita_fs::{FileSource, FsError, MemoryVolume};
 use sha2::{Digest, Sha256};
 
+#[cfg(feature = "source-desktop-origin-reporter")]
+pub mod reporter;
+
 /// Only this exact basename is eligible for the private origin profile.
 pub const OWNER: &str = "Discord";
 /// Sole private library name resolved within this application's directory.
@@ -73,6 +76,8 @@ pub struct Pair {
     library: Arc<dyn FileSource>,
     #[cfg(feature = "source-desktop-origin-addon")]
     addon: Option<Arc<dyn FileSource>>,
+    #[cfg(feature = "source-desktop-origin-reporter")]
+    reporter: Option<Arc<dyn FileSource>>,
 }
 
 fn bind(
@@ -97,6 +102,8 @@ impl Pair {
             library: bind(library, library_pages, LIBRARY_BYTES, LIBRARY_PAGES)?,
             #[cfg(feature = "source-desktop-origin-addon")]
             addon: None,
+            #[cfg(feature = "source-desktop-origin-reporter")]
+            reporter: None,
         };
         if !pair.available() { return Err(FsError::InvalidHandle); }
         Ok(pair)
@@ -121,18 +128,29 @@ impl Pair {
         library: Arc<dyn FileSource>, library_pages: &'static [u8],
         addon: Arc<dyn FileSource>, addon_pages: &'static [u8],
     ) -> core::result::Result<Self, FsError> {
+        Self::with_extension(owner, pages, library, library_pages, addon, addon_pages)?.mount(fs)
+    }
+
+    #[cfg(feature = "source-desktop-origin-addon")]
+    fn with_extension(
+        owner: Arc<dyn FileSource>, pages: &'static [u8],
+        library: Arc<dyn FileSource>, library_pages: &'static [u8],
+        addon: Arc<dyn FileSource>, addon_pages: &'static [u8],
+    ) -> core::result::Result<Self, FsError> {
         if Arc::ptr_eq(&owner, &addon) || Arc::ptr_eq(&library, &addon) {
             return Err(FsError::Corrupted);
         }
         let mut pair = Self::new(owner, pages, library, library_pages)?;
         pair.addon = Some(bind(addon, addon_pages, ADDON_BYTES, ADDON_PAGES)?);
-        pair.mount(fs)
+        Ok(pair)
     }
 
     fn mount(self, fs: &mut MemoryVolume) -> core::result::Result<Self, FsError> {
         let paths = [OWNER_PATH, LIBRARY_PATH].into_iter();
         #[cfg(feature = "source-desktop-origin-addon")]
         let paths = paths.chain(self.addon.as_ref().map(|_| ADDON_PATH));
+        #[cfg(feature = "source-desktop-origin-reporter")]
+        let paths = paths.chain(self.reporter.as_ref().map(|_| reporter::PATH));
         for path in paths {
             match fs.stat_path_nofollow(path) {
                 Err(FsError::NotFound) => {}
@@ -153,17 +171,30 @@ impl Pair {
             let _ = fs.remove_path(OWNER_PATH);
             return Err(e);
         }
+        #[cfg(feature = "source-desktop-origin-reporter")]
+        if let Some(source) = &self.reporter
+            && let Err(e) = fs.install_source(reporter::PATH, reporter::BYTES, source.clone())
+        {
+            if self.addon.is_some() { let _ = fs.remove_path(ADDON_PATH); }
+            let _ = fs.remove_path(LIBRARY_PATH);
+            let _ = fs.remove_path(OWNER_PATH);
+            return Err(e);
+        }
         let result = (|| {
             let pair = Self {
                 owner: fs.file_source(OWNER_PATH)?,
                 library: fs.file_source(LIBRARY_PATH)?,
                 #[cfg(feature = "source-desktop-origin-addon")]
                 addon: self.addon.as_ref().map(|_| fs.file_source(ADDON_PATH)).transpose()?,
+                #[cfg(feature = "source-desktop-origin-reporter")]
+                reporter: self.reporter.as_ref().map(|_| fs.file_source(reporter::PATH)).transpose()?,
             };
             if !pair.available() { return Err(FsError::InvalidHandle); }
             Ok(pair)
         })();
         if result.is_err() {
+            #[cfg(feature = "source-desktop-origin-reporter")]
+            if self.reporter.is_some() { let _ = fs.remove_path(reporter::PATH); }
             #[cfg(feature = "source-desktop-origin-addon")]
             if self.addon.is_some() { let _ = fs.remove_path(ADDON_PATH); }
             let _ = fs.remove_path(LIBRARY_PATH);
@@ -182,8 +213,14 @@ impl Pair {
     #[cfg(feature = "source-desktop-origin-addon")]
     pub fn addon(&self) -> Option<&Arc<dyn FileSource>> { self.addon.as_ref() }
 
-    /// Recheck both original version lengths and their revocation state.
+    /// Recheck original version lengths and their revocation state.
     pub fn available(&self) -> bool {
+        #[cfg(feature = "source-desktop-origin-reporter")]
+        if self.reporter().is_some_and(|f| {
+            self.addon.is_none() || f.range_failed() || f.range_len() != Some(reporter::BYTES)
+        }) {
+            return false;
+        }
         #[cfg(feature = "source-desktop-origin-addon")]
         if self.addon().is_some_and(|f| f.range_failed() || f.range_len() != Some(ADDON_BYTES)) {
             return false;
@@ -246,6 +283,10 @@ impl Gate {
         }
         #[cfg(feature = "source-desktop-origin-addon")]
         if files.addon().is_some_and(|f| Arc::ptr_eq(f, extra.archive())) {
+            return Err(Error::Layout);
+        }
+        #[cfg(feature = "source-desktop-origin-reporter")]
+        if files.reporter().is_some_and(|f| Arc::ptr_eq(f, extra.archive())) {
             return Err(Error::Layout);
         }
         let metadata = self.desktop.ok_or(Error::Format)?;

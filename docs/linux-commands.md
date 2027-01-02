@@ -4527,6 +4527,53 @@ gh workflow run desktop-release.yml --ref main -f app=discord-client \
 профиля секция `addon` отсутствует. [Разбор отчёта](../scripts/desktop_origin_progress.py)
 отклоняет обратные переходы и появление метки RX без проверки данных.
 
+#### Штатный обработчик отчётов Discord
+
+Профиль `desktop-usb-origin-reporter` добавляет в изолированный опыт
+`chrome_crashpad_handler` из того же выпуска 1.0.177 x64. Это отдельный
+исполняемый файл длиной 1 918 544 байта. Профиль требует проверенных
+`Discord`, `libffmpeg.so`, `updater.node` и архива приложения.
+Совпадение имени с обработчиком Яндекс Браузера не даёт доступа к нему.
+
+```mermaid
+flowchart LR
+    Package[Закреплённый архив] --> Stage[Проверка файла и 469 страниц]
+    Stage --> FAT[Четыре файла и данные клиента]
+    Stage --> Kernel[Отдельная таблица обработчика]
+    FAT --> Check[Проверка владельца и неизменяемых файлов]
+    Kernel --> Check
+    Check --> Reader[Четыре сегмента и семь зависимостей]
+    Reader --> Queue[Закрытый путь исходного клиента]
+    Queue --> Exec[Прямой execve при запросе приложения]
+```
+
+[Сценарий подготовки](../scripts/desktop_release.py) с
+`--with-origin-reporter` сохраняет исходные байты в
+`Discord.tools/chrome_crashpad_handler` без разрешения запуска на хосте.
+Переменная `ORBITA_ORIGIN_REPORTER_PAGES` указывает на `reporter.pages`.
+Таблица проверяется при сборке и не размещается в файловом разделе.
+[Регистрация](../crates/orbita-kernel/src/boot/packages/desktop/usb/origin.rs)
+назначает режим `0555` обработчику внутри гостевой системы. Для обеих
+библиотек сохраняется `0444`. Все три файла принадлежат одному
+неизменяемому частному каталогу. Перед передачей проверяются исходные
+дескрипторы, владелец и системные библиотеки.
+
+```bash
+gh workflow run desktop-release.yml --ref main -f app=discord-client \
+  -f resources=true -f resource_table=true -f reexec=true \
+  -f origin_addon=true -f origin_reporter=true -f client_jitless=true
+```
+
+Параметр `origin_reporter` отключён по умолчанию. Прямая проверка носителя
+использует `--origin-reporter` вместе с `--origin-addon`. Сеть отключена.
+[Допуск образа](../crates/orbita-compat/src/native/image/source/desktop/origin/reporter.rs)
+не запускает код дочернего процесса. Для [смены образа](../crates/orbita-linux-abi/src/store/desktop/file/resources/tools.rs)
+по запросу клиента повторно требуются исходный владелец, неизменённые
+привязки и активное отображение. Признак `reporter_on_medium` показывает
+лишь состав носителя. Для результата прямого вызова потомка проверяется
+`origin_assets.reporter_exec`. Отдельно оцениваются открытие окна,
+видимый кадр и работа клиента.
+
 #### Готовность локального ответа при первом опросе
 
 [Диспетчер](../crates/orbita-linux-abi/src/runtime.rs) обслуживает

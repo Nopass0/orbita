@@ -64,6 +64,10 @@ on:
         type: boolean
         description: Include the pinned Discord updater module from this same offline release
         default: false
+      origin_reporter:
+        type: boolean
+        description: Include the original reporting child of the offline Discord addon profile
+        default: false
       client_jitless:
         type: boolean
         description: Ask the pinned Discord client to run V8 without JIT (requires resources and reexec)
@@ -149,6 +153,9 @@ jobs:
             [[ "${{ inputs.app }}" == discord-client && "${{ inputs.resources }}" == true ]]
             [[ "${{ inputs.reexec }}" == true && "$RETAIN_RESOURCES" == true ]]
             [[ "${{ inputs.tool_network }}" == false && "${{ inputs.tools }}" == false ]]
+          fi
+          if [[ "${{ inputs.origin_reporter }}" == true ]]; then
+            [[ "${{ inputs.origin_addon }}" == true ]]
           fi
           if [[ "${{ inputs.client_jitless }}" == true ]]; then
             [[ "${{ inputs.app }}" == discord-client && "${{ inputs.resources }}" == true && "${{ inputs.reexec }}" == true ]]
@@ -291,6 +298,12 @@ jobs:
                   export ORBITA_ORIGIN_ADDON_PAGES="$bin/addon.pages"
                   export ORBITA_ORIGIN_ADDON="$bin/Discord.tools/updater.node"
                 fi
+                if [[ "${{ inputs.origin_reporter }}" == true ]]; then
+                  mode=--with-origin-reporter
+                  origin_features+=,source-origin-reporter
+                  features+=,desktop-usb-origin-reporter
+                  export ORBITA_ORIGIN_REPORTER_PAGES="$bin/reporter.pages"
+                fi
                 /usr/bin/python3 -B scripts/desktop_release.py discord-client "$bin" "$mode"
                 ORBITA_ORIGIN_ARCHIVE="$bin/Discord.files/client-archive" \
                 ORBITA_ORIGIN_LIBRARY="$bin/Discord.tools/libffmpeg.so" \
@@ -392,6 +405,7 @@ jobs:
             if [[ "$APP" == discord-client ]]; then
               options+=(--origin-root "$RUNNER_TEMP/discord-client-release")
               if [[ "${{ inputs.origin_addon }}" == true ]]; then options+=(--origin-addon); fi
+              if [[ "${{ inputs.origin_reporter }}" == true ]]; then options+=(--origin-reporter); fi
               if [[ "${{ inputs.origin_watch }}" == true ]]; then options+=(--origin-watch); fi
             fi
           fi

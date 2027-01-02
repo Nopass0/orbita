@@ -55,7 +55,14 @@ class ClientDelivery(unittest.TestCase):
         self.enterContext(patch.multiple(bundle, ADDON_PIN=pin(body), ADDON_TABLE_SHA256=sha256(table).hexdigest()))
         return ("files/" + bundle.ADDON, body, 0o755), table
 
-    def stage(self, *entries, resources=True, extra=0, origin=False, addon=False):
+    def reporter(self):
+        body = b"unexecuted reporting fixture".ljust(4 * 4096 + 9, b"!")
+        table = b"".join(sha256(body[i:i+4096]).digest() for i in range(0, len(body), 4096))
+        self.enterContext(patch.multiple(bundle, REPORTER_PIN=pin(body),
+                                         REPORTER_TABLE_SHA256=sha256(table).hexdigest()))
+        return ("files/" + bundle.REPORTER, body, 0o755), table
+
+    def stage(self, *entries, resources=True, extra=0, origin=False, addon=False, reporter=False):
         import brotli
         raw = io.BytesIO()
         with tarfile.open(fileobj=raw, mode="w") as archive:
@@ -79,7 +86,8 @@ class ClientDelivery(unittest.TestCase):
         spec = (digest, size, bundle.NAME, len(self.app))
         with patch.object(client.upstream, "download", download), patch.object(client, "SHA256", digest), \
                 patch.object(bundle, "PACKED", size + extra), patch.dict(release.PROGRAMS, {PROFILE: spec}):
-            return release.download(PROFILE, self.root, resources=resources, origin=origin, addon=addon)
+            return release.download(PROFILE, self.root, resources=resources, origin=origin,
+                                    addon=addon, reporter=reporter)
 
     def test_extension_requires_an_opt_in_and_the_sealed_pair_from_the_same_package(self):
         media, _ = self.pair()
@@ -120,6 +128,47 @@ class ClientDelivery(unittest.TestCase):
             sibling.symlink_to(library)
             with self.assertRaises(ValueError):
                 verify(pins, PROFILE, program, rows, origin=library, addon=sibling)
+
+    def test_reporter_is_bound_to_its_original_release_and_never_executable_on_host(self):
+        child, table = self.reporter()
+        name, body, mode = child
+        media, _ = self.pair()
+        addon, _ = self.addon()
+        entries = (self.main, self.data, media, self.archive, addon)
+        with self.assertRaises(ValueError):
+            self.stage(*entries, child, origin=True, reporter=True)
+        for changed in [(), (child, child), ((name, body, 0o644),), ((name, body, 0o4755),),
+                        ((name, body[:-1] + b"?", mode),), ((name.upper(), body, mode),),
+                        ((bundle.REPORTER, body, mode),), ((name, (tarfile.SYMTYPE, name), mode),)]:
+            with self.assertRaises(ValueError):
+                self.stage(*entries, *changed, origin=True, addon=True, reporter=True)
+            self.assertFalse(any(self.root.iterdir()))
+        with patch.object(bundle, "REPORTER_TABLE_SHA256", "0" * 64), self.assertRaises(ValueError):
+            self.stage(*entries, child, origin=True, addon=True, reporter=True)
+        program = self.stage(*entries, child, origin=True, addon=True, reporter=True)
+        path = self.root / (bundle.NAME + ".tools") / bundle.REPORTER
+        self.assertEqual(path.read_bytes(), body)
+        self.assertEqual((self.root / bundle.REPORTER_TABLE).read_bytes(), table)
+        self.assertFalse(path.stat().st_mode & 0o111)
+        self.assertEqual(bundle.binding([program], path, reporter=True), (path, bundle.REPORTER_PATH))
+        for target in [path.with_name(bundle.ADDON), path.with_name(bundle.LIBRARY)]:
+            with self.assertRaises(ValueError):
+                bundle.binding([program], target, reporter=True)
+        path.chmod(0o755)
+        with self.assertRaises(ValueError):
+            bundle.binding([program], path, reporter=True)
+        path.unlink()
+        path.symlink_to(path.with_name(bundle.ADDON))
+        with self.assertRaises(ValueError):
+            bundle.binding([program], path, reporter=True)
+
+    def test_unchanged_addon_control_omits_reporter_even_when_present(self):
+        media, _ = self.pair()
+        addon, _ = self.addon()
+        child, _ = self.reporter()
+        self.stage(self.main, self.data, media, self.archive, addon, child, origin=True, addon=True)
+        self.assertFalse((self.root / (bundle.NAME + ".tools") / bundle.REPORTER).exists())
+        self.assertFalse((self.root / bundle.REPORTER_TABLE).exists())
 
     def test_unchanged_origin_control_omits_addon_even_when_package_contains_it(self):
         media, _ = self.pair()
@@ -273,11 +322,18 @@ class ClientDelivery(unittest.TestCase):
     def test_only_the_selected_extension_reaches_the_offline_fat(self):
         self.offline_boot(True, addon=True)
 
-    def offline_boot(self, origin, *, addon=False):
+    @unittest.skipUnless(all(shutil.which(cmd) for cmd in ("mcopy", "mmd", "mkfs.fat")),
+                         "needs mtools and dosfstools")
+    def test_reporter_usb_contains_only_the_verified_siblings_and_no_network(self):
+        self.offline_boot(True, addon=True, reporter=True)
+
+    def offline_boot(self, origin, *, addon=False, reporter=False):
         from test_make_live_usb import sample_efi
         sibling, _ = self.pair()
         module, _ = self.addon()
-        program = self.stage(self.main, self.data, sibling, self.archive, module, origin=origin, addon=addon)
+        child, _ = self.reporter()
+        program = self.stage(self.main, self.data, sibling, self.archive, module, child,
+                             origin=origin, addon=addon, reporter=reporter)
         loader = self.root / "boot.efi"
         loader.write_bytes(sample_efi() + b"usb: protected BOT capacity=")
         for file, suffix in [("desktop.tar", ""), ("desktop.idx", "-index"),
@@ -288,6 +344,7 @@ class ClientDelivery(unittest.TestCase):
         opts = SimpleNamespace(app=PROFILE, resources=True, offline_page=False, efi=loader,
                                updater_root=None, crashpad_root=None, widget=False,
                                origin_root=self.root if origin else None, origin_addon=addon,
+                               origin_reporter=reporter,
                                system=self.root / "desktop.tar", index=self.root / "desktop.idx",
                                extra=self.root)
         image = self.root / "boot.img"
@@ -307,6 +364,8 @@ class ClientDelivery(unittest.TestCase):
                 self.assertEqual(build["readback"](image, bundle.LIBRARY_PATH), pin(sibling[1]))
                 if addon:
                     self.assertEqual(build["readback"](image, bundle.ADDON_PATH), pin(module[1]))
+                if reporter:
+                    self.assertEqual(build["readback"](image, bundle.REPORTER_PATH), pin(child[1]))
                 self.assertEqual(build["readback"](image, target + ".files/" + bundle.ARCHIVE),
                                  pin(self.archive[1]))
                 self.assertEqual(program.read_bytes(), self.app)
@@ -363,6 +422,20 @@ class ClientDelivery(unittest.TestCase):
 
 
 class AddonWorkflow(unittest.TestCase):
+    def test_reporter_is_an_explicit_extension_of_the_offline_addon(self):
+        workflow = Path(__file__).resolve().parents[1] / ".github/workflows/desktop-release.yml"
+        source = workflow.read_text()
+        block = source.split("      origin_reporter:\n", 1)[1].split("      client_jitless:", 1)[0]
+        self.assertIn("type: boolean", block)
+        self.assertIn("default: false", block)
+        check = 'if [[ "${{ inputs.origin_reporter }}" == true ]]; then'
+        gate, build, mount = [part.split(" fi", 1)[0] for part in source.split(check)[1:]]
+        self.assertIn('"${{ inputs.origin_addon }}" == true', gate)
+        self.assertIn("mode=--with-origin-reporter", build)
+        self.assertIn("features+=,desktop-usb-origin-reporter", build)
+        self.assertIn('export ORBITA_ORIGIN_REPORTER_PAGES="$bin/reporter.pages"', build)
+        self.assertIn("options+=(--origin-reporter)", mount)
+
     """The optional module must be selected together for extraction, EFI and FAT."""
 
     def test_longer_observation_only_follows_offline_client_with_retained_files(self):

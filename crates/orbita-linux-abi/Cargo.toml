@@ -50,6 +50,8 @@ source-widget = ["source-crashpad"]
 source-origin = ["source-desktop-extra", "source-resources", "orbita-compat/source-desktop-origin"]
 # Opt in to the pinned, private native extension of this owner only.
 source-origin-addon = ["source-origin", "orbita-compat/source-desktop-origin-addon"]
+# Enable an independently authenticated executable for the complete private owner.
+source-origin-reporter = ["source-origin-addon", "source-crashpad", "orbita-compat/source-desktop-origin-reporter"]
 # Compare immutable vendor file reads with the canonical module under mmap.
 source-widget-file = ["source-widget"]
 # Expose the authenticated file view to read-only, permanently NX mappings.

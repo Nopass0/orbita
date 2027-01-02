@@ -31,7 +31,7 @@ def order(mode):
     return (*pair, *reversed(pair), *pair)
 
 
-def common(app):
+def common(app, *, reporter=False):
     """Exact physical order. Pinned Yandex package assets are also matched across boots."""
     files = {k: v for k, v in reuse.PINNED.items() if k.startswith("/system/")}
     if app == "yandex":
@@ -44,6 +44,8 @@ def common(app):
         files.update({DISCORD + ".files/" + k: pin for k, pin in CLIENT.assets(origin=True).items()})
         files[CLIENT.LIBRARY_PATH] = CLIENT.LIBRARY_PIN
         files[CLIENT.ADDON_PATH] = CLIENT.ADDON_PIN
+        if reporter:
+            files[CLIENT.REPORTER_PATH] = CLIENT.REPORTER_PIN
     else:
         raise ValueError("not a pinned owner")
     return files
@@ -54,7 +56,7 @@ def nonnegative(n):
 
 
 def media(report, app, loader):
-    pins, files = report["media"], common(app)
+    pins, files = report["media"], common(app, reporter=report.get("reporter_on_medium") is True)
     trace = report["usb_reads"]
     if (list(pins) != [*files, reuse.LOADER] or pins[reuse.LOADER] != loader
             or len(trace["files"]) != len(pins) or trace["matches_device_bytes"] is not True
