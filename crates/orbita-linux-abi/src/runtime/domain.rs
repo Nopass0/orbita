@@ -128,6 +128,7 @@ struct Queue {
     limit: usize,
     available: Option<usize>,
     pending: VecDeque<(Local, Vec<u8>)>,
+    arrivals: u64,
 }
 
 pub(super) struct Named {
@@ -179,18 +180,21 @@ impl Named {
             limit: 0,
             available: None,
             pending: VecDeque::new(),
+            arrivals: 0,
         }));
         registry.0.insert(address.key, Rc::downgrade(&queue));
         self.local = address.raw;
         self.bound = Some(queue);
         Ok(0)
     }
-    pub(super) fn listen(&self, backlog: u64, pid: impl Into<Actor>) -> Result<u64> {
+    // Internal listeners request an exact capacity. The guest syscall
+    // converts its Linux backlog threshold to a slot count first.
+    pub(super) fn listen(&self, slots: u32, pid: impl Into<Actor>) -> Result<u64> {
         if self.peer.is_some() {
             return Err(22);
         }
         let mut queue = self.bound.as_ref().ok_or(22)?.borrow_mut();
-        queue.limit = (backlog as u32 as usize).clamp(1, MAX_PENDING);
+        queue.limit = (slots as usize).clamp(1, MAX_PENDING);
         queue.owner = pid.into();
         Ok(0)
     }
@@ -207,16 +211,22 @@ impl Named {
         self.bound.as_ref().is_some_and(|q| q.borrow().limit != 0)
     }
     pub(super) fn ready(&self) -> u32 {
-        if self
-            .bound
-            .as_ref()
-            .is_some_and(|q| !q.borrow().pending.is_empty())
-        {
-            IN
-        } else {
-            0
-        }
+        self.readiness().0
     }
+
+    pub(super) fn readiness(&self) -> (u32, (u64, u64)) {
+        if let Some(queue) = &self.bound {
+            let q = queue.borrow();
+            if q.limit != 0 {
+                let flags = u32::from(!q.pending.is_empty()) * IN;
+                return (flags, (q.arrivals, 0));
+            }
+        }
+        // An unconnected stream is initially closed. Binding its address
+        // alone does not start listening. Connected streams use Local.
+        (super::events::OUT | super::events::HUP, (0, 0))
+    }
+
     pub(super) fn connect(
         &mut self,
         registry: &Namespace,
@@ -263,6 +273,9 @@ impl Named {
             });
         }
         q.pending.push_back((right, self.local.clone()));
+        // A second arrival wakes an edge watcher even with a nonempty
+        // backlog, or after an accept on a different descriptor.
+        q.arrivals = q.arrivals.wrapping_add(1);
         self.peer = Some(q.name.clone());
         Ok(left)
     }

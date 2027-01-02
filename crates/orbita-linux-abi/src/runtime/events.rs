@@ -338,12 +338,11 @@ impl Source {
             Self::Process(handle, _) => (handle.ready(), (0, 0)),
             Self::Socket(s) => {
                 let mut socket = s.borrow_mut();
-                let Some(pair) = socket.pair() else {
+                let Some((mut mask, generation)) = socket.local_readiness() else {
                     // Preserve the generation preceding a transport probe.
                     let generation = socket.stalled;
                     return (socket.ready(), generation);
                 };
-                let (mut mask, generation) = pair.readiness();
                 if mask & IN != 0 {
                     mask |= RDNORM;
                 }

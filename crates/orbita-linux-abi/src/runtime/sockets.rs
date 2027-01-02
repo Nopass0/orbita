@@ -248,6 +248,15 @@ impl Socket {
         }
     }
 
+    // Sample local readiness and the matching generations together.
+    pub(super) fn local_readiness(&self) -> Option<(u32, (u64, u64))> {
+        match &self.connected {
+            Endpoint::Local(pair) => Some(pair.readiness()),
+            Endpoint::New => self.named.as_ref().map(Named::readiness),
+            _ => None,
+        }
+    }
+
     pub(super) fn pair(&self) -> Option<&super::unix::Local> {
         match &self.connected {
             Endpoint::Local(pair) => Some(pair),
@@ -624,7 +633,9 @@ impl Machine<'_> {
                 }
                 Ok(result)
             }
-            50 => named.listen(b, pid),
+            // Linux AF_UNIX refuses a new connection when the queue
+            // already exceeds the backlog, leaving one slot at zero.
+            50 => named.listen((b as u32).saturating_add(1), pid),
             43 | 288 => {
                 let flags = if n == 43 { 0 } else { d };
                 if flags & !0x80800 != 0 {
