@@ -520,6 +520,11 @@ mod tests {
         check_windows_import("GetNativeSystemInfo", WinCall::NativeSystemInfo, 110, 4);
     }
 
+    #[test]
+    fn virtual_query_appends_three_word_import_without_moving_system_info() {
+        check_windows_import("VirtualQuery", WinCall::Query, 111, 12);
+    }
+
     fn check_windows_import(symbol: &str, call: WinCall, id: u8, cleanup: u16) {
         let win32 = include_bytes!("../../tests/examples/hello32.exe").as_slice();
         for (source, lookup, iat) in [(win32, 0x5c, 0x6c), (WIN64, 0x60, 0x80)] {

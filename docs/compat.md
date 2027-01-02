@@ -979,7 +979,7 @@ Windows GUI. Импорт функций возможен только по им
 | `KERNEL32.dll`, выбранный снимок | `FindFirstFileA/W`, `FindFirstFileExA/W`, `FindNextFileA/W`, `FindClose`, `GetFileAttributesA/W` и `GetFileAttributesExA/W` |
 | `KERNEL32.dll`, кодировки | `MultiByteToWideChar` и `WideCharToMultiByte` для UTF-8 и UTF-16LE |
 | `KERNEL32.dll`, файлы | `CreateFileA/W` только для чтения выбранной копии, `GetFileSize`, `GetFileSizeEx`, `SetFilePointer`, `SetFilePointerEx`, `GetFileInformationByHandle` и `GetFinalPathNameByHandleA/W` для её открытого дескриптора |
-| `KERNEL32.dll`, [процессор и память](#сведения-о-процессоре-и-памяти-в-программах-windows) | `GetSystemInfo`, `GetNativeSystemInfo` |
+| `KERNEL32.dll`, [процессор и память](#сведения-о-процессоре-и-памяти-в-программах-windows) | `GetSystemInfo`, `GetNativeSystemInfo`, `VirtualQuery` |
 | `KERNEL32.dll`, [время](#время-в-программах-windows) | `QueryPerformanceCounter`, `QueryPerformanceFrequency`, `GetTickCount`, `GetTickCount64`, `GetSystemTimeAsFileTime` |
 | `KERNEL32.dll`, ошибки | `GetLastError` и `SetLastError` на одну задачу |
 | `KERNEL32.dll`, параметры | `SetEnvironmentVariableW`, `ExpandEnvironmentStringsW`, `GetFullPathNameA/W`, `SetCurrentDirectoryA/W`, `GetWindowsDirectoryW`, `GetVersion`, `VirtualFree`, `LocalFree` для массива аргументов |
@@ -1192,6 +1192,32 @@ Windows к нему не подключается. `GetConsoleMode` и `SetConso
 Обращение к недоступной структуре или отсутствие сведений от ядра
 завершает задачу без частичной записи. Эти два вызова не создают потоки
 и не меняют значение `GetLastError`.
+
+#### Запрос карты памяти текущей программы
+
+При прямом запуске [`VirtualQuery`](https://learn.microsoft.com/windows/win32/api/memoryapi/nf-memoryapi-virtualquery)
+заполняет `MEMORY_BASIC_INFORMATION` одним обращением к выходному буферу.
+Размер ответа равен 28 байтам у PE32 и 48 у PE32+. Ядро округляет адрес
+вниз до страницы и сообщает длину оставшегося непрерывного участка
+с тем же состоянием и правами внутри того же блока.
+
+| Состояние | Содержимое ответа |
+| --- | --- |
+| `MEM_FREE` | Длина промежутка до следующего блока либо верхней границы адресного пространства |
+| `MEM_RESERVE` | Исходный адрес блока `VirtualAlloc` и длина участка, ещё не получившего страниц |
+| `MEM_COMMIT` | Права установленных страниц и тип размещения, `MEM_IMAGE` для образа PE или `MEM_PRIVATE` для частной памяти |
+
+Ядро использует разрешённые диапазоны образа, стека и локальных данных
+потока, страницу вызовов и журнал блоков `VirtualAlloc`. Запрос не
+выделяет страницы и не меняет права доступа. Он не раскрывает физические
+адреса, память ядра или отображения других процессов. Начальные права
+для секции образа соответствуют правам, с которыми её установила Orbita.
+
+Для слишком короткого буфера вызов возвращает ноль и записывает в
+`GetLastError` код 24, для недоступного буфера код 998. Адрес выше
+последнего байта из `GetSystemInfo` даёт код 87. В этих случаях
+структура остаётся без изменений. Успешный запрос сохраняет значение
+последней ошибки. Эталонный интерпретатор хоста не выдаёт карту памяти.
 
 #### Проверка на одном и четырёх процессорах
 

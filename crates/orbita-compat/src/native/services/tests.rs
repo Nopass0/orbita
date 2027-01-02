@@ -9,6 +9,7 @@ use alloc::vec;
 // Four private low pages, the last followed by a guard. Count allocations
 // to detect reinitialization of the C runtime between calls.
 struct User {
+    fixed: Option<crate::native::AddressSpace>,
     windows: crate::native::WinHeap,
     installed: Vec<(u64, u64)>,
     data: Vec<u8>,
@@ -25,6 +26,7 @@ impl User {
         Self {
             data: vec![0; 4 * PAGE as usize],
             allocations: 0,
+            fixed: None,
             windows: crate::native::WinHeap::default(),
             installed: Vec::new(),
             release_attempts: 0,
@@ -43,6 +45,10 @@ impl Host for User {
         }
         self.allocations += 1;
         Some(LOW)
+    }
+    fn query_windows(&self, address: u64) -> Result<crate::native::WinRegion> {
+        self.windows
+            .query(self.fixed.as_ref().ok_or(Error::Service)?, address)
     }
     fn reserve_windows(&mut self, length: u64) -> Option<u64> {
         self.windows.reserve(length)

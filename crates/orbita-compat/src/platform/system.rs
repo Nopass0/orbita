@@ -56,3 +56,50 @@ pub(super) fn info(mem: &mut Memory, out: u64, native: bool) -> Result<Reply> {
     mem.write(out, &buf[..pos + 4])?;
     Ok(Reply::Value(0))
 }
+
+impl super::Console {
+    pub(super) fn virtual_query(
+        &mut self,
+        mem: &mut Memory,
+        address: u64,
+        out: u64,
+        bytes: u64,
+    ) -> Result<Reply> {
+        let host = mem.native_host()?;
+        let word = mem.word;
+        let size = if word == 4 { 28 } else { 48 };
+        if bytes < size {
+            return self.failure(24); // ERROR_BAD_LENGTH
+        }
+        let region = match host.query_windows(address) {
+            Err(Error::Address) => return self.failure(87), // ERROR_INVALID_PARAMETER
+            other => other?,
+        };
+        // Caller-sized MEMORY_BASIC_INFORMATION. The Win64 PartitionId,
+        // alignment gaps and tail padding stay zero. Write the structure once.
+        let mut buf = [0u8; 48];
+        for (i, n) in [
+            (0, region.base),
+            (word, region.allocation),
+            (3 * word, region.size),
+        ] {
+            if word == 4 && n > u64::from(u32::MAX) {
+                return Err(Error::Service);
+            }
+            buf[i..i + word].copy_from_slice(&n.to_le_bytes()[..word]);
+        }
+        for (i, n) in [
+            (2 * word, region.initial),
+            (4 * word, region.state),
+            (4 * word + 4, region.protect),
+            (4 * word + 8, region.kind),
+        ] {
+            buf[i..i + 4].copy_from_slice(&n.to_le_bytes());
+        }
+        match mem.write(out, &buf[..size as usize]) {
+            Ok(()) => Ok(Reply::Value(size)),
+            Err(Error::Address) => self.failure(998), // ERROR_NOACCESS
+            Err(other) => Err(other),
+        }
+    }
+}

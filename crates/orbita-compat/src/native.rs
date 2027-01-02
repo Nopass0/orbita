@@ -14,7 +14,7 @@ mod arena;
 mod callbacks;
 pub use callbacks::{Callbacks, DialogStep};
 mod ia32;
-pub use arena::WinHeap;
+pub use arena::{WinHeap, WinRegion};
 mod console;
 pub mod image;
 #[cfg(not(any(target_os = "uefi", target_os = "none")))]

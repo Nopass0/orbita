@@ -82,6 +82,7 @@ pub(super) enum Api {
     ConsoleMode,
     SetConsoleMode,
     VirtualAlloc,
+    VirtualQuery,
     WriteConsoleA,
     WriteConsoleW,
     GetCommandLineA,
@@ -141,6 +142,7 @@ impl Api {
             | Self::MoveFileExW
             | Self::GetEnvironmentVariableW
             | Self::GetFileAttributesExW
+            | Self::VirtualQuery
             | Self::GetFileAttributesExA => 3,
             Self::MessageBoxA
             | Self::MessageBoxW
@@ -308,6 +310,7 @@ impl Api {
             b"GetConsoleMode" => Self::ConsoleMode,
             b"SetConsoleMode" => Self::SetConsoleMode,
             b"VirtualAlloc" => Self::VirtualAlloc,
+            b"VirtualQuery" => Self::VirtualQuery,
             b"WriteConsoleA" => Self::WriteConsoleA,
             b"WriteConsoleW" => Self::WriteConsoleW,
             b"GetCommandLineA" => Self::GetCommandLineA,
@@ -378,6 +381,7 @@ impl Api {
             Self::ConsoleMode => "GetConsoleMode",
             Self::SetConsoleMode => "SetConsoleMode",
             Self::VirtualAlloc => "VirtualAlloc",
+            Self::VirtualQuery => "VirtualQuery",
             Self::WriteConsoleA => "WriteConsoleA",
             Self::WriteConsoleW => "WriteConsoleW",
             Self::GetCommandLineA => "GetCommandLineA",
@@ -678,6 +682,7 @@ impl Console {
                 }
             }
             Api::VirtualAlloc => Err(Error::Service),
+            Api::VirtualQuery => self.virtual_query(mem, a, b, c),
             Api::ReadFile | Api::WriteFile | Api::WriteConsoleA | Api::WriteConsoleW
                 if matches!(a, 1 | 2 | INPUT_HANDLE) && self.pipe(a).is_none() =>
             {

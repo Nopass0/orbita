@@ -162,3 +162,101 @@ fn a_short_output_or_unavailable_topology_never_leaves_a_partial_system_info() {
         }
     }
 }
+
+#[test]
+fn virtual_query_serializes_32_and_64_bit_records_without_padding_or_buffer_damage() {
+    for short in [true, false] {
+        let image = if short {
+            include_bytes!("../../../../tests/examples/window32.exe").as_slice()
+        } else {
+            include_bytes!("../../../../tests/examples/window.exe").as_slice()
+        };
+        let task = Task::new("window.exe", image.to_vec(), &[])
+            .unwrap()
+            .with_window()
+            .unwrap();
+        let program = if short {
+            task.native_ia32()
+        } else {
+            task.native_window()
+        }
+        .unwrap()
+        .unwrap();
+        let mut host = User::new();
+        host.fixed = Some(program.address_space());
+        host.windows = crate::native::WinHeap::for_program(&program);
+        let base = host.windows.reserve(5 * PAGE).unwrap();
+        host.windows
+            .commit(base + 2 * PAGE, PAGE, |_, _| true)
+            .unwrap();
+        let at = base + 3 * PAGE - 1;
+        let args = [Query, SetError, LastError];
+        let stack = Stack::windows(b"query.exe\0", &args).unwrap();
+        let mut engine = Services::windows(&stack, None, &args, None).unwrap();
+        let target = LOW + PAGE - 11;
+        let bytes: &[u32] = if short {
+            &[0x04002000, 0x04000000, 4, 4096, 0x1000, 4, 0x20000]
+        } else {
+            &[
+                0x04002000, 0x2800, 0x04000000, 0x2800, 4, 0, 4096, 0, 0x1000, 4, 0x20000, 0,
+            ]
+        };
+        let expected: Vec<u8> = bytes.iter().flat_map(|i| i.to_le_bytes()).collect();
+        let len = expected.len() as u64;
+        let mut invoke = |host: &mut User, call, words: &[u64]| {
+            invoke_abi(&mut engine, host, short, call, words)
+        };
+        let null = Action::Resume(0);
+        assert_eq!(invoke(&mut host, SetError, &[0xabcd]), null);
+        for n in [len, if short { len + 7 } else { (1u64 << 32) + 1 }] {
+            assert!(host.write(target - 1, &[0xcc; 56]));
+            assert_eq!(
+                invoke(&mut host, Query, &[at, target, n]),
+                Action::Resume(len)
+            );
+            assert_eq!(invoke(&mut host, LastError, &[]), Action::Resume(0xabcd));
+            assert_eq!(host.read(target - 1, 1).unwrap(), [0xcc]);
+            assert_eq!(host.read(target, len as usize).unwrap(), expected);
+            assert_eq!(host.read(target + len, 1).unwrap(), [0xcc]);
+        }
+        let guard = LOW + 4 * PAGE;
+        for (address, out, n, code) in [
+            (at, target, len - 1, 24),
+            (u64::MAX, target, len, 87),
+            (at, guard - len + 1, len, 998),
+            (at, 0, len, 998),
+        ] {
+            assert!(host.write(target, &[0xab; 48]));
+            assert!(host.write(guard - 48, &[0x5b; 48]));
+            assert_eq!(invoke(&mut host, Query, &[address, out, n]), null);
+            assert_eq!(invoke(&mut host, LastError, &[]), Action::Resume(code));
+            assert_eq!(host.read(target, 48).unwrap(), [0xab; 48]);
+            assert_eq!(host.read(guard - 48, 48).unwrap(), [0x5b; 48]);
+        }
+        assert!(!engine.failed());
+    }
+}
+
+#[test]
+fn virtual_query_uses_only_the_stopped_process_map() {
+    let plan =
+        crate::image::Plan::read(include_bytes!("../../../../tests/examples/hello.exe")).unwrap();
+    let mut mem = Memory::new(&plan).unwrap();
+    let mut console = platform::Console::default();
+    let api = Api::parse(b"KeRneL32.dll", b"VirtualQuery").unwrap();
+    assert_eq!(api.name(), "VirtualQuery");
+    assert_eq!(
+        Api::parse(b"User32.dll", b"VirtualQuery"),
+        Err(Error::Import)
+    );
+    assert_eq!(
+        console.windows(&mut mem, api, [0, LOW, 48, 0], 0),
+        Err(Error::Service)
+    );
+    let mut host = User::new();
+    let mut memory = Memory::stopped(&mut host);
+    assert_eq!(
+        console.windows(&mut memory, api, [0, LOW, 48, 0], 0),
+        Err(Error::Service)
+    );
+}

@@ -145,6 +145,7 @@ table! {
     LocalFree => LocalFree,
     SystemInfo => GetSystemInfo,
     NativeSystemInfo => GetNativeSystemInfo,
+    Query => VirtualQuery,
 }
 
 impl WinCall {

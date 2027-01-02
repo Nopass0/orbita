@@ -34,6 +34,10 @@ pub trait Host: Send {
     fn commit_windows(&mut self, _address: u64, _length: u64) -> Result<u64, crate::Error> {
         Err(crate::Error::Service)
     }
+    /// Query the current Windows task's own private layout.
+    fn query_windows(&self, _address: u64) -> Result<super::WinRegion, crate::Error> {
+        Err(crate::Error::Service)
+    }
     /// Release a previous whole allocation of this process.
     fn release(&mut self, _address: u64) -> bool {
         false
@@ -73,10 +77,15 @@ pub enum Action {
 /// A checked memory map that outlives the source executable. Page permissions
 /// can only become more restrictive after the initial load.
 pub struct AddressSpace {
-    areas: Vec<(u64, u64, bool)>,
+    // Start, exclusive end and the exact R/W/X rights from the mapping plan.
+    areas: Vec<(u64, u64, u32)>,
     stack: u64,
 }
 impl AddressSpace {
+    pub(super) fn windows_areas(&self) -> &[(u64, u64, u32)] {
+        &self.areas
+    }
+
     /// Seal a page-aligned subrange of writable data after self-relocation.
     /// The kernel must apply read-only PTEs before returning to user mode.
     /// Neither the stack nor executable mappings may be changed here.
@@ -94,18 +103,18 @@ impl AddressSpace {
         }
         // The map is sorted by address. PIE data lives above the stack,
         // low fixed images below it. Only the loader identifies the stack.
-        let Some(index) = self.areas.iter().position(|&(lo, hi, writable)| {
-            lo != self.stack && writable && lo <= start && end <= hi
+        let Some(index) = self.areas.iter().position(|&(lo, hi, rights)| {
+            lo != self.stack && rights & 2 != 0 && lo <= start && end <= hi
         }) else {
             return false;
         };
-        let (lo, hi, _) = self.areas[index];
-        self.areas[index] = (start, end, false);
+        let (lo, hi, rights) = self.areas[index];
+        self.areas[index] = (start, end, rights & !2);
         if hi != end {
-            self.areas.insert(index + 1, (end, hi, true));
+            self.areas.insert(index + 1, (end, hi, rights));
         }
         if lo != start {
-            self.areas.insert(index, (lo, start, true));
+            self.areas.insert(index, (lo, start, rights));
         }
         true
     }
@@ -117,11 +126,11 @@ impl AddressSpace {
             return false;
         };
         let mut next = address;
-        for &(lo, hi, writable) in &self.areas {
+        for &(lo, hi, rights) in &self.areas {
             if next >= hi {
                 continue;
             }
-            if next < lo || write && !writable {
+            if next < lo || write && rights & 2 == 0 {
                 return false;
             }
             if end <= hi {
@@ -138,10 +147,10 @@ impl Program<'_> {
     pub fn address_space(&self) -> AddressSpace {
         let mut areas = Vec::with_capacity(self.regions.len() + 1);
         areas.extend(self.regions.iter().map(|r| {
-            (r.address, r.address + r.length, r.rights & 2 != 0)
+            (r.address, r.address + r.length, r.rights)
         }));
         let stack = self.stack_base();
-        areas.push((stack, stack + STACK_SIZE, true));
+        areas.push((stack, stack + STACK_SIZE, 3));
         areas.sort_unstable_by_key(|r| r.0);
         AddressSpace { areas, stack }
     }
@@ -199,7 +208,7 @@ impl Program<'_> {
         }
         let mut space = self.address_space();
         let stack = space.areas.last_mut().ok_or(crate::Error::Layout)?;
-        if *stack != (super::STACK_BASE, TOP, true) {
+        if *stack != (super::STACK_BASE, TOP, 3) {
             return Err(crate::Error::Layout);
         }
         stack.0 = TOP - BYTES;
@@ -1181,7 +1190,7 @@ mod tests {
     fn pe32_stack_remains_writable_after_splitting_an_image_mapping() {
         let stack = crate::native::ia32::STACK;
         let mut map = AddressSpace {
-            areas: vec![(0x400000, 0x403000, true), (stack, stack + STACK_SIZE, true)],
+            areas: vec![(0x400000, 0x403000, 3), (stack, stack + STACK_SIZE, 3)],
             stack,
         };
         assert!(map.seal(0x401000, 4096));
@@ -1193,7 +1202,7 @@ mod tests {
     #[test]
     fn read_only_relocation_pages_keep_neighboring_data_writable() {
         let mut m = AddressSpace {
-            areas: vec![(0x1000, 0x6000, true), (STACK_BASE, STACK_BASE + STACK_SIZE, true)],
+            areas: vec![(0x1000, 0x6000, 3), (STACK_BASE, STACK_BASE + STACK_SIZE, 3)],
             stack: STACK_BASE,
         };
         assert!(!m.seal(0x1001, 0x1000));
@@ -1211,7 +1220,7 @@ mod tests {
     #[test]
     fn address_checks_cross_boundaries_but_never_holes_or_overflow() {
         let map = AddressSpace {
-            areas: vec![(10, 20, true), (20, 30, false), (31, 40, true)],
+            areas: vec![(10, 20, 3), (20, 30, 1), (31, 40, 3)],
             stack: STACK_BASE,
         };
         assert!(map.allows(10, 20, false));

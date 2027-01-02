@@ -225,6 +225,10 @@ impl Host for Memory {
         })
     }
 
+    fn query_windows(&self, address: u64) -> Result<native::WinRegion, orbita_compat::Error> {
+        self.windows.query(&self.fixed, address)
+    }
+
     fn reserve_windows(&mut self, length: u64) -> Option<u64> {
         self.windows.reserve(length)
     }

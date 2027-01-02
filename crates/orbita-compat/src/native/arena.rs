@@ -1,5 +1,7 @@
 //! Private VirtualAlloc ledger. The kernel chooses every reservation's
 //! address and installs only private, writable, non-executable pages.
+mod query;
+pub use query::WinRegion;
 use super::{BASE, PAGE};
 use crate::{Error, memory::Reservation};
 use alloc::vec::Vec;
