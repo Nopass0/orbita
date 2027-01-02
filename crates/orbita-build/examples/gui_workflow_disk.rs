@@ -356,6 +356,7 @@ fn main() {
             || action.starts_with("seed-wintls=")
             || action.starts_with("import-wintls=")
             || action.starts_with("seed-win-document=")
+            || action.starts_with("seed-win-document-utf8=")
             || action.starts_with("seed-launcher=")
             || action.starts_with("seed-wizard=")
             || action.starts_with("seed-portable=")
@@ -376,6 +377,8 @@ fn main() {
                 &[("gunzip", b"\x7fELF"), ("sample.gz", b"\x1f\x8b"), ("xxd.exe", b"MZ"), ("source.hex", b"4f7262697461")]
             } else if kind == "seed-wizard" {
                 &[("nsis.exe", b"MZ")]
+            } else if kind == "seed-win-document-utf8" {
+                &[("viewer.exe", b"MZ"), ("drop/data Отчёт.txt", b"Orbita"), ("drop/unshared.txt", b"Hidden")]
             } else if kind == "seed-win-document" {
                 &[("viewer.exe", b"MZ"), ("drop/source.txt", b"Orbita"), ("drop/unshared.txt", b"Hidden")]
             } else if kind == "seed-launcher" {

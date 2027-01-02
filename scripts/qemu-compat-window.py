@@ -8,6 +8,8 @@ file command with no preliminary guest inspection or import. --document
 builds a Win64 GUI reader, drops a file and checks its reply after resume.
 --document-files opens that same executable directly in Files and launches
 the terminal only after the reader has completed, to verify its output.
+--document-utf8 opens a quoted non-ASCII filename in Files and accepts a
+UTF-8 message. Add --cancel-document to test refusal and cleanup instead.
 No host program runs guest code.
 """
 from hashlib import sha256
@@ -62,9 +64,10 @@ def document_data(digest):
 
 
 HIDDEN = b"Hidden sibling"
+UTF8_DOCUMENT = "drop/data Отчёт.txt"
 
 
-def prepare_document(work):
+def prepare_document(work, *, utf8=False):
     """Build a standalone Microsoft x64 PE. Never execute guest code here."""
     source = Path(__file__).resolve().parents[1] / "crates/orbita-compat/tests/examples/viewer.rs"
     sysroot = Path(subprocess.check_output(["rustc", "--print", "sysroot"], text=True).strip())
@@ -79,6 +82,10 @@ def prepare_document(work):
                     "GetStdHandle WriteFile ExitProcess",
         "USER32": "MessageBoxW",
     }
+    if utf8:
+        libraries["KERNEL32"] += " WideCharToMultiByte LocalFree"
+        libraries["SHELL32"] = "CommandLineToArgvW"
+        libraries["USER32"] = "MessageBoxA"
     for name, functions in libraries.items():
         definition = f"LIBRARY {name}.dll\nEXPORTS\n" + "\n".join(functions.split()) + "\n"
         (work / (name + ".def")).write_text(definition, encoding="ascii")
@@ -86,17 +93,18 @@ def prepare_document(work):
               f"/def:{name}.def", f"/out:{name}.lib")
     build(rustc, "--edition=2024", "--crate-type=lib", "--emit=obj",
           "--target", "x86_64-pc-windows-msvc", "-Cpanic=abort", "-Copt-level=s",
-          "-Ccodegen-units=1", source, "-o", "viewer.obj")
+          "-Ccodegen-units=1", *(["--cfg", "viewer_utf8"] if utf8 else []),
+          source, "-o", "viewer.obj")
     build(lld, "-flavor", "link", "/machine:x64", "/subsystem:windows", "/nodefaultlib",
           "/entry:WinMainCRTStartup", "/Brepro", "/out:viewer.exe",
-          "viewer.obj", "KERNEL32.lib", "USER32.lib")
+          "viewer.obj", *(name + ".lib" for name in libraries))
     binary = (work / "viewer.exe").read_bytes()
     digest = sha256(binary).hexdigest()
     document, reply = document_data(digest)
     for piece in (reply[:19], reply[19:32], reply[32:]):
         require(piece not in binary, "document fragment is present in the reader")
     (work / "drop").mkdir()
-    (work / "drop/source.txt").write_bytes(document)
+    (work / (UTF8_DOCUMENT if utf8 else "drop/source.txt")).write_bytes(document)
     (work / "drop/unshared.txt").write_bytes(HIDDEN)
     print("Win64 document reader", digest, flush=True)
     return digest
@@ -230,22 +238,29 @@ def check_source(persisted, name, expected):
     print("DIRECT_WIN64_REVIEW_PASS", name, expected, flush=True)
 
 
-def check_document_files(persisted, digest):
+def check_document_files(persisted, digest, *, utf8=False, cancel=False):
     data, reply = document_data(digest)
-    require(persisted("drop/source.txt") == data, "selected document moved or changed")
+    path = UTF8_DOCUMENT if utf8 else "drop/source.txt"
+    require(persisted(path) == data, "selected document moved or changed")
     require(persisted("drop/unshared.txt") == HIDDEN, "sibling moved or changed")
-    require(persisted("approved") == reply, "reply does not match the selected header and tail")
+    if not cancel:
+        require(persisted("approved") == reply, "reply does not match the selected header and tail")
     check_source(persisted, "viewer.exe", digest)
 
 
-def check_document_calls(log, *, pending):
+def check_document_calls(log, *, pending, utf8=False, cancel=False):
     """The reader opens A after 32 reads on W, then resumes both positions."""
-    check_dialog(log, [] if pending else [0], pending=pending)
+    require(not cancel or utf8, "cancellation requires the UTF-8 reader")
+    check_dialog(log, [] if pending else [2 if cancel else 0], pending=pending)
     calls = re.findall(r"^native: Windows (dialog parked|dialog resumed|ring3) "
                        r"pid=\d+ calls=(\d+)\b", log, re.M)
-    expected = [("dialog parked", "43")]
+    # The UTF-8 reader also splits argv and converts the title before
+    # parking, then checks the resumed argv page and calls LocalFree.
+    parked = "45" if utf8 else "43"
+    finished = "50" if cancel else "56" if utf8 else "52"
+    expected = [("dialog parked", parked)]
     if not pending:
-        expected += [("dialog resumed", "43"), ("ring3", "52")]
+        expected += [("dialog resumed", parked), ("ring3", finished)]
     require(calls == expected, f"unexpected shared reader calls {calls!r}")
 
 
@@ -257,15 +272,18 @@ def check_document_boot(log):
             "document test needs the seeded OrbitaFS disk, use a desktop test-kit EFI without Live USB")
 
 
-def check_files_history(log, *, copied=False):
+def check_files_history(log, *, copied=False, utf8=False, cancel=False):
     """There must be no terminal or other program behind a launch from Files."""
     events = [line for line in log.splitlines()
               if line.startswith(("desktop: builtin terminal", "native:", "shell-clock:"))]
-    if copied:
-        check_document_calls(log, pending=False)
-        require(len(events) >= 4 and events[3].startswith("desktop: builtin terminal opened "),
-                f"terminal was not opened after the document reader {events!r}")
-        events = events[:3]
+    if copied or cancel:
+        check_document_calls(log, pending=False, utf8=utf8, cancel=cancel)
+        if cancel:
+            require(not copied and len(events) == 3, f"unexpected copy after cancellation {events!r}")
+        else:
+            require(len(events) >= 4 and events[3].startswith("desktop: builtin terminal opened "),
+                    f"terminal was not opened after the document reader {events!r}")
+            events = events[:3]
         require(all(line.startswith("native: Windows ") for line in events),
                 f"unexpected activity before the document reader {events!r}")
     else:
@@ -273,7 +291,7 @@ def check_files_history(log, *, copied=False):
 
 
 def exercise(qmp, out, root, verifier, *, launcher=False, wizard=False, x86=False, direct=False,
-             document=None, from_files=False):
+             document=None, from_files=False, utf8=False, cancel=False):
     serial = root / "serial.log"
     key, _, capture, persisted = actions(qmp, out, root, verifier, "window")
     gui["wait_ready"](serial, "software", 120)
@@ -384,26 +402,36 @@ def exercise(qmp, out, root, verifier, *, launcher=False, wizard=False, x86=Fals
         touch(qmp, 1624, 755)
         prompt = capture("document-prompt")
         log = serial.read_text(errors="replace")
-        check_document_calls(log, pending=True)
-        touch(qmp, 1640, button_row(prompt, (1597, 532, 1701, 717)))
+        check_document_calls(log, pending=True, utf8=utf8, cancel=cancel)
+        touch(qmp, 1425 if cancel else 1640, button_row(prompt, (1597, 532, 1701, 717)))
         result = capture("document-result")
         require(changed(prompt, result, (1275, 379, 1815, 724)) > 0.02, "no reader result")
-        check_document_calls(serial.read_text(errors="replace"), pending=False)
+        check_document_calls(serial.read_text(errors="replace"), pending=False, utf8=utf8, cancel=cancel)
+        if cancel:
+            check_document_files(persisted, document, utf8=True, cancel=True)
+            # Neither copying nor starting a terminal is part of Cancel.
+            check_files_history(serial.read_text(errors="replace"), utf8=True, cancel=True)
+            missing = subprocess.run([verifier, "read", root / "disk.img", "/home/user/approved"],
+                                     capture_output=True, timeout=5)
+            require(missing.returncode == 3 and not missing.stdout, "response persisted after Cancel")
+            verify_guest(serial)
+            print("FILES_WIN64_DOCUMENT_CANCEL_PASS", document, flush=True)
+            return
         touch(qmp, 1560, 755)
         settle()
         if from_files:
             key("ctrl", "alt", "t")
             settle()
-            check_files_history(serial.read_text(errors="replace"), copied=True)
+            check_files_history(serial.read_text(errors="replace"), copied=True, utf8=utf8)
         else:
             touch(qmp, 1060, 490)
             settle()
         type_text("echo ")
         key("ctrl", "v")
         command(" > approved")
-        check_document_files(persisted, document)
+        check_document_files(persisted, document, utf8=utf8)
         capture("document-verified")
-        check_document_calls(serial.read_text(errors="replace"), pending=False)
+        check_document_calls(serial.read_text(errors="replace"), pending=False, utf8=utf8)
         verify_guest(serial)
         if from_files:
             print("FILES_WIN64_DOCUMENT_PASS", document, flush=True)
@@ -499,6 +527,10 @@ if __name__ == "__main__":
                          help="drop a file into a direct GUI review, requires x86_64-pc-windows-msvc")
     profile.add_argument("--document-files", action="store_true",
                          help="open the Win64 document reader directly from Files before terminal use")
+    profile.add_argument("--document-utf8", action="store_true",
+                         help="open a quoted Unicode name through Files and resume a UTF-8 question")
+    parser.add_argument("--cancel-document", action="store_true",
+                        help="choose Cancel in --document-utf8 and verify no answer was written")
     profile.add_argument("--x86", action="store_true", help="use the same Rust dialog for 32-bit Windows")
     profile.add_argument("--wizard", type=Path, help="NSIS preview PE from build-compat-nsis.py")
     profile.add_argument("--launcher", type=Path, help="verified upstream w64devkit.exe, requires tesseract-ocr-eng")
@@ -506,14 +538,19 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.x86 and args.direct:
         parser.error("--direct requires a Win64 image")
-    if args.document_files and args.direct:
-        parser.error("--document-files opens the program without a terminal command")
-    if args.document or args.document_files:
+    from_files = args.document_files or args.document_utf8
+    if from_files and args.direct:
+        parser.error("Files opens the program without a terminal command")
+    if args.cancel_document and not args.document_utf8:
+        parser.error("--cancel-document requires --document-utf8")
+    if args.document or from_files:
         with TemporaryDirectory(prefix="orbita-win-document-") as temp:
             work = Path(temp).resolve()
-            digest = prepare_document(work)
-            run(args, lambda *a: exercise(*a, direct=True, document=digest, from_files=args.document_files),
-                cpus=2, seed="seed-win-document=" + str(work))
+            digest = prepare_document(work, utf8=args.document_utf8)
+            seed = "seed-win-document-utf8=" if args.document_utf8 else "seed-win-document="
+            run(args, lambda *a: exercise(*a, direct=True, document=digest, from_files=from_files,
+                                          utf8=args.document_utf8, cancel=args.cancel_document),
+                cpus=2, seed=seed + str(work))
     elif args.wizard:
         with TemporaryDirectory(prefix="orbita-nsis-") as temp:
             work = Path(temp)

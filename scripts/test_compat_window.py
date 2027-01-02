@@ -57,6 +57,51 @@ class WindowFixture(unittest.TestCase):
             with self.subTest(log=wrong), self.assertRaises(RuntimeError):
                 check(wrong, pending=False)
 
+    def test_utf8_document_uses_the_exact_name_and_never_copies_a_cancelled_answer(self):
+        from hashlib import sha256
+
+        program = b"MZ UTF-8 fixture"
+        digest = sha256(program).hexdigest()
+        document, reply = window["document_data"](digest)
+        inputs = {"drop/data Отчёт.txt": document, "drop/unshared.txt": window["HIDDEN"],
+                  "viewer.exe": program}
+        check = window["check_document_files"]
+        with patch("builtins.print"):
+            check(inputs.__getitem__, digest, utf8=True, cancel=True)
+            check({**inputs, "approved": reply}.__getitem__, digest, utf8=True)
+        for name in inputs:
+            changed = {**inputs, name: inputs[name] + b"!"}
+            with self.subTest(name=name), self.assertRaises(RuntimeError):
+                check(changed.__getitem__, digest, utf8=True, cancel=True)
+        with self.assertRaises(KeyError):
+            check(inputs.__getitem__, digest, utf8=True)
+        with self.assertRaises(KeyError):
+            check(inputs.__getitem__, digest, cancel=True)
+
+    def test_utf8_document_tracks_both_return_paths_and_needs_the_original_argv(self):
+        check = window["check_document_calls"]
+        history = window["check_files_history"]
+        prompt = "native: Windows dialog parked pid=1 calls=45 saved_bytes=8192\r\n"
+        reply = "native: Windows dialog resumed pid=1 calls=45\r\n"
+        complete = "native: Windows ring3 pid=1 calls=56 exit=0 load_ms=1 run_ms=2 unknown=0\r\n"
+        terminal = "desktop: builtin terminal opened window=3\r\n"
+        for cancel in [True, False]:
+            done = complete.replace("56 exit=0", "50 exit=2") if cancel else complete
+            check(prompt, pending=True, utf8=True, cancel=cancel)
+            check(prompt + reply + done, pending=False, utf8=True, cancel=cancel)
+            history(prompt + reply + done + ("" if cancel else terminal),
+                    copied=not cancel, utf8=True, cancel=cancel)
+            for log in (prompt.replace("45", "43") + reply + done,
+                        prompt + reply.replace("45", "43") + done,
+                        prompt + reply + done.replace("calls=", "calls=1")):
+                with self.subTest(log=log), self.assertRaises(RuntimeError):
+                    check(log, pending=False, utf8=True, cancel=cancel)
+            with self.assertRaises(RuntimeError):
+                check(prompt + reply + done, pending=False, utf8=True, cancel=not cancel)
+            with self.assertRaises(RuntimeError):
+                history(prompt + reply + done + (terminal if cancel else ""),
+                        copied=not cancel, utf8=True, cancel=cancel)
+
     def test_document_volume_must_be_mounted_before_opening_files(self):
         check = window["check_document_boot"]
         mounted = "Orbita OS: orbitafs medium=unknown capacity=15 MiB 955 KiB\r\n"

@@ -1,7 +1,7 @@
 //! Standalone Win64 document reader for scripts/qemu-compat-window.py.
-//! This sample expects the literal command "viewer.exe source.txt". It
-//! opens one selected file twice and keeps both read offsets across a
-//! native MessageBoxW. Only OK publishes the preview and the full answer.
+//! The standard case uses "viewer.exe source.txt" and MessageBoxW.
+//! The viewer_utf8 variant parses a quoted filename and uses MessageBoxA.
+//! Both hold two independent read offsets. Only OK publishes the result.
 #![no_std]
 
 use core::mem::MaybeUninit;
@@ -29,6 +29,7 @@ unsafe extern "system" {
     ) -> usize;
     fn ReadFile(handle: usize, data: *mut u8, bytes: u32, read: &mut u32, extra: usize) -> i32;
     fn CloseHandle(handle: usize) -> i32;
+    #[cfg(not(viewer_utf8))]
     fn MessageBoxW(owner: usize, body: *const u16, title: *const u16, flags: u32) -> i32;
     fn GetStdHandle(which: u32) -> usize;
     fn WriteFile(
@@ -39,6 +40,23 @@ unsafe extern "system" {
         extra: usize,
     ) -> i32;
     fn ExitProcess(status: u32) -> !;
+}
+
+#[cfg(viewer_utf8)]
+unsafe extern "system" {
+    fn MessageBoxA(owner: usize, body: *const u8, title: *const u8, flags: u32) -> i32;
+    fn CommandLineToArgvW(command: *const u16, count: &mut i32) -> *mut *const u16;
+    fn LocalFree(block: *mut *const u16) -> *mut *const u16;
+    fn WideCharToMultiByte(
+        page: u32,
+        flags: u32,
+        src: *const u16,
+        words: i32,
+        dst: *mut u8,
+        capacity: i32,
+        replacement: usize,
+        replaced: usize,
+    ) -> i32;
 }
 
 const fn wide<const N: usize>(text: &[u8; N]) -> [u16; N] {
@@ -70,12 +88,32 @@ pub extern "system" fn WinMainCRTStartup() -> ! {
         if args.is_null() {
             ExitProcess(10);
         }
-        for (i, &byte) in b"viewer.exe source.txt\0".iter().enumerate() {
-            if *args.add(i) != byte as u16 {
+        #[cfg(not(viewer_utf8))]
+        let name = {
+            for (i, &byte) in b"viewer.exe source.txt\0".iter().enumerate() {
+                if *args.add(i) != byte as u16 {
+                    ExitProcess(11);
+                }
+            }
+            args.add(b"viewer.exe ".len())
+        };
+        #[cfg(viewer_utf8)]
+        let mut title = MaybeUninit::<[u8; 129]>::uninit();
+        #[cfg(viewer_utf8)]
+        let (name, narrow, argv, size) = {
+            let mut argc = 0;
+            let argv = CommandLineToArgvW(args, &mut argc);
+            if argv.is_null() || argc != 2 {
                 ExitProcess(11);
             }
-        }
-        let name = args.add(b"viewer.exe ".len());
+            let name = *argv.add(1);
+            let narrow = title.as_mut_ptr().cast::<u8>();
+            let size = WideCharToMultiByte(65001, 0x80, name, -1, narrow, 129, 0, 0);
+            if !(2..=129).contains(&size) || *narrow.add(size as usize - 1) != 0 {
+                ExitProcess(25);
+            }
+            (name, narrow, argv, size)
+        };
         // OPEN_EXISTING cannot create a sibling even if the caller errs.
         if CreateFileW(HIDDEN.as_ptr(), READ, 1, 0, 3, 0x80, 0) != INVALID || GetLastError() != 2 {
             ExitProcess(12);
@@ -100,21 +138,53 @@ pub extern "system" fn WinMainCRTStartup() -> ! {
         if CreateFileW(name, READ, 0, 0, 3, 0x80, 0) != INVALID || GetLastError() != 32 {
             ExitProcess(19);
         }
-        let preview = CreateFileA(b"source.txt\0".as_ptr(), READ, 1, 0, 3, 0x80, 0);
+        #[cfg(not(viewer_utf8))]
+        let narrow = b"source.txt\0".as_ptr();
+        let preview = CreateFileA(narrow, READ, 1, 0, 3, 0x80, 0);
         if preview == INVALID || preview == file {
             ExitProcess(20);
         }
         if ReadFile(preview, data, PREVIEW as u32, &mut count, 0) == 0 || count != PREVIEW as u32 {
             ExitProcess(21);
         }
-        let mut question = wide(b"                   \nRead the rest of this document?\0");
-        for (i, ch) in question[..PREVIEW].iter_mut().enumerate() {
-            *ch = u16::from(*data.add(i));
+        #[cfg(not(viewer_utf8))]
+        {
+            let mut question = wide(b"                   \nRead the rest of this document?\0");
+            for (i, ch) in question[..PREVIEW].iter_mut().enumerate() {
+                *ch = u16::from(*data.add(i));
+            }
+            if MessageBoxW(0, question.as_ptr(), name, 1) != 1 {
+                CloseHandle(preview);
+                CloseHandle(file);
+                ExitProcess(2);
+            }
         }
-        if MessageBoxW(0, question.as_ptr(), name, 1) != 1 {
-            CloseHandle(preview);
-            CloseHandle(file);
-            ExitProcess(2);
+        #[cfg(viewer_utf8)]
+        {
+            // Append a terminated UTF-8 question to the 19 bytes read.
+            const QUESTION: &[u8] = "\r\nПродолжить чтение?\0".as_bytes();
+            const { assert!(PREVIEW + QUESTION.len() <= HEADER + 512) };
+            core::ptr::copy_nonoverlapping(QUESTION.as_ptr(), data.add(PREVIEW), QUESTION.len());
+            let answer = MessageBoxA(0, data, narrow, 1);
+            // The private argv page must still be readable after either
+            // answer. Release the whole array only after the final use.
+            let ptr = core::ptr::read_volatile(argv.add(1));
+            if ptr != name
+                || WideCharToMultiByte(65001, 0x80, ptr, -1, core::ptr::null_mut(), 0, 0, 0) != size
+            {
+                ExitProcess(26);
+            }
+            if !LocalFree(argv).is_null() {
+                ExitProcess(27);
+            }
+            if answer != 1 {
+                let closed_preview = CloseHandle(preview);
+                let closed_file = CloseHandle(file);
+                if closed_preview == 0 || closed_file == 0 || answer != 2 {
+                    ExitProcess(28);
+                }
+                ExitProcess(2);
+            }
         }
         // Resume both cursors in reverse order. The response depends on
         // the header read before and after the pause and the distant tail.
