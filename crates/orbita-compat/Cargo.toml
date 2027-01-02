@@ -13,6 +13,7 @@ source-desktop-disk = ["source-desktop", "storage"]
 source-verified-pages = ["source-desktop-disk", "dep:sha2"]
 source-verified-pair = ["source-verified-pages", "orbita-fs/protected-file-pair"]
 source-verified-meter = ["source-verified-pair"]
+source-shared-block = ["source-verified-pair", "orbita-fs/shared-file-block"]
 # Dedicated reply for a pinned secondary process, separate from the desktop catalog.
 source-desktop-tool = ["source-desktop-disk"]
 source-desktop-crashpad = ["source-desktop-extra"]

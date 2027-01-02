@@ -79,6 +79,7 @@ source-tcp-pair = ["source-desktop-disk", "orbita-fs/protected-file-pair"]
 source-tcp-quad = ["source-tcp-pair", "orbita-fs/protected-file-quad"]
 # Release-specific measured page identity, still gated by consent.
 source-tcp-pages = ["source-tcp-pair", "orbita-compat/source-verified-pair"]
+source-shared-block = ["source-tcp-pages", "orbita-compat/source-shared-block", "orbita-fs/shared-file-block"]
 # Hash only completed pairs during the next protected read.
 source-tcp-work = ["source-tcp-pair", "orbita-fs/protected-file-work"]
 # Keep bounded R/RW ranges only until the first frame of this admission.

@@ -18,6 +18,8 @@ protected-read-pair = []
 protected-read-quad = ["protected-read-pair"]
 # Allow an explicitly opted-in frozen file to request one exact R128 transfer.
 protected-file-pair = ["protected-read-pair"]
+# Optional immutable 64 KiB block on an already bound version.
+shared-file-block = []
 # One explicit 256 KiB program read under the same media generation.
 protected-file-quad = ["protected-file-pair", "protected-read-quad"]
 # Allow a 1024-sector request on a separately enabled program handle only.

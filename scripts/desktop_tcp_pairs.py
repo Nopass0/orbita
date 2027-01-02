@@ -34,18 +34,19 @@ REOPEN = ("cache", "reopen")
 RECENT = ("cache", "recent")
 SLICES = ("recent", "slices")
 SEALED = ("recent", "sealed")
+SHARED = ("sealed", "shared")
 TRACED_PROMPT = (REOPEN, RECENT, SLICES)
-PROMPT = (*TRACED_PROMPT, SEALED)
+PROMPT = (*TRACED_PROMPT, SEALED, SHARED)
 MEMORY = ("cache", "memory")
 BURST = ("cache", "burst")
 QUAD_WORK = ("cache", "quadwork")
 PROGRESS = ("cache", "progress")
 SCSI = (QUAD_SMP, QUAD_CPU, CACHE, WIDE, BALANCE, PROGRESS, *TRACED_PROMPT, ARCHIVE, MEMORY, BURST, QUAD_WORK)
-SMP = (CPU_SMP, *SCSI, SEALED)
+SMP = (CPU_SMP, *SCSI, SEALED, SHARED)
 RETAIN = ("pages", "retain")
 DISPATCH = ("pages", "dispatch")
 METERED = (RETAIN, DISPATCH)
-PAGED = frozenset(p for comparison in METERED for p in comparison) | {"verified", "sealed"}
+PAGED = frozenset(p for comparison in METERED for p in comparison) | {"verified", *SHARED}
 COMPARISONS = (POLICIES, OVERLAP, RETENTION, REUSE, PAGES, VERIFIED, *SMP, *METERED)
 RANKS = ("first", "second", "third")
 FRAMES = ("action_to_welcome", "start_release_to_form")
@@ -230,7 +231,7 @@ def retained_pair(runs, online):
 
 
 def summary(root, hashes, policies=POLICIES, *, scsi=False, activity=False, prompt=False):
-    if policies == SEALED and not prompt:
+    if policies in (SEALED, SHARED) and not prompt:
         raise ValueError("sealed comparison requires a prompt reopen on both sides")
     if prompt and policies not in PROMPT:
         raise ValueError("prompt reopen requires matched cache and reopen kernels")
@@ -247,10 +248,10 @@ def summary(root, hashes, policies=POLICIES, *, scsi=False, activity=False, prom
         report = json.loads((root / sample / "results.json").read_text())
         actual, values = checked(report, hashes[policy], sample, online, paged=policy in PAGED, cpus=cpus)
         first = report["runs"][0]
-        if policies == SEALED:
-            # The candidate must show the first screen without a complete
-            # client read. The full-file control is checked by checked_run.
-            if online and policy == "sealed" and first["read_bytes"] >= sum(
+        if policies in (SEALED, SHARED):
+            # No shared-buffer comparison may include a complete scan.
+            # In the older full-vs-paged pair only "recent" reads it all.
+            if online and policy in SHARED and first["read_bytes"] >= sum(
                     CLIENT[k][0] for k in ("SYSTEM", "PROGRAM")):
                 raise ValueError("sealed launch did not avoid reading the complete file")
             if any(("program_cache" in row) != (policy == "recent") for row in report["runs"]):
@@ -361,6 +362,8 @@ def main():
                          help="map sequential 256 KiB from verified memory in the candidate")
     variant.add_argument("--archive-efi", type=Path,
                          help="Compare system volume reads on the same 256 KiB program profile")
+    variant.add_argument("--shared-efi", type=Path,
+                         help="Compare retained verified reads with and without a shared 64 KiB block")
     variant.add_argument("--sealed-efi", type=Path,
                          help="compare fresh verified reads to the full scan with prompt offline reopen")
     variant.add_argument("--slices-efi", type=Path,
@@ -406,6 +409,8 @@ def main():
         policies, paths = MEMORY, dict(cache=args.efi, memory=args.memory_efi)
     elif args.archive_efi is not None:
         policies, paths = ARCHIVE, dict(cache=args.efi, archive=args.archive_efi)
+    elif args.shared_efi is not None:
+        policies, paths = SHARED, dict(sealed=args.efi, shared=args.shared_efi)
     elif args.sealed_efi is not None:
         policies, paths = SEALED, dict(recent=args.efi, sealed=args.sealed_efi)
     elif args.slices_efi is not None:

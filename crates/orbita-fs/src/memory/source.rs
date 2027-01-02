@@ -51,6 +51,16 @@ pub trait FileSource: Send + Sync {
         false
     }
 
+    /// Pin one complete 64 KiB block starting at a page-aligned file offset.
+    /// The returned bytes must be from this version. A caller may fall
+    /// back to ordinary reads only on `Ok(None)`, before any data I/O.
+    /// Never retry an error or a partial transfer. A snapshot grants no
+    /// mapping rights and cannot be reused across an ownership change.
+    #[cfg(feature = "shared-file-block")]
+    fn try_shared_block(&self, _offset: usize) -> Result<Option<Arc<Vec<u8>>>, FsError> {
+        Ok(None)
+    }
+
     /// Try one contiguous, exact transfer on this same immutable version.
     /// None means no data I/O was issued and the ordinary read remains
     /// available. A failed or partial transfer must never be retried.
@@ -131,6 +141,27 @@ impl FileSource for CheckedSource {
 
     fn range_failed(&self) -> bool {
         self.source.range_failed() || self.source.range_len().is_some_and(|len| len != self.size)
+    }
+
+    #[cfg(feature = "shared-file-block")]
+    fn try_shared_block(&self, offset: usize) -> Result<Option<Arc<Vec<u8>>>, FsError> {
+        const SIZE: usize = 64 << 10;
+        if !offset.is_multiple_of(4096)
+            || offset.checked_add(SIZE).is_none_or(|end| end > self.size)
+        {
+            return Err(FsError::Corrupted);
+        }
+        if self.range_len() != Some(self.size) || self.range_failed() {
+            return Err(FsError::InvalidHandle);
+        }
+        let bytes = self.source.try_shared_block(offset)?;
+        if self.range_len() != Some(self.size) || self.range_failed() {
+            return Err(FsError::InvalidHandle);
+        }
+        if bytes.as_ref().is_some_and(|block| block.len() != SIZE) {
+            return Err(FsError::Corrupted);
+        }
+        Ok(bytes)
     }
 
     #[cfg(feature = "archive-batch")]

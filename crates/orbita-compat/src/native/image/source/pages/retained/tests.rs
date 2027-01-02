@@ -4,6 +4,9 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use orbita_fs::{BlockSize, FsCapabilities, MemoryVolume, VolumeId};
 use sha2::{Digest, Sha256};
 
+#[cfg(feature = "source-shared-block")]
+mod shared;
+
 const SIZE: usize = 2 * GROUP + PAGE + 193;
 
 struct Disk {

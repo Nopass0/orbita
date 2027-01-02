@@ -169,6 +169,8 @@ desktop-tcp-pages = ["desktop-tcp-pair", "orbita-linux-abi/source-tcp-pages"]
 desktop-tcp-verified = ["desktop-tcp-pages", "orbita-arch-x86_64/sha256-admission"]
 # Keep only verified ranges of this still-live version across repeated opens.
 desktop-tcp-retain = ["desktop-tcp-pages"]
+# One immutable allocation for the checked file cache and page installation.
+desktop-shared-block = ["desktop-tcp-retain", "orbita-linux-abi/source-shared-block"]
 # Aggregate timings only in paired measurement builds.
 desktop-tcp-meter = ["desktop-tcp-pages", "orbita-compat/source-verified-meter"]
 # Generic x86 kernel selection. This flag needs no client, page table or instrumentation.

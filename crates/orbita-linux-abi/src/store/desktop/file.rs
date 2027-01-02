@@ -145,6 +145,26 @@ impl DesktopFile {
                 return install(hit);
             }
         }
+        #[cfg(feature = "source-shared-block")]
+        if prefix == 0 && span.len() == CHUNK && span.start.is_multiple_of(4096) {
+            if span.end > self.len || !self.authorized() {
+                return Err(IO);
+            }
+            // Pin only the requested block. The underlying cache lock is
+            // released before checking ownership and publishing user pages.
+            let result = self.source.try_shared_block(span.start);
+            if !self.authorized() {
+                return Err(IO);
+            }
+            match result {
+                Ok(Some(block)) if block.len() == CHUNK => return install(&block),
+                Ok(None) => {}
+                _ => {
+                    self.failed.set(true);
+                    return Err(IO);
+                }
+            }
+        }
         let mut bytes = self.scratch.take();
         if bytes.is_empty() {
             bytes.try_reserve_exact(CHUNK).map_err(|_| NO_MEMORY)?;

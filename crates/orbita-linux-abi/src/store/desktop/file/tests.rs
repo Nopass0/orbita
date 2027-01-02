@@ -2,6 +2,9 @@ use super::*;
 use core::sync::atomic::{AtomicUsize, Ordering};
 use orbita_fs::FsError;
 
+#[cfg(feature = "source-shared-block")]
+mod shared;
+
 #[cfg(any(feature = "source-tools", feature = "source-reexec"))]
 pub(crate) mod disk {
     use super::*;

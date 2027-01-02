@@ -609,6 +609,52 @@ class Pairs(unittest.TestCase):
                     result()
             path.write_text(original)
 
+    def test_shared_pins_use_two_paged_owners_without_a_program_scan(self):
+        policies = series.SHARED
+        paths = {p: self.root / p for p in policies}
+        for name, path in paths.items():
+            path.write_text(name)
+        self.hashes = series.images(paths, policies)
+        self.assertIn(policies, series.PROMPT)
+        self.assertNotIn(policies, series.SCSI)
+        self.assertEqual(series.processor_count(policies), 2)
+        for sample, policy, online in series.schedule(policies):
+            report = self.record(sample, policy, online, -10 if policy == "shared" else 0)
+            report["topology"] = cases.topology(2)
+            report["verification"] = "on_read"
+            report["runs"][0]["read_bytes"] = 156124160
+            if online:
+                report["runs"][1]["close_to_action_ns"] = 290000000
+            folder = self.root / sample
+            folder.mkdir()
+            (folder / "results.json").write_text(json.dumps(report))
+
+        def result():
+            return series.summary(self.root, self.hashes, policies, prompt=True)
+
+        self.assertEqual(result()["paired_median"]["action_to_welcome"], -10)
+        self.assertEqual(result()["paired_median"]["reopen_read_bytes"], 0)
+        with self.assertRaisesRegex(ValueError, "prompt"):
+            series.summary(self.root, self.hashes, policies)
+        for policy in policies:
+            path = self.root / ("second-" + policy) / "results.json"
+            original = path.read_text()
+            for case in ("cache", "scan", "mode", "permission"):
+                report = json.loads(original)
+                first, second = report["runs"]
+                if case == "cache":
+                    second["program_cache"] = {}
+                elif case == "scan":
+                    first["read_bytes"] = 450 << 20
+                elif case == "mode":
+                    report["verification"] = "full"
+                else:
+                    second["network"] = True
+                path.write_text(json.dumps(report))
+                with self.subTest(policy=policy, case=case), self.assertRaises(ValueError):
+                    result()
+            path.write_text(original)
+
     def test_page_identity_compares_both_the_cold_owner_and_the_reopen(self):
         policies = series.PAGES
         paths = {p: self.root / p for p in policies}
@@ -784,7 +830,7 @@ class Pairs(unittest.TestCase):
         self.assertEqual(modes, {"files-tcp-" + m for m in (
             "pair", "work", "hold", "reuse", "pages", "retain", "dispatch", "verified",
             "cpu-smp", "quad-smp", "quad-cpu", "cache", "512k", "balance", "progress",
-            "archive", "burst", "memory", "reopen", "quad-work", "recent", "slices", "sealed",
+            "archive", "burst", "memory", "reopen", "quad-work", "recent", "slices", "sealed", "shared",
         )})
         for mode in sorted(modes):
             self.assertIn("== " + mode + " ", build)
@@ -812,6 +858,9 @@ class Pairs(unittest.TestCase):
         self.assertIn("policies=(cache quadwork)", trial)
         self.assertIn("policies=(cache recent)", trial)
         self.assertIn("policies=(recent sealed)", trial)
+        self.assertIn("policies=(sealed shared)", trial)
+        self.assertIn("--efi target/desktop-files-tcp-sealed.efi --shared-efi target/desktop-files-tcp-shared.efi", trial)
+        self.assertIn("cargo desktop-usb-telegram --features desktop-shared-block", build)
         self.assertIn("--sealed-efi target/desktop-files-tcp-sealed.efi", trial)
         self.assertIn('RUSTFLAGS="-D warnings" cargo desktop-usb-telegram\n', build)
         self.assertEqual(kernel["desktop-usb-telegram"], [

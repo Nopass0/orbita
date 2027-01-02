@@ -6,6 +6,9 @@ use crate::{
 use alloc::{sync::Arc, vec::Vec};
 use core::sync::atomic::{AtomicUsize, Ordering};
 
+#[cfg(feature = "shared-file-block")]
+mod shared;
+
 struct Source {
     calls: AtomicUsize,
     failures: usize,
