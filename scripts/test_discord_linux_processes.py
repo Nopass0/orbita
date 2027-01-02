@@ -61,6 +61,37 @@ class ProcessChecks(unittest.TestCase):
         with self.assertRaises(ValueError):
             processes.rule("leader", "tasks", 1)
 
+    def test_profile_uses_only_literal_names_and_excludes_init_checks(self):
+        self.assertIn("sig < 1 || sig > 64", processes.rule("signals", "invalid"))
+        self.assertEqual(set(processes.PROFILE_CALLS), {"openat", "statx"})
+        for call in processes.PROFILE_CALLS:
+            probe = processes.rule(call, "probe")
+            self.assertIn(str(guest.LOOKUPS["owner_info"][0]), probe)
+            self.assertIn("common_pid == 1", probe)
+            for key, path in processes.PROFILE_FILES.items():
+                rule = processes.rule(call, key)
+                self.assertIn("common_pid != 1", rule)
+                self.assertIn(f'filename.ustring == "{path}"', rule)
+            with self.assertRaises(ValueError):
+                processes.rule(call, "/home/private")
+        data = example()
+        item = run.checked(receipt(data), "files_crashpad")[0]["processes"]["samples"]["last"]
+        self.assertEqual(item["openat"]["resource_modules"], 5)
+        self.assertEqual(item["statx"]["dumps"], 5)
+        self.assertNotIn("/home", json.dumps(item))
+
+    def test_unverified_profile_calibration_never_produces_empty_success(self):
+        with (patch.object(processes.os, "getpid", return_value=1),
+              patch.object(processes.os, "getuid", return_value=0),
+              patch.object(Path, "is_file", return_value=True),
+              patch.object(processes.ctypes, "CDLL") as kernel,
+              patch.object(processes, "add"), patch.object(processes, "read") as read):
+            kernel.return_value.syscall.return_value = 0
+            read.return_value = {"probe": 1}
+            watcher = processes.Observer(lambda _: True, lambda call: call == "openat")
+            self.assertEqual(watcher.status["openat"], "observed")
+            self.assertEqual(watcher.status["statx"], "probe_failed")
+
     def test_invalid_event_invalidates_the_entire_series(self):
         with (patch.object(processes.os, "getpid", return_value=1),
               patch.object(processes.os, "getuid", return_value=0),
@@ -69,7 +100,7 @@ class ProcessChecks(unittest.TestCase):
               patch.object(processes, "add"), patch.object(processes, "read") as read):
             kernel.return_value.syscall.return_value = 0
             read.side_effect = lambda group: {"probe": 1}
-            watcher = processes.Observer(lambda program: program == "/usr/bin/true")
+            watcher = processes.Observer(lambda program: program == "/usr/bin/true", lambda _: True)
             self.assertEqual(watcher.status["leader"], "setup_failed")
             watcher.arm("leader", 123456)
             self.assertEqual(set(watcher.status.values()), {"observed"})

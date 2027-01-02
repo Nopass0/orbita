@@ -13,10 +13,28 @@ TARGETS = {
     "relative_reporter": ("chrome_crashpad_handler", "./chrome_crashpad_handler"),
     "sandbox": ("/opt/Discord/chrome-sandbox",),
 }
+# Only these exact names in the fresh, disposable profile or the stock
+# application tree. Do not enumerate the directory or retain its contents.
+PROFILE = "/home/.config/discord/"
+PROFILE_FILES = {
+    "settings": PROFILE + "settings.json",
+    "state": PROFILE + "Local State",
+    "logs": PROFILE + "logs",
+    "preferences": PROFILE + "Preferences",
+    "version": PROFILE + "1.0.177",
+    "modules": PROFILE + "1.0.177/modules",
+    "resource_modules": "/opt/Discord/resources/modules",
+    "blackbox": PROFILE + "blackbox.json",
+    "dumps": PROFILE + "Crash Reports",
+    "crashpad": PROFILE + "Crashpad",
+    "cache": PROFILE + "Cache",
+}
+PROFILE_CALLS = ("openat", "statx")
 EVENTS = {
     "requested": ("syscalls/sys_enter_execve", tuple(TARGETS)),
     "loaded": ("sched/sched_process_exec", tuple(TARGETS)),
-    "signals": ("syscalls/sys_enter_rt_sigaction", ("kill", "stop")),
+    "signals": ("syscalls/sys_enter_rt_sigaction", ("kill", "stop", "invalid")),
+    **{call: ("syscalls/sys_enter_" + call, tuple(PROFILE_FILES)) for call in PROFILE_CALLS},
     "leader": ("task/task_newtask", ("tasks", "threads", "vfork")),
 }
 STATES = ("unavailable", "unsupported", "probe_failed", "setup_failed", "observed", "invalid")
@@ -33,9 +51,18 @@ def rule(group, label, leader=None):
         field = "filename.ustring" if group == "requested" else "filename"
         names = (PROBE,) if label == "probe" else TARGETS[label]
         condition = " || ".join(f'{field} == "{name}"' for name in names)
+    elif group in PROFILE_CALLS:
+        # Calibrate against the same owner file as the module checks.
+        # Exclude PID 1 and all of its own profile existence checks.
+        if label == "probe":
+            condition = 'common_pid == 1 && filename.ustring == "/opt/Discord/resources/build_info.json"'
+        else:
+            condition = f'common_pid != 1 && filename.ustring == "{PROFILE_FILES[label]}"'
     elif group == "signals":
         if label == "probe":
             condition = "common_pid == 1 && sig == 10 && act == 0"
+        elif label == "invalid":
+            condition = "common_pid != 1 && (sig < 1 || sig > 64)"
         else:
             condition = f"common_pid != 1 && act != 0 && sig == {9 if label == 'kill' else 19}"
     elif label == "probe":
@@ -74,7 +101,7 @@ def read(group):
 class Observer:
     """Only PID 1 in the isolated RAM guest may install count-only triggers."""
 
-    def __init__(self, run_probe):
+    def __init__(self, run_probe, calibrate=None):
         self.points = {}
         self.status = dict.fromkeys(EVENTS, "unavailable")
         if os.getpid() != 1 or os.getuid() != 0:
@@ -96,6 +123,8 @@ class Observer:
         for group, state in self.status.items():
             if state == "probe_failed":
                 try:
+                    if group in PROFILE_CALLS and (calibrate is None or not calibrate(group)):
+                        continue
                     if read(group) == {"probe": 1}:
                         self.status[group] = "setup_failed"
                         if group != "leader":

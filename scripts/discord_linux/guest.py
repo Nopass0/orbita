@@ -502,7 +502,7 @@ def boot():
             env = session(channel)
             step = "watches"
             active = {call: start_lookup(call) for call in TRACE_CALLS} if layout in ("core", "node", "bundled") else {}
-            launches = processes.Observer(run_probe) if layout in ("files", "files_crashpad") else None
+            launches = processes.Observer(run_probe, calibration) if layout in ("files", "files_crashpad") else None
             watcher = Opens(ROOT, layout)
             step = "profile"
             home = os.open("/home", os.O_DIRECTORY)
