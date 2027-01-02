@@ -72,7 +72,7 @@ def validated(raw):
 
 
 def selected(files, layout):
-    if layout in ("full", "core"):
+    if layout in ("full", "core", "node"):
         return files
     if layout not in ("files", "files_crashpad"):
         raise ValueError("unsupported file comparison")
@@ -87,11 +87,27 @@ def selected(files, layout):
     return {k: v for k, v in files.items() if k in allowed}
 
 
-def append(raw, output, layout="full", *, work=None):
+class _Seed:
+    """One verified module archive per run, shared only between its two layouts."""
+    def __init__(self, work):
+        self.work = work
+        self._files = None
+
+    def files(self):
+        if self._files is None:
+            self._files = core.fetch(self.work)
+        return self._files
+
+
+def append(raw, output, layout="full", *, work=None, seed=None):
     # Construct a newc stream directly. Only the disposable guest kernel
     # interprets these modes. The original, separately pinned sandbox
     # helper has its normal root-owned installation mode inside Linux.
     files = selected(validated(raw), layout)
+    node_root = PurePosixPath("resources/node_modules")
+    if layout == "node" and any(PurePosixPath(name).is_relative_to(node_root)
+                                or PurePosixPath(name) in node_root.parents for name in files):
+        raise ValueError("existing Node resource path")
     prefix = PurePosixPath("opt/Discord")
     directories = set()
     serial = 0
@@ -121,21 +137,38 @@ def append(raw, output, layout="full", *, work=None):
         raw.seek(offset)
         mode = 0o4755 if name == "chrome-sandbox" else 0o555 if executable and name in EXECUTABLES else 0o444
         record(path, stat.S_IFREG | mode, size)
-    if layout == "core":
+    if layout in ("core", "node"):
         # The temporary Linux user owns this single installed module.
         # No vendor bytes or profile entries are materialized on the host.
-        for name, data in core.fetch(work).items():
+        modules = (seed if seed is not None else _Seed(work)).files()
+        for name, data in modules.items():
             path = core.DIRECTORY / name
             for parent in reversed(path.parents):
                 if len(parent.parts) > 1 and parent not in directories:
                     record(parent, stat.S_IFDIR | 0o700, uid=1000)
                     directories.add(parent)
             record(path, stat.S_IFREG | 0o600, len(data), io.BytesIO(data), 1000)
+        if layout == "node":
+            # Keep the ordinary profile and its index identical. Add only
+            # the reviewed package, not installed.json or an executable.
+            for name, data in modules.items():
+                if name == "installed.json":
+                    continue
+                relative = PurePosixPath(name)
+                if relative.parts[:1] != (core.MODULE,) or ".." in relative.parts:
+                    raise ValueError("unexpected Node member")
+                path = prefix / node_root / relative
+                for parent in reversed(path.parents):
+                    if parent.is_relative_to(prefix) and parent not in directories:
+                        record(parent, stat.S_IFDIR | 0o755)
+                        directories.add(parent)
+                record(path, stat.S_IFREG | 0o444, len(data), io.BytesIO(data))
     record("TRAILER!!!", 0)
 
 
 def prepare(work, base, layouts):
     source = release.fetch(work)
+    seed = _Seed(work)
     images = {}
     with tempfile.TemporaryFile(dir=work) as raw:
         if client.unpack(source, raw) != 281136128:
@@ -147,6 +180,6 @@ def prepare(work, base, layouts):
                 with (base / "base.gz").open("rb") as linux:
                     shutil.copyfileobj(linux, out)
                 with gzip.GzipFile(mode="wb", fileobj=out, compresslevel=1, mtime=0) as vendor:
-                    append(raw, vendor, layout, work=work)
+                    append(raw, vendor, layout, seed=seed)
             images[layout] = path
     return images

@@ -10,6 +10,10 @@ on:
         description: Install the pinned Desktop Core in two separate temporary Linux profiles
         type: boolean
         default: false
+      compare_node:
+        description: Compare the original profile with the same pinned module also in resources/node_modules
+        type: boolean
+        default: false
       compare_files:
         description: Compare the origin file set with and without the original crash reporter
         type: boolean
@@ -43,7 +47,7 @@ jobs:
   linux:
     if: ${{ !inputs.inspect_core }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: ${{ inputs.compare_node && 35 || 25 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -54,7 +58,7 @@ jobs:
           sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends \
             python3-brotli python3-pil qemu-system-x86 binutils
           PYTHONPATH=scripts /usr/bin/python3 -B -m unittest \
-            test_discord_client test_discord_client_release test_discord_linux test_discord_linux_core
+            test_discord_client test_discord_client_release test_discord_linux test_discord_linux_core test_discord_linux_node
       - name: Build a disposable Debian system without the client or host folders
         run: |
           mkdir "$RUNNER_TEMP/linux-base"
@@ -62,12 +66,13 @@ jobs:
             --mount "type=bind,src=$PWD/scripts/discord_linux,dst=/control,readonly" \
             --mount "type=bind,src=$RUNNER_TEMP/linux-base,dst=/out" \
             debian:13-slim bash /control/system.sh
-      - name: Verify the release and run two independent Linux boots without a NIC
-        timeout-minutes: 14
+      - name: Verify the release and run independent Linux boots without a NIC
+        timeout-minutes: ${{ inputs.compare_node && 22 || 14 }}
         run: |
           PYTHONPATH=scripts /usr/bin/python3 -B -m discord_linux.run \
             "$RUNNER_TEMP/linux-base" target/discord-linux-control \
             ${{ inputs.compare_files && '--files' || '' }} \
+            ${{ inputs.compare_node && '--compare-node' || '' }} \
             ${{ inputs.with_core && '--core' || '' }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
@@ -88,3 +93,7 @@ jobs:
             target/discord-linux-control/core.png
             target/discord-linux-control/core_jitless.json
             target/discord-linux-control/core_jitless.png
+            target/discord-linux-control/node.json
+            target/discord-linux-control/node.png
+            target/discord-linux-control/node_jitless.json
+            target/discord-linux-control/node_jitless.png

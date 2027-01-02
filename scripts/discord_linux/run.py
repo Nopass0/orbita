@@ -1,4 +1,4 @@
-"""Two clean Debian reference boots, never an Orbita application result."""
+"""Independent Debian reference boots, never an Orbita application result."""
 import argparse
 import base64
 import io
@@ -16,17 +16,21 @@ from . import core, guest, image
 MODES = ("default", "jitless")
 FILES = ("files", "files_crashpad")
 CORE = ("core", "core_jitless")
+NODE = ("node", "node_jitless")
+SEEDED = CORE + NODE
 DEADLINE = 300
 
 
 def layout(mode):
+    if mode in NODE:
+        return "node"
     if mode in CORE:
         return "core"
     return "full" if mode in MODES else mode
 
 
 def command(base, initrd, mode, accel):
-    if mode not in MODES + FILES + CORE or accel not in ("kvm", "tcg"):
+    if mode not in MODES + FILES + SEEDED or accel not in ("kvm", "tcg"):
         raise ValueError("invalid reference mode")
     return [
         "qemu-system-x86_64", "-nodefaults", "-no-user-config", "-no-reboot",
@@ -34,7 +38,7 @@ def command(base, initrd, mode, accel):
         "-smp", "2", "-m", "4096", "-display", "none", "-nic", "none", "-monitor", "none",
         "-serial", "stdio", "-kernel", str(base / "kernel"), "-initrd", str(initrd),
         "-append", f"quiet console=tty0 rdinit=/init panic=-1 reference_layout={layout(mode)}"
-                   f" reference_jitless={int(mode not in ('default', 'core'))}",
+                   f" reference_jitless={int(mode not in ('default', 'core', 'node'))}",
     ]
 
 
@@ -75,10 +79,12 @@ def checked(raw, mode):
     if fields.keys() == {"failure"}:
         require(fields["failure"] in ("isolation", "compositor", "watches", "profile", "observation") and not png)
         return fields, None
-    if mode in FILES + CORE:
+    if mode in FILES + SEEDED:
         require(fields.pop("layout", None) == layout(mode))
     observed = None
-    if mode in CORE and "module_table" in fields:
+    if mode in NODE:
+        require("module_table" in fields)
+    if mode in SEEDED and "module_table" in fields:
         observed = expand_table(fields.pop("module_table"))
     elif mode in CORE and "module_lookups" in fields:
         # The older three-column receipt never included the extra calls.
@@ -95,14 +101,14 @@ def checked(raw, mode):
                 require(row.keys() == {"status"})
     require(fields.keys() == {"jitless", "open_ms", "present_ms", "window_ms", "frame_ms",
                               "observed_ms", "exit_code"})
-    require(mode in MODES + FILES + CORE and fields["jitless"] is (mode not in ("default", "core")))
+    require(mode in MODES + FILES + SEEDED and fields["jitless"] is (mode not in ("default", "core", "node")))
     if observed is not None:
         fields["module_lookups"] = observed
     end = fields["observed_ms"]
     require(type(end) is int and 0 <= end <= DEADLINE * 1000)
     status = fields["exit_code"]
     require(status is None or type(status) is int and -127 <= status <= 255)
-    watches = guest.WATCH | guest.CORE_WATCH if mode in CORE else guest.WATCH
+    watches = guest.watched(layout(mode))
     for key, allowed in (("open_ms", watches), ("present_ms", guest.PROFILE)):
         group = fields[key]
         require(type(group) is dict and group.keys() <= set(allowed))
@@ -144,8 +150,10 @@ def boot(base, initrd, mode, out):
         data = {"failure": "boot_or_receipt"}
     report = dict(scope="linux_reference_only", version=client.VERSION, sha256=client.SHA256,
                   accelerator=accel, mode=mode, nic=False, **data)
-    if mode in CORE:
+    if mode in SEEDED:
         report["profile_seed"] = dict(module=core.MODULE, version=1, sha256=core.SHA256)
+    if mode in NODE:
+        report["resource_module_sha256"] = core.SHA256
     if picture:
         (out / (mode + ".png")).write_bytes(picture)
     (out / (mode + ".json")).write_text(json.dumps(report, indent=2) + "\n")
@@ -159,8 +167,9 @@ def main():
     comparison = parser.add_mutually_exclusive_group()
     comparison.add_argument("--files", action="store_true")
     comparison.add_argument("--core", action="store_true")
+    comparison.add_argument("--compare-node", action="store_true")
     args = parser.parse_args()
-    modes = FILES if args.files else CORE if args.core else MODES
+    modes = SEEDED if args.compare_node else FILES if args.files else CORE if args.core else MODES
     args.output.mkdir(parents=True)
     with tempfile.TemporaryDirectory() as tmp:
         images = image.prepare(Path(tmp), args.base, map(layout, modes))

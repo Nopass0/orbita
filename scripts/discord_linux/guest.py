@@ -30,8 +30,14 @@ CORE_WATCH = {
     "core_entry": MODULES / "discord_desktop_core/index.js",
     "core_archive": MODULES / "discord_desktop_core/core.asar",
 }
+NODE_WATCH = {
+    "node_package": "resources/node_modules/discord_desktop_core/package.json",
+    "node_entry": "resources/node_modules/discord_desktop_core/index.js",
+    "node_archive": "resources/node_modules/discord_desktop_core/core.asar",
+}
 OMIT = {
     "core": (),
+    "node": (),
     "full": (),
     "files": ("crash_reporter", "updater_launcher", "egl", "gles"),
     "files_crashpad": ("updater_launcher", "egl", "gles"),
@@ -254,13 +260,19 @@ def lookup_table(results):
     return dict(columns=columns, rows=rows)
 
 
+def watched(layout):
+    if layout == "node":
+        return WATCH | CORE_WATCH | NODE_WATCH
+    return WATCH | CORE_WATCH if layout == "core" else WATCH
+
+
 class Opens:
     """Kernel events on individual read-only files. No directory stream or ptrace."""
     def __init__(self, root, layout="full"):
         libc = ctypes.CDLL(None)
         self.fd = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
         self.keys = {}
-        targets = WATCH | CORE_WATCH if layout == "core" else WATCH
+        targets = watched(layout)
         for label, path in targets.items():
             if label in OMIT[layout]:
                 if (root / path).exists():
@@ -457,11 +469,11 @@ def boot():
             step = "compositor"
             env = session(channel)
             step = "watches"
-            active = {call: start_lookup(call) for call in TRACE_CALLS} if layout == "core" else {}
+            active = {call: start_lookup(call) for call in TRACE_CALLS} if layout in ("core", "node") else {}
             watcher = Opens(ROOT, layout)
             step = "profile"
             home = os.open("/home", os.O_DIRECTORY)
-            expected = [".config"] if layout == "core" else []
+            expected = [".config"] if layout in ("core", "node") else []
             if os.listdir(home) != expected:
                 raise ValueError("unexpected reference profile")
             step = "observation"
