@@ -1,8 +1,33 @@
-"""Static byte ranges in the pinned Electron archive. Never evaluate scripts or resolve host paths."""
+"""Static byte ranges and fixed names in the pinned Electron archive. Never evaluate scripts or resolve host paths."""
 from hashlib import sha256
 import json
 import re
 import struct
+
+
+# Compare only a closed set of public names. These are byte matches in
+# the packed main entry, possibly in strings, comments or unused branches.
+_LITERAL_GROUPS = {
+    "electron": (
+        "BrowserWindow", "getAppPath", "getPath", "isReady", "loadFile", "loadURL",
+        "requestSingleInstanceLock", "setPath", "showErrorBox", "showMessageBox", "whenReady",
+    ),
+    "events": ("did-finish-load", "ready-to-show", "second-instance", "window-all-closed"),
+    "runtime": ("WebAssembly", "dlopen", "nextTick", "queueMicrotask", "setImmediate", "setTimeout"),
+    "resources": ("app.asar", "build_info.json", "libffmpeg.so", "updater.node"),
+}
+
+
+def _literals(entry):
+    result = {}
+    for kind, names in _LITERAL_GROUPS.items():
+        # A neighboring non-ASCII byte might also belong to an identifier.
+        word = rb"[a-zA-Z0-9_$\x80-\xff.-]" if kind in ("resources", "events") else rb"[a-zA-Z0-9_$\x80-\xff]"
+        choices = b"|".join(re.escape(name.encode("ascii")) for name in names)
+        pattern = rb"(?<!" + word + rb")(?:" + choices + rb")(?!" + word + rb")"
+        seen = {m.group() for m in re.finditer(pattern, entry)}
+        result[kind] = [name for name in names if name.encode("ascii") in seen]
+    return result
 
 
 def _object(raw):
@@ -87,6 +112,7 @@ def _layout(raw):
         if path != ("package.json",) and all(map(_component, path)) and path in packed:
             offset, length = packed[path]
             report["main"] = dict(offset=offset, bytes=length)
+            report["main_literals"] = _literals(memoryview(raw)[offset:offset+length])
     return report
 
 

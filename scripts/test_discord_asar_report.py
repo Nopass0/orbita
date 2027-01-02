@@ -46,10 +46,47 @@ class StaticArchive(unittest.TestCase):
             result = asar.inspect(BytesIO(raw[20:]), raw[:20], len(raw))
         self.assertEqual(result, dict(bytes=len(raw), sha256=pin(raw)[1], layout=dict(
             prefix_bytes=prefix, packed_files=2, manifest=dict(offset=prefix + body, bytes=meta),
-            main=dict(offset=prefix, bytes=body))))
+            main=dict(offset=prefix, bytes=body),
+            main_literals=dict(electron=[], events=[], runtime=[], resources=[]))))
         self.assertGreater(body, 1 << 20)
         for detail in ("private", "dist", "alias", "local", "never read"):
             self.assertNotIn(detail, json.dumps(result))
+
+    def test_only_whole_fixed_names_within_the_selected_main_range(self):
+        # A conflicting header name, neighboring files and metadata must
+        # never contribute. The first and last bytes are both in scope.
+        source = (b'BrowserWindow() app.whenReady() "ready-to-show" /* BrowserWindow */ '
+                  b'process.nextTick() "/safe/updater.node" arbitrary_private_text WebAssembly')
+        before, after = b"loadURL", b"getPath"
+        manifest = b'{"main":"showErrorBox","other":"setImmediate"}'
+        at = len(before) + len(source)
+        raw = encode({"files": {
+            "libffmpeg.so": {"offset": "0", "size": len(before)},
+            "showErrorBox": {"offset": str(len(before)), "size": len(source)},
+            "did-finish-load": {"offset": str(at), "size": len(after)},
+            "package.json": {"offset": str(at+len(after)), "size": len(manifest)},
+        }}, before + source + after + manifest)
+        with patch.object(bundle, "ARCHIVE_PIN", pin(raw)):
+            report = asar.inspect(BytesIO(raw[20:]), raw[:20], len(raw))
+        self.assertEqual(report["layout"]["main_literals"], dict(
+            electron=["BrowserWindow", "whenReady"], events=["ready-to-show"],
+            runtime=["WebAssembly", "nextTick"], resources=["updater.node"]))
+        for hidden in ("safe", "private", "showErrorBox", "libffmpeg.so", "loadURL", "getPath"):
+            self.assertNotIn(hidden, json.dumps(report))
+
+    def test_identifier_suffixes_file_extensions_and_non_ascii_neighbors_are_not_literals(self):
+        body = (b'$BrowserWindow _getPath getAppPath0 getPath$ isReady1 app.isReadyOther '
+                b'\xc3\xa9whenReady loadFile\xc3\xa9 WEBASSEMBLY WebAssemblyTest '
+                b'updater.node.bak other-updater.node appXasar myapp.asar '
+                b'almost-ready-to-show window-all-closed-other')
+        self.assertFalse(any(asar._literals(body).values()))
+
+    def test_fixed_names_are_reported_once_in_catalogue_order(self):
+        for kind, names in asar._LITERAL_GROUPS.items():
+            body = b" ".join(x.encode("ascii") for x in reversed(names))
+            groups = asar._literals(body + b" " + body)
+            self.assertEqual(groups[kind], list(names))
+            self.assertEqual(sum(map(len, groups.values())), len(names))
 
     def test_pin_is_verified_before_any_internal_parsing(self):
         raw = fixture()[0]
@@ -62,7 +99,9 @@ class StaticArchive(unittest.TestCase):
 
     def test_no_following_links_external_files_paths_or_import_fallbacks(self):
         for name in ("alias", "local", "../dist/private.js", "/dist/private.js", "dist/private", 42, None):
-            self.assertNotIn("main", asar._layout(fixture(name)[0]))
+            layout = asar._layout(fixture(name)[0])
+            self.assertNotIn("main", layout)
+            self.assertNotIn("main_literals", layout)
         self.assertNotIn("manifest", asar._layout(encode({"files": {}})))
 
     def test_rejects_invalid_framing_invalid_objects_and_duplicate_keys(self):
