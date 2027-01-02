@@ -50,7 +50,24 @@
       throw Error("Unexpected DOM interface for " + tag);
     }
   }
-  fetch("/report?station=7").then(response => response.json()).then(report => {
+  // Read the station record out of a local file after receiving it.
+  // The outer bytes are delimiters. The server must never see this URL.
+  async function readStation(response) {
+    const part = await response.blob();
+    const file = new File(["[", part, "]"], "station.json", {type:"application/json"});
+    const address = URL.createObjectURL(file);
+    const reading = fetch(address + "#station", {headers:{Range:"bytes=1-" + part.size}});
+    URL.revokeObjectURL(address);
+    const record = await reading;
+    if (record.status !== 206 || record.url !== address ||
+        record.headers.get("content-range") !== "bytes 1-" + part.size + "/" + file.size) {
+      throw Error("Local station record was not sliced");
+    }
+    const report = await record.json();
+    if (report.wind !== 13) throw Error("Incorrect local record");
+    return report;
+  }
+  fetch("/report?station=7").then(readStation).then(report => {
     document.getElementById("reading").textContent = report.wind + " knots";
     console.info("Wind", report.wind);
     return fetch("/tide?ticket=private");

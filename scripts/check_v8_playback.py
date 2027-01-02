@@ -217,6 +217,47 @@ def check_request_profile(worker):
         require(not out, "trailing request data")
 
 
+def check_file_urls(worker):
+    """Require locally streamed bytes and no URL lookup, native request or MSE attachment."""
+    tests = Path(__file__).resolve().parents[1] / "crates/orbita-ui/src/apps/browser/script/tests"
+    script = (tests / "blob_urls.js").read_text(encoding="utf-8")
+    steps = [BOOT + [(0, script), (4, "[2]")],
+             [(0, "if (globalThis.fileCheck !== 'ok') throw 1")]]
+    frames = replies(worker, steps)
+    require(all(not frame[7] for frame in frames), "unexpected resource for local file")
+    limits = """
+    const page = new Uint8Array(524288);
+    page[65534]=42; page[65535]=43; page[65536]=44;
+    const blob = new Blob([page]), source = new MediaSource();
+    const urls = Array.from({length:16},()=>URL.createObjectURL(blob));
+    function quota(value) {
+        try { URL.createObjectURL(value); }
+        catch(e){ if(e.name === 'QuotaExceededError') return; throw e; }
+        throw Error("Missing Blob quota");
+    }
+    quota(blob);
+    const mse=URL.createObjectURL(source);
+    URL.revokeObjectURL(urls.pop()+"#x");
+    urls.push(URL.createObjectURL(blob));
+    const read=fetch(urls[0]);
+    for(const url of urls) URL.revokeObjectURL(url);
+    URL.revokeObjectURL(mse);
+    const zero=new Blob(), empty=Array.from({length:128},()=>URL.createObjectURL(zero));
+    quota(zero);
+    empty.forEach(url=>URL.revokeObjectURL(url));
+    globalThis.rangeCheck=false;
+    read.then(async response=>{
+        const reader=response.body.getReader();
+        const a=await reader.read(), b=await reader.read();
+        await reader.cancel();
+        globalThis.rangeCheck=a.value.length===65536 && a.value[65535]===43 &&
+            b.value[0]===44 && (await reader.read()).done;
+    });
+    """
+    replies(worker, [BOOT + [(0, limits), (4, "[2]")],
+                     [(0, "if (!globalThis.rangeCheck) throw 1")]])
+
+
 def check_request_abort(worker):
     """Deliver local responses and require exactly two native cancellations."""
     from check_v8_timing import URL, packet
@@ -785,6 +826,7 @@ if __name__ == "__main__":
     check_request_profile(binary)
     check_request_bodies(binary)
     check_request_abort(binary)
+    check_file_urls(binary)
     check_anonymous_post(binary)
     check_fetch_fields(binary)
     check_binary_post(binary)

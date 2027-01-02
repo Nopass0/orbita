@@ -222,6 +222,15 @@ fn tab_links_expose_fragments_and_resolve_after_a_change_of_base() {
 }
 
 #[test]
+fn blob_url_reads_remain_local_and_distinct_from_live_sources() {
+    let mut eval = page();
+    eval(Mode::Script, include_str!("blob_urls.js"));
+    assert_eq!(eval(Mode::Value, "globalThis.fileCheck"), "ok");
+    let change = super::super::Change::decode(&eval(Mode::Value, "__orbita.flush()")).unwrap();
+    assert!(change.fetch.is_empty() && change.source.is_none() && change.redirect.is_none());
+}
+
+#[test]
 fn media_object_urls_are_local_data_without_navigation_or_base_authority() {
     let mut eval = page();
     eval(

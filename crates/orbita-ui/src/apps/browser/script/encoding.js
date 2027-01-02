@@ -1,6 +1,6 @@
 // Conversion stays in this realm. The same byte view helper preserves
 // offsets in DataView, typed arrays and files constructed by scripts.
-const codec=win.__orbitaCodec, blobBytes=new WeakMap();
+const codec=win.__orbitaCodec, blobBytes=new WeakMap(), blobTypes=new WeakMap();
 delete win.__orbitaCodec;
 const binaryLimit=512*1024;
 function webView(value) {
@@ -107,10 +107,10 @@ class Blob {
         let offset=0;
         for(const view of views) {storage.set(view,offset); offset+=view.length;}
         blobBytes.set(this,storage);
-        this._type=mediaType(options.type);
+        blobTypes.set(this,mediaType(options.type));
     }
     get size(){return blobBytes.get(this).length;}
-    get type(){return this._type;}
+    get type(){return blobTypes.get(this);}
     slice(start=0,end=this.size,type=""){
         const result=new Blob([],{type});
         blobBytes.set(result,blobBytes.get(this).slice(start,end));

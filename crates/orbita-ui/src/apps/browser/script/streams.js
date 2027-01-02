@@ -6,17 +6,17 @@ class ReadableStreamDefaultController {
     constructor(stream){this._stream=stream;}
     get desiredSize() {
         const s=this._stream;
-        return s._failure?null:s._done?0:s._high-s._buffer.length;
+        return s._failed?null:s._done?0:s._high-s._buffer.length;
     }
     close() {
         const s=this._stream;
-        if(s._done || s._failure) throw TypeError("Already closed");
+        if(s._done || s._failed) throw TypeError("Already closed");
         s._done=true;
         s._flush();
     }
     enqueue(value) {
         const s=this._stream;
-        if(s._done || s._failure) throw TypeError("Closed stream");
+        if(s._done || s._failed) throw TypeError("Closed stream");
         if(s._buffer.length>=64) {
             this.error(new RangeError("Stream buffer limit"));
             throw s._failure;
@@ -27,8 +27,10 @@ class ReadableStreamDefaultController {
     }
     error(reason){
         const s=this._stream;
-        if(s._failure || s._done) return;
-        s._failure=reason??TypeError("Stream error");
+        if(s._failed || s._done) return;
+        // Abort reasons, including false, 0 and null, are data, not state.
+        s._failed=true;
+        s._failure=reason;
         s._buffer.length=0;
         s._flush();
     }
@@ -61,7 +63,7 @@ class ReadableStreamDefaultReader {
     releaseLock() {
         const s=this._stream;
         if(!s) return;
-        if(s._done || s._failure) this._reset();
+        if(s._done || s._failed) this._reset();
         const error=TypeError("Reader released");
         this._error(error);
         for(const item of s._waiting.splice(0)) item.reject(error);
@@ -82,7 +84,7 @@ class ReadableStream {
         this._reader=null;
         this._done=false;
         this._pulling=true;
-        this._failure=null;
+        this._failed=false;
         Promise.resolve(source.start?.(this._controller)).then(()=>{
             this._pulling=false;
             this._flush();
@@ -100,7 +102,7 @@ class ReadableStream {
     }
     async _cancel(reason) {
         disturbedStreams.add(this);
-        if(this._failure) throw this._failure;
+        if(this._failed) throw this._failure;
         const open=!this._done;
         this._done=true;
         this._buffer.length=0;
@@ -110,11 +112,11 @@ class ReadableStream {
     _flush() {
         for(const wait=this._waiting;wait.length && this._buffer.length;)
             wait.shift().resolve({done:false,value:this._buffer.shift()});
-        if(this._failure || this._done && !this._buffer.length) {
-            if(this._failure) this._reader?._error(this._failure);
+        if(this._failed || this._done && !this._buffer.length) {
+            if(this._failed) this._reader?._error(this._failure);
             else this._reader?._close();
             for(const item of this._waiting.splice(0))
-                this._failure?item.reject(this._failure):item.resolve({done:true,value:undefined});
+                this._failed?item.reject(this._failure):item.resolve({done:true,value:undefined});
             return;
         }
         if(this._done || this._pulling || !this._waiting.length || !this._source.pull) return;
@@ -162,10 +164,18 @@ class ReadableStream {
     }
 }
 
-function memoryStream(data) {
-    let at=0;
+function memoryStream(data,signal) {
+    let at=0,stop;
+    const clear=()=>{if(stop) signal.steps.delete(stop);};
     return new ReadableStream({
         type:"bytes",
+        start(controller) {
+            if(!signal) return;
+            stop=()=>controller.error(signal.reason);
+            if(signal.aborted) stop();
+            else signal.steps.set(stop,stop);
+        },
+        cancel:clear,
         pull(controller) {
             if(typeof data==="string") data=encodeBytes(data);
             if(at<data.length) {
@@ -173,7 +183,7 @@ function memoryStream(data) {
                 controller.enqueue(data.slice(at,next));
                 at=next;
             }
-            if(at>=data.length) controller.close();
+            if(at>=data.length) {clear();controller.close();}
         }
     });
 }

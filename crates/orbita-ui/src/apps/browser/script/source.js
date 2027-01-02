@@ -233,7 +233,7 @@ function sourceURL() {
     let id="";
     for(let i=0;i<4;++i) id+=(sourceRandom()*4294967296>>>0).toString(16).padStart(8,"0");
     const url="blob:"+windowMessageOrigin+"/"+id;
-    if(objectURLs.has(url)) throw sourceQuota();
+    if(objectURLs.has(url) || fileURLs.has(url)) throw sourceQuota();
     return url;
 }
 function selectedSource(video) {
@@ -266,7 +266,58 @@ function setProvider(video,source) {
     }
     video._resetMedia();
 }
+// Only a real Blob or File carries these immutable backing bytes.
+// Keep local files independent of MediaSource and its attachment scan.
+const fileURLs=new Map();
+let fileURLBytes=0;
+function registerFileURL(value) {
+    const data=blobBytes.get(value);
+    if(fileURLs.size>=128 || fileURLBytes+data.length>8*1024*1024)
+        throw new DOMException("Blob URL store is full","QuotaExceededError");
+    if(!windowMessageOrigin || windowMessageOrigin==="null") throw sourceType();
+    const url=sourceURL();
+    fileURLs.set(url,{url,data,type:blobTypes.get(value)});
+    fileURLBytes+=data.length;
+    return url;
+}
+function fileURLKey(address) {
+    const hash=address.indexOf("#");
+    return hash<0?address:address.slice(0,hash);
+}
+function localFileRequest(address,original) {
+    // A Request already holding a blob URL entry keeps its snapshot when
+    // cloned, even after revocation. A new string lookup never does.
+    const url=fileURLKey(address);
+    return original?.url===url?original:fileURLs.get(url)??null;
+}
+function fileRange(value,size) {
+    // Fetch accepts one byte range, including an open end or suffix.
+    const pair=value.length<=128 && /^bytes=(\d*)-(\d*)$/i.exec(value);
+    const fail=()=>{throw TypeError("Invalid local byte range");};
+    if(!pair || !(pair[1] || pair[2]) || !size) fail();
+    const start=pair[1]?+pair[1]:Math.max(0,size-(+pair[2]));
+    const end=!pair[1] || !pair[2]?size-1:Math.min(+pair[2],size-1);
+    if(start>end || start>=size) fail();
+    return [start,end];
+}
+async function localFileResponse(req,file,signal) {
+    const range=req.headers.get("range");
+    await Promise.resolve();
+    if(signal?.aborted) throw signal.reason;
+    if(!file || req.method!=="GET") throw TypeError("Unavailable blob URL");
+    const {data,type,url}=file;
+    const headers={"content-type":type,"content-length":string(data.length)};
+    if(range===null) return new Response(memoryStream(data,signal),
+        {url,headers,statusText:"OK",type:"basic"});
+    const [start,end]=fileRange(range,data.length);
+    headers["content-length"]=string(end-start+1);
+    headers["content-range"]="bytes "+start+"-"+end+"/"+data.length;
+    return new Response(memoryStream(data.subarray(start,end+1),signal),
+        {url,headers,status:206,statusText:"Partial Content",type:"basic"});
+}
+
 URL.createObjectURL=value=>{
+    if(blobBytes.has(value)) return registerFileURL(value);
     if(!mediaSourceInstances.has(value)) throw sourceType();
     if(objectURLs.size>=8) throw sourceQuota();
     const url=sourceURL();
@@ -276,8 +327,12 @@ URL.createObjectURL=value=>{
 URL.revokeObjectURL=value=>{
     // Blob URL store keys exclude the fragment but include any query.
     // Only future attachments use this map. An open stream stays open.
-    const url=string(value), hash=url.indexOf("#");
-    objectURLs.delete(hash<0?url:url.slice(0,hash));
+    const url=fileURLKey(string(value).replace(/^blob:/i,"blob:"));
+    const file=fileURLs.get(url);
+    if(file) {
+        fileURLBytes-=file.data.length;
+        fileURLs.delete(url);
+    } else objectURLs.delete(url);
 };
 
 class SourceBufferList extends EventTarget {

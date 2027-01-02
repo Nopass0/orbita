@@ -53,8 +53,8 @@ class URL {
         const raw=string(value), index=raw.indexOf("#");
         const target=index<0?raw:raw.slice(0,index);
         const origin=base===undefined?"":string(base);
-        const local=target.startsWith("blob:") || (!target && index>=0 && origin.startsWith("blob:"));
-        const app=local?mediaObjectAddress(target,origin):applicationURL(target,origin,index>=0);
+        const local=/^blob:/i.test(target) || (!target && index>=0 && origin.startsWith("blob:"));
+        const app=local?mediaObjectAddress(target.replace(/^blob:/i,"blob:"),origin):applicationURL(target,origin,index>=0);
         if(local && !app) throw TypeError("Invalid media URL");
         // Keep native URL validation on every web input. Most addresses
         // are only compared, so split fields and query pairs on demand.

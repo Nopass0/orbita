@@ -255,8 +255,10 @@ class Request {
     constructor(resource, init={}, copy) {
         if(requestCounters) countRequest(2);
         const raw=string(resource?.url ?? resource);
-        const target=URL.parse(raw,doc.baseURI);
+        const local=/^[\x00-\x20]*blob:/i.test(raw);
+        const target=URL.parse(local?raw.trim():raw,doc.baseURI);
         this.url=target?.href ?? raw;
+        const file=local?localFileRequest(this.url,requestBodies.get(resource)?.file):undefined;
         this.method=string(init.method ?? resource?.method ?? "GET").toUpperCase();
         this.headers=new Headers(init.headers ?? resource?.headers);
         const original=requestBodies.get(resource),replacement=init.body;
@@ -270,7 +272,8 @@ class Request {
         // effect on a local web request. Never grant CORS for "include":
         // even if URL or headers change, native admission checks it again.
         const localOnly=this.credentials==="include" && !foreign &&
-            (target?.protocol==="https:" || target?.protocol==="http:");
+            (target?.protocol==="https:" || target?.protocol==="http:" ||
+                (target?.protocol==="blob:" && !!file));
         if((!localOnly && !["omit","same-origin"].includes(this.credentials)) ||
             !["cors","same-origin"].includes(this.mode))
             throw rejectedRequest(3,TypeError("Unsupported fetch policy"));
@@ -301,7 +304,7 @@ class Request {
         if(original && replacement==null && copy!==copyRequestBody) transferRequestBody(original);
         const cors=this.mode==="cors" && !localOnly;
         const secure=target?.protocol==="https:" && doc.location.origin.startsWith("https://");
-        requestBodies.set(this,{text:body,stream:null,used:false,foreign,cors,cancellation,secure});
+        requestBodies.set(this,{text:body,stream:null,used:false,foreign,cors,cancellation,secure,file});
     }
     get body(){return requestStream(bodyInfo(this));}
     get bodyUsed(){return bodyRead(bodyInfo(this));}
@@ -443,6 +446,10 @@ function fetch(resource, init={}) {
     if(requestCounters) countRequest(0);
     return new Promise((resolve,reject)=>{
         const req=new Request(resource,init,copyRequestBody);
+        const info=bodyInfo(req), signal=info.cancellation;
+        // Blob reads never reserve a native ID, send headers or queue I/O,
+        // including invalid, revoked, foreign and MediaSource addresses.
+        if(info.file!==undefined) return resolve(localFileResponse(req,info.file,signal));
         const payload=requestPayload(req);
         if (pending.size>=16 || requests.length>=16) {
             noteRequest(29,"request queue full");
@@ -455,7 +462,6 @@ function fetch(resource, init={}) {
         }
         // Use private abort algorithms, never a page-supplied event
         // method while delivering a native response or removing a hook.
-        const info=bodyInfo(req), signal=info.cancellation;
         if(signal?.aborted) throw signal.reason;
         const id=++serial;
         const stop=()=>{
