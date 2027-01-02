@@ -22,6 +22,11 @@ WATCH = {
     "build_info": "resources/build_info.json", "updater_addon": "updater.node",
     "updater_launcher": "updater_launcher", "egl": "libEGL.so", "gles": "libGLESv2.so",
 }
+OMIT = {
+    "full": (),
+    "files": ("crash_reporter", "updater_launcher", "egl", "gles"),
+    "files_crashpad": ("updater_launcher", "egl", "gles"),
+}
 PROFILE = ("configuration", "profile", "singleton_lock", "settings", "logs", "modules")
 WAIT = 45
 LIMIT = 384 << 10
@@ -37,11 +42,15 @@ UNPRIVILEGED = dict(user=1000, group=1000, extra_groups=(), start_new_session=Tr
 
 class Opens:
     """Kernel events on individual read-only files. No directory stream or ptrace."""
-    def __init__(self, root):
+    def __init__(self, root, layout="full"):
         libc = ctypes.CDLL(None)
         self.fd = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
         self.keys = {}
         for label, path in WATCH.items():
+            if label in OMIT[layout]:
+                if (root / path).exists():
+                    raise ValueError("unexpected file in reference boot")
+                continue
             watch = libc.inotify_add_watch(self.fd, os.fsencode(root / path), 0x20)  # IN_OPEN
             if watch < 0 or watch in self.keys:
                 raise ValueError("invalid watch")
@@ -226,18 +235,22 @@ def boot():
     try:
         if sorted(os.listdir("/sys/class/net")) != ["lo"]:
             raise RuntimeError("unexpected network interface")
-        jitless = "reference_jitless=1" in Path("/proc/cmdline").read_text().split()
+        flags = Path("/proc/cmdline").read_text().split()
+        jitless = "reference_jitless=1" in flags
+        (layout,) = [name for name in OMIT if "reference_layout=" + name in flags]
         with socket.socket(socket.AF_UNIX) as channel:
             step = "compositor"
             env = session(channel)
             step = "watches"
-            watcher = Opens(ROOT)
+            watcher = Opens(ROOT, layout)
             step = "profile"
             home = os.open("/home", os.O_DIRECTORY)
             if os.listdir(home):
                 raise ValueError("profile is not empty")
             step = "observation"
             result, picture = observe(channel, env, jitless, watcher, home)
+            if layout != "full":
+                result["layout"] = layout
     except Exception:
         result, picture = {"failure": step}, b""
     data = b"LINUX1 " + base64.b64encode(json.dumps(result).encode())

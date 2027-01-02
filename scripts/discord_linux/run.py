@@ -13,18 +13,24 @@ import discord_client as client
 from . import guest, image
 
 MODES = ("default", "jitless")
+FILES = ("files", "files_crashpad")
 DEADLINE = 300
 
 
+def layout(mode):
+    return "full" if mode in MODES else mode
+
+
 def command(base, initrd, mode, accel):
-    if mode not in MODES or accel not in ("kvm", "tcg"):
+    if mode not in MODES + FILES or accel not in ("kvm", "tcg"):
         raise ValueError("invalid reference mode")
     return [
         "qemu-system-x86_64", "-nodefaults", "-no-user-config", "-no-reboot",
         "-machine", "pc", "-accel", accel, "-cpu", "host" if accel == "kvm" else "max",
         "-smp", "2", "-m", "4096", "-display", "none", "-nic", "none", "-monitor", "none",
         "-serial", "stdio", "-kernel", str(base / "kernel"), "-initrd", str(initrd),
-        "-append", "quiet console=tty0 rdinit=/init panic=-1 reference_jitless=" + str(int(mode == "jitless")),
+        "-append", f"quiet console=tty0 rdinit=/init panic=-1 reference_layout={layout(mode)}"
+                   f" reference_jitless={int(mode != 'default')}",
     ]
 
 
@@ -43,9 +49,11 @@ def checked(raw, mode):
     if fields.keys() == {"failure"}:
         require(fields["failure"] in ("isolation", "compositor", "watches", "profile", "observation") and not png)
         return fields, None
+    if mode in FILES:
+        require(fields.pop("layout", None) == mode)
     require(fields.keys() == {"jitless", "open_ms", "present_ms", "window_ms", "frame_ms",
                               "observed_ms", "exit_code"})
-    require(mode in MODES and fields["jitless"] is (mode == "jitless"))
+    require(mode in MODES + FILES and fields["jitless"] is (mode != "default"))
     end = fields["observed_ms"]
     require(type(end) is int and 0 <= end <= DEADLINE * 1000)
     status = fields["exit_code"]
@@ -55,6 +63,7 @@ def checked(raw, mode):
         require(type(group) is dict and group.keys() <= set(allowed))
         require(all(type(t) is int and 0 <= t <= end for t in group.values()))
     require("program" in fields["open_ms"])
+    require(not fields["open_ms"].keys() & set(guest.OMIT[layout(mode)]))
     profile = fields["present_ms"]
     require(not profile or "configuration" in profile)
     require(not (profile.keys() - {"configuration"}) or "profile" in profile)
@@ -100,11 +109,13 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("base", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--files", action="store_true")
     args = parser.parse_args()
+    modes = FILES if args.files else MODES
     args.output.mkdir(parents=True)
     with tempfile.TemporaryDirectory() as tmp:
-        initrd = image.prepare(Path(tmp), args.base)
-        results = [boot(args.base, initrd, mode, args.output) for mode in MODES]
+        images = image.prepare(Path(tmp), args.base, map(layout, modes))
+        results = [boot(args.base, images[layout(mode)], mode, args.output) for mode in modes]
         if not all(results):
             raise SystemExit("incomplete Linux reference")
 

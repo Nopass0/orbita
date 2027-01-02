@@ -1,6 +1,11 @@
 name: Discord on isolated Linux (reference only)
 on:
   workflow_dispatch:
+    inputs:
+      compare_files:
+        description: Compare the origin file set with and without the original crash reporter
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -31,7 +36,8 @@ jobs:
         timeout-minutes: 14
         run: |
           PYTHONPATH=scripts /usr/bin/python3 -B -m discord_linux.run \
-            "$RUNNER_TEMP/linux-base" target/discord-linux-control
+            "$RUNNER_TEMP/linux-base" target/discord-linux-control \
+            ${{ inputs.compare_files && '--files' || '' }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
@@ -43,3 +49,7 @@ jobs:
             target/discord-linux-control/default.png
             target/discord-linux-control/jitless.json
             target/discord-linux-control/jitless.png
+            target/discord-linux-control/files.json
+            target/discord-linux-control/files.png
+            target/discord-linux-control/files_crashpad.json
+            target/discord-linux-control/files_crashpad.png

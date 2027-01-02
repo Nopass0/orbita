@@ -111,14 +111,39 @@ class Observation(unittest.TestCase):
             run.checked(receipt(window_ms=10, frame_ms=9, frame=sample), "default")
 
     def test_two_boot_modes_never_share_a_disk_or_a_network_card(self):
-        for mode in run.MODES:
+        for mode in run.MODES + run.FILES:
             for accel in ("kvm", "tcg"):
                 args = run.command(Path("base"), "ram", mode, accel)
                 self.assertEqual(args[args.index("-nic") + 1], "none")
                 self.assertIn("-nodefaults", args)
-                self.assertTrue(args[-1].endswith(str(int(mode == "jitless"))))
+                self.assertTrue(args[-1].endswith(str(int(mode != "default"))))
                 for option in ("-net", "-netdev", "-drive", "-device", "-fsdev", "-virtfs"):
                     self.assertNotIn(option, args)
+
+    def test_file_pair_only_differs_in_crash_reporter_and_always_keeps_sandbox(self):
+        complete = dict(image.PINS)
+        first, second = (image.selected(complete, mode) for mode in run.FILES)
+        self.assertEqual(second.keys() ^ first.keys(), {"chrome_crashpad_handler"})
+        self.assertNotIn("chrome_crashpad_handler", first)
+        self.assertIn("chrome-sandbox", first)
+        self.assertIn("updater.node", first)
+        for mode, group in zip(run.FILES, (first, second), strict=True):
+            self.assertEqual({k for k, name in guest.WATCH.items() if name not in group},
+                             set(guest.OMIT[mode]))
+            self.assertIn("reference_layout=" + mode, run.command(Path("base"), "ram", mode, "tcg")[-1])
+        del complete["chrome-sandbox"]
+        with self.assertRaises(ValueError):
+            image.selected(complete, "files")
+
+    def test_missing_or_inconsistent_file_comparison_is_not_accepted(self):
+        base = dict(jitless=True, layout="files")
+        self.assertTrue(run.checked(receipt(**base), "files")[0]["jitless"])
+        with self.assertRaises(ValueError):
+            run.checked(receipt(**base), "files_crashpad")
+        with self.assertRaises(ValueError):
+            run.checked(receipt(**base, open_ms={"program": 1, "crash_reporter": 9}), "files")
+        with self.assertRaises(ValueError):
+            run.checked(receipt(**base), "jitless")
 
 
 class Packaging(unittest.TestCase):

@@ -70,11 +70,27 @@ def validated(raw):
     return files
 
 
-def append(raw, output):
+def selected(files, layout):
+    if layout == "full":
+        return files
+    if layout not in ("files", "files_crashpad"):
+        raise ValueError("unsupported file comparison")
+    # Match the origin-plus-addon trial, preserving the official Linux
+    # sandbox helper in both boots. Only the crash reporter differs.
+    allowed = {release.NAME, release.LIBRARY, release.ADDON, "chrome-sandbox",
+               *release.assets(origin=True)}
+    if layout == "files_crashpad":
+        allowed.add("chrome_crashpad_handler")
+    if not allowed <= files.keys():
+        raise ValueError("missing comparison member")
+    return {k: v for k, v in files.items() if k in allowed}
+
+
+def append(raw, output, layout="full"):
     # Construct a newc stream directly. Only the disposable guest kernel
     # interprets these modes. The original, separately pinned sandbox
     # helper has its normal root-owned installation mode inside Linux.
-    files = validated(raw)
+    files = selected(validated(raw), layout)
     prefix = PurePosixPath("opt/Discord")
     directories = set()
     serial = 0
@@ -107,14 +123,19 @@ def append(raw, output):
     record("TRAILER!!!", 0)
 
 
-def prepare(work, base):
+def prepare(work, base, layouts):
     source = release.fetch(work)
-    image = work / "guest.gz"
-    with tempfile.TemporaryFile(dir=work) as raw, image.open("xb") as out:
+    images = {}
+    with tempfile.TemporaryFile(dir=work) as raw:
         if client.unpack(source, raw) != 281136128:
             raise ValueError("unexpected unpacked size")
-        with (base / "base.gz").open("rb") as linux:
-            shutil.copyfileobj(linux, out)
-        with gzip.GzipFile(mode="wb", fileobj=out, compresslevel=1, mtime=0) as vendor:
-            append(raw, vendor)
-    return image
+        for layout in dict.fromkeys(layouts):
+            path = work / f"guest-{len(images)}.gz"
+            raw.seek(0)
+            with path.open("xb") as out:
+                with (base / "base.gz").open("rb") as linux:
+                    shutil.copyfileobj(linux, out)
+                with gzip.GzipFile(mode="wb", fileobj=out, compresslevel=1, mtime=0) as vendor:
+                    append(raw, vendor, layout)
+            images[layout] = path
+    return images
