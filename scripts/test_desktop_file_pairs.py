@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 import gui_fixture
 
-from desktop_file_pairs import ORDERS, measure, summary
+from desktop_file_pairs import ORDERS, mapping, measure, summary
 
 
 class StackProfiles(unittest.TestCase):
@@ -95,6 +95,46 @@ class ColdPairs(unittest.TestCase):
                     measure(args)
             self.assertEqual(json.loads((args.out / "cold.json").read_text()), summary(self.rows))
             self.assertFalse((args.out / "comparison.json").exists())
+
+    def test_image_profiles_keep_both_stacks_equal(self):
+        rows = []
+        for n, mode, record in self.rows:
+            for row in record.values():
+                row.update(initial_bytes=32768, committed_bytes=32768)
+            rows.append((n, "baseline" if mode == "eager" else "compact", record))
+        result = summary(rows, image=True)
+        self.assertEqual(result["Linux"]["setup_us"]["compact_minus_baseline"], [-1, -2, -3, -4])
+        self.assertEqual(result["Windows"]["install_us"]["median"]["baseline"], 90)
+        with self.assertRaises(ValueError):
+            summary(rows)
+        rows[0][2]["Linux"].update(initial_bytes=2 << 20, committed_bytes=2 << 20)
+        with self.assertRaisesRegex(ValueError, "inconsistent"):
+            summary(rows, image=True)
+
+    def test_image_installation_must_match_the_linux_process_and_program(self):
+        command = ("native: ORBIMG console bytes=1787 regions=3\n"
+                   "v2-stack: pid=1 initial_bytes=32768 committed_bytes=425984 faults=2\n")
+        root = ("v2-root: pid=1 tables=3 supervisor_2m=8 fixed=1\n"
+                "v2-fixed: pid=1 tables=1 shadows=512\n"
+                "v2-image: pid=1 regions=3 pages=4 image_flushes=1\n")
+        returned = "native: Linux ring3 pid=1 calls=32 exit=0\n"
+        log = command + root + returned
+        row = dict(pid=1)
+        mapping(command + returned, row, False)
+        self.assertEqual(row, dict(pid=1))
+        mapping(log, row, True)
+        self.assertEqual(row, dict(pid=1, fixed_shadows=512, image_pages=4, image_regions=3))
+        with self.assertRaises(ValueError):
+            mapping(log, row, False)
+        for bad in [command + returned, command + root + root + returned, root, command + root,
+                    log.replace("regions=3 pages", "regions=2 pages"),
+                    log.replace("shadows=512", "shadows=513"),
+                    log.replace("image_flushes=1", "image_flushes=2"),
+                    log.replace("image: pid=1", "image: pid=2"),
+                    log.replace("pages=4", "pages=2"), log.replace("pages=4", "pages=513"),
+                    log.replace("native: Linux", "native: Windows")]:
+            with self.assertRaises(ValueError):
+                mapping(bad, row, True)
 
     def test_sign_and_pairing(self):
         result = summary(self.rows)

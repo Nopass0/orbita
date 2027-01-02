@@ -1,4 +1,4 @@
-"""Measure setup of fresh Linux and raw PE processes under both stack policies."""
+"""Measure setup of fresh Linux and raw PE processes under paired stack or image policies."""
 import argparse
 import hashlib
 import json
@@ -10,16 +10,45 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 MODES = ("eager", "demand")
+IMAGES = ("baseline", "compact")
 # Reverse order within each successive pair to distribute machine drift.
 ORDERS = (MODES, MODES[::-1]) * 2
+IMAGE_ORDERS = (IMAGES, IMAGES[::-1]) * 2
 BASE = ["--raw-pe", "--win-paths", "--win-args", "tabs"]
 PROBE = ["--win-module", "--win-find", "mixed", "--win-offsets", "--allocate",
          "--timestamps", "--win-info", "--win-resize", "--win-tree"]
 
 
-def summary(records):
+def mapping(log, row, compact):
+    """Check the installation of the sole Linux command on this boot."""
+    markers = ("v2-root:", "v2-fixed:", "v2-image:")
+    if any(log.count(tag) != int(compact) for tag in markers):
+        raise ValueError("unexpected command mapping records")
+    if not compact:
+        return
+    lines = log.splitlines()
+    pid = row["pid"]
+    root = f"v2-root: pid={pid} tables=3 supervisor_2m=8 fixed=1"
+    if lines.count(root) != 1:
+        raise ValueError("missing private command root")
+    pos = lines.index(root)
+    if (pos < 2 or pos + 3 >= len(lines) or not lines[pos - 1].startswith(f"v2-stack: pid={pid} ")
+            or not lines[pos + 3].startswith(f"native: Linux ring3 pid={pid} ")):
+        raise ValueError("wrong installation boundary")
+    program = re.fullmatch(r"native: ORBIMG console bytes=[1-9]\d* regions=([1-9]\d*)", lines[pos - 2])
+    table = re.fullmatch(rf"v2-fixed: pid={pid} tables=1 shadows=(0|[1-9]\d{{0,2}})", lines[pos + 1])
+    image = re.fullmatch(rf"v2-image: pid={pid} regions=([1-9]\d*) pages=([1-9]\d*) image_flushes=1",
+                         lines[pos + 2])
+    if (not program or not table or not image or int(table[1]) > 512 or program[1] != image[1]
+            or not 1 <= int(image[1]) <= int(image[2]) <= 512):
+        raise ValueError("invalid single-table image")
+    row.update(image_pages=int(image[2]), image_regions=int(image[1]), fixed_shadows=int(table[1]))
+
+
+def summary(records, *, image=False):
     """Fail closed if a cold boot, program, argument or memory check is missing."""
-    expected = [(n, mode) for n, order in enumerate(ORDERS, 1) for mode in order]
+    modes, orders = (IMAGES, IMAGE_ORDERS) if image else (MODES, ORDERS)
+    expected = [(n, mode) for n, order in enumerate(orders, 1) for mode in order]
     if [(n, mode) for n, mode, _ in records] != expected:
         raise ValueError("missing or reordered pair")
     challenges = set()
@@ -34,7 +63,7 @@ def summary(records):
                 or not re.fullmatch("[a-f0-9]{16}", words[0]) or words[0] in challenges):
             raise ValueError("unverified PE path or repeated challenge")
         challenges.add(words[0])
-        size = 32768 if mode == "demand" else 2 << 20
+        size = 2 << 20 if mode == "eager" else 32768
         for app in ("Linux", "Windows"):
             row = result[app]
             if (row["exit"] != 0 or row["faults"] != 0 or row["initial_bytes"] != size
@@ -46,10 +75,11 @@ def summary(records):
     for app in ("Linux", "Windows"):
         report[app] = {}
         for field in ("setup_us", "install_us", "load_ms", "run_ms"):
-            series = {mode: [r[app][field] for _, m, r in records if m == mode] for mode in MODES}
+            series = {mode: [r[app][field] for _, m, r in records if m == mode] for mode in modes}
             diff = [b - a for a, b in zip(*series.values())]
             report[app][field] = dict(samples=series, median={k: median(v) for k, v in series.items()},
-                                      demand_minus_eager=diff, median_difference=median(diff))
+                                      median_difference=median(diff))
+            report[app][field][f"{modes[1]}_minus_{modes[0]}"] = diff
     return report
 
 
@@ -61,36 +91,52 @@ def digest(path):
 def measure(args):
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=False)
-    paths = {k: getattr(args, k).resolve() for k in (*MODES, "plain", "probe")}
+    image = bool(getattr(args, "compact", None))
+    modes, orders = (IMAGES, IMAGE_ORDERS) if image else (MODES, ORDERS)
+    paths = {k: getattr(args, k).resolve() for k in (*modes, "plain", "probe")}
     pins = {k: digest(v) for k, v in paths.items()}
     if len(set(pins.values())) != 4:
         raise ValueError("expected distinct kernels and command disks")
     (out / "inputs.json").write_text(json.dumps(pins, indent=2) + "\n")
 
+    mappings = {}
     def boot(number, mode, probe=False):
         label = f"{number}-{mode}"
         dest = out / label
         disk = "probe" if probe else "plain"
+        stack = "demand" if image else mode
         subprocess.run(["bash", HERE / "qemu-ci-cpu.sh", "kvm"], check=True)
         subprocess.run([sys.executable, "-B", HERE / "qemu-desktop-files.py",
                         "--efi", paths[mode], "--pkg", paths[disk], "--cpu-accelerator", "kvm",
                         "--out", dest, *BASE, *(PROBE + ["--reboot"] if probe else []),
-                        "--stack-profile", mode if probe else "plain-" + mode],
+                        "--stack-profile", stack if probe else "plain-" + stack],
                        check=True, timeout=350)
         if digest(paths[disk]) != pins[disk] or digest(paths[mode]) != pins[mode]:
             raise ValueError(f"input changed during {label}")
-        return json.loads((dest / "desktop-files.json").read_text())
+        result = json.loads((dest / "desktop-files.json").read_text())
+        if image:
+            mapping((dest / "serial.log").read_text(errors="replace"), result["Linux"], mode == "compact")
+            if probe:
+                mapping((dest / "reboot.log").read_text(errors="replace"), result["LinuxReader"], mode == "compact")
+            if mode == "compact":
+                mappings[label] = {
+                    app: {key: result[app][key] for key in ("image_pages", "image_regions", "fixed_shadows")}
+                    for app in ("Linux", "LinuxReader") if app in result
+                }
+        return result
 
-    rows = [(n, m, boot(n, m)) for n, order in enumerate(ORDERS, 1) for m in order]
-    comparison = summary(rows)
+    rows = [(n, m, boot(n, m)) for n, order in enumerate(orders, 1) for m in order]
+    comparison = summary(rows, image=image)
     # Preserve the completed cold measurements independently. Never claim
     # a successful reboot or publish comparison.json before both readers.
     (out / "cold.json").write_text(json.dumps(comparison, indent=2) + "\n")
-    for mode in MODES:
+    for mode in modes:
         if "LinuxReader" not in boot("growth", mode, probe=True):
             raise ValueError("missing independent reader after reboot")
-    report = dict(accelerator="kvm", cpus=1, memory_mib=1536, orders=ORDERS,
+    report = dict(accelerator="kvm", cpus=1, memory_mib=1536, orders=orders,
                   pairs=comparison, hashes=pins)
+    if image:
+        report["compact_mappings"] = mappings
     text = json.dumps(report, indent=2) + "\n"
     (out / "comparison.json").write_text(text)
     print(text)
@@ -98,6 +144,11 @@ def measure(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    for flag in (*MODES, "plain", "probe", "out"):
+    for flag in ("plain", "probe", "out"):
         parser.add_argument("--" + flag, type=Path, required=True)
-    measure(parser.parse_args())
+    for flag in (*MODES, *IMAGES):
+        parser.add_argument("--" + flag, type=Path)
+    args = parser.parse_args()
+    if {name for name in (*MODES, *IMAGES) if getattr(args, name)} not in (set(MODES), set(IMAGES)):
+        parser.error("compare --eager with --demand or --baseline with --compact")
+    measure(args)

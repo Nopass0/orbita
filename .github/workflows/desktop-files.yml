@@ -1,5 +1,12 @@
 name: Native Linux and Win64 file timings
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      comparison:
+        type: choice
+        description: Compare stack allocation or fixed image installation
+        options: [stack, image]
+        default: stack
 
 permissions:
   contents: read
@@ -8,6 +15,8 @@ jobs:
   cold:
     runs-on: ubuntu-24.04
     timeout-minutes: 55
+    env:
+      COMPARISON: ${{ inputs.comparison }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -24,7 +33,7 @@ jobs:
             qemu-system-x86 ovmf acl mtools dosfstools ffmpeg binutils clang lld
           bash scripts/qemu-ci-cpu.sh kvm
           PYTHONPATH=scripts python3 -B -m unittest test_desktop_files test_desktop_file_pairs
-      - name: Build both stacks and one copy of each program disk
+      - name: Build both kernels and one copy of each program disk
         run: |
           cargo build --release --locked -p orbita-build
           cargo build --release --locked -p orbita-build --example gui_workflow_disk
@@ -33,17 +42,28 @@ jobs:
           python3 -B scripts/fixtures/desktop-files/build.py --out target/probe "${common[@]}" \
             --win-module --win-find mixed --win-offsets --allocate --timestamps --win-times \
             --win-info --win-resize --win-tree --stack-probe
-          for mode in eager demand; do
-            stack=test-v2-stack-profile
-            if [[ $mode == demand ]]; then stack=test-v2-stack; fi
+          case "$COMPARISON" in
+            stack) modes=(eager demand) ;;
+            image) modes=(baseline compact) ;;
+            *) exit 2 ;;
+          esac
+          for mode in "${modes[@]}"; do
+            case "$mode" in
+              eager) stack=test-v2-stack-profile ;;
+              demand|baseline) stack=test-v2-stack ;;
+              compact) stack=test-v2-stack,test-v2-image ;;
+            esac
             RUSTFLAGS="-D warnings" cargo kernel --locked --no-default-features \
               --features "v8-browser,test-kit,$stack"
             cp target/x86_64-orbita-uefi/release/orbita-kernel.efi "target/$mode.efi"
           done
       - name: Four alternating pairs and two file exchanges across reboot
         run: |
-          python3 -B scripts/desktop_file_pairs.py \
-            --eager target/eager.efi --demand target/demand.efi \
+          kernels=(--eager target/eager.efi --demand target/demand.efi)
+          if [[ $COMPARISON == image ]]; then
+            kernels=(--baseline target/baseline.efi --compact target/compact.efi)
+          fi
+          python3 -B scripts/desktop_file_pairs.py "${kernels[@]}" \
             --plain target/plain/desktop-pe.img --probe target/probe/desktop-pe.img \
             --out target/file-proof
       - name: Convert terminal screenshots
