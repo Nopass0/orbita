@@ -386,7 +386,18 @@ impl Status<'_> {
                 pending,
             } => {
                 rows.push(format!("onCreate × {providers}"));
-                format!("Application.onCreate #{method} → #{pending}")
+                let detail = format!("Application.onCreate #{method} → #{pending}");
+                let count = detail.chars().count();
+                if count <= columns {
+                    detail
+                } else if count - 2 <= columns {
+                    format!("Application.onCreate #{method}→#{pending}")
+                } else if columns >= "Application.onCreate".len() {
+                    rows.push(String::from("Application.onCreate"));
+                    format!("#{method} → #{pending}")
+                } else {
+                    detail
+                }
             }
             StreamStop::Dependency {
                 method,
@@ -514,6 +525,14 @@ fn inherited_callback_entry_never_claims_callback_return_or_activity() {
     assert_eq!(
         status.note(Language::English, Color::WHITE, Color::BLACK).1,
         "Activity was not reached"
+    );
+    assert_eq!(
+        status.details(32),
+        ["onCreate × 4", "Application.onCreate #9446→#9492"]
+    );
+    assert_eq!(
+        status.details(26),
+        ["onCreate × 4", "Application.onCreate", "#9446 → #9492"]
     );
     let returned = StreamStop::Created;
     let completed = Status {

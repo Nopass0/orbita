@@ -7,11 +7,13 @@ import check_android_native as x86
 
 require = arm_fixture.require
 
-# Approved dark 480 x 1040 card. Verify both the onCreate count and
-# the separate warning that startup stopped before the Activity.
+# Approved dark 480 x 1040 card. Verify the provider count, the entered
+# Application.onCreate method and the warning that Activity was not reached.
+# The pending dependency is checked by the diagnostic, outside this crop.
 # These rectangles exclude action buttons, clocks and pointers.
 INSTALLED = "772def9fc085e6d1254a00d1c0ed45f0f1b64bcc0eb36ce4f37af699ff34133b"
 COMPLETE = "8609b031883646b8ece9ec70d860fb0be1268662b399706b42c36254f27cb82f"
+ENTERED = "00418c951a243d495e3af4bae8ff1f76c4c7bd742c1ccb44e5c35f3857b10335"
 STOPPED = "ed211ecbc498e8f05f1f9429af77743ebc29a8b84dea8e94c8334a0a4db9be27"
 
 
@@ -28,6 +30,7 @@ def matches(frame, expected, bounds=(26, 225, 234, 287)):
 
 def completed(frame):
     return (matches(frame, COMPLETE, (26, 225, 268, 287))
+            and matches(frame, ENTERED, (26, 298, 219, 328))
             and matches(frame, STOPPED, (24, 860, 250, 908)))
 
 
@@ -77,6 +80,8 @@ class Observations:
                       file_sha256=apk[2], certificate_sha256=cert, apk_bytes=apk[1],
                       reference_bytes=size, completed_label=COMPLETE, stopped_label=STOPPED,
                       initialized_providers=4, pending_providers=0,
+                      entered_label=ENTERED, application_callback=[1, 9446],
+                      application_on_create_entered=True, application_on_create_returned=False,
                       application_on_create=False, activity=False,
                       host_tap_to_frame_ns=dict(install=self.samples[0], open=self.samples[1:3],
                                                 unlink=self.samples[3]))

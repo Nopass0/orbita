@@ -571,7 +571,10 @@ pub(super) fn review(
     // Never abbreviate an identity to a short prefix. Wrap the 64 hex
     // digits on both narrow phones and a resized desktop window.
     let digit = cx.ui.p.measure(&text::MONO_SM, "0").max(1.);
-    let columns = (((content.w - 42.) / digit) as usize).clamp(1, s.certificate_columns);
+    // Only fingerprints use fixed-length groups. A diagnostic may use the
+    // whole text row, including the area normally left after 32 digits.
+    let line_columns = (((content.w - 42.) / digit) as usize).max(1);
+    let columns = line_columns.min(s.certificate_columns);
     let signature_rows = match signature {
         Some(Signature::V2(_)) => 1 + 64usize.div_ceil(columns),
         Some(_) => 1,
@@ -595,7 +598,7 @@ pub(super) fn review(
             0
         };
     #[cfg(feature = "stream-launch")]
-    let details = stream.map(|s| s.details(columns)).unwrap_or_default();
+    let details = stream.map(|s| s.details(line_columns)).unwrap_or_default();
     #[cfg(feature = "stream-launch")]
     let extras = extras + details.len();
     let n = s.facts.iter().count() + count + extras;

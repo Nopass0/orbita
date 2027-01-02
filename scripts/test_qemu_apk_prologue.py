@@ -340,6 +340,10 @@ class Prologue(unittest.TestCase):
             self.assertEqual("el0" in r, arm)
             self.assertEqual(r["completed_label"], retail.COMPLETE)
             self.assertEqual(r["stopped_label"], retail.STOPPED)
+            self.assertEqual(r["entered_label"], retail.ENTERED)
+            self.assertEqual(r["application_callback"], [1, 9446])
+            self.assertIs(r["application_on_create_entered"], True)
+            self.assertIs(r["application_on_create_returned"], False)
             self.assertEqual((r["initialized_providers"], r["pending_providers"]), (4, 0))
             self.assertIs(r["application_on_create"], False)
             self.assertIs(r["activity"], False)
@@ -355,9 +359,11 @@ class Prologue(unittest.TestCase):
         self.assertFalse(retail.completed(frame))
         header = sha256(bytes((268 - 26)*(287 - 225)*3)).hexdigest()
         bottom = sha256(bytes((250 - 24)*(908 - 860)*3)).hexdigest()
-        with patch.object(retail, "COMPLETE", header), patch.object(retail, "STOPPED", bottom):
+        callback = sha256(bytes((219 - 26)*(328 - 298)*3)).hexdigest()
+        with (patch.object(retail, "COMPLETE", header), patch.object(retail, "STOPPED", bottom),
+              patch.object(retail, "ENTERED", callback)):
             self.assertTrue(retail.completed(frame))
-            for x, y in [(267, 286), (249, 907)]:
+            for x, y in [(267, 286), (218, 327), (249, 907)]:
                 sample = bytearray(frame)
                 sample[3*(480*y + x)] = 1
                 self.assertFalse(retail.completed(sample))
