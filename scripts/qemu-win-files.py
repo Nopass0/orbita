@@ -125,6 +125,30 @@ def verify_output(profile, data):
         position = start + len(phrase)
 
 
+def input_profile(log, pid):
+    """Measure the GUI event, adjacent process, output layout and its exact submitted frame."""
+    fields = ("window", "sequence", "poll_us", "release_us", "approval_frame_us", "approved_us",
+              "frame_us", "begin_us", "ready_us", "drawn_us", "submitted_us")
+    records = [line for line in log.splitlines()
+               if line.startswith(("win-input:", "native: Windows ring3"))]
+    require(len(records) == 2 and records[0].startswith(f"native: Windows ring3 pid={pid} "),
+            "expected one reviewed Win64 process followed by its first output frame")
+    pattern = "win-input: " + " ".join(key + r"=([0-9]{1,20})" for key in fields)
+    match = re.fullmatch(pattern, records[1])
+    require(match, f"unexpected presentation record {records[1]!r}")
+    values = list(map(int, match.groups()))
+    require(all(value < 1 << 64 for value in values) and values[1] < (1 << 64) - 1
+            and values[2] > 0 and values[2:] == sorted(values[2:]) and values[4] < values[6],
+            "invalid Win64 input or presentation order")
+    result = dict(zip(fields, values))
+    result.update(pid=pid,
+                  release_to_present_us=result["submitted_us"] - result["release_us"],
+                  release_to_call_us=result["begin_us"] - result["release_us"],
+                  call_us=result["ready_us"] - result["begin_us"],
+                  return_to_present_us=result["submitted_us"] - result["ready_us"])
+    return result
+
+
 def root_profile(log, pid, mode):
     """One private Win64 image uses three tables and no low overlay."""
     require(mode in ("sdk", "private"), "unknown page-table policy")
@@ -170,7 +194,8 @@ def page_profile(log, pid, mode):
     return report
 
 
-def exercise(qmp, out, root, verifier, *, profile, inputs, previous=None, pages=None, root_mode=None):
+def exercise(qmp, out, root, verifier, *, profile, inputs, previous=None,
+             pages=None, root_mode=None, input_frame=False):
     serial = root / "serial.log"
     key, _, capture, persisted = actions(qmp, out, root, verifier, "stock")
     name, code, data = inputs
@@ -184,8 +209,8 @@ def exercise(qmp, out, root, verifier, *, profile, inputs, previous=None, pages=
 
     def check(complete=False):
         log = serial.read_text(errors="replace")
-        if (pages or root_mode) and not complete:
-            require(not any(marker in log for marker in ("v2-stack:", "win32-bss:", "v2-root:")),
+        if (pages or root_mode or input_frame) and not complete:
+            require(not any(marker in log for marker in ("v2-stack:", "win32-bss:", "v2-root:", "win-input:")),
                     "unexpected page records before approval")
         return process(log, complete=complete, uuid_count=uuid_count)
 
@@ -256,6 +281,12 @@ def exercise(qmp, out, root, verifier, *, profile, inputs, previous=None, pages=
     require(persisted(name) == code, "original executable changed")
     require(check(complete=True) == (pid, calls), "unexpected second process")
     WINDOW["verify_guest"](serial)
+    if input_frame:
+        timing = input_profile(serial.read_text(errors="replace"), pid)
+        with (out / "win-input.json").open("x", encoding="utf-8") as report:
+            json.dump(timing, report, indent=2)
+            report.write("\n")
+        print("FILES_WIN_INPUT_PASS", timing, flush=True)
     if root_mode:
         mapping = root_profile(serial.read_text(errors="replace"), pid, root_mode)
         with (out / "win-root.json").open("x", encoding="utf-8") as report:
@@ -280,6 +311,8 @@ if __name__ == "__main__":
     target.add_argument("--nroff", type=Path, help="original W64DevKit nroff.exe")
     target.add_argument("--xxd", type=Path, help="original W64DevKit xxd.exe")
     target.add_argument("--uuidgen", type=Path, help="original W64DevKit uuidgen.exe")
+    parser.add_argument("--input-frame", action="store_true",
+                        help="require the test-win-input release-to-presentation timing")
     parser.add_argument("--win-root", choices=("sdk", "private"),
                         help="require the baseline or private page-table profile on any Win64 command")
     parser.add_argument("--uuid-pages", choices=("eager", "demand"),
@@ -297,5 +330,6 @@ if __name__ == "__main__":
         work = Path(temp).resolve()
         inputs = prepare(work, args.nroff or args.xxd or args.uuidgen, profile, args.manual)
         run(args, lambda *a: exercise(*a, profile=profile, inputs=inputs,
-                                      previous=previous, pages=args.uuid_pages, root_mode=args.win_root),
+                                      previous=previous, pages=args.uuid_pages,
+                                      root_mode=args.win_root, input_frame=args.input_frame),
             cpus=2, seed=f"seed-files-{profile}={work}")

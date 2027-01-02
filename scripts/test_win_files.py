@@ -219,5 +219,33 @@ class StockWindowsRoot(unittest.TestCase):
             check(self.stack + self.root, 5, "sdk")
 
 
+class StockWindowsInput(unittest.TestCase):
+    record = ("win-input: window=17 sequence=40 poll_us=1 release_us=2 approval_frame_us=3 "
+              "approved_us=4 frame_us=5 begin_us=6 ready_us=7 drawn_us=8 submitted_us=9\n")
+
+    def test_frame_is_distinct_from_launcher_and_journal_time(self):
+        report = files["input_profile"](BOOT + EVENT + self.record, 5)
+        self.assertEqual((report["window"], report["sequence"], report["pid"]), (17, 40, 5))
+        self.assertEqual(report["release_to_present_us"], 7)
+        self.assertEqual((report["release_to_call_us"], report["call_us"],
+                          report["return_to_present_us"]), (4, 1, 2))
+
+    def test_no_window_or_event_can_substitute_for_the_completed_command(self):
+        for bad in (self.record, EVENT, self.record + EVENT, EVENT * 2 + self.record,
+                    EVENT + self.record * 2, EVENT.replace("pid=5", "pid=50") + self.record,
+                    EVENT + self.record.replace("window=17", "window=-1")):
+            with self.subTest(log=bad), self.assertRaises(RuntimeError):
+                files["input_profile"](bad, 5)
+
+    def test_rejects_invalid_clocks_or_reversed_drawing(self):
+        for bad in ("poll_us=0", "release_us=4", "approval_frame_us=1", "frame_us=3",
+                    "approved_us=8", "ready_us=5", "drawn_us=6", "submitted_us=7",
+                    "begin_us=-1", "window=18446744073709551616", "sequence=18446744073709551615"):
+            key = bad.partition("=")[0] + "="
+            before = next(part for part in self.record.split() if part.startswith(key))
+            with self.subTest(record=bad), self.assertRaises(RuntimeError):
+                files["input_profile"](EVENT + self.record.replace(" " + before, " " + bad), 5)
+
+
 if __name__ == "__main__":
     unittest.main()
