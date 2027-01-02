@@ -2,7 +2,8 @@
 //! fields. Matcher cursors and string snapshots are local to one event.
 use super::*;
 use crate::dex::RegexOp;
-use engine::{Matcher, Mode, Program as Compiled, Scratch, Span};
+pub(super) use engine::{Matcher, Span};
+use engine::{Mode, Program as Compiled, Scratch};
 
 mod engine;
 #[cfg(test)]
@@ -140,6 +141,37 @@ impl State {
             }
             (Full, [Handle(id)]) => b.regex.run(&self.regex, *id, Mode::Matches, None)?,
             (LookingAt, [Handle(id)]) => b.regex.run(&self.regex, *id, Mode::LookingAt, None)?,
+            (Region, [Handle(id), Int(start), Int(end)]) => {
+                b.regex
+                    .matchers
+                    .get_mut(usize::from(*id))
+                    .ok_or(Bad)?
+                    .1
+                    .set_region(
+                        usize::try_from(*start).map_err(|_| Bad)?,
+                        usize::try_from(*end).map_err(|_| Bad)?,
+                    )?;
+                Handle(*id)
+            }
+            (RegionStart | RegionEnd, [Handle(id)]) => {
+                let range = b
+                    .regex
+                    .matchers
+                    .get(usize::from(*id))
+                    .ok_or(Bad)?
+                    .1
+                    .region();
+                Int(if op == RegionStart {
+                    range.start
+                } else {
+                    range.end
+                } as i32)
+            }
+            (ResetInput, [Handle(id), text]) => {
+                let input = self.match_input(p, *text, b)?;
+                b.regex.matchers.get_mut(usize::from(*id)).ok_or(Bad)?.1 = input;
+                Handle(*id)
+            }
             (Reset, [Handle(id)]) => {
                 b.regex
                     .matchers

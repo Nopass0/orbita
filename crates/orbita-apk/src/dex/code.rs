@@ -142,12 +142,22 @@ impl Compiler<'_> {
                 0x04 => long(Long::Move(x()?, y()?))?,
                 0x05 => long(Long::Move(a()?, self.reg(take()?)?))?,
                 0x06 if high == 0 => long(Long::Move(self.reg(take()?)?, self.reg(take()?)?))?,
-                0x0a if matches!(
-                    ops.last(), Some(Op::Invoke { target: Call::Window(WindowOp::Get), .. })
+                0x0a | 0x0c if matches!(
+                    ops.last(), Some(Op::Invoke { target: Call::Window(op), .. })
+                    if (*op == WindowOp::Get) != (code == 0x0c)
                 ) => return Err(Bad),
                 0x0a | 0x0c if matches!(
                     ops.last(), Some(Op::Invoke { target: Call::Regex(op), .. })
                     if op.object() != (code == 0x0c)
+                ) => return Err(Bad),
+                0x0a | 0x0c if matches!(
+                    ops.last(), Some(Op::Invoke { target: Call::Drawing(op), .. })
+                    if op.object() != (code == 0x0c)
+                ) => return Err(Bad),
+                0x0c if matches!(
+                    ops.last(), Some(Op::Invoke {
+                        target: Call::Camera(CameraOp::Width | CameraOp::Height | CameraOp::Pixel), ..
+                    })
                 ) => return Err(Bad),
                 0x0a | 0x0c if matches!(
                     ops.last(), Some(Op::Invoke { target: Call::JavaUri(op), .. })
@@ -155,7 +165,11 @@ impl Compiler<'_> {
                 ) => return Err(Bad),
                 0x0a | 0x0c if matches!(
                     ops.last(), Some(Op::Invoke { target: Call::Sensor(op), .. })
-                    if matches!(op, SensorOp::Default | SensorOp::StringType) != (code == 0x0c)
+                    if matches!(op, SensorOp::Default | SensorOp::StringType | SensorOp::Name) != (code == 0x0c)
+                ) => return Err(Bad),
+                0x0a | 0x0c if matches!(
+                    ops.last(), Some(Op::Invoke { target: Call::Vector(op), .. })
+                    if op.object() != (code == 0x0c)
                 ) => return Err(Bad),
                 0x0a | 0x0c if matches!(
                     ops.last(), Some(Op::Invoke { target: Call::Decimal(op), .. })
@@ -404,6 +418,8 @@ impl Compiler<'_> {
                         Op::ClipboardCast(a()?)
                     } else if matches!(target, STRING | CHAR_SEQUENCE) {
                         Op::StringCast(a()?)
+                    } else if !_startup && target == "[F" {
+                        Op::FloatArrayCast(a()?)
                     } else if !_startup && target == STRING_ARRAY {
                         Op::StringArrayCast(a()?)
                     } else if !_startup && target == collections::LINKED_MAP {
@@ -436,6 +452,8 @@ impl Compiler<'_> {
                         Op::PackageCast(a()?)
                     } else if target == camera::BITMAP {
                         Op::BitmapCast(a()?)
+                    } else if let Some(kind) = Graphic::class(target) {
+                        Op::GraphicCast(a()?, kind)
                     } else if let Some(kind) = Component::from_class(target) {
                         Op::ComponentCast(a()?, kind)
                     } else {
@@ -562,6 +580,11 @@ impl Compiler<'_> {
                         Op::NewDownload(a()?)
                     } else if ty == java_uri::CLASS {
                         Op::NewJavaUri(a()?)
+                    } else if let Some(kind) = Graphic::class(ty) {
+                        if kind == Graphic::Bitmap {
+                            return Err(Bad);
+                        }
+                        Op::NewGraphic(a()?, kind)
                     } else if ty == notifications::CHANNEL {
                         Op::NewChannel(a()?)
                     } else if ty == notifications::BUILDER {
@@ -621,6 +644,7 @@ impl Compiler<'_> {
                     match ty {
                         Some("[B") => Op::NewBytes(x()?, y()?),
                         Some("[C") => Op::NewChars(x()?, y()?),
+                        Some("[F") if linked.is_some() => Op::NewFloats(x()?, y()?),
                         Some("[I") if member.is_some() => Op::NewInts(x()?, y()?),
                         Some("[I") if linked.is_some() => Op::NewIntArray(x()?, y()?),
                         Some(STRING_ARRAY) => {
@@ -637,6 +661,11 @@ impl Compiler<'_> {
                 0x44 => {
                     let pair = take()?;
                     Op::GetInt(a()?, self.reg(pair & 255)?, self.reg(pair >> 8)?)
+                }
+                0x45 => {
+                    let pair = take()?;
+                    self.reg(high + 1)?;
+                    Op::GetDouble(a()?, self.reg(pair & 255)?, self.reg(pair >> 8)?)
                 }
                 0x46 => {
                     let pair = take()?;
@@ -755,11 +784,17 @@ impl Compiler<'_> {
                         (0x60, Field::Static(n)) => Op::Const(a()?, *n),
                         (0x63, Field::StaticBoolean(n)) => Op::Const(a()?, i32::from(*n)),
                         (0x62, Field::Strings(Some(slot))) => Op::StaticArray(a()?, *slot),
+                        (0x62, Field::Doubles(Some(slot)))
+                            if self.field_owners.get(usize::from(index)) == Some(&self.owner) =>
+                        {
+                            Op::StaticDoubles(a()?, *slot)
+                        }
                         (0x62, Field::Literal(index)) => Op::Label(a()?, *index),
                         (0x62, Field::Device(field)) => Op::Device(a()?, *field),
                         (0x62, Field::Utf8) => Op::Utf8(a()?),
                         (0x62, Field::RootLocale) => Op::RootLocale(a()?),
                         (0x62, Field::UsLocale) => Op::UsLocale(a()?),
+                        (0x62, Field::DrawingConstant(k)) => Op::DrawingConstant(a()?, *k),
                         (0x62, Field::Label(s)) => Op::Platform(a()?, s),
                         _ => return Err(Bad),
                     }
@@ -820,14 +855,13 @@ impl Compiler<'_> {
                         ops.push(Op::SensorRead { dst: x()?, actor: y()?, member });
                         continue;
                     }
-                    let Some(&Field::MemberLong(class, _)) = self.fields.get(usize::from(field))
-                    else {
+                    if self.field_owners.get(usize::from(field)) != Some(&self.owner) {
                         return Err(Bad);
-                    };
-                    if member != Some(&class)
-                        || self.field_owners.get(usize::from(field)) != Some(&self.owner)
-                    {
-                        return Err(Bad);
+                    }
+                    match self.fields.get(usize::from(field)) {
+                        Some(Field::MemberLong(class, _)) if member == Some(class) => {}
+                        Some(Field::Wide) if member.is_none() => {}
+                        _ => return Err(Bad),
                     }
                     self.reg(u16::from(x()?) + 1)?;
                     Op::Field {
@@ -845,7 +879,17 @@ impl Compiler<'_> {
                         return Err(Error::Framework);
                     }
                     let ty = self.fields.get(usize::from(field)).ok_or(Bad)?;
-                    if let Field::SensorEvent(member) = *ty {
+                    if let Field::GraphicMember(member) = *ty {
+                        if !matches!(code, 0x52 | 0x59) {
+                            return Err(Bad);
+                        }
+                        Op::GraphicAccess {
+                            reg: x()?,
+                            actor: y()?,
+                            member,
+                            write: code == 0x59,
+                        }
+                    } else if let Field::SensorEvent(member) = *ty {
                         if code != member.opcode() {
                             return Err(Bad);
                         }
@@ -916,13 +960,17 @@ impl Compiler<'_> {
                                     | Field::Utf8
                                     | Field::RootLocale
                                     | Field::UsLocale
+                                    | Field::DrawingConstant(_)
+                                    | Field::GraphicMember(_)
                                     | Field::Device(_)
                                     | Field::Label(_)
                                     | Field::Literal(_)
                                     | Field::Strings(_)
+                                    | Field::Doubles(_)
+                                    | Field::Wide
                             )
                             || match ty {
-                                Field::MemberInt(..) => !matches!(code, 0x52 | 0x59),
+                                Field::MemberInt(..) | Field::MutableInt(..) => !matches!(code, 0x52 | 0x59),
                                 Field::Int => matches!(code, 0x54 | 0x5b),
                                 Field::Float => !matches!(code, 0x52 | 0x59),
                                 _ => !matches!(code, 0x54 | 0x5b),
@@ -1063,6 +1111,7 @@ impl Compiler<'_> {
                     if match info.call {
                         Call::Character(op) => !op.accepts(code),
                         Call::Decimal(_) => !matches!(code, 0x71 | 0x77),
+                        Call::Vector(op) => !op.accepts(code),
                         Call::Bytes(ByteOp::BufferInit) => !matches!(code, 0x70 | 0x76),
                         Call::Bytes(
                             ByteOp::BufferWriteByte
@@ -1112,6 +1161,10 @@ impl Compiler<'_> {
                             } else {
                                 !matches!(code, 0x6e | 0x74)
                             }
+                        }
+                        Call::Drawing(op) => !op.accepts(code),
+                        Call::Camera(CameraOp::Display | CameraOp::Width | CameraOp::Height | CameraOp::Pixel) => {
+                            !matches!(code, 0x6e | 0x74)
                         }
                         Call::Drop(DropOp::Query) => code != 0x74 || argc != 6,
                         Call::Instance(_, _, InstanceResult::RecordInit) => {
@@ -1200,16 +1253,32 @@ impl Compiler<'_> {
                                 info.call,
                                 Call::Drop(DropOp::Query)
                                     | Call::Instance(_, _, InstanceResult::RecordInit)
-                            ))
+                            )
+                            && !matches!(info.call, Call::Drawing(op) if op.range() == Some(argc)))
                         || argc != info.argc
                         || (!array && argc > self.outs)
                         || info.is_static != (array || matches!(code, 0x71 | 0x77))
                     {
                         return Err(Bad);
                     }
-                    // Only the exact query descriptor can consume six registers.
-                    // Keep general invocation and local method limits unchanged.
-                    if info.call == Call::Drop(DropOp::Query) {
+                    // Range-only Canvas calls stay separate from the
+                    // general five-register invocation and local method ABI.
+                    if let Call::Drawing(op) = info.call
+                        && let Some(words) = op.range()
+                    {
+                        let first = self.reg(packed)?;
+                        self.reg(packed.checked_add(u16::from(words - 1)).ok_or(Bad)?)?;
+                        let width = self
+                            .widths
+                            .get(self.methods[usize::from(method)].signature)
+                            .ok_or(Bad)?;
+                        if code != 0x74 || argc != words || width.result
+                            || width.pairs(false) != 0 || info.returns
+                        {
+                            return Err(Bad);
+                        }
+                        Op::DrawRange(first, op)
+                    } else if info.call == Call::Drop(DropOp::Query) {
                         let first = self.reg(packed)?;
                         self.reg(packed.checked_add(5).ok_or(Bad)?)?;
                         let width = self
@@ -1402,7 +1471,14 @@ impl Compiler<'_> {
                     target: Call::Instance(class, _, result),
                     ..
                 } if !result.constructor() || member != Some(&class) => {
-                    return Err(Bad);
+                    // A saved-state branch may merge at a private object's
+                    // constructor. The screen verifier checks the complete
+                    // allocation region, both incoming paths and the store.
+                    if linked.is_none() || result != InstanceResult::Init
+                        || !self.fields.contains(&Field::CreatedInstance(class))
+                    {
+                        return Err(Bad);
+                    }
                 }
                 _ => {}
             }
@@ -1815,7 +1891,7 @@ mod tests {
     }
 
     #[test]
-    fn query_is_the_only_six_word_invoke_and_requires_a_checked_virtual_range() {
+    fn query_and_drawing_six_word_calls_require_a_checked_virtual_range() {
         let proto = Proto {
             descriptor: "(Landroid/net/Uri;[Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;)Landroid/database/Cursor;".into(),
             count: 5,
@@ -1826,7 +1902,7 @@ mod tests {
         assert_eq!(query.argc, 6);
         assert!(Target::framework(owner, false, "delete", &proto).is_err());
         assert!(Target::framework("Landroid/content/Context;", false, "query", &proto).is_err());
-        let compile = |target, outs, words: &[u16]| {
+        let compile = |target: Target, outs, words: &[u16]| {
             let bytes = words
                 .iter()
                 .flat_map(|w| w.to_le_bytes())
@@ -1852,7 +1928,10 @@ mod tests {
                 words: &bytes,
                 registers: 8,
                 outs,
-                types: &[owner],
+                types: &[match target.call {
+                    Call::Drawing(_) => "Landroid/graphics/Canvas;",
+                    _ => owner,
+                }],
                 targets: &[target],
                 fields: &[],
                 strings: &[],
@@ -1880,6 +1959,49 @@ mod tests {
             assert!(compile(query, 6, &[0x0674, 0, 2, result, 0x0e]).is_err());
         }
         assert!(compile(query, 5, &valid).is_err());
+        let shape = Proto {
+            descriptor: "(FFFFLandroid/graphics/Paint;)V".into(),
+            count: 5,
+        };
+        for name in ["drawLine", "drawRect", "drawOval"] {
+            let t = Target::framework("Landroid/graphics/Canvas;", false, name, &shape).unwrap();
+            assert!(Target::framework(owner, false, name, &shape).is_err());
+            assert!(matches!(
+                compile(t, 6, &[0x0674, 0, 2, 0x0e]).unwrap().as_slice(),
+                [Op::DrawRange(2, op), Op::Return(None)] if Call::Drawing(*op) == t.call
+            ));
+            for opcode in [0x606e, 0x0574, 0x0774, 0x0675, 0x0676, 0x0677, 0x0678] {
+                assert!(compile(t, 6, &[opcode, 0, 2, 0x0e]).is_err());
+            }
+            for first in [3, u16::MAX] {
+                assert!(compile(t, 6, &[0x0674, 0, first, 0x0e]).is_err());
+            }
+            assert!(compile(t, 5, &[0x0674, 0, 2, 0x0e]).is_err());
+            assert!(compile(t, 6, &valid).is_err());
+        }
+        for (method, signature, count) in [
+            ("drawArc", "(Landroid/graphics/RectF;FFZLandroid/graphics/Paint;)V", 5),
+            ("drawText", "(Ljava/lang/String;IIFFLandroid/graphics/Paint;)V", 6),
+            ("drawRoundRect", "(FFFFFFLandroid/graphics/Paint;)V", 7),
+        ] {
+            let proto = Proto { descriptor: signature.into(), count };
+            let target = Target::framework("Landroid/graphics/Canvas;", false, method, &proto).unwrap();
+            let argc = count + 1;
+            let opcode = u16::from(argc) << 8 | 0x74;
+            let first = u16::from(8 - argc);
+            let words = [opcode, 0, first, 0x0e];
+            assert!(matches!(
+                compile(target, argc, &words).unwrap().as_slice(),
+                [Op::DrawRange(start, op), Op::Return(None)]
+                    if u16::from(*start) == first && op.range() == Some(argc)
+            ));
+            assert!(compile(target, argc - 1, &words).is_err());
+            for bad in [opcode - 256, opcode + 256, opcode + 1, opcode + 2] {
+                assert!(compile(target, argc, &[bad, 0, first, 0x0e]).is_err());
+            }
+            assert!(compile(target, argc, &[opcode, 0, first + 1, 0x0e]).is_err());
+            assert!(compile(target, argc, &[opcode, 0, first, 0x0a, 0x0e]).is_err());
+        }
         assert!(
             compile(
                 Target {
@@ -3023,6 +3145,27 @@ mod tests {
     }
 
     #[test]
+    fn android_geometry_fields_require_exact_float_instance_access() {
+        for (owner, name) in [
+            ("Landroid/graphics/RectF;", "left"),
+            ("Landroid/graphics/Paint$FontMetrics;", "ascent"),
+        ] {
+            let field = graphics::field(owner, name, "F").unwrap();
+            assert!(graphics::field(owner, name, "I").is_none());
+            assert!(graphics::field("Lexample/RectF;", name, "F").is_none());
+            for (opcode, writing) in [(0x1052, false), (0x1059, true)] {
+                assert!(matches!(
+                    with_fields(&[opcode, 0, 0x0e], &[field]).unwrap()[0],
+                    Op::GraphicAccess { reg: 0, actor: 1, write, .. } if write == writing
+                ));
+            }
+            for bad in [0x1053, 0x1054, 0x105a, 0x105b, 0x0060, 0x0067] {
+                assert!(with_fields(&[bad, 0, 0x0e], &[field]).is_err());
+            }
+        }
+    }
+
+    #[test]
     fn display_attributes_reject_writes_static_reads_and_mismatched_opcodes() {
         let density = Field::Configuration(Attribute::Density);
         let locale = Field::Configuration(Attribute::Locale);
@@ -3055,6 +3198,34 @@ mod tests {
         ] {
             assert!(read(opcode, field).is_err());
         }
+    }
+
+    #[test]
+    fn wide_fields_and_double_literals_require_an_owned_slot_and_two_words() {
+        let field = |opcode, kind, owner| {
+            decode_with_owners(&[opcode, 0, 0x000e], &[kind], &[], &[], &[owner])
+        };
+        for (opcode, writing) in [(0x3053, false), (0x305a, true)] {
+            let ops = field(opcode, Field::Wide, 0).unwrap();
+            assert!(matches!(ops[0], Op::Field { actor:3, register:0, field:0, store } if store == writing));
+            assert!(field(opcode, Field::Wide, 1).is_err());
+            assert!(field(opcode | 0x0300, Field::Wide, 0).is_err());
+            assert!(field(opcode, Field::Float, 0).is_err());
+        }
+        for opcode in [0x3052, 0x3054, 0x3055, 0x3059, 0x305b, 0x305c, 0x0062] {
+            assert!(field(opcode, Field::Wide, 0).is_err());
+        }
+        let literal = Field::Doubles(Some(1));
+        assert!(matches!(field(0x0062, literal, 0).unwrap()[0], Op::StaticDoubles(0, 1)));
+        assert!(field(0x0062, literal, 1).is_err());
+        assert!(field(0x0062, Field::Doubles(None), 0).is_err());
+        assert!(field(0x0069, literal, 0).is_err());
+        let fetch = |opcode, source| decode_with_owners(&[opcode, source, 0x000e], &[], &[], &[], &[]);
+        assert!(matches!(fetch(0x0045, 0x0302).unwrap()[0], Op::GetDouble(0, 2, 3)));
+        assert!(fetch(0x0345, 0x0302).is_err());
+        assert!(fetch(0x0045, 0x0402).is_err());
+        assert!(fetch(0x0045, 0x0304).is_err());
+        assert!(fetch(0x004c, 0x0302).is_err());
     }
 
     #[test]

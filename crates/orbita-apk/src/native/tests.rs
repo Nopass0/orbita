@@ -2,6 +2,7 @@ use super::*;
 use crate::dex::{Op, Unary};
 use alloc::vec;
 
+mod graphics;
 mod notices;
 mod regex;
 
@@ -1076,6 +1077,17 @@ fn bounded_event_counter<'a>(
     sites: &'a [Vec<bool>],
     limit: usize,
 ) -> impl Fn(usize, &[bool]) -> (usize, usize) + 'a {
+    count_paths(program, sites, limit, false)
+}
+
+// Existing provider tests inspect their record queries independently.
+// An Activity that owns its model can include member calls in one trace.
+fn count_paths<'a>(
+    program: &'a crate::dex::Program,
+    sites: &'a [Vec<bool>],
+    limit: usize,
+    include_instances: bool,
+) -> impl Fn(usize, &[bool]) -> (usize, usize) + 'a {
     use crate::dex::Call;
     // Sum gate sites on the specified D8 paths. A local call and its
     // callee's return both belong to the event that invoked the helper.
@@ -1089,7 +1101,7 @@ fn bounded_event_counter<'a>(
             calls += usize::from(sites[id][pc]);
             let op = &program.methods[id].as_ref().unwrap().ops[pc];
             match *op {
-                Op::Return(_) => {}
+                Op::Return(_) | Op::WideReturn(_) => {}
                 Op::Goto(dest) => pending.push((id, usize::from(dest))),
                 Op::If { target, .. } if turns.next().unwrap() => {
                     pending.push((id, usize::from(target)));
@@ -1100,6 +1112,13 @@ fn bounded_event_counter<'a>(
                 } => {
                     pending.push((id, pc + 1));
                     pending.push((next, 0));
+                }
+                Op::Invoke {
+                    target: Call::Instance(_, method, _),
+                    ..
+                } if include_instances => {
+                    pending.push((id, pc + 1));
+                    pending.push((usize::from(method), 0));
                 }
                 Op::Case { .. } => panic!(),
                 _ => pending.push((id, pc + 1)),
@@ -2931,6 +2950,8 @@ fn signed_sensor_listener_callback_and_registration_match_both_native_targets() 
     // Light with and without hardware, switching to motion, and stop.
     assert_eq!(count(click, &[false, true, true, false, true, false]), (17, 28));
     assert_eq!(count(click, &[false, true, true, false, false]), (13, 21));
+    // An earlier sensor field survives a disconnect, but its grant does not.
+    assert_eq!(count(click, &[false, true, false, false, false]), (16, 24));
     assert_eq!(count(click, &[true, false, true, true, false]), (19, 28));
     assert_eq!(count(click, &[true, true, true, false]), (12, 18));
     assert_eq!(count(click, &[false, false]), (12, 15));
@@ -2992,6 +3013,105 @@ fn meridian_time_calls_and_wide_pairs_use_native_service_sites() {
     );
 }
 
+#[cfg(any(unix, windows))]
+#[test]
+#[ignore = "requires original ORBITA_ORBIT_COUNTER_APK version 1.0.1"]
+fn original_orbit_counter_signed_imports_and_admission_without_launch() {
+    extern crate std;
+    use sha2::{Digest, Sha256};
+    let hex = |bytes: &[u8]| -> std::string::String {
+        bytes.iter().map(|b| std::format!("{b:02x}")).collect()
+    };
+    let apk = std::fs::read(std::env::var_os("ORBITA_ORBIT_COUNTER_APK").unwrap()).unwrap();
+    assert_eq!(
+        hex(&Sha256::digest(&apk)),
+        "a9388c0827499efd99172efea9e12c2556885f02646001890010f01d70bb5d1a"
+    );
+    let android = crate::AndroidApi::inspect(&apk).unwrap();
+    assert_eq!(android.files, 1);
+    assert_eq!(android.methods.len(), 28);
+    assert_eq!(android.matched, android.methods.len(), "{:?}", android.methods);
+    let package = crate::Package::inspect(apk).unwrap();
+    assert_eq!(
+        hex(&package.signer().unwrap()),
+        "515c01e08ffb015a365642c73903bee21b63b672b338839b567d508583850e1b"
+    );
+    package.installable().unwrap();
+    assert!(package.uses_preferences());
+    let p = package.program.as_ref().unwrap();
+    let tables = inherited_services(p);
+    let count = count_paths(p, &tables, 320, true);
+    // IDs are from the pinned DEX. Evaluate both paths through getInt
+    // and both edges of the saturating counter methods without invoking
+    // any application code.
+    let screen = p.screens[&p.entry];
+    assert_eq!((screen.init, screen.create), (40, 50));
+    let paths = [
+        count(screen.init, &[]),
+        count(screen.create, &[false]),
+        count(screen.create, &[true]),
+        count(51, &[]),
+        count(47, &[false]),
+        count(47, &[true]),
+        count(48, &[false]),
+        count(48, &[true]),
+        count(49, &[]),
+    ];
+    assert_eq!(
+        paths,
+        [
+            (2, 2), (158, 212), (157, 210), (9, 9), (33, 37),
+            (32, 35), (33, 36), (32, 34), (32, 34)
+        ]
+    );
+    for (constructor, callback) in [(34, 47), (36, 48), (38, 49)] {
+        assert_eq!(p.listeners[&constructor].direct, Some(callback));
+    }
+}
+
+#[test]
+fn signed_compass_checks_both_inputs_and_all_rotation_events_on_both_targets() {
+    let apk = include_bytes!("../../tests/compass/Compass.apk");
+    let pkg = crate::Package::inspect(apk.to_vec()).unwrap();
+    pkg.installable().unwrap();
+    let p = pkg.program.as_ref().unwrap();
+    let tables = inherited_services(p);
+    let count = bounded_event_counter(p, &tables, 128);
+    let screen = p.screens[&p.entry];
+    let callback = screen.sensor_listener.unwrap();
+    let paths = [
+        count(screen.init, &[]),
+        count(screen.create, &[false, false, false, true]),
+        count(screen.create, &[true]),
+        count(callback, &[false, false, false]),
+        count(callback, &[true, false, false, true, true, true]),
+        count(callback, &[false, false, true, true, true]),
+        count(callback, &[true, true, false, true, true, true]),
+        count(callback, &[false, false, true, true, false]),
+        count(callback, &[true, true, false, true, true, false]),
+        count(callback, &[false, false, true, false]),
+        count(callback, &[true, true, false, true, false]),
+        count(screen.click.unwrap(), &[]),
+    ];
+    assert_eq!(
+        paths,
+        [
+            (8, 10),
+            (42, 49),
+            (38, 42),
+            (11, 18),
+            (56, 67),
+            (55, 65),
+            (54, 65),
+            (55, 66),
+            (54, 66),
+            (23, 30),
+            (22, 30),
+            (9, 9),
+        ]
+    );
+}
+
 #[test]
 fn signed_altitude_routes_real_operations_through_both_native_service_tables() {
     use crate::dex::Call;
@@ -3000,7 +3120,7 @@ fn signed_altitude_routes_real_operations_through_both_native_service_tables() {
     package.installable().unwrap();
     let program = package.program.as_ref().unwrap();
     let tables = inherited_services(program);
-    let mut count = [0, 0];
+    let mut count = [0; 4];
     for (id, method) in program.methods.iter().enumerate() {
         let Some(body) = method else { continue };
         for (at, op) in body.ops.iter().enumerate() {
@@ -3010,13 +3130,21 @@ fn signed_altitude_routes_real_operations_through_both_native_service_tables() {
                     target: Call::Decimal(_),
                     ..
                 } => 1,
+                Op::StaticDoubles(..) | Op::GetDouble(..) => 2,
+                Op::Field { field, .. }
+                    if program.fields[usize::from(*field)] == crate::dex::Field::Wide => 3,
                 _ => continue,
             };
             assert!(tables[id][at]);
             count[kind] += 1;
         }
     }
-    assert_eq!(count, [7, 11]);
+    assert_eq!(count, [11, 12, 4, 6]);
+    let event = bounded_event_counter(program, &tables, 128);
+    let screen = program.screens[&program.entry];
+    assert_eq!(event(screen.init, &[]), (3, 4));
+    assert_eq!(event(screen.create, &[false, false]), (32, 38));
+    assert_eq!(event(screen.sensor_listener.unwrap(), &[]), (81, 91));
 }
 
 #[test]
@@ -3052,4 +3180,77 @@ fn signed_conditions_sensor_callbacks_use_the_same_service_counts_on_both_target
         assert_eq!(count(click, &choose), select);
         assert_eq!(count(changed, &update), event);
     }
+}
+
+#[test]
+fn signed_rotation_calls_every_lifecycle_hook_on_both_native_targets() {
+    use crate::dex::Phase;
+    let apk = include_bytes!("../../tests/rotation/Rotation.apk");
+    let package = crate::Package::inspect(apk.to_vec()).unwrap();
+    package.installable().unwrap();
+    let p = package.program.as_ref().unwrap();
+    let table = inherited_services(p);
+    let screen = p.screens[&p.entry];
+    let count = event_counter(p, &table);
+    let hook = |phase: Phase, branches: &[bool]| {
+        count(screen.phases[phase as usize].unwrap(), branches)
+    };
+    let buttons = &p.xml_clicks[&screen.init];
+    // D8 tests the null Bundle on first launch. On recreation it reads
+    // the saved values, checks that onStart ran and that onStop preceded save.
+    let sequence = [
+        count(screen.init, &[]),
+        count(screen.create, &[true]),
+        hook(Phase::Start, &[]),
+        hook(Phase::Resume, &[false, true]),
+        count(buttons["add"], &[]),
+        hook(Phase::Pause, &[]),
+        hook(Phase::Stop, &[false]),
+        hook(Phase::Save, &[false]),
+        count(screen.create, &[false]),
+        hook(Phase::Restore, &[false, false, true]),
+        hook(Phase::Resume, &[true]),
+        count(buttons["reset"], &[]),
+    ];
+    assert_eq!(sequence, [
+            (2, 2), (7, 10), (3, 4), (24, 27),
+            (23, 24), (3, 4), (4, 7), (11, 15),
+            (18, 23), (13, 22), (23, 25), (22, 23),
+        ]);
+}
+
+#[test]
+fn signed_adaptive_recreates_from_both_requests_and_restores_auto_on_both_targets() {
+    use crate::dex::Phase;
+    let apk = include_bytes!("../../tests/adaptive/Adaptive.apk");
+    let package = crate::Package::inspect(apk.to_vec()).unwrap();
+    package.installable().unwrap();
+    let p = package.program.as_ref().unwrap();
+    let table = inherited_services(p);
+    let screen = p.screens[&p.entry];
+    let count = event_counter(p, &table);
+    let buttons = &p.xml_clicks[&screen.init];
+    let save = screen.phases[Phase::Save as usize].unwrap();
+    // The click chooses an orientation, then refresh reads it. Creation
+    // distinguishes the first launch from both non-null saved Bundles.
+    let sequence = [
+        count(screen.init, &[]),
+        count(screen.create, &[true, true, true]),
+        count(buttons["turn"], &[true, false]),
+        count(save, &[]),
+        count(screen.init, &[]),
+        count(screen.create, &[false, false]),
+        count(buttons["turn"], &[false, true, false]),
+        count(save, &[]),
+        count(screen.init, &[]),
+        count(screen.create, &[false, true, false]),
+        count(buttons["follow"], &[true, true]),
+    ];
+    assert_eq!(
+        sequence,
+        [
+            (2, 2), (24, 30), (27, 34), (5, 5), (2, 2), (28, 34),
+            (27, 36), (5, 5), (2, 2), (28, 36), (23, 28),
+        ]
+    );
 }

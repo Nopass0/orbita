@@ -638,9 +638,14 @@ impl Android {
                     cx.sys.android_apply(Operation::Check, package)?;
                     Default::default()
                 };
-                let Page::Review { package, logo, .. } = core::mem::take(&mut self.page) else {
+                let Page::Review { mut package, logo, .. } = core::mem::take(&mut self.page) else {
                     return Err(Error::State);
                 };
+                package.set_drawing_fonts(
+                    crate::gfx::text::ONEST_TTF,
+                    crate::gfx::text::JETBRAINS_MONO_TTF,
+                    crate::gfx::text::HAN_OTF,
+                );
                 if package.share_only() {
                     self.set(Page::TextShare(Box::new(text_share::Panel::new(package))));
                     self.armed_at = cx.ui.now + 0.42;

@@ -1,6 +1,6 @@
-//! Текст: шрифты Onest и JetBrains Mono, атлас глифов, измерение и перенос.
+//! Текст: шрифты Onest, JetBrains Mono и Orbita Han, атлас глифов, измерение и перенос.
 //!
-//! Шрифты — вариативные TTF из `assets/fonts` (OFL), встроены в бинарник
+//! Шрифты из `assets/fonts` (OFL) встроены в бинарник
 //! через `include_bytes!`, поэтому одинаково работают и в ядре (без ФС), и
 //! в эмуляторе. Растеризация — `ab_glyph` (no_std), покрытие кладётся в
 //! общий атлас R8 2048×2048, который рендерер загружает на GPU только по
@@ -22,6 +22,7 @@ use crate::tokens::TextStyle;
 pub static ONEST_TTF: &[u8] = include_bytes!("../../../../assets/fonts/Onest-Variable.ttf");
 /// Вариативный моноширинный шрифт JetBrains Mono.
 pub static JETBRAINS_MONO_TTF: &[u8] = include_bytes!("../../../../assets/fonts/JetBrainsMono-Variable.ttf");
+pub(crate) static HAN_OTF: &[u8] = include_bytes!("../../../../assets/fonts/OrbitaHan-Regular.otf");
 
 /// Начертание: семейство + насыщенность (ось `wght` вариативного шрифта).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -239,15 +240,17 @@ pub struct LineMetrics {
 
 #[derive(Clone, Copy)]
 struct GlyphInfo {
-    face: Face,
+    // None is the Han fallback. It cannot be selected as an application face.
+    face: Option<Face>,
     id: GlyphId,
-    // In the requested face's units, even when the outline is from Mono.
+    // In the requested face's units, including fallback outlines.
     advance: f32,
 }
 
 /// Система шрифтов: начертания, кэш глифов, атлас.
 pub struct Fonts {
     faces: Vec<FontRef<'static>>,
+    han: spin::Once<Option<FontRef<'static>>>,
     upem: [f32; 6],
     cache: HashMap<GlyphKey, Option<GlyphEntry>>,
     chars: HashMap<(u8, char), GlyphInfo>,
@@ -277,7 +280,7 @@ impl Fonts {
             upem[i] = f.units_per_em().unwrap_or(1000.0);
             faces.push(f);
         }
-        Some(Fonts { faces, upem, cache: HashMap::new(), chars: HashMap::new(), atlas })
+        Some(Fonts { faces, upem, han: spin::Once::new(), cache: HashMap::new(), chars: HashMap::new(), atlas })
     }
 
     fn font(&self, face: Face) -> &FontRef<'static> {
@@ -288,6 +291,10 @@ impl Fonts {
     fn px_scale(&self, face: Face, size: f32) -> PxScale {
         let f = self.font(face);
         PxScale::from(size * f.height_unscaled() / self.upem[face as usize])
+    }
+
+    fn han(&self) -> Option<&FontRef<'static>> {
+        self.han.call_once(|| FontRef::try_from_slice(HAN_OTF).ok()).as_ref()
     }
 
     fn resolve(&self, face: Face, ch: char) -> GlyphInfo {
@@ -306,12 +313,23 @@ impl Fonts {
                 let alt_id = font.glyph_id(ch);
                 if alt_id.0 != 0 {
                     let ratio = self.upem[face as usize] / self.upem[alt as usize];
-                    return GlyphInfo { face: alt, id: alt_id, advance: font.h_advance_unscaled(alt_id) * ratio };
+                    return GlyphInfo { face: Some(alt), id: alt_id, advance: font.h_advance_unscaled(alt_id) * ratio };
+                }
+            }
+            // Parse the CJK font only upon a missing character within
+            // its repertoire, never during startup or ordinary UI text.
+            if matches!(ch as u32, 0x3000..=0x303f | 0x4e00..=0x9fff | 0xff01..=0xff5f)
+                && let Some(font) = self.han()
+            {
+                let alt = font.glyph_id(ch);
+                if alt.0 != 0 {
+                    let ratio = self.upem[face as usize] / font.units_per_em().unwrap_or(1000.);
+                    return GlyphInfo { face: None, id: alt, advance: font.h_advance_unscaled(alt) * ratio };
                 }
             }
             id = f.glyph_id('?');
         }
-        GlyphInfo { face, id, advance: f.h_advance_unscaled(id) }
+        GlyphInfo { face: Some(face), id, advance: f.h_advance_unscaled(id) }
     }
 
     fn glyph_info(&mut self, face: Face, ch: char) -> GlyphInfo {
@@ -369,10 +387,10 @@ impl Fonts {
             let g = self.chars.get(&(style.face as u8, ch)).copied()
                 .unwrap_or_else(|| self.resolve(style.face, ch));
             w += g.advance * k;
-            if let Some(p) = prev && g.face == style.face {
+            if let Some(p) = prev && g.face == Some(style.face) {
                 w += f.kern_unscaled(p, g.id) * k;
             }
-            prev = (g.face == style.face).then_some(g.id);
+            prev = (g.face == Some(style.face)).then_some(g.id);
             count += 1;
         }
         if count > 1 {
@@ -413,12 +431,12 @@ impl Fonts {
         out.push(0.0);
         for ch in text.chars() {
             let GlyphInfo { face, id, advance } = self.glyph_info(style.face, ch);
-            if let Some(p) = prev && face == style.face {
+            if let Some(p) = prev && face == Some(style.face) {
                 x += self.font(style.face).kern_unscaled(p, id) * k;
             }
             x += advance * k + style.tracking;
             out.push(x);
-            prev = (face == style.face).then_some(id);
+            prev = (face == Some(style.face)).then_some(id);
         }
     }
 
@@ -494,15 +512,15 @@ impl Fonts {
         let mut prev: Option<GlyphId> = None;
         for ch in text.chars() {
             let GlyphInfo { face, id, advance } = self.glyph_info(style.face, ch);
-            if let Some(p) = prev && face == style.face {
+            if let Some(p) = prev && face == Some(style.face) {
                 pen += self.font(style.face).kern_unscaled(p, id) * k;
             }
-            prev = (face == style.face).then_some(id);
+            prev = (face == Some(style.face)).then_some(id);
             if ch != ' ' && ch != '\t' {
                 let fx = math::floor(pen);
                 let sub = math::round((pen - fx) * 4.0) as u8 % 4;
                 let fx = if math::round((pen - fx) * 4.0) as u8 == 4 { fx + 1.0 } else { fx };
-                let key = GlyphKey { face: face as u8, size_q, glyph: id.0, sub };
+                let key = GlyphKey { face: face.map_or(u8::MAX, |f| f as u8), size_q, glyph: id.0, sub };
                 let entry = match self.cache.get(&key) {
                     Some(e) => *e,
                     None => {
@@ -532,10 +550,15 @@ impl Fonts {
         pen - x
     }
 
-    fn rasterize(&mut self, face: Face, id: GlyphId, size: f32, sub: u8) -> Option<GlyphEntry> {
-        let scale = self.px_scale(face, size);
+    fn rasterize(&mut self, face: Option<Face>, id: GlyphId, size: f32, sub: u8) -> Option<GlyphEntry> {
+        let (font, scale) = if let Some(face) = face {
+            (self.font(face), self.px_scale(face, size))
+        } else {
+            let f = self.han()?;
+            (f, PxScale::from(size * f.height_unscaled() / f.units_per_em().unwrap_or(1000.)))
+        };
         let glyph = id.with_scale_and_position(scale, point(sub as f32 * 0.25, 0.0));
-        let outlined = self.faces[face as usize].outline_glyph(glyph)?;
+        let outlined = font.outline_glyph(glyph)?;
         let b = outlined.px_bounds();
         let w = (b.max.x - b.min.x) as u32;
         let h = (b.max.y - b.min.y) as u32;
@@ -648,12 +671,31 @@ mod tests {
             assert!((advance - *carets.last().unwrap()).abs() < 0.01);
             assert_eq!(fonts.measure(&style, sample, 1.0), width);
             let micro = fonts.glyph_info(requested, 'µ');
-            assert_eq!(micro.face, fallback);
+            assert_eq!(micro.face, Some(fallback));
             assert_eq!(micro.id, fonts.font(fallback).glyph_id('µ'));
             assert!(fonts.cache.keys().any(|k| k.face == fallback as u8 && k.glyph == micro.id.0));
-            assert_eq!(fonts.glyph_info(requested, 'T').face, requested);
+            assert_eq!(fonts.glyph_info(requested, 'T').face, Some(requested));
             assert_eq!(fonts.glyph_info(requested, '\u{10ffff}').id, fonts.font(requested).glyph_id('?'));
         }
+    }
+
+    #[test]
+    fn han_coverage_loads_only_for_matching_characters_and_keeps_the_baseline() {
+        let mut fonts = Fonts::new();
+        let style = text::BODY_LG;
+        assert!(fonts.measure(&style, "Привет µT 3:45", 1.) > 0.);
+        assert!(fonts.han.get().is_none());
+        let sample = "星轨计数器：当前计数，重新打开应用后仍可继续。";
+        let width = fonts.measure(&style, sample, 1.);
+        assert!(fonts.han.get().is_some());
+        for ch in sample.chars() {
+            assert_eq!(fonts.glyph_info(style.face, ch).face, None, "{ch}");
+        }
+        let mut emitted = 0;
+        let advance = fonts.layout(&style, sample, 0., 20., 1., |_| emitted += 1);
+        assert_eq!(emitted, sample.chars().count());
+        assert!((advance - width).abs() < 0.01);
+        assert!((advance - *fonts.caret_positions(&style, sample).last().unwrap()).abs() < 0.01);
     }
 
     #[test]

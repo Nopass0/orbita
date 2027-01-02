@@ -16,7 +16,10 @@ const WINDOW_BACKGROUND: u32 = 0x0101_0054;
 fn parent_theme(id: u32) -> Option<WindowTheme> {
     match id {
         HOLO | MATERIAL | MATERIAL_NO_BAR => Some(WindowTheme::Dark),
-        HOLO_LIGHT | HOLO_LIGHT_DARK_BAR | MATERIAL_LIGHT | MATERIAL_LIGHT_DARK_BAR
+        HOLO_LIGHT
+        | HOLO_LIGHT_DARK_BAR
+        | MATERIAL_LIGHT
+        | MATERIAL_LIGHT_DARK_BAR
         | MATERIAL_LIGHT_NO_BAR => Some(WindowTheme::Light),
         _ => None,
     }
@@ -153,7 +156,11 @@ mod tests {
         for id in [MATERIAL, MATERIAL_NO_BAR] {
             assert_eq!(res.theme(id), Ok(WindowTheme::Dark));
         }
-        for id in [MATERIAL_LIGHT, MATERIAL_LIGHT_DARK_BAR, MATERIAL_LIGHT_NO_BAR] {
+        for id in [
+            MATERIAL_LIGHT,
+            MATERIAL_LIGHT_DARK_BAR,
+            MATERIAL_LIGHT_NO_BAR,
+        ] {
             assert_eq!(res.theme(id), Ok(WindowTheme::Light));
         }
         for bad in [0, ID + 1, 0x0103_0225, 0x0103_0239, COLOR] {

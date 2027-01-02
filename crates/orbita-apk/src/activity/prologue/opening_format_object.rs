@@ -1,6 +1,6 @@
 //! Continue the miss through the actual virtual bridge and constructor
-//! delegation. Neither the bridge nor either constructor has returned
-//! while the requested printer is under construction.
+//! delegation. Resume the suspended frames only after the parser, its
+//! matcher and the printer have all returned on these exact receivers.
 use super::*;
 
 pub(super) struct Creating {
@@ -8,6 +8,7 @@ pub(super) struct Creating {
     args: [Value; 5],
     base: (usize, Value),
     pending: u16,
+    pub(super) returned: Option<(u16, Value, Value)>,
 }
 
 impl Creating {
@@ -29,6 +30,9 @@ impl Creating {
                 ]
             || self.base != (creation.parent, self.args[0])
             || self.pending != creation.printer.kind
+            || self.returned.is_some_and(|item| {
+                item != (creation.parser.field, Value::DateParser, Value::DateFormat)
+            })
         {
             return Err(Bad);
         }
@@ -148,11 +152,12 @@ impl Formatting {
         else {
             return Err(Bad);
         };
-        let object = Creating {
+        let mut object = Creating {
             kind,
             args,
             base,
             pending,
+            returned: None,
         };
         object.validate(body, self.params)?;
         if plan.printing().is_some() {
@@ -185,6 +190,39 @@ impl Formatting {
                 }
                 self.parsed = Some(parsed);
             }
+        }
+        if self.parsing.as_ref().is_some_and(parser::Parsing::returned) {
+            let Op::Field {
+                store: true,
+                actor,
+                register,
+                field,
+            } = self.step(event, &mut extended)?
+            else {
+                return Err(Bad);
+            };
+            let parser = extended.frame.get(register)?;
+            if extended.frame.get(actor)? != receiver
+                || parser != Value::DateParser
+                || field != c.parser.field
+                || !matches!(self.step(event, &mut extended)?, Op::Return(None))
+                || !matches!(self.step(event, &mut init)?, Op::Return(None))
+            {
+                return Err(Bad);
+            }
+            let Op::Return(Some(reg)) = self.step(event, &mut make)? else {
+                return Err(Bad);
+            };
+            let result = make.frame.get(reg)?;
+            if result != receiver {
+                return Err(Bad);
+            }
+            self.deliver(event, &mut bridge_call, result)?;
+            let Op::Return(Some(reg)) = self.step(event, &mut bridge_call)? else {
+                return Err(Bad);
+            };
+            object.returned = Some((field, parser, bridge_call.frame.get(reg)?));
+            object.validate(body, self.params)?;
         }
         Ok(object)
     }

@@ -96,6 +96,56 @@ class ForegroundSensors(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             check(records(end + (update,)), 6, True)
 
+    def test_compass_checks_signed_input_startup_and_interleaved_continuous_axes(self):
+        self.assertEqual(hashlib.sha256(guest["COMPASS"].read_bytes()).hexdigest(),
+                         guest["COMPASS_DIGEST"])
+        check = guest["check_compass"]
+        start, stop = guest["COMPASS_OPEN"], guest["COMPASS_STOP"]
+        a, m = guest["COMPASS_STEPS"]
+        for i, j in ((0, 1), (1, 2), (2, 0)):
+            taps = (a[i], m[j]) * 16
+            self.assertEqual(check(records(start + taps)), len(taps))
+            self.assertEqual(check(records(start + taps + (a[j], stop)), True), len(taps) + 1)
+        for bad in (start[1:], start[:3], start + (m[0],), start + (a[1], a[2]),
+                    start + (a[2], m[1], m[0]), start + (stop,), start + (guest["LIGHT"],)):
+            with self.assertRaises(RuntimeError):
+                check(records(bad))
+        for bad in (start, start + (stop, stop), start + (stop, m[1])):
+            with self.assertRaises(RuntimeError):
+                check(records(bad), True)
+
+    def test_altitude_checks_signed_input_and_only_accepts_continuous_pressure(self):
+        self.assertEqual(hashlib.sha256(guest["ALTITUDE"].read_bytes()).hexdigest(),
+                         guest["ALTITUDE_DIGEST"])
+        check = guest["check_altitude"]
+        start, changed = guest["ALTITUDE_OPEN"], guest["ALTITUDE_SAMPLE"]
+        for n in (1, 2, 97):
+            self.assertEqual(check(records(start + (changed,) * n)), n)
+        for bad in (start, start[1:] + (changed,), start + (changed, guest["LIGHT"]),
+                    start + (changed, start[1]), start[::-1] + (changed,)):
+            with self.assertRaises(RuntimeError):
+                check(records(bad))
+
+    def test_altitude_image_requires_three_plain_text_rows_of_the_right_size(self):
+        frame = bytearray(480 * 1040 * 3)
+
+        def row(y, width):
+            for line in (y, y + 1):
+                offset = 3 * (line * 480 + 42)
+                frame[offset:offset + width * 3] = bytes([255]) * (width * 3)
+
+        row(478, 130)
+        row(524, 191)
+        rows = guest["pressure_rows"]
+        self.assertIsNone(rows(frame, False))
+        row(570, 271)
+        self.assertEqual(len(rows(frame, False)), 3)
+        self.assertIsNone(rows(frame, True))
+        row(478, 157)
+        self.assertEqual(len(rows(frame, True)), 3)
+        self.assertIsNone(rows(frame[:-1], True))
+        self.assertIsNone(rows(frame, False))
+
     def test_stream_rejects_injected_or_missing_callbacks_and_late_events(self):
         check = guest["check_stream"]
         base = prefix("allow") + (guest["LIGHT"],) * 2

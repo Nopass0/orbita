@@ -1,5 +1,5 @@
 //! A signed foreground Activity gets at most one launch-scoped sensor grant.
-//! No input file, coordinate fix, proximity reading, or physical key crosses
+//! No input file, coordinate fix, step count or physical key crosses
 //! the bridge. Timestamp and source identity are supplied by the device hub.
 use super::*;
 use orbita_apk::{

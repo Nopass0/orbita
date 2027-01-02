@@ -143,7 +143,8 @@ impl<'a> Attrs<'a> {
         }
         let mut map = BTreeMap::new();
         let style = short(data, 18)?;
-        let progress = V::LAYOUT_STYLE && matches!(tag, "ProgressBar" | "android.widget.ProgressBar");
+        let progress =
+            V::LAYOUT_STYLE && matches!(tag, "ProgressBar" | "android.widget.ProgressBar");
         if progress && style > n {
             return Err(Bad);
         }

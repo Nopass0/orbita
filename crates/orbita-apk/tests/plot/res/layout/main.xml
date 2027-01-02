@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:gravity="center_horizontal" android:orientation="vertical" android:padding="12dp">
+    <Space android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"/>
+    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+        android:textSize="24sp" android:textStyle="bold" android:text="Studio light"/>
+    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+        android:textSize="14sp" android:text="Sample readings · 09:00 to 15:00"/>
+    <ImageView android:id="@+id/plot" android:layout_width="match_parent"
+        android:layout_height="176dp" android:contentDescription="Light level graph"/>
+    <TextView android:id="@+id/value" android:layout_width="wrap_content"
+        android:layout_height="wrap_content" android:textSize="19sp"/>
+    <Button android:id="@+id/update" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:text="Next reading"/>
+    <Space android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"/>
+</LinearLayout>

@@ -333,6 +333,8 @@ impl Budget {
             && !self.selected
             && !self.watching
             && self.configuration.is_none()
+            && self.phase.is_none()
+            && self.recreating.is_none()
     }
 
     pub(super) fn allocate_intent(&mut self) -> Result<Value> {
@@ -366,6 +368,7 @@ impl State {
             clocks: Default::default(),
             groups: Default::default(),
             regex: Default::default(),
+            graphics: Default::default(),
             provider: p.provider.as_ref().map(|provider| {
                 if running.is_some() {
                     factory::ProviderPhase::Ready
@@ -383,6 +386,7 @@ impl State {
                 }
             }),
             instances: Vec::new(),
+            vectors: vectors::Store::default(),
             listener_owner: (!p.listeners.is_empty()).then(|| Arc::new(())),
             shared_tasks: Vec::new(),
             // A child can use a published Application Handler. Its messages
@@ -447,7 +451,21 @@ impl State {
         private_clip: Option<String>,
         running: Option<(contexts::Slots, numbers::Values)>,
     ) -> Result<Self> {
+        Self::begin_with_state(p, intent, preferences, private_clip, running, None)
+    }
+
+    pub(super) fn begin_with_state(
+        p: &Program,
+        intent: Intent,
+        preferences: Preferences,
+        private_clip: Option<String>,
+        running: Option<(contexts::Slots, numbers::Values)>,
+        saved: Option<(Values, Option<u32>)>,
+    ) -> Result<Self> {
         let fresh_process = running.is_none();
+        if fresh_process && saved.is_some() {
+            return Err(Bad);
+        }
         let mut state = Self::initial_state(p, intent, preferences, private_clip, running)?;
         let screen = state.screen;
         // Nested intents share the running Application. Only a fresh
@@ -488,11 +506,11 @@ impl State {
             state.application_creating = false;
             state.numbers.publish(p)?;
         }
-        state.instantiate(
-            p,
-            crate::dex::Component::Activity,
-            &mut Budget::new(&state)?,
-        )?;
+        {
+            let mut budget = Budget::new(&state)?;
+            budget.recreating = saved.as_ref().map(|_| saved::Step::Constructor);
+            state.instantiate(p, crate::dex::Component::Activity, &mut budget)?;
+        }
         // Android attaches the Application after construction and before
         // entering onCreate, even if onCreate has not called super yet.
         if !state.initialized {
@@ -500,6 +518,13 @@ impl State {
         }
         state.attached = true;
         let fresh = fresh_process && state.toast.is_none() && state.pending.is_none();
+        if let Some((values, orientation)) = saved {
+            // The task, not the application Bundle, owns the runtime orientation.
+            // Reapply it before onCreate without mutating the manifest template.
+            state.screen.orientation = orientation;
+            state.restore_window(p, values)?;
+            return Ok(state);
+        }
         state.event(p, screen.create, &[Value::This, Value::Int(0)])?;
         state.select_initial(p)?;
         // onCreate redirects would recursively consume budgets without input.

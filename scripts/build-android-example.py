@@ -29,6 +29,8 @@ EXAMPLES = {
     "origin": ("Origin", "OriginActivity"),
     "timepiece": ("Timepiece", "TimepieceActivity"),
     "meridian": ("Meridian", "MeridianActivity"),
+    "adaptive": ("Adaptive", "AdaptiveActivity"),
+    "rotation": ("Rotation", "RotationActivity"),
     "visits": ("Visits", "VisitsActivity"),
     "mainqueue": ("MainQueue", "MainQueueActivity"),
     "sharedqueue": ("SharedQueue", "SharedQueueActivity"),
@@ -87,6 +89,8 @@ EXAMPLES = {
     "extract": ("Extract", "ExtractActivity"),
     "address": ("Address", "AddressActivity"),
     "gauge": ("Gauge", "GaugeActivity"),
+    "plot": ("Plot", "PlotActivity"),
+    "dial": ("Dial", "DialActivity"),
     "album": ("Album", "AlbumActivity"),
     "pad": ("Pad", "PadActivity"),
     "preview": ("Preview", "PreviewActivity"),
@@ -99,6 +103,8 @@ EXAMPLES = {
     "haptics": ("Haptics", "HapticsActivity"),
     "sensors": ("Sensors", "SensorsActivity"),
     "altitude": ("Altitude", "AltitudeActivity"),
+    "compass": ("Compass", "CompassActivity"),
+    "tally": ("Tally", "TallyActivity"),
     "conditions": ("Conditions", "ConditionsActivity"),
     "returning": ("Returning", "ReturningActivity"),
     "queue": ("Queue", "QueueActivity"),
@@ -299,7 +305,7 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
         run(*compiler, "-proc:none", "-source", level, "-target", level, "-Xlint:-options", "-g:none",
             "-classpath", android_classpath(tools, example), "-d", root, *classes)
         classes_dir = root / "dev/orbita" / source.name
-        dex_classes = (sorted(classes_dir.glob("*.class")) if example in {"mainqueue", "epoch", "origin", "intervals", "blocks", "pnginfo", "basket", "jot", "fares", "web", "visits", "pending", "pin", "relay", "viewport", "charge", "envelope", "application", "launchcount", "apkpaths", "bootslots", "sessionowner", "typenames", "classpath", "classlinks", "inherited", "defaults", "logbook", "notesize"}
+        dex_classes = (sorted(classes_dir.glob("*.class")) if example in {"mainqueue", "tally", "epoch", "origin", "intervals", "blocks", "pnginfo", "basket", "jot", "fares", "web", "visits", "pending", "pin", "relay", "viewport", "charge", "envelope", "application", "launchcount", "apkpaths", "bootslots", "sessionowner", "typenames", "classpath", "classlinks", "inherited", "defaults", "logbook", "notesize"}
                        else [classes_dir / f"{name}.class"])
         if example in {"capture", "leaf", "byline", "voyage"}:
             dex_classes.append(root / "actions/Open.class")
@@ -437,6 +443,10 @@ if __name__ == "__main__":
                          help="verify main-thread Handler ordering, cancellation and delayed delivery")
     samples.add_argument("--shared-queue", action="store_const", dest="example", const="sharedqueue",
                          help="post one static Runnable and cancel by identity across callbacks")
+    samples.add_argument("--adaptive-layout", action="store_const", dest="example", const="adaptive",
+                         help="compile an Activity that requests rotation and inflates qualified XML")
+    samples.add_argument("--rotation", action="store_const", dest="example", const="rotation",
+                         help="save and restore a counter when Android recreates its window")
     samples.add_argument("--visits", action="store_const", dest="example", const="visits",
                         help="Activity foreground, background, nested navigation and window flags")
     samples.add_argument("--meridian", action="store_const", dest="example", const="meridian",
@@ -575,6 +585,10 @@ if __name__ == "__main__":
                          help="compile an ACTION_GET_CONTENT example for photos and videos")
     samples.add_argument("--relay", action="store_const", dest="example", const="relay",
                          help="compile the interactive SEND receiver and weighted buttons")
+    samples.add_argument("--tally", action="store_const", dest="example", const="tally",
+                         help="compile a preference-backed mutable Java counter")
+    samples.add_argument("--compass", action="store_const", dest="example", const="compass",
+                         help="compile a compass using Android acceleration and magnetic events")
     samples.add_argument("--altitude", action="store_const", dest="example", const="altitude",
                          help="compile the barometric altitude and Java decimal format example")
     samples.add_argument("--conditions", action="store_const", dest="example", const="conditions",
@@ -621,6 +635,10 @@ if __name__ == "__main__":
                          help="compile a hardware button and KeyEvent callback example")
     samples.add_argument("--album", action="store_const", dest="example", const="album",
                          help="build the chooser example for photos, camera and a web link")
+    samples.add_argument("--dial", action="store_const", dest="example", const="dial",
+                         help="compile a Canvas progress dial with RectF, arcs and text ranges")
+    samples.add_argument("--plot", action="store_const", dest="example", const="plot",
+                         help="compile the Bitmap, Canvas, Path and Paint example")
     samples.add_argument("--gauge", action="store_const", dest="example", const="gauge",
                          help="compile XML spacer weights, a large measurement and a vector icon")
     samples.add_argument("--address", action="store_const", dest="example", const="address",

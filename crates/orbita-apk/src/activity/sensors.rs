@@ -58,6 +58,21 @@ impl Kind {
         }
     }
 
+    // Names identify the Orbita logical channels. Do not reveal a physical
+    // device identifier or claim that a virtual channel is a named chip.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Acceleration => "Orbita accelerometer",
+            Self::Light => "Orbita ambient light",
+            Self::Gyroscope => "Orbita gyroscope",
+            Self::MagneticField => "Orbita magnetic field",
+            Self::Proximity => "Orbita proximity",
+            Self::Pressure => "Orbita barometer",
+            Self::Humidity => "Orbita relative humidity",
+            Self::Temperature => "Orbita ambient temperature",
+        }
+    }
+
     fn string_type(self) -> &'static str {
         match self {
             Self::Acceleration => "android.sensor.accelerometer",
@@ -245,6 +260,10 @@ impl Event {
             Kind::Acceleration | Kind::Gyroscope | Kind::MagneticField => 3,
             _ => 1,
         }
+    }
+
+    pub(super) fn values(&self) -> &[f32] {
+        &self.values[..self.len()]
     }
 
     pub(super) fn bits(self, index: i32) -> Result<i32> {
@@ -467,6 +486,7 @@ impl State {
                 .map(Sensor)
                 .unwrap_or(Int(0)),
             (Type, [Sensor(k)]) => Int(*k as i32),
+            (Name, [Sensor(k)]) => Value::Platform(k.name()),
             (StringType, [Sensor(k)]) => Value::Platform(k.string_type()),
             (ReportingMode, [Sensor(k)]) => Int(i32::from(k.on_change())),
             (Register, [SensorManager, This, Sensor(k), Int(delay)]) => Int(i32::from(
@@ -509,6 +529,32 @@ mod tests {
         let app = p.launch().unwrap();
         assert_eq!(app.views()[0].text, "Choose a sensor");
         app
+    }
+
+    #[test]
+    fn channel_names_describe_the_logical_device_without_exposing_its_session() {
+        let mut app = launch(true);
+        let mut names = alloc::collections::BTreeSet::new();
+        for kind in Kind::ALL {
+            let channel = Value::Sensor(kind);
+            let Some(Value::Platform(name)) =
+                app.state.sensor_call(SensorOp::Name, &[channel]).unwrap()
+            else {
+                panic!()
+            };
+            assert!(name.starts_with("Orbita ") && !name.contains('7'));
+            assert!(names.insert(name));
+        }
+        assert!(
+            app.state
+                .sensor_call(SensorOp::Name, &[Value::SensorManager])
+                .is_err()
+        );
+        assert!(
+            app.state
+                .sensor_call(SensorOp::Name, &[Value::Int(0)])
+                .is_err()
+        );
     }
 
     #[test]

@@ -24,6 +24,9 @@ mod fragments;
 mod numbers;
 pub use archives::{APK_MIME, ExternalIntent};
 mod bitmap;
+mod graphics;
+pub use graphics::CanvasBitmap;
+pub(crate) use graphics::CanvasFonts;
 mod bytes;
 mod chars;
 mod decimal;
@@ -49,6 +52,7 @@ mod factory;
 mod frame;
 pub use frame::FrameLayout;
 mod sensors;
+mod vectors;
 pub use sensors::{SensorChannels, SensorKind, SensorSample, SensorSource};
 pub(crate) mod haptics;
 pub use haptics::{Vibration, Vibrator};
@@ -66,6 +70,7 @@ mod list;
 mod listeners;
 mod logging;
 mod lifecycle;
+mod saved;
 mod looper;
 mod meter;
 #[cfg(any(
@@ -114,7 +119,7 @@ const NODES: usize = crate::resources::MAX_NODES;
 pub enum Widget {
     /// A system-controlled WebView. Empty until the user approves its origin.
     WebView,
-    /// An ImageView displaying only a confirmed system camera thumbnail.
+    /// An ImageView for a confirmed system image or local Canvas bitmap.
     ImageView,
     /// A passive, XML-only View sharing unused vertical space.
     Spacer,
@@ -272,6 +277,24 @@ impl Activity {
             .and_then(|i| self.state.objects.get(i))
             .filter(|o| o.kind.container())
             .map_or([0; 4], |o| o.padding)
+    }
+
+    /// ARGB fill of the visible root layout, clipped to untrusted content.
+    pub fn content_background(&self) -> Option<u32> {
+        let root = self.state.display_root().ok()?;
+        self.state.objects.get(root)?.background
+    }
+
+    /// Horizontal and vertical alignment within the current root layout.
+    pub fn column_gravity(&self) -> Option<(f32, f32)> {
+        let root = self.state.display_root().ok()?;
+        let gravity = self.state.objects.get(root)?.gravity?;
+        let position = |axis| match axis {
+            1 => 0.5,
+            5 => 1.,
+            _ => 0.,
+        };
+        Some((position(gravity & 7), position(gravity >> 4)))
     }
 
     /// Native application colors. None keeps the system-selected palette.
@@ -462,6 +485,18 @@ enum Value {
     ParserCalendar,
     #[cfg(feature = "stream-launch")]
     ParserDate,
+    #[cfg(feature = "stream-launch")]
+    ParserList,
+    #[cfg(feature = "stream-launch")]
+    ParserMatcher,
+    #[cfg(feature = "stream-launch")]
+    ParserCopy(u8),
+    #[cfg(feature = "stream-launch")]
+    ParserLiteral(u16),
+    #[cfg(feature = "stream-launch")]
+    ParserArray,
+    #[cfg(feature = "stream-launch")]
+    ParserCompiled,
     Failure(crate::dex::ProviderFailure, Option<u16>),
     PackageLoader,
     Inflater,
@@ -532,6 +567,8 @@ enum Value {
     ColorSpan(u8),
     Uri(u8),
     JavaUri(u8),
+    Graphic(crate::dex::Graphic, u8),
+    DrawingConstant(crate::dex::DrawingConstant),
     Document(documents::Folder),
     ArchiveUri,
     ArchivePath,
@@ -569,6 +606,7 @@ enum Value {
     UsLocale,
     Adapter(u8),
     Strings(u8),
+    Doubles(u8),
     Store(u8),
     Editor(u8),
     Clipboard,
@@ -597,6 +635,7 @@ enum Value {
     Sensor(SensorKind),
     SensorEvent,
     SensorValues,
+    Floats(u8),
     HapticClass(crate::dex::HapticKind),
     Haptic(crate::dex::HapticKind),
     VibrationEffect(u32, Vibration),
@@ -630,6 +669,9 @@ impl Value {
         Ok(self.non_null().string_ref(p, state)?.into_owned())
     }
     fn matches(self, kind: Field) -> bool {
+        if let (Self::Graphic(actual, _), Field::Graphic(expected)) = (self, kind) {
+            return actual == expected;
+        }
         if let (Self::Haptic(actual), Field::Haptic(expected)) = (self, kind) {
             return actual == expected;
         }
@@ -648,6 +690,7 @@ impl Value {
             (self, kind),
             (Self::Int(0), _)
                 | (Self::SensorManager, Field::SensorManager)
+                | (Self::Floats(_), Field::FloatArray)
                 | (Self::Sensor(_), Field::Sensor)
                 | (Self::ArchiveUri, Field::ArchiveUri)
                 | (Self::VibrationEffect(..), Field::VibrationEffect)
@@ -708,8 +751,11 @@ struct Object {
     size: Option<f32>,
     bold: Option<bool>,
     image_height: u16,
+    drawing: Option<u8>,
     spacing: f32,
     color: Option<u32>,
+    background: Option<u32>,
+    gravity: Option<u8>,
 }
 impl Object {
     fn new(kind: Node) -> Self {
@@ -747,8 +793,11 @@ impl Object {
             size: None,
             bold: None,
             image_height: 192,
+            drawing: None,
             spacing: 1.,
             color: None,
+            background: None,
+            gravity: None,
         }
     }
 }
@@ -761,6 +810,7 @@ struct State {
     clocks: civil::Clocks,
     groups: collections::Groups,
     regex: regex::Patterns,
+    graphics: graphics::Store,
     instances: Vec<instances::Instance>,
     listener_owner: Option<Arc<()>>,
     shared_tasks: Vec<Arc<listeners::Bound>>,
@@ -769,6 +819,7 @@ struct State {
     camera: camera::CameraState,
     notices: notifications::Delivery,
     sensors: sensors::Session,
+    vectors: vectors::Store,
     vibration: Option<Vibration>,
     effect_serial: u32,
     keys: keys::Keys,
@@ -816,6 +867,7 @@ struct Budget {
     clocks: u64,
     groups: [bool; collections::SLOTS],
     regex: regex::Event,
+    graphics: graphics::Event,
     iteration: collections::Iteration,
     steps: usize,
     text_bytes: usize,
@@ -836,7 +888,10 @@ struct Budget {
     gesture: bool,
     configuration: Option<bool>,
     phase: Option<(crate::dex::Phase, bool)>,
+    // A replacement window is built from a bundle, without a user gesture.
+    recreating: Option<saved::Step>,
     sensor: Option<sensors::Event>,
+    vectors: u32,
     typed: Vec<Option<i32>>,
     filters: power::Filters,
     files: files::Handles,
@@ -866,7 +921,9 @@ impl Budget {
         Ok(Self {
             clocks: state.clocks.mark(&state.fields)?,
             groups: state.groups.mark(&state.fields)?,
+            vectors: state.vectors.mark(&state.fields)?,
             regex: state.regex.mark(&state.fields)?,
+            graphics: state.graphics.mark(&state.fields, &state.objects)?,
             iteration: Default::default(),
             #[cfg(any(
                 test,
@@ -895,6 +952,7 @@ impl Budget {
             gesture: false,
             configuration: None,
             phase: None,
+            recreating: None,
             sensor: None,
             typed: Vec::new(),
             filters: Default::default(),
@@ -1181,7 +1239,7 @@ impl State {
     // checked XML nodes. A failed callback lookup drops only new objects.
     fn inflate_tree(&mut self, p: &Program, id: u32) -> Result<usize> {
         let start = self.objects.len();
-        let layout = p.resources.layout(id)?;
+        let layout = p.resources.layout_for(id, p.viewport)?;
         if layout.is_empty() || layout.len() > NODES.saturating_sub(start) {
             return Err(Error::Budget);
         }
@@ -1623,6 +1681,22 @@ impl State {
                         }
                         o.padding = padding;
                     }
+                    SetTextColor if matches!(kind, Node::Text | Node::Button) => {
+                        o.color = Some(arg(1)?.int()? as u32);
+                    }
+                    SetBackground if kind == Node::Column => {
+                        o.background = Some(arg(1)?.int()? as u32);
+                    }
+                    SetGravity if kind == Node::Column => {
+                        let g = arg(1)?.int()?;
+                        if g & !0x0080_0077 != 0
+                            || !matches!(g & 7, 0 | 1 | 3 | 5)
+                            || !matches!(g & 0x70, 0 | 0x10 | 0x30 | 0x50)
+                        {
+                            return Err(Bad);
+                        }
+                        o.gravity = Some((g & 0x77) as u8);
+                    }
                     SetGravity if !kind.container() => {
                         let gravity = arg(1)?.int()? & 7;
                         o.centered = gravity == 1;
@@ -1795,6 +1869,7 @@ impl State {
                     if !matches!(
                         frame.get(r)?,
                         Value::Int(0) | Value::CameraBitmap | Value::MediaBitmap
+                            | Value::Graphic(crate::dex::Graphic::Bitmap, _)
                     ) {
                         return Err(Bad);
                     }
@@ -1803,6 +1878,8 @@ impl State {
                     let len = match frame.get(array)? {
                         Value::PermissionNames | Value::NoticeNames | Value::GrantResults(_) => 1,
                         Value::SensorValues => budget.sensor.ok_or(Bad)?.len(),
+                        Value::Floats(i) => self.vectors.get(i)?.len(),
+                        Value::Doubles(id) => p.doubles.get(usize::from(id)).ok_or(Bad)?.len(),
                         Value::Bytes(i) => budget.bytes(i)?.len(),
                         Value::Chars(i) => budget.chars(i)?.len(),
                         Value::IntArray(i) => budget.int_array(i)?.len(),
@@ -1821,6 +1898,9 @@ impl State {
                 Op::GetInt(dst, array, index) => {
                     let value = match (frame.get(array)?, frame.get(index)?) {
                         (Value::SensorValues, Value::Int(i)) => budget.sensor.ok_or(Bad)?.bits(i)?,
+                        (Value::Floats(slot), Value::Int(i)) => self.vectors.get(slot)?
+                            .get(usize::try_from(i).map_err(|_| Bad)?)
+                            .ok_or(Bad)?.to_bits() as i32,
                         (Value::GrantResults(granted), Value::Int(0)) => {
                             if granted {
                                 0
@@ -1854,6 +1934,33 @@ impl State {
                     }
                 }
                 Op::NewJavaUri(dst) => frame.put(dst, budget.java_uris.allocate()?),
+                Op::NewGraphic(dst, kind) => {
+                    frame.put(dst, self.graphics.reserve(kind, &mut budget.graphics)?);
+                }
+                Op::GraphicCast(reg, kind) => {
+                    if !frame.get(reg)?.matches(Field::Graphic(kind)) {
+                        return Err(Bad);
+                    }
+                }
+                Op::DrawingConstant(dst, k) => frame.put(dst, Value::DrawingConstant(k)),
+                Op::GraphicAccess { reg, actor, member, write } => {
+                    let value = if write { Some(frame.get(reg)?) } else { None };
+                    let result = self.graphics.member(
+                        frame.get(actor)?, member, value, &mut budget.graphics,
+                    )?;
+                    if !write {
+                        frame.put(reg, result);
+                    }
+                }
+                Op::DrawRange(first, op) => {
+                    let words = usize::from(op.range().ok_or(Bad)?);
+                    let mut values = [Value::Int(0); 8];
+                    let args = values.get_mut(..words).ok_or(Bad)?;
+                    for (i, v) in args.iter_mut().enumerate() {
+                        *v = frame.get(first.checked_add(i as u8).ok_or(Bad)?)?;
+                    }
+                    self.drawing_call(p, op, args, budget)?;
+                }
                 Op::NewChannel(dst) => frame.put(dst, budget.notices.channel()?),
                 Op::NewNotificationBuilder(dst) => frame.put(dst, budget.notices.builder()?),
                 Op::NewPrivate(dst, kind) => frame.put(dst, budget.files.allocate(kind)?),
@@ -1865,6 +1972,15 @@ impl State {
                 }
                 Op::BatteryClass(dst) => frame.put(dst, Value::BatteryClass),
                 Op::SensorClass(dst) => frame.put(dst, Value::SensorClass),
+                Op::NewFloats(dst, n) => {
+                    frame.put(dst, self.vectors.allocate(frame.get(n)?, budget)?);
+                }
+                Op::FloatArrayCast(r) => match frame.get(r)? {
+                    Value::Int(0) => {}
+                    Value::SensorValues if budget.sensor.is_some() => {}
+                    Value::Floats(id) => { self.vectors.get(id)?; }
+                    _ => return Err(Bad),
+                },
                 Op::SensorCast(r) => {
                     if !matches!(frame.get(r)?, Value::Int(0) | Value::SensorManager) {
                         return Err(Bad);
@@ -1940,7 +2056,8 @@ impl State {
                 }
                 Op::NewInstance(dst, class) => {
                     if !self.initializing_provider(p, frame.method)
-                        && (frame.method != self.screen.init || !self.initialized)
+                        && (!self.initialized
+                            || frame.method != self.screen.init && frame.method != self.screen.create)
                     {
                         return Err(Bad);
                     }
@@ -1976,6 +2093,15 @@ impl State {
                 Op::NewLayout(dst) => frame.put(dst, budget.allocate_layout()?),
                 Op::NewAdapter(dst) => frame.put(dst, budget.allocate_adapter()?),
                 Op::StaticArray(dst, key) => frame.put(dst, Value::Strings(key)),
+                Op::StaticDoubles(dst, key) => frame.put(dst, Value::Doubles(key)),
+                Op::GetDouble(dst, array, index) => {
+                    let Value::Doubles(id) = frame.get(array)? else {
+                        return Err(Bad);
+                    };
+                    let i = usize::try_from(frame.get(index)?.int()?).map_err(|_| Bad)?;
+                    let n = p.doubles.get(usize::from(id)).and_then(|a| a.get(i)).ok_or(Bad)?;
+                    frame.put_long(dst, *n)?;
+                }
                 Op::Constant { store, field, register } => {
                     use crate::dex::{Constant, GroupKind};
                     let index = usize::from(field);
@@ -2102,7 +2228,12 @@ impl State {
                     frame.put(dst, budget.new_int_array(frame.get(count)?)?);
                 }
                 Op::PutArrayInt(value, array, index) => {
-                    budget.put_array_int(frame.get(array)?, frame.get(index)?, frame.get(value)?)?
+                    let (array, i, v) = (frame.get(array)?, frame.get(index)?, frame.get(value)?);
+                    if let Value::Floats(id) = array {
+                        self.vectors.put(id, i, v)?;
+                    } else {
+                        budget.put_array_int(array, i, v)?;
+                    }
                 }
                 Op::NewInts(dst, count) => {
                     let handle = self.new_ints(frame, frame.get(count)?.int()?, &[])?;
@@ -2186,6 +2317,8 @@ impl State {
                     if matches!(
                         kind,
                         Field::MemberInt(..)
+                            | Field::MutableInt(..)
+                            | Field::CreatedInstance(_)
                             | Field::MemberLong(..)
                             | Field::MemberInts(..)
                             | Field::Instance(_)
@@ -2201,6 +2334,19 @@ impl State {
                     if frame.get(actor)? != expected {
                         return Err(Bad);
                     }
+                    if kind == Field::Wide {
+                        if store {
+                            self.fields[index] = Value::Long(frame.long(register)?);
+                        } else {
+                            let bits = match self.fields[index] {
+                                Value::Long(bits) => bits,
+                                Value::Int(0) => 0, // JVM default for unassigned fields
+                                _ => return Err(Bad),
+                            };
+                            frame.put_long(register, bits)?;
+                        }
+                        continue;
+                    }
                     if store {
                         let value = frame.get(register)?;
                         if !value.matches(p.fields[index]) {
@@ -2208,6 +2354,12 @@ impl State {
                         }
                         if let Value::Time(kind, _) = value {
                             self.clocks.read(value, kind)?;
+                        }
+                        if let Value::Floats(id) = value {
+                            self.vectors.get(id)?;
+                        }
+                        if let Value::Graphic(kind, slot) = value {
+                            self.graphics.ready(kind, slot)?;
                         }
                         if let Value::Group(kind, id) = value {
                             // An uninitialized receiver must not become a root
@@ -2444,6 +2596,9 @@ impl State {
                     {
                         return Err(Error::Framework);
                     }
+                    if target == Call::AddView && params.len() == 3 {
+                        self.layout_call(Call::SetLayout, &params[1..], budget)?;
+                    }
                     let next = match target {
                         Call::Local(method)
                             if p.fragment
@@ -2581,6 +2736,17 @@ impl State {
                             frame.result = Some(self.catalog_call(p, op, params, budget)?);
                             None
                         }
+                        // Only a framework-created Bundle may accompany
+                        // super.onCreate during a configuration change.
+                        Call::BaseCreate if budget.recreating == Some(saved::Step::Create) => {
+                            if !matches!(params, [Value::This, Value::Bundle(0)])
+                                || !self.attached || self.created
+                            {
+                                return Err(Bad);
+                            }
+                            self.created = true;
+                            None
+                        }
                         Call::BasePhase(phase) => {
                             budget.super_phase(self.screen.phases[phase as usize], frame.method, phase, params)?;
                             None
@@ -2600,6 +2766,10 @@ impl State {
                         }
                         Call::Span(op) => {
                             frame.result = self.span_call(p, op, params, budget)?;
+                            None
+                        }
+                        Call::Drawing(op) => {
+                            frame.result = self.drawing_call(p, op, params, budget)?;
                             None
                         }
                         Call::JavaUri(op) => {
@@ -2686,6 +2856,10 @@ impl State {
                         }
                         Call::Decimal(op) => {
                             frame.result = Some(self.decimal_call(p, op, params, budget)?);
+                            None
+                        }
+                        Call::Vector(op) => {
+                            frame.result = self.vectors.run(op, params, budget)?;
                             None
                         }
                         Call::Sensor(op) => {

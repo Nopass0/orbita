@@ -181,7 +181,9 @@ def exercise(phone, read, wait, expected, *, arm, case, hub):
         trace.audit(log(), arm, prefix)
         trace.tap(phone, 405, 482, 2)
         phone.frame("revoked", lambda f: visible(f, "sensors", "No sensor", {}))
-        trace.audit(log(), arm, prefix + ((13, 21),))
+        # The old Java field is still non-null, so this click first
+        # unregisters it. getDefaultSensor then returns null.
+        trace.audit(log(), arm, prefix + ((16, 24),))
         print("SENSORS_REVOKED_AFTER_DISCONNECT", hub.dropped, flush=True)
         return
     before = update("light 3")
@@ -309,10 +311,210 @@ def conditions(phone, read, wait, expected, *, arm, hub):
     print("CONDITIONS_STREAM_PASS", callbacks, hub.count, flush=True)
 
 
+ALTITUDE = APK.parent.parent / "altitude" / "Altitude.apk"
+ALTITUDE_DIGEST = "d491d73db018dacfe2e72e3f4ec3c782bfa37d64c7b9a1b2eeef6a6254316ddc"
+ALTITUDE_SOURCE = "/home/user/Загрузки/Altitude.apk"
+ALTITUDE_SAVED = "/home/user/Android/dev.orbita.altitude.apk"
+ALTITUDE_OPEN = ((3, 4), (32, 38))
+ALTITUDE_SAMPLE = (81, 91)
+
+
+def check_altitude(records):
+    """Pressure is continuous. Only the callback count may vary by CPU."""
+    history = tuple(entry[1:] for entry in records)
+    trace.require(history[:2] == ALTITUDE_OPEN, "unexpected altitude startup")
+    trace.require(len(history) > 2 and all(item == ALTITUDE_SAMPLE for item in history[2:]),
+                  "unexpected altitude callback")
+    return len(history) - 2
+
+
+def pressure_rows(frame, high):
+    # The unstyled TextViews occupy three rows at the same inset. Both
+    # explicit US formatting and the locale-aware mean must be present.
+    if len(frame) != 480 * 1040 * 3:
+        return None
+    ranges = ((146, 170) if high else (119, 142), (171, 207), (245, 299))
+    rows = []
+    for y, (lo, hi) in zip((478, 524, 570), ranges):
+        measured = trace.glyphs(frame, y, text_view=True)
+        if measured is None or not lo <= measured[0] <= hi:
+            return None
+        rows.append(measured[1])
+    return rows
+
+
+def altitude(phone, read, wait, expected, *, arm, hub):
+    def log():
+        return phone.log.read_text(errors="replace")
+
+    installed = trace.install(phone, read, wait, expected, arm=arm,
+                              source=ALTITUDE_SOURCE, saved=ALTITUDE_SAVED, digest=ALTITUDE_DIGEST)
+    trace.tap(phone, 340, 944, 2)
+    phone.frame("permission", lambda f: trace.fraction(f, installed, trace.SHEET) > 0.07
+                and visible(f, "permission", "Read sensors", {}) is not None)
+    trace.audit(log(), arm, ())
+    trace.tap(phone, 348, 940, 2)
+    previous = 0
+    frames, history = [], []
+    for name, pressure in (("sea", 101325), ("high", 85000), ("return", 101325)):
+        high = name == "high"
+        before = hub.count
+        trace.require(hub.update(f"pressure {pressure}"), "pressure update refused")
+
+        def ready(frame):
+            return (hub.count > before and len(trace.events(log(), arm)) > previous + 2
+                    and pressure_rows(frame, high) is not None)
+
+        frame = phone.frame(name, ready, timeout=45)
+        rows = pressure_rows(frame, high)
+        serial = log()
+        events = trace.events(serial, arm)
+        previous = check_altitude(events)
+        trace.audit(serial, arm, tuple(event[1:] for event in events))
+        trace.require(read(ALTITUDE_SAVED) == expected == read(ALTITUDE_SOURCE),
+                      "altitude APK changed")
+        frames.append(rows)
+        history.append({"frame": name, "pascals": pressure, "callbacks": previous,
+                        "row_pixels": [len(row) for row in rows]})
+    # Pressure returns to the original value. The running minimum must
+    # remember the lower pressure and the running mean must have changed.
+    start, summit, end = frames
+    trace.require(start[0] == end[0] and start[0] != summit[0], "height did not return")
+    trace.require(start[1] != summit[1] and start[1] != end[1], "minimum did not persist")
+    trace.require(start[2] != summit[2] and start[2] != end[2], "mean did not update")
+    report = {"target": "arm64" if arm else "x86_64", "apk_sha256": ALTITUDE_DIGEST,
+              "code_bytes": events[0][0], "steps": history}
+    (phone.out / "result.json").write_text(json.dumps(report, indent=2) + "\n")
+    print("ALTITUDE_STREAM_PASS", report, flush=True)
+
+
+COMPASS = APK.parent.parent / "compass" / "Compass.apk"
+COMPASS_DIGEST = "7a67e560966a4d7045a39aa1ed4f4a75557bab21b0c7f33fda92dcabb22f1e07"
+COMPASS_SOURCE = "/home/user/Загрузки/Compass.apk"
+COMPASS_SAVED = "/home/user/Android/dev.orbita.compass.apk"
+# Counters come from native::tests::signed_compass_checks_both_inputs.
+# Acceleration and magnetic events alternate. Their counts differ because
+# the Activity clones acceleration and uses arraycopy for magnetic samples.
+COMPASS_OPEN = ((8, 10), (42, 49), (11, 18), (56, 67))
+COMPASS_STEPS = (((55, 65), (55, 66), (23, 30)), ((54, 65), (54, 66), (22, 30)))
+COMPASS_STOP = (9, 9)
+COMPASS_PLAN = (
+    ("north", "0 400 0", 0, 0, 154, 97),
+    ("west", "250 0 -250", 270, -45, 171, 114),
+    ("east", "-250 0 250", 90, 45, 164, 106),
+    ("pole", "0 0 500", None, None, 103, 0),
+    ("returned", "0 400 0", 0, 0, 154, 97),
+)
+
+
+def check_compass(records, stopped=False):
+    history = tuple(r[1:] for r in records)
+    trace.require(history[:4] == COMPASS_OPEN, "unexpected sensor initialization sequence")
+    if stopped:
+        trace.require(history[-1:] == (COMPASS_STOP,), "missing compass stop")
+        history = history[:-1]
+    extra = history[4:]
+    for i, event in enumerate(extra):
+        trace.require(event in COMPASS_STEPS[i % 2], "wrong axis order or native outcome")
+    return len(extra)
+
+
+def compass_rows(frame, first, second):
+    if len(frame) != 480 * 1040 * 3:
+        return None
+    masks = []
+    for y, expected in ((470, first), (516, second), (570, 36)):
+        sample = trace.glyphs(frame, y, text_view=y != 570)
+        if expected == 0 and sample is None:
+            masks.append(None)
+        elif sample is None or abs(sample[0] - expected) > 8:
+            return None
+        else:
+            masks.append(sample[1])
+    return masks
+
+
+def compass(phone, read, wait, expected, *, arm, hub):
+    def serial():
+        return phone.log.read_text(errors="replace")
+
+    installed = trace.install(phone, read, wait, expected, arm=arm,
+                              source=COMPASS_SOURCE, saved=COMPASS_SAVED, digest=COMPASS_DIGEST)
+    trace.tap(phone, 340, 944, 2)
+    phone.frame("permission", lambda f: trace.fraction(f, installed, trace.SHEET) > 0.07
+                and visible(f, "permission", "Read sensors", {}) is not None)
+    trace.audit(serial(), arm, ())
+    trace.tap(phone, 348, 940, 2)
+    previous = -2
+    captures = []
+    measurements = []
+
+    def inspect(stopped=False):
+        log = serial()
+        events = trace.events(log, arm)
+        count = check_compass(events, stopped)
+        trace.audit(log, arm, tuple(event[1:] for event in events))
+        trace.require(read(COMPASS_SAVED) == expected == read(COMPASS_SOURCE), "compass APK changed")
+        return count
+
+    for name, vector, angle, dip, first, second in COMPASS_PLAN:
+        before = hub.count
+        trace.require(hub.update("magnetic " + vector), "magnetic vector rejected")
+
+        def ready(frame):
+            records = trace.events(serial(), arm)
+            # Wait through another acceleration and magnetic pair before
+            # accepting a change, even if one width overlaps a neighbour.
+            if hub.count <= before or len(records) < 4 + previous + 2:
+                return False
+            rows = compass_rows(frame, first, second)
+            if rows is None:
+                return False
+            if name == "returned":
+                return rows == captures[0]
+            return all(rows[0] != old[0] and rows[1] != old[1] and rows[2] == old[2]
+                       for old in captures)
+
+        frame = phone.frame(name, ready, timeout=45)
+        previous = inspect()
+        captures.append(compass_rows(frame, first, second))
+        measurements.append({"frame": name, "degrees": angle, "inclination": dip,
+                             "callbacks": previous + 2})
+    trace.tap(phone, 405, 570, 2)
+    stopped = phone.frame("stop", lambda f: compass_rows(f, 64, 0) is not None)
+    events = inspect(stopped=True)
+    before = hub.count
+    trace.require(hub.update("magnetic 0 -400 0"), "stopped sensor update rejected")
+    phone.settle(2)
+    phone.frame("idle", lambda f: hub.count > before + 1
+                and trace.fraction(stopped, f, (42, 444, 408, 543), 35) < 0.01)
+    trace.require(events == inspect(stopped=True), "extra callbacks after Stop")
+    report = {"target": "arm64" if arm else "x86_64", "apk_sha256": COMPASS_DIGEST,
+              "steps": measurements, "events": trace.events(serial(), arm)}
+    (phone.out / "result.json").write_text(json.dumps(report, indent=2) + "\n")
+    print("COMPASS_STREAM_PASS", measurements, flush=True)
+
+
 def boot(args):
     hub = None if args.case == "absent" else Probe()
     run = partial(exercise, arm=args.arm, case=args.case, hub=hub)
     with TemporaryDirectory(prefix="orbita-sensors-") as temp:
+        if args.case == "compass":
+            trace.require(hub.update("pose desk") and hub.update("magnetic 0 400 0"),
+                          "compass preparation failed")
+            trace.release["check"](args, Path(temp).resolve(), COMPASS,
+                                   name="android_sensors_compass",
+                                   seed="seed-android-compass",
+                                   runner=partial(measured, partial(compass, arm=args.arm, hub=hub), hub),
+                                   source=COMPASS_SOURCE, saved=COMPASS_SAVED, channel=hub)
+            return
+        if args.case == "altitude":
+            trace.release["check"](args, Path(temp).resolve(), ALTITUDE,
+                                   name="android_sensors_altitude",
+                                   seed="seed-android-altitude",
+                                   runner=partial(measured, partial(altitude, arm=args.arm, hub=hub), hub),
+                                   source=ALTITUDE_SOURCE, saved=ALTITUDE_SAVED, channel=hub)
+            return
         if args.case == "conditions":
             trace.require(hub.update("gyro 1800 0 -900"), "sensor preparation failed")
             trace.release["check"](args, Path(temp).resolve(), CONDITIONS,
@@ -328,7 +530,8 @@ def boot(args):
 
 def main():
     parser = trace.release["phone_arguments"](__doc__)
-    parser.add_argument("--case", choices=("allow", "deny", "absent", "conditions", "disconnect"),
+    parser.add_argument("--case", choices=("allow", "deny", "absent", "conditions", "disconnect",
+                                            "altitude", "compass"),
                         default="allow")
     parser.add_argument("--retry-stale", action="store_true",
                         help="boot once more after an explicit guest sensor expiry, retaining both attempts")
@@ -336,7 +539,7 @@ def main():
     try:
         boot(args)
     except LostSource:
-        if not args.retry_stale or args.case not in ("allow", "conditions"):
+        if not args.retry_stale or args.case not in ("allow", "conditions", "altitude", "compass"):
             raise
         args.out = args.out / "retry"
         print("SENSOR_EXPIRED_REBOOT", args.out, flush=True)

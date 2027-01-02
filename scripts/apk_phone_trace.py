@@ -126,8 +126,9 @@ def tap_point(at):
     return (340 if at == 944 else 405), at
 
 
-def exercise(phone, read, wait, expected, *, arm, source, saved, digest, steps, visible, marker,
-             snapshot=None):
+def install(phone, read, wait, expected, *, arm, source, saved, digest,
+            reopens=False, snapshot=None):
+    """Review and install a pinned APK without starting its Activity."""
     def serial():
         return phone.log.read_text(errors="replace")
 
@@ -140,14 +141,23 @@ def exercise(phone, read, wait, expected, *, arm, source, saved, digest, steps, 
         snapshot("review")
     tap(phone, 340, 944, 2)
     wait()
-    reopens = sum(tap_point(at)[1] == 944 for _, at, *_ in steps) > 1
     installed = phone.frame("installed", lambda f: fraction(f, before, SHEET, 35) > 0.022
                             and (not reopens or open_controls(f) is not None))
     require(read(saved) == read(source) == expected, "installed APK differs")
     audit(serial(), arm, ())
     if snapshot:
         snapshot("installed")
+    return installed
 
+
+def exercise(phone, read, wait, expected, *, arm, source, saved, digest, steps, visible, marker,
+             snapshot=None):
+    def serial():
+        return phone.log.read_text(errors="replace")
+
+    reopens = sum(tap_point(at)[1] == 944 for _, at, *_ in steps) > 1
+    installed = install(phone, read, wait, expected, arm=arm, source=source, saved=saved,
+                        digest=digest, reopens=reopens, snapshot=snapshot)
     masks, history, sequence = {}, [], ()
     for name, point, screen, status, group in steps:
         x, y = tap_point(point)

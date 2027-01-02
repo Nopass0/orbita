@@ -739,6 +739,63 @@ fn android_display_uses_the_activity_surface_scale_and_theme_on_both_shells() {
 }
 
 #[test]
+fn android_rotation_replaces_only_the_stable_foreground_window() {
+    let src = "/home/user/Rotation.apk";
+    let mut desktop = setup();
+    desktop.sys.write_file(
+        src,
+        include_bytes!("../../../../../../orbita-apk/tests/rotation/Rotation.apk"),
+    ).unwrap();
+    let mut requests = Vec::new();
+    let mut cx = context(&mut desktop, &mut requests);
+    let mut packages = Packages::default();
+    assert!(packages.android.route(src, cx.sys));
+    packages.android.poll(&mut cx);
+    cx.ui.p.scale = 1.;
+    for _ in 0..2 {
+        assert_eq!(packages.android_rotation(90, 0), 0);
+        cx.ui.now += 1.;
+        packages.android.sync_display(&cx, Rect::new(0., 0., 330., 480.));
+        packages.android.event(&mut cx, Event::Confirm);
+    }
+    assert_eq!(packages.android_rotation(90, 0), 90);
+    let app = &mut packages.android;
+    let label = |app: &Android| {
+        let Page::Running { activity, .. } = &app.page else {
+            panic!()
+        };
+        activity.views()[0].text.clone()
+    };
+    cx.ui.now += 1.;
+    app.event(&mut cx, Event::Click(1));
+    assert_eq!(label(app), "Count 1   Restores 0");
+    let initial = app.sequence;
+    for (height, focused) in [(314., true), (293., true), (248., false), (248., true)] {
+        cx.ui.now += 0.25;
+        cx.focused = focused;
+        app.sync_display(&cx, Rect::new(0., 0., 442., height));
+        app.notify_configuration(&mut cx).unwrap();
+        assert_eq!(app.sequence, initial);
+        assert_eq!(label(app), "Count 1   Restores 0");
+    }
+    for _ in 0..4 {
+        cx.ui.now += 0.1;
+        app.notify_configuration(&mut cx).unwrap();
+        assert_eq!(label(app), "Count 1   Restores 1");
+        assert_eq!(app.sequence, initial.wrapping_add(1));
+    }
+    cx.ui.now += 1.;
+    app.event(&mut cx, Event::Click(1));
+    assert_eq!(label(app), "Count 2   Restores 1");
+    app.sync_display(&cx, Rect::new(0., 0., 330., 480.));
+    app.notify_configuration(&mut cx).unwrap();
+    cx.sys.write_file("/home/user/Android/dev.orbita.rotation.apk", b"changed").unwrap();
+    cx.ui.now += 0.2;
+    assert_eq!(app.notify_configuration(&mut cx), Err(Error::Changed));
+    assert_eq!(label(app), "Count 2   Restores 1");
+}
+
+#[test]
 fn android_display_callback_coalesces_resize_and_rechecks_focus_and_installation() {
     let src = "/home/user/viewport.apk";
     let apk = include_bytes!("../../../../../../orbita-apk/tests/viewport/Viewport.apk");

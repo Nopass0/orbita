@@ -42,6 +42,8 @@ mod display;
 pub(crate) use display::{Attribute, DisplayOp};
 mod download;
 pub(crate) use download::DownloadOp;
+mod graphics;
+pub(crate) use graphics::{DrawingConstant, DrawingOp, Graphic, GraphicMember};
 mod java_uri;
 pub(crate) use java_uri::{Component as JavaUriComponent, JavaUriOp};
 mod regex;
@@ -63,6 +65,8 @@ mod power;
 pub(crate) use power::PowerOp;
 mod sensors;
 pub(crate) use sensors::{SensorField, SensorOp};
+mod vectors;
+pub(crate) use vectors::VectorOp;
 mod haptics;
 pub(crate) use haptics::{HapticKind, HapticOp};
 mod preferences;
@@ -298,7 +302,9 @@ pub(super) enum Field {
     Fragment(FragmentField),
     // A final Activity reference or a private per-instance slot.
     Instance(u8),
+    CreatedInstance(u8),
     MemberInt(u8, u8),
+    MutableInt(u8, u8),
     MemberInts(u8, u8),
     MemberLong(u8, u8),
     ProviderRecord(u8),
@@ -307,6 +313,9 @@ pub(super) enum Field {
     Utf8,
     RootLocale,
     UsLocale,
+    DrawingConstant(DrawingConstant),
+    GraphicMember(GraphicMember),
+    Graphic(Graphic),
     Float,
     Package(Member),
     Configuration(Attribute),
@@ -324,10 +333,13 @@ pub(super) enum Field {
     Label(&'static str),
     Literal(u16),
     Strings(Option<u8>),
+    Doubles(Option<u8>),
+    Wide,
     Preferences,
     SensorManager,
     Sensor,
     SensorEvent(SensorField),
+    FloatArray,
     Haptic(HapticKind),
     VibrationEffect,
     Time(TimeKind),
@@ -349,6 +361,7 @@ pub(crate) enum InstanceResult {
     Marker,
     Int,
     Boolean,
+    Mutation,
 }
 
 impl InstanceResult {
@@ -394,6 +407,7 @@ pub(super) enum Call {
     Display(DisplayOp),
     Power(PowerOp),
     Sensor(SensorOp),
+    Vector(VectorOp),
     Haptic(HapticOp),
     GetRuntime,
     AvailableProcessors,
@@ -410,6 +424,7 @@ pub(super) enum Call {
     Notification(NotificationOp),
     Regex(RegexOp),
     JavaUri(JavaUriOp),
+    Drawing(DrawingOp),
     Key(KeyOp),
     Initializer,
     DebugLog,
@@ -517,6 +532,8 @@ pub(super) enum Call {
     ToString,
     LongString,
     SetSize,
+    SetTextColor,
+    SetBackground,
     SetPadding,
     LayoutInit,
     SetLayout,
@@ -666,6 +683,8 @@ pub(super) enum Op {
     Class(u8, ClassId),
     GetObject(u8, u8, u8),
     StaticArray(u8, u8),
+    StaticDoubles(u8, u8),
+    GetDouble(u8, u8, u8),
     Constant {
         store: bool,
         field: u16,
@@ -730,6 +749,16 @@ pub(super) enum Op {
     NotificationClass(u8),
     NotificationCast(u8),
     NewJavaUri(u8),
+    NewGraphic(u8, Graphic),
+    GraphicCast(u8, Graphic),
+    DrawingConstant(u8, DrawingConstant),
+    GraphicAccess {
+        reg: u8,
+        actor: u8,
+        member: GraphicMember,
+        write: bool,
+    },
+    DrawRange(u8, DrawingOp),
     NewChannel(u8),
     NewNotificationBuilder(u8),
     NewPrivate(u8, Flavor),
@@ -739,6 +768,8 @@ pub(super) enum Op {
     BatteryCast(u8),
     SensorClass(u8),
     SensorCast(u8),
+    FloatArrayCast(u8),
+    NewFloats(u8, u8),
     SensorRead { dst: u8, actor: u8, member: SensorField },
     HapticClass(u8, HapticKind),
     HapticCast(u8, HapticKind),
@@ -906,6 +937,7 @@ pub(super) struct Program {
     pub zone: crate::TimeZone,
     pub zone_lookup: Option<fn(&str) -> Option<crate::TimeZone>>,
     pub viewport: Option<crate::Viewport>,
+    pub drawing_font: Option<crate::activity::CanvasFonts>,
     pub battery: Option<crate::Battery>,
     pub vibration_declared: bool,
     pub vibrator: Option<crate::Vibrator>,
@@ -913,7 +945,7 @@ pub(super) struct Program {
     pub network_access: bool,
     pub network: Option<crate::Network>,
     pub browser_callback: Option<String>,
-    pub legacy_power: bool,
+    pub target_before_28: bool,
     pub listeners: alloc::collections::BTreeMap<usize, Listener>,
     pub strings: Vec<String>,
     pub package_name: String,
@@ -943,6 +975,7 @@ pub(super) struct Program {
     // At most eight names, needed by Class.getName and instantiateActivity.
     pub screen_names: Option<alloc::collections::BTreeMap<usize, String>>,
     pub arrays: Vec<Vec<u16>>,
+    pub doubles: Vec<Vec<i64>>,
     pub persistent: bool,
     pub reads_source: bool,
     #[cfg(feature = "storage")]
@@ -977,6 +1010,7 @@ pub(super) struct Screen {
     pub phases: [Option<usize>; Phase::COUNT],
     pub sensor_listener: Option<usize>,
     pub changes: u32,
+    pub orientation: Option<u32>,
     pub manifest_slot: Option<usize>,
 }
 
@@ -1053,6 +1087,9 @@ impl Target {
         if let Some(target) = network::resolve(owner, name, p) {
             return Ok(target);
         }
+        if let Some(target) = vectors::resolve(owner, name, p) {
+            return Ok(target);
+        }
         if let Some(target) = sensors::resolve(owner, name, p) {
             return Ok(target);
         }
@@ -1084,6 +1121,9 @@ impl Target {
             return Ok(target);
         }
         if let Some(target) = catalog::resolve(owner, own, name, p) {
+            return Ok(target);
+        }
+        if let Some(target) = graphics::resolve(owner, name, p) {
             return Ok(target);
         }
         if let Some(target) = camera::resolve(owner, own, name, p) {
@@ -1357,6 +1397,14 @@ impl Target {
             (STRING, "equals", "(Ljava/lang/Object;)Z") => (ContentEquals, false),
             ("Ljava/lang/Character;", "isWhitespace", "(C)Z") => (IsSpace, true),
             (LAYOUT, "setOrientation", "(I)V") => (SetOrientation, false),
+            (LAYOUT, "setGravity", "(I)V") => (SetGravity, false),
+            (LAYOUT, "setBackgroundColor", "(I)V") => (SetBackground, false),
+            (TEXT | BUTTON, "setTextColor", "(I)V") => (SetTextColor, false),
+            (
+                LAYOUT | "Landroid/view/ViewGroup;",
+                "addView",
+                "(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V",
+            ) => (AddView, false),
             (LAYOUT | "Landroid/view/ViewGroup;", "addView", ONE_VIEW) => (AddView, false),
             (
                 TEXT | BUTTON | EDIT | AUTO | COMPOUND | CHECKBOX | SWITCH | RADIO | TOGGLE_BUTTON,

@@ -14,7 +14,7 @@ use xml::{pool, short, word};
 pub(super) struct Table {
     pub res: Resources,
     pub ids: BTreeSet<u32>,
-    pub paths: BTreeMap<u32, String>,
+    pub paths: BTreeMap<(u32, Qualifiers), String>,
     pub menus: BTreeMap<u32, String>,
     pub icons: icon::Candidates,
 }
@@ -109,6 +109,7 @@ pub(super) fn read(mut bytes: &[u8], package: &str, icon_id: Option<u32>) -> Res
         // point back to the same key and index in this type.
         let mut base = BTreeMap::new();
         let mut variants = BTreeSet::new();
+        let mut layout_variants = BTreeSet::new();
         let mut ignored = BTreeSet::new();
         loop {
             let typ = take(&mut rest, 0x201)?;
@@ -127,7 +128,7 @@ pub(super) fn read(mut bytes: &[u8], package: &str, icon_id: Option<u32>) -> Res
             }
             let configuration = &raw[24..h];
             // Unknown SDK-specific layouts and styles never provide fallback
-            // UI. Only unqualified layouts and supported default themes are
+            // UI. Only validated qualifiers and supported default themes are
             // bound. Icons and auxiliary XML are never interpreted as code.
             // Resolve auxiliary XML only for a single, unqualified type.
             // No default is selected in the presence of SDK overlays.
@@ -145,7 +146,7 @@ pub(super) fn read(mut bytes: &[u8], package: &str, icon_id: Option<u32>) -> Res
                     .chain(&configuration[22..])
                     .all(|&b| b == 0);
             if unused || later_sdk {
-                if later_sdk && variants.is_empty() || !ignored.insert(configuration) {
+                if later_sdk && layout_variants.is_empty() || !ignored.insert(configuration) {
                     return Err(Bad);
                 }
                 if ignored.len() > MAX_VARIANTS {
@@ -175,16 +176,31 @@ pub(super) fn read(mut bytes: &[u8], package: &str, icon_id: Option<u32>) -> Res
                 }
                 continue;
             }
-            let locale = Locale::configuration(configuration)?;
+            let (locale, variant) = if kind == "layout" {
+                let q = Qualifiers::read(configuration)?;
+                if layout_variants.is_empty() && q != Qualifiers::default()
+                    || !layout_variants.insert(q)
+                {
+                    return Err(Bad);
+                }
+                if layout_variants.len() > MAX_VARIANTS {
+                    return Err(Error::Limit);
+                }
+                (Locale::default(), q)
+            } else {
+                let locale = Locale::configuration(configuration)?;
+                if locale != Locale::default()
+                    && (!matches!(kind.as_str(), "string" | "array") || variants.is_empty())
+                    || !variants.insert(locale)
+                {
+                    return Err(Bad);
+                }
+                if variants.len() > locale::MAX_LANGUAGES + 1 {
+                    return Err(Error::Limit);
+                }
+                (locale, Qualifiers::default())
+            };
             let translated = locale != Locale::default();
-            if translated && (!matches!(kind.as_str(), "string" | "array") || variants.is_empty())
-                || !variants.insert(locale)
-            {
-                return Err(Bad);
-            }
-            if variants.len() > locale::MAX_LANGUAGES + 1 {
-                return Err(Error::Limit);
-            }
             let body = &raw[start..];
             if kind == "array" {
                 arrays::read(
@@ -249,24 +265,37 @@ pub(super) fn read(mut bytes: &[u8], package: &str, icon_id: Option<u32>) -> Res
                     }
                     ("layout" | "menu" | "xml", 3) => {
                         let path = text()?;
+                        let folder = (kind == "layout").then(|| variant.folder());
                         if !crate::segment(key)
                             || key.len() > 96
-                            || !xml_path(path, key, kind)
+                            || !xml_path(path, key, folder.as_deref().unwrap_or(kind))
                             || table.menus.values().any(|p| p == path)
                             || table.res.xml_files.values().any(|p| p == path)
                             || kind != "layout" && table.paths.values().any(|p| p == path)
                         {
                             return Err(Bad);
                         }
-                        let (files, limit) = match kind.as_str() {
-                            "menu" => (&mut table.menus, menu::MAX_MENUS),
-                            "xml" => (&mut table.res.xml_files, MAX_ENTRIES),
-                            _ => (&mut table.paths, MAX_LAYOUTS),
-                        };
-                        if files.len() >= limit {
-                            return Err(Error::Limit);
+                        if kind == "layout" {
+                            if variant == Qualifiers::default() {
+                                base.insert(rid, (key_id, 0));
+                            } else if base.get(&rid) != Some(&(key_id, 0)) {
+                                return Err(Bad);
+                            }
+                            if table.paths.len() >= MAX_LAYOUTS {
+                                return Err(Error::Limit);
+                            }
+                            table.paths.insert((rid, variant), path.clone());
+                        } else {
+                            let (files, limit) = if kind == "menu" {
+                                (&mut table.menus, menu::MAX_MENUS)
+                            } else {
+                                (&mut table.res.xml_files, MAX_ENTRIES)
+                            };
+                            if files.len() >= limit {
+                                return Err(Error::Limit);
+                            }
+                            files.insert(rid, path.clone());
                         }
-                        files.insert(rid, path.clone());
                     }
                     _ => return Err(Bad),
                 }

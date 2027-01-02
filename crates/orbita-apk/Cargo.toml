@@ -16,6 +16,10 @@ startup-probe = ["stream-launch"]
 startup-probe-usb = ["startup-probe", "orbita-zip/sector-headers"]
 
 [dependencies]
+# Use the no_std rasterizer and trusted system font backend already in Orbita UI.
+ab_glyph = { version = "0.2.29", default-features = false, features = ["libm", "variable-fonts"] }
+bytemuck = { version = "1", default-features = false }
+tiny-skia = { version = "=0.12.0", default-features = false, features = ["no-std-float"] }
 adler2 = { version = "2", default-features = false }
 libm = "0.2.11"
 orbita-zip = { path = "../orbita-zip" }

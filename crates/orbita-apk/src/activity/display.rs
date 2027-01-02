@@ -56,6 +56,10 @@ pub struct Viewport {
 }
 
 impl Viewport {
+    pub(crate) fn layout_configuration(self) -> ([i32; 2], bool) {
+        (self.dp, self.dark)
+    }
+
     pub(super) fn logical_inset(self, pixels: i32) -> Result<u16> {
         // The shell sums opposite insets in a u16. Keep both sides
         // representable even when an untrusted APK supplies i32::MAX.
@@ -97,7 +101,7 @@ impl Viewport {
 
     // Android ActivityInfo.CONFIG_* values. The profile only tracks
     // configuration data which is actually exposed through Resources.
-    fn changes(self, previous: Self) -> u32 {
+    pub(super) fn changes(self, previous: Self) -> u32 {
         let mut changed = 0;
         if self.dp != previous.dp {
             changed |= 0x0400;
@@ -161,29 +165,54 @@ impl crate::Package {
 }
 
 impl Activity {
+    /// Map a stable sensor orientation to the current screen's manifest policy.
+    /// The shell decides whether rotation is allowed at all. No raw samples
+    /// or sensor privileges are given to the Activity.
+    pub fn preferred_rotation(&self, sensed: u16, current: u16) -> u16 {
+        let valid = |v| match v { 0 | 90 | 180 | 270 => v, _ => 0 };
+        if self.closed || !self.state.resumed {
+            return 0;
+        }
+        match self.state.screen.orientation {
+            Some(0) => 90,         // landscape
+            Some(1 | 5) => 0,      // portrait / noSensor
+            Some(3 | 14) => valid(current), // behind / locked
+            Some(6 | 11) => if sensed == 270 { 270 } else { 90 },
+            Some(7 | 12) => if sensed == 180 { 180 } else { 0 },
+            Some(8) => 270,
+            Some(9) => 180,
+            _ => valid(sensed), // unspecified, user, sensor, fullSensor, fullUser
+        }
+    }
+
     /// Publish live metrics for subsequent callbacks without running any code.
     pub fn set_viewport(&mut self, viewport: Option<Viewport>) {
         self.program.viewport = viewport;
         if let Some(current) = viewport {
             let before = self.state.configured.unwrap_or(current);
             let changes = current.changes(before);
-            if changes == 0 || changes & !self.state.screen.changes != 0 {
-                // Automatic recreation is outside this profile. If a change
-                // was not declared, keep queries current but skip the callback.
+            if changes == 0
+                || (changes & !self.state.screen.changes != 0 && !self.needs_replacement())
+            {
+                // An undeclared change without a save hook is metrics-only.
+                // Never discard unsaved widget state to manufacture a relaunch.
                 self.state.configured = Some(current);
             }
         }
     }
 
-    /// Last measured content size that still needs an explicitly declared
-    /// Activity callback. No DEX runs during measurement or layout.
+    /// Stable size awaiting a declared callback or saved-state replacement.
+    /// Measurement and layout alone never execute DEX.
     pub fn configuration_target(&self) -> Option<Viewport> {
         let current = self.program.viewport?;
         let changes = current.changes(self.state.configured?);
         (!self.closed
-            && self.state.screen.configuration.is_some()
+            && self.state.resumed
             && changes != 0
-            && changes & !self.state.screen.changes == 0
+            && (self.needs_replacement()
+                || (self.state.screen.configuration.is_some()
+                    && changes & !self.state.screen.changes == 0))
+            && self.notification_request().is_none()
             && self.state.pending.is_none()
             && self.camera_request().is_none()
             && self.web_request().is_none()
@@ -197,6 +226,10 @@ impl Activity {
         let Some(target) = self.configuration_target() else {
             return Ok(false);
         };
+        if self.needs_replacement() {
+            self.replace_window()?;
+            return Ok(true);
+        }
         let mut state = self.state.clone();
         let callback = state.screen.configuration.ok_or(Bad)?;
         let frame = Frame::new(

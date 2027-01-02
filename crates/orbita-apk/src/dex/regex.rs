@@ -16,10 +16,14 @@ pub(crate) enum RegexOp {
     FindAt,
     Full,
     LookingAt,
+    Region,
+    RegionStart,
+    RegionEnd,
     Start,
     End,
     Group,
     Reset,
+    ResetInput,
     SplitString,
     SplitPattern,
 }
@@ -40,6 +44,8 @@ impl RegexOp {
                 | Self::MatchInput
                 | Self::Group
                 | Self::Reset
+                | Self::ResetInput
+                | Self::Region
                 | Self::SplitString
                 | Self::SplitPattern
         )
@@ -57,10 +63,14 @@ pub(super) fn resolve(owner: &str, name: &str, p: &Proto) -> Option<Target> {
         (MATCHER, "find", "(I)Z") => FindAt,
         (MATCHER, "matches", "()Z") => Full,
         (MATCHER, "lookingAt", "()Z") => LookingAt,
+        (MATCHER, "region", "(II)Ljava/util/regex/Matcher;") => Region,
+        (MATCHER, "regionStart", "()I") => RegionStart,
+        (MATCHER, "regionEnd", "()I") => RegionEnd,
         (MATCHER, "start", "()I" | "(I)I") => Start,
         (MATCHER, "end", "()I" | "(I)I") => End,
         (MATCHER, "group", "()Ljava/lang/String;" | "(I)Ljava/lang/String;") => Group,
         (MATCHER, "reset", "()Ljava/util/regex/Matcher;") => Reset,
+        (MATCHER, "reset", "(Ljava/lang/CharSequence;)Ljava/util/regex/Matcher;") => ResetInput,
         (
             STRING,
             "split",
@@ -75,9 +85,9 @@ pub(super) fn resolve(owner: &str, name: &str, p: &Proto) -> Option<Target> {
         _ => return None,
     };
     let count = match op {
-        Compile | MatchInput | MatchString | FindAt => 1,
-        MatchStatic => 2,
-        Find | Full | LookingAt | Reset => 0,
+        Compile | MatchInput | MatchString | FindAt | ResetInput => 1,
+        MatchStatic | Region => 2,
+        Find | Full | LookingAt | Reset | RegionStart | RegionEnd => 0,
         Start | End | Group => u8::from(p.descriptor.starts_with("(I")),
         SplitString | SplitPattern => 1 + u8::from(p.descriptor.contains(";I)")),
     };
@@ -114,6 +124,16 @@ mod tests {
         );
         assert!(!RegexOp::Start.object() && !RegexOp::Find.object());
         assert!(resolve(MATCHER, "find", &proto("(I)Z", 0)).is_none());
+        let region = "(II)Ljava/util/regex/Matcher;";
+        let range = resolve(MATCHER, "region", &proto(region, 2)).unwrap();
+        assert!(!range.is_static && range.returns && range.argc == 3);
+        assert!(RegexOp::Region.object() && RegexOp::ResetInput.object());
+        assert!(!RegexOp::RegionStart.object() && !RegexOp::RegionEnd.object());
+        assert!(resolve(MATCHER, "region", &proto(region, 1)).is_none());
+        assert!(resolve(PATTERN, "region", &proto(region, 2)).is_none());
+        assert!(resolve(MATCHER, "region", &proto("(II)I", 2)).is_none());
+        assert!(resolve(MATCHER, "regionStart", &proto("()I", 1)).is_none());
+        assert!(resolve(MATCHER, "regionEnd", &proto("()Z", 0)).is_none());
         assert!(target.is_static && target.returns && target.argc == 1);
         assert!(resolve(MATCHER, "compile", &method).is_none());
         assert!(

@@ -12,6 +12,7 @@ const EVENT: &str = "Landroid/hardware/SensorEvent;";
 pub(crate) enum SensorOp {
     Default,
     Type,
+    Name,
     StringType,
     ReportingMode,
     Register,
@@ -24,6 +25,7 @@ pub(super) fn resolve(owner: &str, name: &str, p: &Proto) -> Option<Target> {
     let op = match (owner, name, p.descriptor.as_str(), p.count) {
         (MANAGER, "getDefaultSensor", "(I)Landroid/hardware/Sensor;", 1) => Default,
         (SENSOR, "getType", "()I", 0) => Type,
+        (SENSOR, "getName", "()Ljava/lang/String;", 0) => Name,
         (SENSOR, "getStringType", "()Ljava/lang/String;", 0) => StringType,
         (SENSOR, "getReportingMode", "()I", 0) => ReportingMode,
         (
@@ -97,6 +99,12 @@ mod tests {
             descriptor: descriptor.into(),
             count,
         };
+        let name = p("()Ljava/lang/String;", 0);
+        let target = resolve(SENSOR, "getName", &name).unwrap();
+        assert_eq!(target.call, Call::Sensor(SensorOp::Name));
+        assert!(target.returns && target.argc == 1 && !target.is_static);
+        assert!(resolve(MANAGER, "getName", &name).is_none());
+        assert!(resolve(SENSOR, "getName", &p("()I", 0)).is_none());
         let signature = "(Landroid/hardware/SensorEventListener;Landroid/hardware/Sensor;I)Z";
         let register = resolve(MANAGER, "registerListener", &p(signature, 3)).unwrap();
         assert!(register.returns && !register.is_static && register.argc == 4);

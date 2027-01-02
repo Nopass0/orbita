@@ -2227,7 +2227,9 @@ version = "0.1.0"
 name = "orbita-apk"
 version = "0.1.0"
 dependencies = [
+ "ab_glyph",
  "adler2",
+ "bytemuck",
  "crc32fast",
  "libm",
  "orbita-fs",
@@ -2240,6 +2242,7 @@ dependencies = [
  "sha2",
  "simd-adler32",
  "spin",
+ "tiny-skia",
 ]
 
 [[package]]

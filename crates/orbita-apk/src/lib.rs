@@ -37,7 +37,7 @@ pub use activity::{
     APK_MIME, Activity, Battery, BatteryStatus, BrowserReply, BrowserRoute, CameraRequest,
     SensorChannels, SensorKind, SensorSample, SensorSource, Vibration, Vibrator,
     CameraThumbnail, Download, ExternalIntent, Foreground, FrameLayout, KeyCode, KeyEvent,
-    MAX_DROP_BYTES, MAX_KEY_EVENTS, MediaBitmap, MediaRequest, Network, Preferences, ShareText,
+    CanvasBitmap, MAX_DROP_BYTES, MAX_KEY_EVENTS, MediaBitmap, MediaRequest, Network, Preferences, ShareText,
     NotificationAction, NotificationChange, NotificationKey, TextInput, Toast, View, Viewport, VisiblePackage, WebRequest, Widget,
 };
 #[cfg(any(unix, windows))]
@@ -300,6 +300,9 @@ pub struct Info {
     /// Android configChanges masks in the same order as enabled activities.
     /// A missing or unresolved declaration does not grant callback delivery.
     pub activity_changes: Vec<u32>,
+    /// Explicit screenOrientation constants, in enabled Activity order.
+    /// Missing or unknown values use the system orientation policy.
+    pub activity_orientations: Vec<Option<u32>>,
     /// Explicit or inherited android:theme, indexed with real activities.
     /// This changes application content only, never trusted system chrome.
     pub activity_themes: Vec<Option<u32>>,
@@ -612,8 +615,12 @@ impl Info {
             }
             provider.authority = Some(authority.clone());
         }
+        for screen in program.screens.values_mut() {
+            screen.orientation = screen.manifest_slot
+                .and_then(|i| self.activity_orientations.get(i).copied().flatten());
+        }
         program.browser_callback = self.browser_callback.clone();
-        program.legacy_power = self.target_sdk.or(self.min_sdk).unwrap_or(1) < 28;
+        program.target_before_28 = self.target_sdk.or(self.min_sdk).unwrap_or(1) < 28;
         program.vibration_declared = self
             .permissions
             .iter()

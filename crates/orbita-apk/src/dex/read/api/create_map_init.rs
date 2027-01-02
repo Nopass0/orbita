@@ -249,6 +249,37 @@ impl Decoder<'_, '_, '_> {
         self.ops.push(Op::Label(dst, key));
         Ok(key)
     }
+    // A DEX const-string/jumbo may be above 65535. Only the index into
+    // this link's bounded literal table is narrowed to an Op::Label.
+    pub(super) fn constant(
+        &mut self,
+        dst: u8,
+        wide: bool,
+        labels: &mut Vec<(u32, String)>,
+    ) -> Result<()> {
+        self.require(u16::from_le_bytes([if wide { 0x1b } else { 0x1a }, dst]))?;
+        let mut id = u32::from(self.word()?);
+        if wide {
+            id |= u32::from(self.word()?) << 16;
+        }
+        let handle = if let Some(i) = labels.iter().position(|entry| entry.0 == id) {
+            i
+        } else {
+            let label = self.symbols.symbol(id as usize)?;
+            if labels.len() >= 32
+                || label.is_empty()
+                || label.len() > 128
+                || label.chars().any(char::is_control)
+            {
+                return Err(Bad);
+            }
+            let i = labels.len();
+            labels.push((id, label));
+            i
+        };
+        self.emit(Op::Label(dst, u16::try_from(handle).map_err(|_| Bad)?));
+        Ok(())
+    }
     fn store(&mut self, src: u8, opcode: u8, kind: &str, access: usize) -> Result<u16> {
         self.require(u16::from_le_bytes([opcode, src]))?;
         let field = self.word()?;

@@ -1,4 +1,4 @@
-//! Resolve an APK's own localized strings and default layouts. No Android
+//! Resolve an APK's own localized strings and qualified layouts. No Android
 //! framework resource fallback, filesystem paths or external packages.
 mod dimension;
 use dimension::Dimension;
@@ -6,6 +6,8 @@ mod layout;
 mod locale;
 mod menu;
 mod preference;
+mod qualifiers;
+use qualifiers::Qualifiers;
 pub use menu::{MenuItem, OptionsMenu};
 pub use preference::{Preference, PreferenceKind, PreferenceScreen};
 mod table;
@@ -117,7 +119,10 @@ pub(crate) struct Item {
 }
 
 pub(super) enum IconFile {
-    Raster { png: Vec<u8>, background: Option<u32> },
+    Raster {
+        png: Vec<u8>,
+        background: Option<u32>,
+    },
     Vector(Vec<u8>),
 }
 
@@ -143,6 +148,7 @@ pub(crate) struct Resources {
     colors: BTreeMap<u32, u32>,
     dimensions: BTreeMap<u32, Dimension>,
     layouts: BTreeMap<u32, Vec<Item>>,
+    alternatives: BTreeMap<(u32, Qualifiers), Vec<Item>>,
     menus: BTreeMap<u32, Vec<menu::Entry>>,
     // Inflation uses a checked ZIP member only when requested.
     xml_files: BTreeMap<u32, String>,
@@ -189,14 +195,18 @@ impl Resources {
         };
         let mut table = table::read(&raw, package, icon).map_err(xml_error)?;
         let mut total = menu::read(zip, &mut table).map_err(xml_error)?;
-        for (id, path) in table.paths {
+        for ((id, variant), path) in table.paths {
             let bytes = zip.extract_cow(&path, 64 * 1024)?.ok_or(Bad)?;
             total += bytes.len();
             if total > 256 * 1024 {
                 return Err(Error::Limit);
             }
             let items = layout::read(&bytes, &mut table.res, &table.ids).map_err(xml_error)?;
-            table.res.layouts.insert(id, items);
+            if variant == Qualifiers::default() {
+                table.res.layouts.insert(id, items);
+            } else {
+                table.res.alternatives.insert((id, variant), items);
+            }
         }
         table.res.xml_remaining = 256 * 1024 - total;
         let icon = table.icons.select(zip, icon, &table.res);
@@ -259,6 +269,24 @@ impl Resources {
             .map(String::as_str)
             .ok_or(Bad)
     }
+    pub(crate) fn layout_for(
+        &self,
+        id: u32,
+        viewport: Option<crate::Viewport>,
+    ) -> Result<&[Item]> {
+        if let Some(viewport) = viewport {
+            let (dp, dark) = viewport.layout_configuration();
+            // Reverse priority order. All alternatives together are bounded
+            // by the XML byte and layout count limits of this APK.
+            for ((candidate, qualifier), items) in self.alternatives.iter().rev() {
+                if *candidate == id && qualifier.matches(dp, dark) {
+                    return Ok(items);
+                }
+            }
+        }
+        self.layout(id)
+    }
+
     pub(crate) fn layout(&self, id: u32) -> Result<&[Item]> {
         self.layouts.get(&id).map(Vec::as_slice).ok_or(Bad)
     }

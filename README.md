@@ -24,6 +24,12 @@
 
 [![Панель сети браузера Orbita](docs/media/orbita-dec30-bytes.webp)](docs/screenshots.md#dec30-v8)
 
+[Orbit Counter 1.0.1](docs/apk-orbit-counter.md) сохраняет значение при повороте телефона.
+В [Adaptive](docs/screenshots.md#jan02-70-rotation) приложение выбирает ориентацию, а Orbita загружает разметку
+из APK под размер и тему экрана. [Plot и Dial](docs/screenshots.md#jan02-70-canvas) рисуют через Canvas.
+
+[![Счётчик Android при повороте в Orbita Phone](docs/media/orbita-jan02-70-counter-side.webp)](docs/screenshots.md#jan02-70-rotation)
+
 [LightMeter 1.0](docs/apk-lightmeter.md) читает освещённость, [YouTube Link Copier](docs/apk-share.md#link-copier) возвращает
 ссылку редактору. Оба исходных APK исполняются в Orbita Phone через нативные обработчики Rust.
 

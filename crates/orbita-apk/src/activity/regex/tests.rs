@@ -48,6 +48,53 @@ fn pattern_slots_follow_only_live_fields_and_matchers_stay_event_local() {
 }
 
 #[test]
+fn changing_region_preserves_identity_and_rebases_utf16_without_changing_the_input() {
+    let mut app = fixture();
+    let s = &mut app.state;
+    let p = &app.program;
+    let mut b = Budget::new(s).unwrap();
+    let pat = s.regex_call(p, Compile, &[Text("^a+$")], &mut b).unwrap();
+    let m = s
+        .regex_call(p, MatchInput, &[pat, Text("🍃aaa!")], &mut b)
+        .unwrap();
+    let other = s
+        .regex_call(p, MatchInput, &[pat, Text("x")], &mut b)
+        .unwrap();
+    assert_eq!(s.regex_call(p, Full, &[m], &mut b), Ok(Int(0)));
+    assert_eq!(s.regex_call(p, Region, &[m, Int(2), Int(5)], &mut b), Ok(m));
+    assert_eq!(s.regex_call(p, RegionStart, &[m], &mut b), Ok(Int(2)));
+    assert_eq!(s.regex_call(p, RegionEnd, &[m], &mut b), Ok(Int(5)));
+    assert_eq!(s.regex_call(p, RegionEnd, &[other], &mut b), Ok(Int(1)));
+    assert_eq!(s.regex_call(p, LookingAt, &[m], &mut b), Ok(Int(1)));
+    assert_eq!(s.regex_call(p, Start, &[m], &mut b), Ok(Int(2)));
+    assert_eq!(s.regex_call(p, End, &[m], &mut b), Ok(Int(5)));
+    let token = s.regex_call(p, Group, &[m], &mut b).unwrap();
+    assert_eq!(token.string_ref(p, s).unwrap(), "aaa");
+    for (lo, hi) in [(-1, 5), (1, -1), (6, 4), (0, 7), (i32::MAX, i32::MAX)] {
+        assert!(
+            s.regex_call(p, Region, &[m, Int(lo), Int(hi)], &mut b)
+                .is_err()
+        );
+        assert_eq!(s.regex_call(p, Start, &[m], &mut b), Ok(Int(2)));
+    }
+    assert_eq!(s.regex_call(p, Region, &[m, Int(4), Int(4)], &mut b), Ok(m));
+    assert!(s.regex_call(p, Group, &[m], &mut b).is_err());
+    assert_eq!(s.regex_call(p, Find, &[m], &mut b), Ok(Int(0)));
+    assert_eq!(s.regex_call(p, FindAt, &[m, Int(2)], &mut b), Ok(Int(0)));
+    assert_eq!(s.regex_call(p, RegionStart, &[m], &mut b), Ok(Int(0)));
+    assert_eq!(s.regex_call(p, RegionEnd, &[m], &mut b), Ok(Int(6)));
+    assert_eq!(s.regex_call(p, ResetInput, &[m, Text("aa")], &mut b), Ok(m));
+    assert_eq!(s.regex_call(p, Full, &[m], &mut b), Ok(Int(1)));
+    assert_eq!(s.regex_call(p, RegionEnd, &[m], &mut b), Ok(Int(2)));
+    assert_eq!(s.regex_call(p, Reset, &[m], &mut b), Ok(m));
+    assert!(s.regex_call(p, End, &[m], &mut b).is_err());
+    assert!(
+        s.regex_call(p, ResetInput, &[m, Value::This], &mut b)
+            .is_err()
+    );
+}
+
+#[test]
 fn split_preserves_java_limits_and_does_not_create_permission_arrays() {
     let mut app = fixture();
     let p = &app.program;

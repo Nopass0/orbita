@@ -75,7 +75,7 @@ fn read<'a>(
     Ok(text)
 }
 
-fn substring(text: &str, start: i32, end: Option<i32>) -> Result<String> {
+pub(super) fn substring(text: &str, start: i32, end: Option<i32>) -> Result<String> {
     let data = units(text)?;
     let stop = end.unwrap_or(data.len() as i32);
     let index = |n| usize::try_from(n).map_err(|_| Bad);

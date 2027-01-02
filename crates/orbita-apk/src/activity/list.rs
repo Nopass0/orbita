@@ -78,7 +78,7 @@ impl Budget {
                         | SIMPLE_DROPDOWN
                         | SIMPLE_SINGLE
                         | SIMPLE_MULTIPLE
-                ) && !matches!(p.resources.layout(*layout as u32), Ok([one]) if one.kind==Node::Text)
+                ) && !matches!(p.resources.layout_for(*layout as u32, p.viewport), Ok([one]) if one.kind==Node::Text)
                 {
                     return Err(Error::Framework);
                 }
@@ -150,7 +150,7 @@ impl State {
             | (Node::Auto, _, SIMPLE_DROPDOWN)
             | (Node::Spinner, _, SIMPLE_SPINNER)
             | (Node::Grid, _, SIMPLE_LIST_ITEM_1) => None,
-            (Node::Grid, _, id) => match p.resources.layout(id as u32)? {
+            (Node::Grid, _, id) => match p.resources.layout_for(id as u32, p.viewport)? {
                 [one] if one.kind == Node::Text => Some(one),
                 _ => return Err(Bad),
             },

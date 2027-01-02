@@ -300,6 +300,7 @@ impl Program {
             zone: Default::default(),
             zone_lookup: None,
             viewport: None,
+            drawing_font: None,
             battery: None,
             vibration_declared: false,
             vibrator: None,
@@ -307,8 +308,9 @@ impl Program {
             network: None,
             network_access: false,
             browser_callback: None,
-            legacy_power: false,
+            target_before_28: false,
             arrays: Vec::new(),
+            doubles: Vec::new(),
             entry: usize::MAX,
             factory: None,
             provider: None,
@@ -496,7 +498,7 @@ impl<'a> Tables<'a> {
             if start != 0 {
                 let at = d.data(start, 4)?;
                 parameters = d.word(at)?;
-                if parameters > 5 {
+                if parameters > 7 || (parameters > 5 && result != "V") {
                     return Err(Error::Version);
                 }
                 for i in 0..parameters {
@@ -504,13 +506,22 @@ impl<'a> Tables<'a> {
                     if shorty.get(i + 1) != Some(&api::type_letter(ty, false)?) {
                         return Err(Bad);
                     }
-                    count = width.argument(count, ty)?;
+                    // Extended Canvas overloads consist of single-word
+                    // arguments only. Do not widen the application ABI.
+                    if parameters > 5 {
+                        if !graphics::extended_argument(parameters, i, ty) {
+                            return Err(Error::Version);
+                        }
+                        count += 1;
+                    } else {
+                        count = width.argument(count, ty)?;
+                    }
                     descriptor.push_str(ty);
                 }
             }
             descriptor.push(')');
             descriptor.push_str(result);
-            if count > 5 && descriptor != "(JJJ)V" {
+            if count > 5 && parameters <= 5 && descriptor != "(JJJ)V" {
                 return Err(Error::Version);
             }
             if shorty.len() != parameters + 1 {
@@ -665,7 +676,11 @@ impl<'a> Tables<'a> {
             let name = string(m.name)?;
             let proto = &protos[m.signature];
             let owner_name = class(m.class)?;
-            if proto.count > 5 && !(name == "<init>" && links.instances.contains_key(owner_name)) {
+            if proto.count > 5
+                && !(name == "<init>" && proto.descriptor == "(JJJ)V"
+                    && links.instances.contains_key(owner_name))
+                && graphics::resolve(owner_name, name, proto).is_none()
+            {
                 return Err(Error::Version);
             }
             if let Some(definition) = &fragment
@@ -994,10 +1009,12 @@ impl<'a> Tables<'a> {
                 false
             };
             let provider_start = provider.as_ref().is_some_and(|d| d.startup(i));
+            let record_initializer = outs == 7
+                && provider.as_ref().is_some_and(|d| d.static_initializer(i));
             if (tries > 1 && !synchronized)
-                || outs > 7
-                || (outs == 7 && !provider.as_ref().is_some_and(|d| d.static_initializer(i)))
-                || (outs == 6 && (resource_inits.contains(&i) || clinit == Some(i)))
+                || outs > 8
+                || (outs >= 6 && !record_initializer
+                    && (resource_inits.contains(&i) || clinit == Some(i)))
                 || registers > MAX_REGISTERS
             {
                 return Err(Error::Version);
@@ -1108,7 +1125,14 @@ impl<'a> Tables<'a> {
                 None
             };
             if clinit == Some(i) {
-                arrays = arrays::decode(code, registers, &types, strings, &mut fields)?;
+                if fields.iter().zip(&field_owners).any(|(field, &owner)| {
+                    matches!(field, Field::Doubles(_)) && owner != methods[i].class
+                }) {
+                    return Err(Error::Framework);
+                }
+                arrays = arrays::decode(
+                    code, registers, &types, strings, &mut fields, &mut out.doubles,
+                )?;
                 continue;
             }
             let compiler = code::Compiler {
@@ -1156,7 +1180,13 @@ impl<'a> Tables<'a> {
                 } else {
                     compiler.linked(guard, None, &literal)?
                 };
-            if outs == 6 && !ops.iter().any(|op| matches!(op, Op::Query(_))) {
+            if outs >= 6 && !record_initializer
+                && !ops.iter().any(|op| match op {
+                    Op::Query(_) => outs == 6,
+                    Op::DrawRange(_, drawing) => drawing.range().map(usize::from) == Some(outs),
+                    _ => false,
+                })
+            {
                 return Err(Error::Version);
             }
             if let Some(g) = guard
@@ -1181,10 +1211,12 @@ impl<'a> Tables<'a> {
                 let current = &methods[i];
                 let constructor = string(current.name)? == "<init>"
                     && protos[current.signature].descriptor == "()V";
-                let screen = screens.contains_key(&current.class) && body.access & 8 == 0;
+                let activity = screen_ids.get(&current.class).and_then(|id| screens.get(id));
+                let screen = activity.is_some() && body.access & 8 == 0;
                 instances::Check {
                     target: targets[i],
                     constructor: screen && constructor,
+                    creation: screen && activity.is_some_and(|s| s.create == method_base + i),
                     local_parent: lineage.next.contains_key(&current.class),
                     screen,
                     owner: current.class,
@@ -1333,7 +1365,9 @@ impl<'a> Tables<'a> {
         {
             return Err(Error::Framework);
         }
-        if !fragment_linked || fields.contains(&Field::Strings(None)) {
+        if !fragment_linked || fields.contains(&Field::Strings(None))
+            || fields.contains(&Field::Doubles(None))
+        {
             return Err(Error::Framework);
         }
         if out.arrays.len() + arrays.len() > 4 {

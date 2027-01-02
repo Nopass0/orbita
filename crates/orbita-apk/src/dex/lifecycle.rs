@@ -10,12 +10,21 @@ pub(crate) enum Phase {
     Stop,
     Restart,
     Destroy,
+    Save,
+    Restore,
 }
 
 impl Phase {
-    pub(super) const COUNT: usize = 6;
+    pub(super) const COUNT: usize = 8;
 
     pub(super) fn from_method(name: &str, signature: &str) -> Option<Self> {
+        if signature == BUNDLE {
+            return match name {
+                "onSaveInstanceState" => Some(Self::Save),
+                "onRestoreInstanceState" => Some(Self::Restore),
+                _ => None,
+            };
+        }
         if signature != "()V" {
             return None;
         }
@@ -34,6 +43,8 @@ impl Phase {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum WindowOp {
     Get,
+    Orientation,
+    RequestOrientation,
     Add,
     Clear,
     Set,
@@ -48,6 +59,16 @@ pub(super) fn resolve(owner: &str, own: bool, name: &str, p: &Proto) -> Option<T
         {
             Call::Window(WindowOp::Get)
         }
+        (_, "getRequestedOrientation", "()I")
+            if own || matches!(owner, ACTIVITY | LIST_ACTIVITY) =>
+        {
+            Call::Window(WindowOp::Orientation)
+        }
+        (_, "setRequestedOrientation", "(I)V")
+            if own || matches!(owner, ACTIVITY | LIST_ACTIVITY) =>
+        {
+            Call::Window(WindowOp::RequestOrientation)
+        }
         (WINDOW, "addFlags", "(I)V") => Call::Window(WindowOp::Add),
         (WINDOW, "clearFlags", "(I)V") => Call::Window(WindowOp::Clear),
         (WINDOW, "setFlags", "(II)V") => Call::Window(WindowOp::Set),
@@ -58,6 +79,6 @@ pub(super) fn resolve(owner: &str, own: bool, name: &str, p: &Proto) -> Option<T
         call,
         argc: p.count + 1,
         is_static: false,
-        returns: call == Call::Window(WindowOp::Get),
+        returns: matches!(call, Call::Window(WindowOp::Get | WindowOp::Orientation)),
     })
 }

@@ -1,6 +1,7 @@
 //! Final, APK-local classes with integer state. A constructor and its
 //! ordinary methods use real DEX bodies and the existing call stack.
 //! No interfaces, static state, overrides, callbacks or class loading.
+mod creation;
 mod record;
 use super::*;
 
@@ -35,7 +36,11 @@ pub(super) fn integer(class: u8, slot: usize, access: usize) -> Result<Field> {
     if slot >= INSTANCE_FIELDS || access & !0x17 != 0 || !matches!(access & 7, 0 | 1 | 2 | 4) {
         return Err(Error::Framework);
     }
-    Ok(Field::MemberInt(class, slot as u8))
+    Ok(if access == 2 {
+        Field::MutableInt(class, slot as u8)
+    } else {
+        Field::MemberInt(class, slot as u8)
+    })
 }
 
 pub(super) fn declaration(
@@ -70,6 +75,7 @@ pub(super) fn declaration(
         return Err(Error::Framework);
     }
     match descriptor {
+        "()V" => Ok(InstanceResult::Mutation),
         "()I" | "(I)I" => Ok(InstanceResult::Int),
         "()Z" | "(I)Z" => Ok(InstanceResult::Boolean),
         _ => Err(Error::Framework),
@@ -88,7 +94,7 @@ pub(super) fn target(
         call: Call::Instance(class, u16::try_from(slot).map_err(|_| Bad)?, result),
         argc: 1 + p.count,
         is_static: false,
-        returns: !result.constructor(),
+        returns: matches!(result, InstanceResult::Int | InstanceResult::Boolean),
     })
 }
 
@@ -206,6 +212,7 @@ pub(super) fn chains(calls: impl Iterator<Item = Call>, methods: &[Option<Method
 pub(super) struct Check<'a> {
     pub target: Target,
     pub constructor: bool,
+    pub creation: bool,
     pub local_parent: bool,
     pub screen: bool,
     pub owner: usize,
@@ -268,7 +275,7 @@ impl Check<'_> {
             let n = self
                 .fields
                 .iter()
-                .filter(|f| matches!(f, Field::MemberInt(id, _) | Field::MemberInts(id, _) if *id == class))
+                .filter(|f| matches!(f, Field::MemberInt(id, _) | Field::MutableInt(id, _) | Field::MemberInts(id, _) if *id == class))
                 .count();
             if !(1..=INSTANCE_FIELDS).contains(&n) {
                 return Err(Bad);
@@ -294,10 +301,17 @@ impl Check<'_> {
 
         // The handle is consumed immediately. Neither an alternate branch
         // nor a handler can enter the middle of the read/invoke pair.
+        let regions = self.creation_regions(ops)?;
         let mut pending = None;
-        for &op in ops {
+        for (pc, &op) in ops.iter().enumerate() {
+            if regions.iter().any(|region| region.contains(&pc)) {
+                if pending.is_some() {
+                    return Err(Bad);
+                }
+                continue;
+            }
             if let Some((expected, dst)) = pending.take() {
-                if !matches!(op, Op::Invoke { target: Call::Instance(class, _, InstanceResult::Int | InstanceResult::Boolean), argc: argc @ 1..=2, args }
+                if !matches!(op, Op::Invoke { target: Call::Instance(class, _, InstanceResult::Int | InstanceResult::Boolean | InstanceResult::Mutation), argc: argc @ 1..=2, args }
                     if class == expected && args[0] == dst && (argc == 1 || args[1] != dst))
                 {
                     return Err(Bad);
@@ -319,12 +333,14 @@ impl Check<'_> {
                     actor,
                     field,
                 } => {
-                    if let Some(&Field::Instance(class)) = self.fields.get(usize::from(field)) {
+                    if let Some(kind @ (Field::Instance(class) | Field::CreatedInstance(class))) =
+                        self.fields.get(usize::from(field)).copied()
+                    {
                         if !self.screen
                             || store
                             || self.guarded
                             || actor != self.receiver()?
-                            || self.field(field)? != Field::Instance(class)
+                            || self.field(field)? != kind
                         {
                             return Err(Bad);
                         }
@@ -456,6 +472,19 @@ impl Check<'_> {
             let int = |r: u8| ints & (1 << r) != 0;
             match op {
                 Op::Const(r, _) if r != this && array != Some(r) => ints |= 1 << r,
+                Op::Invoke {
+                    target: Call::Decimal(DecimalCall::MinInt | DecimalCall::MaxInt),
+                    argc: 2,
+                    args,
+                } if int(args[0]) && int(args[1]) => {
+                    let Some(Op::Result(dst)) = stores.next() else {
+                        return Err(Bad);
+                    };
+                    if dst == this || array == Some(dst) {
+                        return Err(Bad);
+                    }
+                    ints |= 1 << dst;
+                }
                 Op::NewInts(dst, count)
                     if array.is_none() && !published && dst != this && int(count) =>
                 {
@@ -493,7 +522,11 @@ impl Check<'_> {
                     field,
                 } if actor == this => {
                     let (id, slot) = match self.field(field)? {
-                        Field::MemberInt(id, slot) if int(register) => (id, slot),
+                        Field::MemberInt(id, slot) | Field::MutableInt(id, slot)
+                            if int(register) =>
+                        {
+                            (id, slot)
+                        }
                         Field::MemberInts(id, slot) if array == Some(register) => {
                             array = None;
                             published = true;
@@ -518,9 +551,13 @@ impl Check<'_> {
         Ok(())
     }
 
-    // Only pure int operations and forward edges. Intersect the incoming
+    // Only int operations and forward edges. Intersect the incoming
     // register types so a value must be defined along every incoming path.
     fn integers(&self, class: u8, ops: &[Op], delegate: Option<InstanceResult>) -> Result<()> {
+        let mutation = matches!(
+            self.target.call,
+            Call::Instance(_, _, InstanceResult::Mutation)
+        );
         let maximum = if delegate.is_some() { 5 } else { 2 };
         if self.params > maximum || !(1..=256).contains(&ops.len()) {
             return Err(Bad);
@@ -537,6 +574,19 @@ impl Check<'_> {
             let dest = match op {
                 Op::Const(r, _) => Some(r),
                 Op::Field {
+                    store: true,
+                    actor,
+                    register,
+                    field,
+                } if mutation
+                    && receiver
+                    && actor == this
+                    && int(register)
+                    && matches!(self.field(field)?, Field::MutableInt(id, _) if id == class) =>
+                {
+                    None
+                }
+                Op::Field {
                     store: false,
                     actor,
                     register,
@@ -544,7 +594,7 @@ impl Check<'_> {
                 } if delegate.is_none()
                     && receiver
                     && actor == this
-                    && matches!(self.field(field)?, Field::MemberInt(id,_) if id == class) =>
+                    && matches!(self.field(field)?, Field::MemberInt(id,_) | Field::MutableInt(id,_) if id == class) =>
                 {
                     Some(register)
                 }
@@ -573,7 +623,7 @@ impl Check<'_> {
                     && receiver
                     && args[0] == this
                     && id == class
-                    && !kind.constructor()
+                    && matches!(kind, InstanceResult::Int | InstanceResult::Boolean)
                     && (argc == 1 || int(args[1]))
                     && matches!(ops.get(pc + 1), Some(Op::Result(_))) =>
                 {
@@ -608,7 +658,8 @@ impl Check<'_> {
                 Op::If { left, right, .. } if int(left) && right.is_none_or(int) => None,
                 Op::Case { register, .. } if int(register) => None,
                 Op::Goto(_) | Op::Nop => None,
-                Op::Return(Some(r)) if delegate.is_none() && int(r) => continue,
+                Op::Return(Some(r)) if !mutation && delegate.is_none() && int(r) => continue,
+                Op::Return(None) if mutation => continue,
                 Op::Invoke {
                     target: Call::Instance(id, _, result),
                     argc,
@@ -681,6 +732,7 @@ mod tests {
                 returns: !init,
             },
             constructor: false,
+            creation: false,
             local_parent: false,
             screen: false,
             owner: 0,
@@ -703,6 +755,67 @@ mod tests {
     }
 
     #[test]
+    fn private_mutation_cannot_target_foreign_final_or_undefined_values() {
+        let mut method = check(InstanceResult::Mutation);
+        method.target.returns = false;
+        method.fields = &[Field::MutableInt(3, 0), Field::MemberInt(3, 1)];
+        let assign = field(true, 2, 0, 0);
+        let value = Op::Const(0, 7);
+        let done = Op::Return(None);
+        method.validate(&[value, assign, done]).unwrap();
+        for body in [
+            [value, field(true, 2, 0, 1), done],
+            [value, field(true, 0, 0, 0), done],
+            [value, field(true, 2, 1, 0), done],
+            [value, assign, Op::Return(Some(0))],
+        ] {
+            assert!(method.validate(&body).is_err());
+        }
+        method.fields = &[Field::MutableInt(4, 0)];
+        assert!(method.validate(&[value, assign, done]).is_err());
+        let mut read = check(InstanceResult::Int);
+        read.fields = &[Field::MutableInt(3, 0)];
+        assert!(
+            read.validate(&[value, assign, Op::Return(Some(0))])
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn private_creation_cannot_be_skipped_repeated_or_redirected() {
+        let mut c = check(InstanceResult::Int);
+        c.target.call = Call::Local(1);
+        c.screen = true;
+        c.creation = true;
+        c.params = 2;
+        c.registers = 5;
+        c.fields = &[Field::CreatedInstance(3)];
+        c.field_owners = &[0];
+        let new = Op::NewInstance(0, 3);
+        let value = Op::Const(1, 1);
+        let init = Op::Invoke {
+            target: Call::Instance(3, 0, InstanceResult::Init),
+            argc: 2,
+            args: [0, 1, 0, 0, 0],
+        };
+        let store = field(true, 3, 0, 0);
+        let end = Op::Return(None);
+        c.validate(&[new, value, init, store, end]).unwrap();
+        for body in [
+            &[Op::Goto(3), new, value, init, store, end][..],
+            &[new, value, init, store, Op::Goto(0), end],
+            &[new, value, init, store, new, value, init, store, end],
+            &[new, value, init, field(true, 4, 0, 0), end],
+            &[new, value, init, field(true, 3, 1, 0), end],
+            &[new, Op::Const(0, 1), init, store, end],
+        ] {
+            assert!(c.validate(body).is_err());
+        }
+        c.creation = false;
+        assert!(c.validate(&[new, value, init, store, end]).is_err());
+    }
+
+    #[test]
     fn instance_declarations_do_not_admit_static_state_or_framework_callbacks() {
         assert!(layout(0, 4, 1, 8));
         for (s, i, d, v) in [(1, 1, 1, 1), (0, 5, 1, 1), (0, 1, 5, 1), (0, 1, 1, 9)] {
@@ -719,7 +832,7 @@ mod tests {
             ("<init>", "()V", true, 0x10002),
             ("<init>", "(II)V", false, 0x10001),
             ("a", "()I", false, 9),
-            ("a", "()V", false, 1),
+            ("a", "(I)V", false, 1),
             ("b", "(Landroid/view/View;)I", false, 1),
             ("<clinit>", "()I", false, 1),
             ("a", "()I", false, 0x101),

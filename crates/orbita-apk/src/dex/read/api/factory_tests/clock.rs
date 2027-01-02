@@ -136,6 +136,7 @@ fn telegram_x_clock_provider_complete_methods_compile_without_execution() {
             instances::Check {
                 target: targets[id],
                 constructor: false,
+                creation: false,
                 local_parent: false,
                 screen: false,
                 owner,

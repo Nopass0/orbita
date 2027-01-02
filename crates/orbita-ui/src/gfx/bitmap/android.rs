@@ -3,6 +3,21 @@
 use super::{Arc, BitmapWallpaper, over};
 
 impl BitmapWallpaper {
+    /// Android's drawing store exposes immutable premultiplied native pixels.
+    pub(crate) fn from_android_drawing(image: &orbita_apk::CanvasBitmap) -> Self {
+        let (width, height) = image.dimensions();
+        Self {
+            width,
+            height,
+            pixels: image.pixels(),
+            opaque: false,
+        }
+    }
+
+    pub(crate) fn shares_android_pixels(&self, image: &orbita_apk::CanvasBitmap) -> bool {
+        self.dimensions() == image.dimensions() && Arc::ptr_eq(&self.pixels, &image.pixels())
+    }
+
     pub(crate) fn adaptive_icon(mut self, background: u32) -> Option<Self> {
         if self.width != self.height || !(3..=256).contains(&self.width) || background >> 24 != 255
         {

@@ -232,11 +232,21 @@ impl State {
             (Uri, [Value::Object(i), Value::Transfer(drops::Ref::Uri)])
                 if b.selected && self.object(*i)?.kind == Node::Image =>
             {
+                self.objects[*i].drawing = None;
                 self.media_view = b.picture.as_ref().map(|_| *i);
                 if self.camera.display == Some(*i) {
                     self.camera.display = None;
                 }
                 return Ok(None);
+            }
+            (Width, [Value::Graphic(crate::dex::Graphic::Bitmap, id)]) => {
+                Value::Int(self.graphics.bitmap(*id)?.width as i32)
+            }
+            (Height, [Value::Graphic(crate::dex::Graphic::Bitmap, id)]) => {
+                Value::Int(self.graphics.bitmap(*id)?.height as i32)
+            }
+            (Pixel, [Value::Graphic(crate::dex::Graphic::Bitmap, id), Value::Int(x), Value::Int(y)]) => {
+                Value::Int(self.graphics.bitmap(*id)?.pixel(*x, *y)?)
             }
             (Width, [Value::MediaBitmap]) => {
                 Value::Int(b.picture.as_ref().ok_or(Bad)?.width as i32)
@@ -259,6 +269,15 @@ impl State {
             (Display, [Value::Object(i), photo]) if self.object(*i)?.kind == Node::Image => {
                 if self.media_view == Some(*i) {
                     self.media_view = None;
+                }
+                self.objects[*i].drawing = None;
+                if let Value::Graphic(crate::dex::Graphic::Bitmap, slot) = *photo {
+                    self.graphics.bitmap(slot)?;
+                    self.objects[*i].drawing = Some(slot);
+                    if self.camera.display == Some(*i) {
+                        self.camera.display = None;
+                    }
+                    return Ok(None);
                 }
                 self.camera.display = match photo {
                     Value::MediaBitmap if b.selected && b.picture.is_some() => {

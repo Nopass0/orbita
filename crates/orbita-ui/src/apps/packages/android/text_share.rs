@@ -32,6 +32,11 @@ impl Panel {
         battery: Option<orbita_apk::Battery>,
         network: Option<orbita_apk::Network>,
     ) {
+        self.package.set_drawing_fonts(
+            crate::gfx::text::ONEST_TTF,
+            crate::gfx::text::JETBRAINS_MONO_TTF,
+            crate::gfx::text::HAN_OTF,
+        );
         self.package.set_viewport(viewport);
         self.package.set_battery(battery);
         self.package.set_network(network);

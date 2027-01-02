@@ -88,6 +88,55 @@ impl Table {
 }
 
 impl Formatting {
+    pub(super) fn strategy_base(
+        &mut self,
+        event: &mut Event<'_>,
+        body: &Inherited,
+        app: usize,
+        receiver: Value,
+    ) -> Result<()> {
+        let parser = body
+            .delivery
+            .activation
+            .as_ref()
+            .and_then(|p| p.parsing())
+            .ok_or(Bad)?;
+        let ctors = parser.constructors.as_ref().ok_or(Bad)?;
+        let keys = ctors.keys(parser.file);
+        let forwarded = [receiver, Value::Int(0)];
+        let mut bridge = event.enter_linked(body, app, keys[5], &forwarded)?;
+        let Op::Invoke {
+            target: Call::Local(id),
+            args: regs,
+            argc: 1,
+        } = self.step(event, &mut bridge)?
+        else {
+            return Err(Bad);
+        };
+        self.entered.push(keys[5]);
+        if id != keys[6] & 65535 || bridge.frame.get(regs[0])? != receiver {
+            return Err(Bad);
+        }
+        let mut base = event.enter_linked(body, app, keys[6], &[receiver])?;
+        let Op::Invoke {
+            target: Call::Local(id),
+            args: regs,
+            argc: 1,
+        } = self.step(event, &mut base)?
+        else {
+            return Err(Bad);
+        };
+        self.entered.push(keys[6]);
+        if id != ctors.object
+            || base.frame.get(regs[0])? != receiver
+            || !matches!(self.step(event, &mut base)?, Op::Return(None))
+            || !matches!(self.step(event, &mut bridge)?, Op::Return(None))
+        {
+            return Err(Bad);
+        }
+        Ok(())
+    }
+
     fn strategy(
         &mut self,
         event: &mut Event<'_>,
@@ -147,36 +196,7 @@ impl Formatting {
         if id != keys[5] & 65535 || forwarded != [receiver, Value::Int(0)] {
             return Err(Bad);
         }
-        let mut bridge = event.enter_linked(body, app, keys[5], &forwarded)?;
-        let Op::Invoke {
-            target: Call::Local(id),
-            args: regs,
-            argc: 1,
-        } = self.step(event, &mut bridge)?
-        else {
-            return Err(Bad);
-        };
-        self.entered.push(keys[5]);
-        if id != keys[6] & 65535 || bridge.frame.get(regs[0])? != receiver {
-            return Err(Bad);
-        }
-        let mut base = event.enter_linked(body, app, keys[6], &[receiver])?;
-        let Op::Invoke {
-            target: Call::Local(id),
-            args: regs,
-            argc: 1,
-        } = self.step(event, &mut base)?
-        else {
-            return Err(Bad);
-        };
-        self.entered.push(keys[6]);
-        if id != ctors.object
-            || base.frame.get(regs[0])? != receiver
-            || !matches!(self.step(event, &mut base)?, Op::Return(None))
-            || !matches!(self.step(event, &mut bridge)?, Op::Return(None))
-        {
-            return Err(Bad);
-        }
+        self.strategy_base(event, body, app, receiver)?;
         let Op::Field {
             actor,
             register,

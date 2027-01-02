@@ -279,24 +279,32 @@ pub(super) enum Mode {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Span {
-    pub(super) start: usize,
-    pub(super) end: usize,
+pub(crate) struct Span {
+    pub(crate) start: usize,
+    pub(crate) end: usize,
 }
 
-pub(super) struct Matcher {
+pub(crate) struct Matcher {
     input: Vec<u16>,
+    region: Span,
+    // Search positions are relative to this region. Returned offsets
+    // always name UTF-16 code units in the original input.
     cursor: usize,
     found: Option<Span>,
 }
 
 impl Matcher {
-    pub(super) fn new(input: &str) -> Result<Self> {
+    pub(crate) fn new(input: &str) -> Result<Self> {
         if input.len() > MAX_INPUT {
             return Err(Error::Budget);
         }
+        let input: Vec<_> = input.encode_utf16().collect();
         Ok(Self {
-            input: input.encode_utf16().collect(),
+            region: Span {
+                start: 0,
+                end: input.len(),
+            },
+            input,
             cursor: 0,
             found: None,
         })
@@ -306,13 +314,40 @@ impl Matcher {
         self.input.len()
     }
 
+    pub(crate) fn region(&self) -> Span {
+        self.region
+    }
+
+    pub(crate) fn set_region(&mut self, start: usize, end: usize) -> Result<()> {
+        if start > end || end > self.len() {
+            return Err(BAD);
+        }
+        self.region = Span { start, end };
+        self.cursor = 0;
+        self.found = None;
+        Ok(())
+    }
+
     pub(super) fn reset(&mut self, pos: usize) -> Result<()> {
         if pos > self.input.len() {
             return Err(BAD);
         }
+        // Both reset() and find(start) discard the old search bounds.
+        self.set_region(0, self.len())?;
         self.cursor = pos;
-        self.found = None;
         Ok(())
+    }
+
+    fn range(&self) -> &[u16] {
+        &self.input[self.region.start..self.region.end]
+    }
+
+    // The startup tokenizer uses an ordered, possessive subset. It shares
+    // the ordinary Matcher's region, success, group and UTF-16 semantics.
+    #[cfg(feature = "stream-launch")]
+    pub(crate) fn prefix(&mut self, search: impl FnOnce(&[u16]) -> Option<usize>) -> Result<bool> {
+        let result = search(self.range()).map(|end| Span { start: 0, end });
+        self.record(Mode::LookingAt, result)
     }
 
     pub(super) fn run(
@@ -323,22 +358,36 @@ impl Matcher {
         work: &mut usize,
     ) -> Result<bool> {
         let start = if mode == Mode::Find { self.cursor } else { 0 };
-        self.found = scratch.search(p, &self.input, start, mode, work)?;
-        if let Some(span) = self.found {
+        // Opaque, anchoring bounds are the Java defaults. Neither anchors
+        // nor a lookbehind may inspect text outside this slice.
+        let result = scratch.search(p, self.range(), start, mode, work)?;
+        self.record(mode, result)
+    }
+
+    fn record(&mut self, mode: Mode, result: Option<Span>) -> Result<bool> {
+        self.found = None;
+        if let Some(span) = result {
+            if span.start > span.end || span.end > self.range().len() {
+                return Err(BAD);
+            }
             self.cursor = span.end + usize::from(span.start == span.end);
+            self.found = Some(Span {
+                start: self.region.start + span.start,
+                end: self.region.start + span.end,
+            });
         } else if mode == Mode::Find {
-            self.cursor = self.input.len() + 1;
+            self.cursor = self.range().len() + 1;
         } else {
             self.cursor = 0;
         }
         Ok(self.found.is_some())
     }
 
-    pub(super) fn span(&self) -> Result<Span> {
+    pub(crate) fn span(&self) -> Result<Span> {
         self.found.ok_or(BAD)
     }
 
-    pub(super) fn text(&self, span: Span) -> Result<String> {
+    pub(crate) fn text(&self, span: Span) -> Result<String> {
         let units = self.input.get(span.start..span.end).ok_or(BAD)?;
         String::from_utf16(units).map_err(|_| BAD)
     }

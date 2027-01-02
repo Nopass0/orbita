@@ -6,7 +6,7 @@ use crate::calendar::Calendar;
 
 pub(super) struct Instance {
     pub(super) key: usize,
-    fields: [(u16, Value); 5],
+    pub(super) fields: [(u16, Value); 5],
     pub(super) calendar: Calendar,
     request: usize,
 }
@@ -60,7 +60,7 @@ fn instant(event: &Event<'_>) -> Result<i64> {
 }
 
 impl Formatting {
-    fn call_exact<const N: usize>(
+    pub(super) fn call_exact<const N: usize>(
         &mut self,
         event: &mut Event<'_>,
         active: &mut linked::Active<'_>,
@@ -83,7 +83,7 @@ impl Formatting {
         }
         Ok(())
     }
-    fn store_date_field(
+    pub(super) fn store_date_field(
         &mut self,
         event: &mut Event<'_>,
         active: &mut linked::Active<'_>,
@@ -104,14 +104,14 @@ impl Formatting {
         Ok((field, active.frame.get(register)?))
     }
 
-    pub(super) fn construct_parser(
+    pub(super) fn construct_parser<'a>(
         &mut self,
         event: &mut Event<'_>,
-        body: &Inherited,
+        body: &'a Inherited,
         app: usize,
         caller: &mut linked::Active<'_>,
         parser: &Parsing,
-    ) -> Result<Instance> {
+    ) -> Result<(Instance, linked::Active<'a>)> {
         let plan = body.delivery.activation.as_ref().ok_or(Bad)?;
         let binding = plan.parsing().ok_or(Bad)?;
         let c = binding.instance.as_ref().ok_or(Bad)?;
@@ -202,6 +202,6 @@ impl Formatting {
             request: c.init,
         };
         state.validate(body, self.params)?;
-        Ok(state)
+        Ok((state, active))
     }
 }

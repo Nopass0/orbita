@@ -159,6 +159,7 @@ impl Plan {
         &self,
         methods: &mut Vec<Option<Method>>,
         edges: &mut early::Edges,
+        parser_edges: &mut early::Edges,
     ) -> Result<()> {
         if let Some(p) = self.pattern() {
             p.method.append(p.file, methods, edges)?;
@@ -189,13 +190,31 @@ impl Plan {
         }
         if let Some(parser) = self.parsing() {
             for body in parser.bodies() {
-                body.append(parser.file, methods, edges)?;
+                body.append(parser.file, methods, parser_edges)?;
             }
         }
         Ok(())
     }
     pub(crate) fn printing(&self) -> Option<&formatter::Printing> {
         self.creation()?.printing.as_deref()
+    }
+    pub(crate) fn insertion(&self) -> Option<(usize, usize)> {
+        self.parsing()?.emit.as_ref()?;
+        let search = self.search()?;
+        let delegate = search.insertion.as_ref()?;
+        Some((delegate.method.key(search.file), delegate.target))
+    }
+    pub(super) fn append_insert(
+        &self,
+        methods: &mut Vec<Option<Method>>,
+        edges: &mut early::Edges,
+    ) -> Result<()> {
+        if self.insertion().is_some() {
+            let search = self.search().ok_or(Bad)?;
+            let delegate = search.insertion.as_ref().ok_or(Bad)?;
+            delegate.method.append(search.file, methods, edges)?;
+        }
+        Ok(())
     }
     pub(crate) fn creation(&self) -> Option<&formatter::Creation> {
         self.spread_key()?;
@@ -228,6 +247,7 @@ impl Plan {
             .chain(self.printing().into_iter().flat_map(|p| p.keys()))
             .chain(self.pattern().into_iter().flat_map(|p| p.keys()))
             .chain(self.parsing().into_iter().flat_map(|p| p.keys()))
+            .chain(self.insertion().map(|(key, _)| key))
     }
     pub(super) fn append(
         &self,

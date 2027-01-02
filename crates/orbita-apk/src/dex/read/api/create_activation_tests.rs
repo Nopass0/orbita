@@ -75,6 +75,21 @@ fn verified_foss_initializer_bodies_reject_wrong_cross_file_calls() {
     let plan = check_map(&map).unwrap();
     let search = plan.search.as_ref().expect("concurrent lookup");
     assert_eq!(search.helper.as_ref().unwrap().id, 4178);
+    let insert = search.insertion.as_ref().expect("putIfAbsent delegate");
+    assert_eq!((insert.method.id, insert.target), (4165, 4166));
+    for offset in (16..28).chain([0, 2, 4, 6, 12]) {
+        let pos = 0x787d4 + offset;
+        map[pos] ^= 1;
+        assert!(
+            check_map(&map)
+                .ok()
+                .and_then(|p| p.search)
+                .is_none_or(|s| s.insertion.is_none()),
+            "accepted putIfAbsent body {offset}"
+        );
+        map[pos] ^= 1;
+    }
+    assert!(check_map(&map).unwrap().search.unwrap().insertion.is_some());
     for offset in (0..8).map(|i| 16 + 2 * i).chain([0, 2, 4, 6, 12]) {
         let pos = 0x77968 + offset;
         map[pos] ^= 1;
@@ -618,6 +633,113 @@ fn verified_foss_initializer_bodies_reject_wrong_cross_file_calls() {
         copied[pos] ^= 1;
     }
     assert!(constructor(&copied));
+    // Change every byte the typed decoder relies on, including the
+    // unexecuted tail, conditional targets and both exception paths.
+    // Diagnostic const-string IDs may legitimately be localized.
+    let tokenizer = |bytes: &[u8]| {
+        check(bytes)
+            .ok()
+            .and_then(|p| p.dispatch)
+            .and_then(|d| d.creation)
+            .and_then(|c| c.parsing)
+            .and_then(|p| p.tokenizer)
+    };
+    let token = tokenizer(&copied).expect("signed parser init");
+    assert_eq!(
+        (token.method.id, token.method.ops.len(), token.strategy),
+        (32991, 97, 32988)
+    );
+    assert_eq!(
+        (token.matcher, token.looking_at, token.group, token.current),
+        (6662, 6645, 6641, 42967)
+    );
+    let at = 0x3e22f8;
+    for pos in (0..202 * 2)
+        .filter(|i| ![109, 119, 170, 188].contains(&(i / 2)))
+        .map(|i| at + 16 + i)
+        .chain([0, 2, 4, 6, 12].map(|i| at + i))
+    {
+        copied[pos] ^= 1;
+        assert!(
+            tokenizer(&copied).is_none(),
+            "accepted tokenizer binding at {pos}"
+        );
+        copied[pos] ^= 1;
+    }
+    assert!(tokenizer(&copied).is_some());
+    let selector = |bytes: &[u8]| {
+        check(bytes)
+            .ok()
+            .and_then(|p| p.dispatch)
+            .and_then(|d| d.creation)
+            .and_then(|c| c.parsing)
+            .and_then(|p| p.selector)
+    };
+    let target = selector(&copied).expect("signed strategy selector");
+    assert_eq!(
+        (target.select.id, target.copy.id, target.member),
+        (32988, 32951, 42938)
+    );
+    for (at, len) in [(0x3e1f5c, 212), (0x3e140c, 7)] {
+        for pos in (0..2 * len)
+            .map(|i| at + 16 + i)
+            .chain([0, 2, 4, 6, 12].map(|i| at + i))
+        {
+            copied[pos] ^= 1;
+            assert!(
+                selector(&copied).is_none(),
+                "accepted strategy switch or constructor at {pos}"
+            );
+            copied[pos] ^= 1;
+        }
+    }
+    assert!(selector(&copied).is_some());
+    let assembly = |bytes: &[u8]| {
+        check(bytes)
+            .ok()
+            .and_then(|p| p.dispatch)
+            .and_then(|d| d.creation)
+            .and_then(|c| c.parsing)
+            .and_then(|p| p.emit)
+    };
+    let emit = assembly(&copied).expect("signed strategy bodies");
+    assert_eq!(
+        emit.keys(4),
+        [32955, 32993, 32956, 32953, 32983, 32952, 32973, 32978].map(|id| 4 << 16 | id)
+    );
+    assert_eq!((emit.is_number, emit.is_digit), (32962, 5398));
+    assert_eq!(emit.labels[1].0, 0x115be);
+    assert_eq!(emit.labels[1].1, "}+)");
+    // The DEX controls the text constants. Mutate the instruction stream,
+    // including switch data, then check a dangling jumbo string reference.
+    for (at, len, text) in [
+        (0x3e142c, 32, &[7, 19, 20, 26][..]),
+        (0x3e1968, 14, &[]),
+        (0x3e147c, 2, &[]),
+        (0x3e13cc, 23, &[]),
+        (0x3e19d8, 7, &[]),
+        (0x3e13ac, 8, &[]),
+        (0x3e1afc, 5, &[]),
+        (0x3e1b18, 86, &[1, 41, 70]),
+    ] {
+        for pos in (0..2 * len)
+            .filter(|i| !text.contains(&(i / 2)))
+            .map(|i| at + 16 + i)
+            .chain([0, 2, 4, 6, 12].map(|i| at + i))
+        {
+            copied[pos] ^= 1;
+            assert!(
+                assembly(&copied).is_none(),
+                "accepted regex strategy body at {pos}"
+            );
+            copied[pos] ^= 1;
+        }
+    }
+    let high = 0x3e142c + 16 + 2 * 20 + 1;
+    copied[high] ^= 0x80;
+    assert!(assembly(&copied).is_none());
+    copied[high] ^= 0x80;
+    assert!(assembly(&copied).is_some());
     let hash = call.hash.as_ref().expect("key hash method");
     assert_eq!((hash.file, hash.method.id, hash.element), (4, 33085, 5622));
     for pos in (0..31)

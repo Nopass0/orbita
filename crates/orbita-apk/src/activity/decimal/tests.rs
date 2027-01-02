@@ -35,17 +35,29 @@ fn decimal_fixed_matches_java_grouping_promotion_half_up_and_signed_zero() {
     ] {
         b.clear();
         b.push(value);
-        let formatted =
-            formatter::render("%1$s %1$.1f %1$.2f", &[Real(0)], &b, |_| Err(Bad)).unwrap();
+        let formatted = formatter::render(
+            "%1$s %1$.1f %1$.2f",
+            &[Real(0)],
+            &b,
+            formatter::Symbols::ROOT,
+            |_| Err(Bad),
+        )
+        .unwrap();
         assert_eq!(formatted, expected);
     }
     let args = [Value::Integer(i32::MIN), Real(0), Platform("text")];
     let numbers = [Boxed::Double(-9999.9999)];
     let render = |format| {
-        formatter::render(format, &args, &numbers, |v| match v {
-            Platform(s) => Ok(s.into()),
-            _ => Err(Bad),
-        })
+        formatter::render(
+            format,
+            &args,
+            &numbers,
+            formatter::Symbols::ROOT,
+            |v| match v {
+                Platform(s) => Ok(s.into()),
+                _ => Err(Bad),
+            },
+        )
     };
     assert_eq!(
         render("%,d %,.2f %s %%").unwrap(),
@@ -109,6 +121,100 @@ fn decimal_math_matches_java_round_min_max_and_non_finite_values() {
     }
     for args in [[Int(0), Int(0)], [Value::High(1), Value::Low(0)]] {
         assert!(call(Log, &args).is_err());
+    }
+}
+
+#[test]
+fn java_math_preserves_integer_boundaries_widths_and_zero_signs() {
+    let mut app = activity();
+    let mut b = Budget::new(&app.state).unwrap();
+    let mut call = |op, args: &[Value]| app.state.decimal_call(&app.program, op, args, &mut b);
+    for x in [i32::MIN, i32::MIN + 1, -1, 0, 1, i32::MAX] {
+        assert_eq!(call(AbsInt, &[Int(x)]), Ok(Int(x.wrapping_abs())));
+        for y in [i32::MIN, -2, 0, i32::MAX] {
+            assert_eq!(call(MinInt, &[Int(x), Int(y)]), Ok(Int(x.min(y))));
+            assert_eq!(call(MaxInt, &[Int(x), Int(y)]), Ok(Int(x.max(y))));
+        }
+    }
+    for x in [i64::MIN, i64::MIN + 1, -4294967297, -1, 0, 1, i64::MAX] {
+        assert_eq!(
+            call(AbsLong, &wide::words(x)),
+            Ok(Value::Long(x.wrapping_abs()))
+        );
+        for y in [i64::MIN, -4294967296, -2, 0, 4294967297, i64::MAX] {
+            let args = [wide::words(x), wide::words(y)].concat();
+            assert_eq!(call(MinLong, &args), Ok(Value::Long(x.min(y))));
+            assert_eq!(call(MaxLong, &args), Ok(Value::Long(x.max(y))));
+        }
+    }
+    for n in [-0.0, -123.5, f64::NEG_INFINITY] {
+        assert_eq!(call(AbsDouble, &words(n)), Ok(real(n.abs())));
+        assert_eq!(call(AbsFloat, &[bits(n as f32)]), Ok(bits(n.abs() as f32)));
+    }
+    assert!(call(AbsInt, &[Value::Integer(-3)]).is_err());
+    assert!(call(AbsLong, &[Int(1), Int(2)]).is_err());
+    assert!(
+        call(
+            MinLong,
+            &[Value::Low(1), Value::High(0), Value::Low(2), Int(0)]
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn default_formatter_selects_resource_language_and_region_without_changing_strings() {
+    for (tag, expected) in [
+        ("en-US", "1,234 -7,654.50"),
+        ("ru-RU", "1\u{a0}234 -7\u{a0}654,50"),
+        ("de-DE", "1.234 -7.654,50"),
+        ("de-CH", "1’234 -7’654.50"),
+        ("fr-FR", "1\u{202f}234 -7\u{202f}654,50"),
+        ("fr-CA", "1\u{a0}234 -7\u{a0}654,50"),
+        ("es-MX", "1,234 -7,654.50"),
+        ("ar-EG", "١٬٢٣٤ -٧٬٦٥٤٫٥٠"),
+        ("fa-IR", "۱٬۲۳۴ -۷٬۶۵۴٫۵۰"),
+    ] {
+        let mut app = crate::Package::inspect(
+            include_bytes!("../../../tests/conditions/Conditions.apk").to_vec(),
+        )
+        .unwrap()
+        .with_language(tag)
+        .launch()
+        .unwrap();
+        let p = &app.program;
+        let s = &mut app.state;
+        let mut b = Budget::new(s).unwrap();
+        let number = b.box_number(Boxed::Double(-7654.5)).unwrap();
+        let array = s
+            .platform(
+                p,
+                Call::FilledArray,
+                &[Value::Integer(1234), number],
+                &mut b,
+            )
+            .unwrap()
+            .unwrap();
+        let fmt = Platform("%,d %,.2f | 9.0 %1$s %2$s");
+        let mut render = |op, args: &[Value]| {
+            s.decimal_call(p, op, args, &mut b)
+                .unwrap()
+                .text(p, s)
+                .unwrap()
+        };
+        let expected = alloc::format!("{expected} | 9.0 1234 -7654.5");
+        assert_eq!(render(FormatDefault, &[fmt, array]), expected, "{tag}");
+        assert_eq!(
+            render(Format, &[Value::Locale, fmt, array]),
+            expected,
+            "{tag}"
+        );
+        for locale in [Value::UsLocale, Value::RootLocale, Int(0)] {
+            assert_eq!(
+                render(Format, &[locale, fmt, array]),
+                "1,234 -7,654.50 | 9.0 1234 -7654.5"
+            );
+        }
     }
 }
 
@@ -202,21 +308,44 @@ fn signed_altitude_activity_scales_sensor_values_and_renders_us_decimals() {
     assert!(!denied.sensor_changed(sample(310, 101325)).unwrap());
 
     package.grant_sensors(Some(sample(10, 101325).source()));
-    let mut app = package.launch().unwrap();
+    let mut app = package.with_language("ru-RU").launch().unwrap();
     assert_eq!(app.views()[0].text, "Sampling pressure");
-    for (ms, pa, summary, detail) in [
-        (310, 101325, "0 m at 1013.3 hPa", "Low 1013.25 hPa, +0.00%"),
-        (510, 85000, "1,482 m at 850.0 hPa", "Low 850.00 hPa, +0.00%"),
+    for (ms, pa, summary, detail, mean) in [
+        (
+            310,
+            101325,
+            "0 m at 1013.3 hPa",
+            "Low 1013.25 hPa, +0.00%",
+            "1013,25",
+        ),
+        (
+            510,
+            85000,
+            "1,482 m at 850.0 hPa",
+            "Low 850.00 hPa, +0.00%",
+            "931,63",
+        ),
         (
             710,
             100000,
             "111 m at 1000.0 hPa",
             "Low 850.00 hPa, +17.65%",
+            "954,42",
         ),
-        (910, 76000, "2,426 m at 760.0 hPa", "Low 760.00 hPa, +0.00%"),
+        (
+            910,
+            76000,
+            "2,426 m at 760.0 hPa",
+            "Low 760.00 hPa, +0.00%",
+            "905,81",
+        ),
     ] {
         assert!(app.sensor_changed(sample(ms, pa)).unwrap());
         assert_eq!(app.views()[0].text, summary);
         assert_eq!(app.views()[1].text, detail);
+        assert_eq!(
+            app.views()[2].text,
+            alloc::format!("Mean {mean} hPa · Orbita barometer")
+        );
     }
 }

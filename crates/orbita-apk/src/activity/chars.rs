@@ -3,45 +3,16 @@
 use super::*;
 use crate::dex::CharOp;
 
+mod decimal;
+use decimal::digit;
+pub(super) use decimal::is_digit;
+
 fn unit(n: i32) -> Result<u16> {
     u16::try_from(n).map_err(|_| Bad)
 }
 
 fn index(n: i32) -> Result<usize> {
     usize::try_from(n).map_err(|_| Bad)
-}
-
-fn digit(n: i32, radix: i32) -> i32 {
-    if !(2..=36).contains(&radix) {
-        return -1;
-    }
-    // The non-ASCII decimal blocks of Unicode 15.0 start at these zeroes.
-    // Character.digit also accepts ASCII and fullwidth Latin letters.
-    const ZERO: &[i32] = &[
-        0x660, 0x6f0, 0x7c0, 0x966, 0x9e6, 0xa66, 0xae6, 0xb66, 0xbe6, 0xc66, 0xce6, 0xd66, 0xde6,
-        0xe50, 0xed0, 0xf20, 0x1040, 0x1090, 0x17e0, 0x1810, 0x1946, 0x19d0, 0x1a80, 0x1a90,
-        0x1b50, 0x1bb0, 0x1c40, 0x1c50, 0xa620, 0xa8d0, 0xa900, 0xa9d0, 0xa9f0, 0xaa50, 0xabf0,
-        0xff10, 0x104a0, 0x10d30, 0x11066, 0x110f0, 0x11136, 0x111d0, 0x112f0, 0x11450, 0x114d0,
-        0x11650, 0x116c0, 0x11730, 0x118e0, 0x11950, 0x11c50, 0x11d50, 0x11da0, 0x11f50, 0x16a60,
-        0x16ac0, 0x16b50, 0x1d7ce, 0x1d7d8, 0x1d7e2, 0x1d7ec, 0x1d7f6, 0x1e140, 0x1e2f0, 0x1e4f0,
-        0x1e950, 0x1fbf0,
-    ];
-    let d = match n {
-        0x30..=0x39 => n - 0x30,
-        0x41..=0x5a => n - 0x41 + 10,
-        0x61..=0x7a => n - 0x61 + 10,
-        0xff21..=0xff3a => n - 0xff21 + 10,
-        0xff41..=0xff5a => n - 0xff41 + 10,
-        0x660..=0x1fbf9 => {
-            let d = n - ZERO[ZERO.partition_point(|&v| v <= n) - 1];
-            if d >= 10 {
-                return -1;
-            }
-            d
-        }
-        _ => return -1,
-    };
-    if d < radix { d } else { -1 }
 }
 
 fn for_digit(d: i32, radix: i32) -> i32 {
@@ -185,6 +156,8 @@ impl State {
         let v = match (op, args) {
             (Digit, [Int(c), Int(radix)]) => Int(digit(i32::from(unit(*c)?), *radix)),
             (DigitPoint, [Int(c), Int(radix)]) => Int(digit(*c, *radix)),
+            (IsDigit, [Int(c)]) => Int(i32::from(is_digit(i32::from(unit(*c)?)))),
+            (IsDigitPoint, [Int(c)]) => Int(i32::from(is_digit(*c))),
             (ForDigit, [Int(n), Int(radix)]) => Int(for_digit(*n, *radix)),
             (Upper, [Int(c)]) => Int(upper(i32::from(unit(*c)?))),
             (UpperPoint, [Int(c)]) => Int(upper(*c)),

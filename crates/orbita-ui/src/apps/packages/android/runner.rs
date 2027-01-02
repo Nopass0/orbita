@@ -1,6 +1,7 @@
 //! Android controls are clipped to the untrusted activity surface. A button
 //! dispatches only its own numeric reference to the protected APK event.
 use super::*;
+mod canvas;
 mod choice;
 mod feedback;
 pub(super) use feedback::Feedback;
@@ -11,6 +12,24 @@ mod options;
 mod paragraphs;
 use crate::ui::TextEdit;
 use orbita_apk::{View, Widget, WindowTheme};
+
+// Android ARGB uses the high byte for opacity. The surface underneath
+// may be an animated keycap rather than the root layout.
+fn over_argb(paper: Color, argb: u32) -> Color {
+    match argb >> 24 {
+        0 => paper,
+        255 => Color::rgb_hex(argb & 0xffffff),
+        a => paper.mix(Color::rgb_hex(argb & 0xffffff), a as f32 / 255.),
+    }
+}
+
+fn guest_label(ink: Color, foreground: Option<u32>, paper: Color, custom: bool) -> Color {
+    match foreground {
+        Some(argb) => crate::tokens::on_surface(over_argb(paper, argb), paper),
+        None if custom => crate::tokens::on_surface(ink, paper),
+        None => ink,
+    }
+}
 
 // Android ems describe text capacity. The XML margin is external to that
 // width. Subtracting it twice used to turn a two-digit slider value into
@@ -26,6 +45,7 @@ fn em_width(ems: u8, size: f32, padding: [u16; 4], cell_limit: f32) -> f32 {
 pub(super) struct Editors {
     feedback: feedback::Feedback,
     captions: paragraphs::Cache,
+    drawings: canvas::Cache,
     frame: orbita_apk::FrameLayout,
     pub(super) display_pending: Option<(orbita_apk::Viewport, f64)>,
     fields: Vec<(usize, TextEdit)>,
@@ -187,7 +207,11 @@ fn label_style(view: &View) -> TextStyle {
         text::BODY_LG
     };
     if let Some(bold) = view.bold {
-        style.face = if bold { text::DISPLAY_XL.face } else { text::BODY_LG.face };
+        style.face = if bold {
+            text::DISPLAY_XL.face
+        } else {
+            text::BODY_LG.face
+        };
     }
     if let Some(size) = view.text_sp {
         style.size = size;
@@ -243,6 +267,7 @@ pub(super) fn draw(
     let t = cx.ui.theme;
     let l = cx.settings.language;
     let footer = Rect::new(r.x, r.bottom() - 34., r.w, 34.);
+    editors.drawings.retain_views(app);
     let rejected = editors.rejected_until > cx.ui.now;
     let note = if rejected {
         cx.ui.anims.mark_active();
@@ -349,6 +374,10 @@ pub(super) fn draw(
         .ui
         .scroll(cx.id("android-content"), viewport, h - saved.h, scroll);
     let mut card = area.center_box(width, h.min(area.h));
+    let gravity = app.column_gravity();
+    if let Some((_, vertical)) = gravity {
+        card.y = area.y + (area.h - card.h) * vertical;
+    }
     // Opening a menu must not move the editor or selector under a finger.
     if app.has_picker() || grid.is_some() {
         card.y = area.y;
@@ -370,6 +399,8 @@ pub(super) fn draw(
         Some(WindowTheme::White) => Color::rgb_hex(0xffffff),
         _ => s.sheet(t),
     };
+    let background = app.content_background();
+    let paper = background.map_or(paper, |argb| over_argb(paper, argb));
     cx.ui.theme = t;
     cx.ui.p.rect(card, s.radius, Paint::Solid(paper));
     cx.ui.push_clip(card, s.radius);
@@ -438,7 +469,10 @@ pub(super) fn draw(
             if v.kind == Widget::ImageView {
                 cx.ui.p.rect(row, s.radius, Paint::Solid(t.surface_raised));
                 cx.ui.push_clip(row, s.radius);
-                if let Some(image) = images
+                if let Some(plot) = app.drawing_image(v.identity()) {
+                    let image = editors.drawings.get(v.identity(), plot, key);
+                    camera::present(cx, row, key, image);
+                } else if let Some(image) = images
                     .attachment
                     .filter(|_| app.media_view() == Some(v.identity()))
                     .or_else(|| {
@@ -503,6 +537,7 @@ pub(super) fn draw(
             } else {
                 0.
             };
+            let mut label_paper = paper;
             let ink = if v.kind == Widget::Button {
                 let press = cx.ui.hover_t(id2(key, 1), can_press && hit.down);
                 let keypad = views.len() > 1;
@@ -511,6 +546,9 @@ pub(super) fn draw(
                 let radius = if keypad { s.key_radius } else { s.radius };
                 let keycap = row.inset(press * 1.8);
                 let color = if numeric { t.ink } else { t.accent };
+                if background.is_some() || v.color.is_some() {
+                    label_paper = paper.mix(color, color.a * strength);
+                }
                 if frame.is_some() {
                     // The normal keycap uses a translucent tint. Cover the
                     // previous label so stacked buttons remain legible.
@@ -536,10 +574,7 @@ pub(super) fn draw(
                 t.ink
             };
             let style = label_style(v);
-            let ink = v.color.map_or(ink, |argb| {
-                let wanted = paper.mix(Color::rgb_hex(argb & 0xffffff), (argb >> 24) as f32 / 255.);
-                crate::tokens::on_surface(wanted, paper)
-            });
+            let ink = guest_label(ink, v.color, label_paper, background.is_some());
             let line = line_height(v);
             let mut baseline = row.center().y - metrics.text_height(v) * 0.5;
             let align = if v.centered {
@@ -547,7 +582,7 @@ pub(super) fn draw(
             } else if v.right_aligned {
                 1.
             } else {
-                0.
+                gravity.map_or(0., |(horizontal, _)| horizontal)
             };
             let text_width = if v.ems() > 0 {
                 row.w
@@ -596,6 +631,24 @@ pub(super) fn draw(
     editors.captions = captions;
     editors.frame = layers;
     toggle.or(event)
+}
+
+#[test]
+fn android_custom_surfaces_preserve_argb_and_contrast_for_labels_and_buttons() {
+    let green = Color::rgb_hex(0x243d16);
+    for paper in [Color::WHITE, Color::BLACK] {
+        assert_eq!(over_argb(paper, 0x00243d16), paper);
+        assert_eq!(over_argb(paper, 0x80243d16), paper.mix(green, 128. / 255.));
+        assert_eq!(over_argb(paper, 0xff243d16), green);
+    }
+    assert_eq!(guest_label(Color::BLACK, Some(u32::MAX), green, true), Color::WHITE);
+    assert_eq!(guest_label(Color::BLACK, None, green, false), Color::BLACK);
+    for bg in [green, green.mix(crate::tokens::LIGHT.accent, 0.28)] {
+        let fallback = crate::tokens::on_surface(Color::BLACK, bg);
+        assert_ne!(fallback, Color::BLACK);
+        assert_eq!(guest_label(Color::BLACK, None, bg, true), fallback);
+        assert_eq!(guest_label(Color::WHITE, Some(0xff000000), bg, true), fallback);
+    }
 }
 
 #[test]

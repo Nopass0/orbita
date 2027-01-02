@@ -5,6 +5,23 @@ use crate::tokens::ThemeMode;
 use orbita_apk::{Battery, BatteryStatus, Viewport};
 use orbita_mobile::Direction;
 
+impl Packages {
+    /// Only a live Activity may request rotation. Package listings, install
+    /// dialogs, permission prompts and external handoffs stay upright.
+    pub(crate) fn android_rotation(&self, sensed: u16, current: u16) -> u16 {
+        let a = &self.android;
+        let Page::Running { activity, .. } = &a.page else { return 0 };
+        if a.sensor_prompt.is_some() || a.web_prompt.is_some() || a.offer.is_some()
+            || a.link.is_some() || a.picker.is_some() || a.visibility.is_some()
+            || activity.notification_request().is_some()
+            || activity.camera_request().is_some() || activity.media_request().is_some()
+        {
+            return 0;
+        }
+        activity.preferred_rotation(sensed, current)
+    }
+}
+
 impl Android {
     pub(super) fn sync_display(&mut self, cx: &AppCx, main: Rect) {
         let running = match &self.page {
@@ -104,8 +121,17 @@ impl Android {
         {
             return Err(Error::Changed);
         }
-        if activity.configuration_changed()? && activity.needs_save() {
-            cx.sys.android_save(activity)?;
+        let replace = activity.configuration_recreates();
+        if activity.configuration_changed()? {
+            if replace {
+                *editors = Default::default();
+                self.sequence = self.sequence.wrapping_add(1);
+                cx.ui.focus = None;
+                cx.ui.hide_keyboard = true;
+            }
+            if activity.needs_save() {
+                cx.sys.android_save(activity)?;
+            }
         }
         Ok(())
     }

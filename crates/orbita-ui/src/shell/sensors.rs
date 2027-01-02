@@ -173,10 +173,7 @@ impl Panel {
         libm::roundf(signal / 24.).clamp(-38., 38.) * 0.024
     }
 
-    fn rotation(&self, supports: bool) -> u16 {
-        if !self.preferences.rotate || !supports {
-            return 0;
-        }
+    fn rotation(&self) -> u16 {
         match self.orientation {
             Orientation::Portrait => 0,
             Orientation::RightUp => 90,
@@ -359,14 +356,22 @@ impl Desktop {
         {
             return;
         }
-        let allowed = !protected
-            && self.focused_index().is_some_and(|i| {
-                matches!(
-                    self.windows[i].app,
-                    App::Browser(_) | App::Video(_) | App::Photos(_) | App::Monitor(_)
-                )
-            });
-        let degrees = self.ui.sensors.rotation(allowed);
+        let sensed = self.ui.sensors.rotation();
+        let degrees = if protected || !self.ui.sensors.preferences.rotate {
+            0
+        } else if let Some(i) = self.focused_index() {
+            match &self.windows[i].app {
+                App::Browser(_) | App::Video(_) | App::Photos(_) | App::Monitor(_) => sensed,
+                App::Packages(app) => {
+                    let layout = &self.ui.displays.active;
+                    let current = layout.screen(layout.primary).map_or(0, |s| s.rotation);
+                    app.android_rotation(sensed, current)
+                }
+                _ => 0,
+            }
+        } else {
+            0
+        };
         if self.ui.sensors.deferred != Some(degrees) {
             self.ui.sensors.deferred = None;
             self.request_phone_rotation(degrees);

@@ -9,9 +9,39 @@ pub(crate) struct Lookup {
     pub hash: usize,
     pub spread: usize,
     pub helper: Option<Body>,
+    pub insertion: Option<Insertion>,
     pub table: u16,
     pub index: usize,
     pub node: u16,
+}
+
+#[derive(Clone)]
+pub(crate) struct Insertion {
+    pub method: Body,
+    pub target: usize,
+}
+
+// The application-facing interface belongs to the caller's DEX. Resolve
+// the concrete method only on the map class that owns this exact table.
+fn insertion(s: &mut Symbols<'_, '_>, class: &DexClass) -> Result<Insertion> {
+    const PUT: &str = "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;";
+    const VAL: &str = "(Ljava/lang/Object;Ljava/lang/Object;Z)Ljava/lang/Object;";
+    let method = class.method("putIfAbsent", PUT).ok_or(Bad)?;
+    if method.direct || method.access != 1 {
+        return Err(Bad);
+    }
+    let mut c = Decoder::plain(s, class, method, (4, 3, 4, 6))?;
+    c.fixed(0x1012, Op::Const(0, 1))?;
+    let target = c.invoke(0x6e, &[1, 2, 3, 0], &class.descriptor, "putVal", VAL)?;
+    if target != require_method(class, "putVal", VAL, 0x10, false)? {
+        return Err(Bad);
+    }
+    c.fixed(0x000c, Op::Result(0))?;
+    c.fixed(0x0011, Op::Return(Some(0)))?;
+    Ok(Insertion {
+        method: c.finish(method)?,
+        target,
+    })
 }
 
 impl Lookup {
@@ -32,6 +62,13 @@ impl Lookup {
                 .iter()
                 .any(|f| f.owner == SELF && (f.id == self.table || f.index == self.index))
             || !link.owners.contains_key(&self.node)
+            || self.insertion.as_ref().is_some_and(|insert| {
+                let ids = [usize::from(insert.method.id), insert.target];
+                ids[0] == ids[1]
+                    || ids.iter().any(|&id| {
+                        [self.hash, self.spread, usize::from(self.method.id)].contains(&id)
+                    })
+            })
         {
             return Err(Bad);
         }
@@ -264,6 +301,7 @@ pub(super) fn link(
             file: u16::try_from(class.file).map_err(|_| Bad)?,
             method: c.finish(method)?,
             helper: spread_body(s, class).ok(),
+            insertion: insertion(s, class).ok(),
             hash,
             spread,
             table,

@@ -5,8 +5,14 @@ use super::*;
 
 #[path = "create_calendar.rs"]
 mod calendar;
+#[path = "create_date_emit.rs"]
+mod emit;
+#[path = "create_date_selector.rs"]
+mod selector;
 #[path = "create_date_strategies.rs"]
 mod strategies;
+#[path = "create_date_match.rs"]
+mod tokenizer;
 
 const PATTERN: &str = "Ljava/util/regex/Pattern;";
 const INIT_LOCALE: &str = "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V";
@@ -32,6 +38,9 @@ pub(crate) struct Parsing {
     pub caches: u16,
     pub classes: [Strategy; 5],
     pub instance: Option<alloc::boxed::Box<calendar::Construction>>,
+    pub tokenizer: Option<alloc::boxed::Box<tokenizer::Tokenizer>>,
+    pub selector: Option<alloc::boxed::Box<selector::Selector>>,
+    pub emit: Option<alloc::boxed::Box<emit::Assembly>>,
     pub constructors: Option<alloc::boxed::Box<strategies::Constructors>>,
     pub stores: Vec<(u16, u16)>,
     pub defaults: BTreeMap<u16, StaticValue>,
@@ -45,6 +54,9 @@ impl Parsing {
         core::iter::once(&self.initializer)
             .chain(self.constructors.iter().flat_map(|c| c.bodies()))
             .chain(self.instance.iter().map(|c| &c.method))
+            .chain(self.tokenizer.iter().map(|t| &t.method))
+            .chain(self.selector.iter().flat_map(|s| [&s.select, &s.copy]))
+            .chain(self.emit.iter().flat_map(|e| e.bodies()))
     }
     pub(crate) fn keys(&self) -> impl Iterator<Item = usize> + '_ {
         self.bodies().map(|m| m.key(self.file))
@@ -71,6 +83,15 @@ impl Parsing {
         if let Some(instance) = &self.instance {
             self.constructors.as_ref().ok_or(Bad)?;
             instance.validate(loader, creation)?;
+        }
+        if let Some(tokenizer) = &self.tokenizer {
+            tokenizer.validate(loader, self, creation)?;
+        }
+        if let Some(selector) = &self.selector {
+            selector.validate(loader, self, creation)?;
+        }
+        if let Some(emit) = &self.emit {
+            emit.validate(loader, self)?;
         }
         if let Some(ctors) = &self.constructors {
             if ctors.object != creation.printing.as_ref().ok_or(Bad)?.object
@@ -327,6 +348,9 @@ pub(super) fn link(s: &mut Symbols<'_, '_>, file: usize, part: &Part) -> Result<
     let labels = core::mem::take(&mut c.labels);
     let mut parser = Parsing {
         instance: None,
+        tokenizer: None,
+        selector: None,
+        emit: None,
         constructors: None,
         file: u16::try_from(file).map_err(|_| Bad)?,
         initializer: c.finish(init)?,
@@ -348,6 +372,21 @@ pub(super) fn link(s: &mut Symbols<'_, '_>, file: usize, part: &Part) -> Result<
         .map(alloc::boxed::Box::new);
     if parser.constructors.is_some() {
         parser.instance = calendar::bind(s, def, &class, part, imperial)
+            .ok()
+            .map(alloc::boxed::Box::new);
+    }
+    if parser.instance.is_some() {
+        parser.tokenizer = tokenizer::link(s, def, &class, &parser)
+            .ok()
+            .map(alloc::boxed::Box::new);
+    }
+    if parser.tokenizer.is_some() {
+        parser.selector = selector::link(s, &class, &parser)
+            .ok()
+            .map(alloc::boxed::Box::new);
+    }
+    if parser.selector.is_some() {
+        parser.emit = emit::link(s, &class, &parser)
             .ok()
             .map(alloc::boxed::Box::new);
     }

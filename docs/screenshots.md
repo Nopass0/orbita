@@ -1,5 +1,62 @@
 # Галерея Orbita OS
 
+<a id="jan02-70-rotation"></a>
+
+## 2 января · Поворот экрана в приложениях Android
+
+На ARM64 в QEMU с 768 МиБ памяти запущен [оригинальный Orbit Counter 1.0.1](apk-orbit-counter.md).
+На счётчике 2. Меняется положение виртуального телефона. После обоих
+поворотов остаётся 2, исходные надписи приложения читаются. Кнопки
+уменьшения и сброса снова доступны. Нажатие на сброс даёт 0.
+
+<a href="media/orbita-jan02-70-counter-side.webp"><img src="media/orbita-jan02-70-counter-side.webp" width="656" alt="Счётчик 2 после поворота направо"></a>
+
+<a href="media/orbita-jan02-70-counter-two.webp"><img src="media/orbita-jan02-70-counter-two.webp" width="202" alt="Значение 2 до поворота"></a> <a href="media/orbita-jan02-70-counter-return.webp"><img src="media/orbita-jan02-70-counter-return.webp" width="202" alt="Значение 2 после возврата"></a> <a href="media/orbita-jan02-70-counter-reset.webp"><img src="media/orbita-jan02-70-counter-reset.webp" width="202" alt="Сброс на 0"></a>
+
+[Rotation](apk-viewport.md#recreation) дополнительно считает вызовы
+восстановления. После первого нажатия на **Add one** видна пара 1/0.
+При повороте вправо появляется 1/1, а нажатие по новым координатам даёт 2/1.
+На вертикальном экране видна пара 2/2. Вторая строка кнопок также реагирует.
+
+<a href="media/orbita-jan02-70-rotation-landscape.webp"><img src="media/orbita-jan02-70-rotation-landscape.webp" width="656" alt="Первое восстановление в альбомной ориентации"></a>
+
+<a href="media/orbita-jan02-70-rotation-second.webp"><img src="media/orbita-jan02-70-rotation-second.webp" width="656" alt="Добавлена единица касанием после поворота"></a>
+
+<a href="media/orbita-jan02-70-rotation-added.webp"><img src="media/orbita-jan02-70-rotation-added.webp" width="220" alt="Одно нажатие до поворота"></a> <a href="media/orbita-jan02-70-rotation-back.webp"><img src="media/orbita-jan02-70-rotation-back.webp" width="220" alt="Два нажатия, два восстановления"></a>
+
+[Adaptive](apk-viewport.md#recreation) сам запрашивает горизонтальную ориентацию.
+Список кнопок перестраивается при выборе `layout-land-night`. Затем запуск
+`setRequestedOrientation(-1)` возвращает управление системе. Горизонтальные
+кадры показаны в направлении чтения. Сырые снимки и журнал лежат в каталоге
+результатов каждого прогона.
+
+<a href="media/orbita-jan02-70-adaptive-side.webp"><img src="media/orbita-jan02-70-adaptive-side.webp" width="656" alt="Wide night и два действия в одном ряду"></a>
+
+<a href="media/orbita-jan02-70-adaptive-open.webp"><img src="media/orbita-jan02-70-adaptive-open.webp" width="202" alt="Автоматический режим, 0 поворотов"></a> <a href="media/orbita-jan02-70-adaptive-back.webp"><img src="media/orbita-jan02-70-adaptive-back.webp" width="202" alt="Портретный режим, 2 поворота"></a> <a href="media/orbita-jan02-70-adaptive-auto.webp"><img src="media/orbita-jan02-70-adaptive-auto.webp" width="202" alt="Снова автоматический режим"></a>
+
+<a id="jan02-70-canvas"></a>
+
+## 2 января · Рисование и измерения в подписанных APK
+
+[Plot и Dial](apk-canvas.md) рисуют через `Canvas`, `Paint`, `Path` и `Bitmap`.
+В Plot меняются кривая, текущая точка и подпись. Нажатие **Next reading**
+возвращает исходные 240 лк. Во всех 53 550 пикселях графика результат
+возврата совпал с исходным на ARM64 и x86-64.
+
+<a href="media/orbita-jan02-70-plot-first.webp"><img src="media/orbita-jan02-70-plot-first.webp" width="202" alt="Plot 240 лк"></a> <a href="media/orbita-jan02-70-plot-next.webp"><img src="media/orbita-jan02-70-plot-next.webp" width="202" alt="Plot 420 лк"></a> <a href="media/orbita-jan02-70-plot-return.webp"><img src="media/orbita-jan02-70-plot-return.webp" width="202" alt="Возврат к 240 лк"></a>
+
+<a href="media/orbita-jan02-70-dial-initial.webp"><img src="media/orbita-jan02-70-dial-initial.webp" width="220" alt="Dial до изменения"></a> <a href="media/orbita-jan02-70-dial-changed.webp"><img src="media/orbita-jan02-70-dial-changed.webp" width="220" alt="Dial после изменения"></a>
+
+[Compass и Altitude](apk-sensors.md) получают измерения виртуальных датчиков.
+Смена направления поля даёт 270° и −45°. При вырожденной матрице компас
+предупреждает о нестабильном поле. Во втором примере давление 850 гПа
+соответствует оценке высоты 1 482 м. Это проверка реакций APK
+на заданные данные датчиков в госте QEMU.
+
+<a href="media/orbita-jan02-70-compass-north.webp"><img src="media/orbita-jan02-70-compass-north.webp" width="202" alt="Направление на магнитный север"></a> <a href="media/orbita-jan02-70-compass-west.webp"><img src="media/orbita-jan02-70-compass-west.webp" width="202" alt="Поворот магнитного поля"></a> <a href="media/orbita-jan02-70-compass-pole.webp"><img src="media/orbita-jan02-70-compass-pole.webp" width="202" alt="Нестабильное поле"></a>
+
+<a href="media/orbita-jan02-70-altitude-high.webp"><img src="media/orbita-jan02-70-altitude-high.webp" width="220" alt="Давление 850 гПа"></a> <a href="media/orbita-jan02-70-altitude-return.webp"><img src="media/orbita-jan02-70-altitude-return.webp" width="220" alt="Возврат к 1 013,25 гПа"></a>
+
 <a id="jan02-70-lightmeter"></a>
 
 ## 2 января · Оригинальный LightMeter получает показания от Orbita

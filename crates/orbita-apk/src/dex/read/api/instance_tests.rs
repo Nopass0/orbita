@@ -118,6 +118,7 @@ fn probe(index: &DexIndex<'_>, owner: &str, selected: Option<&[(&str, &str)]>) -
         instances::Check {
             target,
             constructor: false,
+            creation: false,
             local_parent: false,
             screen: false,
             owner: id,
@@ -276,6 +277,7 @@ fn edge(
     let check = instances::Check {
         target,
         constructor: false,
+        creation: false,
         local_parent: false,
         screen: false,
         owner: id,

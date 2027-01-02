@@ -1,7 +1,8 @@
-//! D8's static final String[] literals. Only accept a sequence of constants
+//! D8's static final String[] and double[] literals. Accept only constants
 //! and complete single-assignment arrays. No class initializer can become a
 //! callable method or touch any guest state.
 use super::*;
+mod doubles;
 
 #[derive(Clone, Copy)]
 enum Constant {
@@ -16,11 +17,13 @@ pub(super) fn decode(
     types: &[&str],
     strings: &[String],
     fields: &mut [Field],
+    pool: &mut Vec<Vec<i64>>,
 ) -> Result<Vec<Vec<u16>>> {
     if words.len() % 2 != 0 || registers > MAX_REGISTERS {
         return Err(Bad);
     }
     let mut arrays = Vec::new();
+    let mut doubles = doubles::Decoder::new(pool);
     let mut pending: Vec<Option<u16>> = Vec::new();
     let mut regs = [None; MAX_REGISTERS];
     let bytes = File(words);
@@ -41,7 +44,8 @@ pub(super) fn decode(
         let op = next(&mut at)?;
         let dst = op >> 8;
         match op & 255 {
-            0x0e if dst == 0 && at == words.len() && !arrays.is_empty() && pending.is_empty() => {
+            0x0e if dst == 0 && pending.is_empty() => {
+                doubles.finish(&bytes, at, !arrays.is_empty())?;
                 return Ok(arrays);
             }
             0x12 => {
@@ -63,12 +67,19 @@ pub(super) fn decode(
                 regs[reg(dst)?] = Some(Constant::Label(index as u16));
             }
             0x23 if pending.is_empty() => {
-                if types.get(next(&mut at)?).copied() != Some(STRING_ARRAY) || arrays.len() >= 4 {
-                    return Err(Error::Framework);
-                }
+                let kind = types.get(next(&mut at)?).copied().ok_or(Bad)?;
                 let Some(Constant::Number(size)) = regs[reg(dst >> 4)?] else {
                     return Err(Bad);
                 };
+                if kind == doubles::TYPE {
+                    let register = reg(dst & 15)?;
+                    doubles.load(&bytes, &mut at, register, size, fields)?;
+                    regs[register] = None;
+                    continue;
+                }
+                if kind != STRING_ARRAY || arrays.len() >= 4 {
+                    return Err(Error::Framework);
+                }
                 if !(1..=crate::resources::MAX_NODES).contains(&size) {
                     return Err(Error::Limit);
                 }
@@ -123,6 +134,7 @@ mod tests {
             &[STRING_ARRAY],
             &[String::from("Harbour")],
             &mut [field],
+            &mut Vec::new(),
         )
     }
 

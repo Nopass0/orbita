@@ -56,8 +56,8 @@ def counts(arm, providers=False):
         provider = 53676 if arm else 39120
         application = 3632 + 1116 if arm else 2573 + 850
         logger = 136 + 628 + 972 + 2528 if arm else 106 + 447 + 723 + 1748
-        formatter = 256 + 2588 + 1452 + 1324 + 228 + 22396 if arm else 184 + 1864 + 1062 + 1162 + 165 + 18275
-        return image + provider + application + logger + formatter, calls + 2746, steps + 4182
+        formatter = 256 + 2588 + 1452 + 1324 + 228 + 31256 if arm else 184 + 1864 + 1062 + 1162 + 165 + 24828
+        return image + provider + application + logger + formatter, calls + 3308, steps + 5161
     return image, calls, steps
 
 
@@ -151,6 +151,21 @@ def strategy_methods():
         yield from ([4, 32954], [4, 32960], [4, 32959])
 
 
+def parser_emission_methods():
+    """The two initial selections precede the first addRegex call."""
+    for index in range(13):
+        if 0 < index < 12:
+            yield [4, 32988]
+            if index % 2 == 0:
+                yield from ([4, 32951], [4, 32960], [4, 32959])
+        if index % 2:
+            yield from ([4, 32952], [4, 32973], [4, 32978])
+        else:
+            yield from ([4, 32955], [4, 32993])
+            if index < 12:
+                yield [4, 32953]
+
+
 def application_budget(rows, total):
     entries = [row for row in rows if row.startswith("Application budget ")]
     require(len(entries) == 1, "missing or repeated Application budget")
@@ -188,7 +203,7 @@ def expected(arm, level, providers=False, *, sample=None, processors=None):
         "Log.i MultiDex install done",
         "field=141 installedApk=Set(size=1)",
         "field=133 IS_VM_MULTIDEX_CAPABLE=Boolean(false)",
-        f"factory returned={base['APP']} entered={146 if providers else 13} completed={133 if providers else 13} calls={calls} steps={steps} stores={13 if providers else 10} code={size}",
+        f"factory returned={base['APP']} entered={217 if providers else 13} completed={208 if providers else 13} calls={calls} steps={steps} stores={13 if providers else 10} code={size}",
         f"BaseContext bound uid=1000 bytes={APK[1]}",
         *(f"{'initialized' if providers else 'pending'} provider={dex}/{ty} {name}"
           for dex, ty, name in PROVIDERS),
@@ -369,7 +384,7 @@ def expected(arm, level, providers=False, *, sample=None, processors=None):
             "cache_object allocated=4/6145 parent=4/33087 returned=4/32902 base=5617 member=43015 "
             "map=2/4128 capacity=7 control=16 calls=13 steps=36",
             "format_class returned=4/32905 field=42934 next_call=4/32927",
-            "format_call entered=4/32927 cache=42934 virtual=4/33093 pattern=14074 locale=221 calls=833 steps=1639 "
+            "format_call entered=4/32927 cache=42934 virtual=4/33093 pattern=14074 locale=221 calls=1395 steps=2618 "
             "returned=4/6455 Ljava/util/TimeZone;->getDefault()Ljava/util/TimeZone;",
             "time_zone id=GMT fallback=0 allocated=4/6174",
             "format_key returned=4/33083 base=5617 values=3 field=43012 cache_member=43015 invoking=4/6521 "
@@ -397,6 +412,16 @@ def expected(arm, level, providers=False, *, sample=None, processors=None):
             "parser_strategies fields=" + ",".join(f"{field}:{value}" for field, value, _ in STRATEGIES),
             "parser_ctor entered=4/32972 base=5617 fields=42972,42976,42969 calendar=6229 equals=6382 date=6268 "
             "set_time=6235 year=6227 century=42966 start_year=42974 requested=4/32991",
+            "parser_init entered=4/32991 builder=1091 ctor=5721 list=1208 ctor=6158 matcher=6662 looking_at=6645 "
+            "group=6641 region=0/23 span=0/2 current=42967 requested=4/32988",
+            "parser_select returned=4/32988 calls=2 first=42950 end=6636 region_end=6650 region_call=6649 "
+            "region=2/23 span=2/3 second=42938 next=42970 requested=4/32961",
+            "parser_emit number=32955 quote=32952 digit=5398 tokens=13 literals=6 array=42975 "
+            "size=7 units=100 requested=4/6659",
+            "parser_generated returned=4/6659 groups=7 atoms=20 stored=42971 init=4/32991",
+            "format_return parser=4/32972 stored=42935 constructors=32907,32906 factory=32904 "
+            "bridge=32903 requested=4/6522",
+            "map_insert entered=2/4165 only_if_absent=true requested=2/4166",
             "format_bindings dex=4 locale=6384 key=6174 ctor=33083 get=6521 create=33088 bridge=32903 put=6522",
             ATTACHED,
         ]
@@ -444,6 +469,11 @@ def validate(text, arm, level, providers=False, *, cpus=None):
         require(processors == configured, f"expected {configured} CPUs, got {processors}")
     require(rows == expected(arm, level, providers, sample=sample, processors=processors),
             f"unexpected diagnostic report {rows}")
+    # Report the counters emitted by this guest. The exact row comparison
+    # above still rejects mismatched or repeated lifecycle entries.
+    factory = next(row for row in rows if row.startswith("factory returned="))
+    totals = re.search(r" entered=([0-9]+) completed=([0-9]+) ", factory)
+    require(totals, "missing factory method totals")
     if arm:
         # Both profiles already checked the ordinary installed open. The
         # optional provider trace additionally proved the exact split.
@@ -453,8 +483,8 @@ def validate(text, arm, level, providers=False, *, cpus=None):
             "ordinary_initialized_providers": len(PROVIDERS), "ordinary_pending_providers": 0,
             "ordinary_guest_open_ms": timings[1],
             "diagnostic_attach_api": level, "code_bytes": event[0], "calls": event[1], "steps": event[2],
-            "entered_methods": len(ROUTE) + (266 if providers else 0),
-            "completed_methods": len(ROUTE) + (254 if providers else 0),
+            "entered_methods": int(totals[1]),
+            "completed_methods": int(totals[2]),
             "initialized_providers": len(PROVIDERS) if providers else 0,
             "pending_providers": 0 if providers else len(PROVIDERS),
             "provider_xml": "res/xml/provider_paths.xml", "declared_roots": 4,
@@ -662,8 +692,10 @@ def validate(text, arm, level, providers=False, *, cpus=None):
                                   [4, 33058], [2, 4128], [2, 4181], [4, 33059], [4, 33076],
                                   [4, 33078], *pattern_methods(),
                                   *([4, key] for key, _ in ESTIMATES), [4, 32970],
-                                  *strategy_methods()] if providers else [],
-            "formatter_bytes": (22396 if arm else 18275) if providers else None,
+                                  *strategy_methods(), [4, 32972], [4, 32991], [4, 32988], [4, 32988],
+                                  [4, 32951], [4, 32960], [4, 32959],
+                                  *parser_emission_methods(), [2, 4165]] if providers else [],
+            "formatter_bytes": (31256 if arm else 24828) if providers else None,
             "formatter_arguments": {"pattern": 14074, "locale": 221} if providers else None,
             "formatter_zone_returned": [4, 6455] if providers else None,
             "formatter_allocation": [4, 6174] if providers else None,
@@ -729,6 +761,38 @@ def validate(text, arm, level, providers=False, *, cpus=None):
             "parser_calendar_calls": [6229, 6382, 6268, 6235, 6227] if providers else [],
             "parser_century_fields": [42966, 42974] if providers else [],
             "parser_init_requested": [4, 32991] if providers else None,
+            "parser_init_entered": [4, 32991] if providers else None,
+            "parser_matcher_calls": [6662, 6645, 6641] if providers else [],
+            "parser_region_utf16": [0, 23] if providers else None,
+            "parser_group_utf16": [0, 2] if providers else None,
+            "parser_current_field": [4, 42967] if providers else None,
+            "parser_strategy_requested": [4, 32988] if providers else None,
+            "parser_strategy_returns": 13 if providers else 0,
+            "parser_strategy_field": [4, 42950] if providers else None,
+            "parser_region_calls": [6636, 6650, 6649] if providers else [],
+            "parser_next_region_utf16": [2, 23] if providers else None,
+            "parser_next_group_utf16": [2, 3] if providers else None,
+            "parser_literal_field": [4, 42938] if providers else None,
+            "parser_next_field": [4, 42970] if providers else None,
+            "parser_add_regex_requested": [4, 32961] if providers else None,
+            "parser_add_regex_targets": [[4, 32955], [4, 32952]] if providers else [],
+            "parser_digit_call": [4, 5398] if providers else None,
+            "parser_literal_count": 6 if providers else 0,
+            "parser_array_field": [4, 42975] if providers else None,
+            "parser_array_size": 7 if providers else 0,
+            "parser_regex_units": 100 if providers else 0,
+            "parser_compile_generated_requested": [4, 6659] if providers else None,
+            "parser_compile_generated_returned": [4, 6659] if providers else None,
+            "parser_generated_shape": [7, 20] if providers else None,
+            "parser_generated_field": [4, 42971] if providers else None,
+            "parser_init_returned": [4, 32991] if providers else None,
+            "parser_ctor_returned": [4, 32972] if providers else None,
+            "formatter_parser_stored": [4, 42935] if providers else None,
+            "formatter_returned_methods": [[4, 32907], [4, 32906], [4, 32904], [4, 32903]] if providers else [],
+            "formatter_insert_requested": [4, 6522] if providers else None,
+            "map_insert_entered": [2, 4165] if providers else None,
+            "map_only_if_absent": providers,
+            "map_put_val_requested": [2, 4166] if providers else None,
             "pattern_literal_class": [4, 6157] if providers else None,
             "time_zone_id": "GMT" if providers else None,
             "time_zone_fallback": 0 if providers else None,

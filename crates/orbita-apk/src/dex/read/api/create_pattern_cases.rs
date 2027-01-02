@@ -27,67 +27,12 @@ pub(super) const BRANCHES: [(u8, usize); 21] = [
     (b'z', 108),
 ];
 
-#[derive(Default)]
-pub(super) struct Control {
-    labels: BTreeMap<usize, u16>,
-    jumps: Vec<(usize, usize)>,
-}
+pub(super) use super::super::super::control::Control;
+
 impl Control {
-    pub(super) fn mark(&mut self, c: &Decoder<'_, '_, '_>, pc: usize) -> Result<()> {
-        if c.pc != pc
-            || self
-                .labels
-                .insert(pc, u16::try_from(c.ops.len()).map_err(|_| Bad)?)
-                .is_some()
-        {
-            return Err(Bad);
-        }
-        Ok(())
-    }
     fn block(&mut self, c: &mut Decoder<'_, '_, '_>, pc: usize) -> Result<()> {
         self.mark(c, pc)?;
         save(c)
-    }
-    pub(super) fn branch(
-        &mut self,
-        c: &mut Decoder<'_, '_, '_>,
-        word: u16,
-        to: usize,
-    ) -> Result<()> {
-        let delta = i16::try_from(to as isize - c.pc as isize).map_err(|_| Bad)?;
-        let [op, args] = word.to_le_bytes();
-        let (condition, left, right) = match op {
-            0x33..=0x37 => (op - 0x32, args & 15, Some(args >> 4)),
-            0x39 => (1, args, None),
-            _ => return Err(Bad),
-        };
-        self.jumps.push((c.ops.len(), to));
-        c.fixed(
-            word,
-            Op::If {
-                condition,
-                left,
-                right,
-                target: 0,
-            },
-        )?;
-        c.require(delta as u16)
-    }
-    pub(super) fn jump(
-        &mut self,
-        c: &mut Decoder<'_, '_, '_>,
-        to: usize,
-        wide: bool,
-    ) -> Result<()> {
-        let delta = i16::try_from(to as isize - c.pc as isize).map_err(|_| Bad)?;
-        self.jumps.push((c.ops.len(), to));
-        if wide {
-            c.fixed(0x0029, Op::Goto(0))?;
-            c.require(delta as u16)
-        } else {
-            let short = i8::try_from(delta).map_err(|_| Bad)?;
-            c.fixed(u16::from_le_bytes([0x28, short as u8]), Op::Goto(0))
-        }
     }
     fn append(&mut self, c: &mut Decoder<'_, '_, '_>, reg: u8) -> Result<()> {
         c.fixed(
@@ -101,47 +46,14 @@ impl Control {
         if c.pc != 78 {
             return Err(Bad);
         }
-        c.require(0x102c)?;
-        c.require(544 - 78)?;
-        c.require(0)?;
-        for (value, target) in BRANCHES {
-            self.jumps.push((c.ops.len(), target));
-            c.emit(Op::Case {
-                register: 16,
-                key: i32::from(value),
-                target: 0,
-            });
-        }
-        Ok(())
+        self.sparse(c, 16, 544, &BRANCHES)
     }
     fn finish(self, c: &mut Decoder<'_, '_, '_>) -> Result<()> {
         if c.pc != 543 || c.ops.len() != 328 {
             return Err(Bad);
         }
         c.require(0)?; // alignment
-        c.require(0x0200)?;
-        c.require(BRANCHES.len() as u16)?;
-        for (key, _) in BRANCHES {
-            c.require(u16::from(key))?;
-            c.require(0)?;
-        }
-        for (_, target) in BRANCHES {
-            c.require((target - 78) as u16)?;
-            c.require(0)?;
-        }
-        self.resolve(c)
-    }
-    pub(super) fn resolve(self, c: &mut Decoder<'_, '_, '_>) -> Result<()> {
-        for (from, to) in self.jumps {
-            let dest = *self.labels.get(&to).ok_or(Bad)?;
-            match c.ops.get_mut(from).ok_or(Bad)? {
-                Op::If { target, .. } | Op::Case { target, .. } | Op::Goto(target) => {
-                    *target = dest
-                }
-                _ => return Err(Bad),
-            }
-        }
-        Ok(())
+        self.payload(c, 78, &BRANCHES)
     }
 }
 

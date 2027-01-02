@@ -115,7 +115,7 @@ impl State {
             (Service, [This | Value::Application, Value::DownloadClass]) => Value::DownloadManager,
             (Service, [This | Value::Application, Value::NotificationClass]) => Value::NotificationManager,
             (Property, [BatteryManager, Int(key)]) => {
-                Int(property(p.battery, *key, p.legacy_power))
+                Int(property(p.battery, *key, p.target_before_28))
             }
             (Charging, [BatteryManager]) => Int(i32::from(
                 p.battery

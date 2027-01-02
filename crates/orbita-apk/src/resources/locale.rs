@@ -1,6 +1,6 @@
 //! ISO language, optional script and territory from ResTable_config.
-//! Only translated string values can vary. Paths, identifiers, layout
-//! structure and all other Android qualifiers stay in the default table.
+//! Only string values vary by language. Size and orientation are checked
+//! separately for layout XML and never affect translated string identities.
 use super::*;
 
 const MAX_TRANSLATIONS: usize = 1024;

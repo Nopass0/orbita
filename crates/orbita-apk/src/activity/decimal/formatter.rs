@@ -1,13 +1,81 @@
-//! Numeric formatting for explicit Locale.US and ROOT. Only the bounded
-//! conversions below are interpreted. A guest template is never passed
-//! to a host formatting routine.
+//! Bounded numeric formatting for the active resource locale, US and ROOT.
+//! Only the conversions below are interpreted. Guest templates never reach
+//! a host formatting routine.
 use super::*;
 use crate::activity::platform::{ARGUMENTS, OUTPUT_BYTES};
 use alloc::format;
 
 const PRECISION: usize = 16;
 
-fn separators(integer: &str, group: bool) -> String {
+/// Numeric symbols only. Other text, including Java's %s representation
+/// of a boxed number, must never be rewritten during localization.
+#[derive(Clone, Copy)]
+pub(super) struct Symbols {
+    group: char,
+    radix: char,
+    zero: char,
+}
+
+impl Symbols {
+    pub(super) const ROOT: Self = Self {
+        group: ',',
+        radix: '.',
+        zero: '0',
+    };
+
+    pub(super) fn select(language: &str, country: &str) -> Self {
+        match (language, country) {
+            ("ar", "DZ" | "LY" | "MA" | "TN") => Self {
+                group: '.',
+                radix: ',',
+                zero: '0',
+            },
+            ("ar", _) => Self {
+                group: '٬',
+                radix: '٫',
+                zero: '٠',
+            },
+            ("fa", _) => Self {
+                group: '٬',
+                radix: '٫',
+                zero: '۰',
+            },
+            (
+                "ru" | "uk" | "kk" | "be" | "pl" | "cs" | "sk" | "sv" | "fi" | "nb" | "no" | "hu",
+                _,
+            )
+            | ("fr", "CA")
+            | ("pt", "PT") => Self {
+                group: '\u{a0}',
+                radix: ',',
+                zero: '0',
+            },
+            ("fr", _) => Self {
+                group: '\u{202f}',
+                radix: ',',
+                zero: '0',
+            },
+            ("de" | "it", "CH") => Self {
+                group: '’',
+                ..Self::ROOT
+            },
+            ("es", "US" | "MX" | "PE" | "DO" | "GT" | "PA") => Self::ROOT,
+            ("de" | "it" | "es" | "pt" | "nl" | "tr" | "id" | "vi" | "el" | "da", _) => Self {
+                group: '.',
+                radix: ',',
+                zero: '0',
+            },
+            _ => Self::ROOT,
+        }
+    }
+
+    fn digit(self, ascii: u8) -> char {
+        // All supported digit alphabets are contiguous blocks of ten.
+        char::from_u32(self.zero as u32 + u32::from(ascii - b'0')).unwrap_or(self.zero)
+    }
+}
+
+fn separators(integer: &str, group: bool, symbols: Symbols) -> String {
     let mut result = String::new();
     let digits = if let Some(s) = integer.strip_prefix('-') {
         result.push('-');
@@ -16,10 +84,10 @@ fn separators(integer: &str, group: bool) -> String {
         integer
     };
     for (at, digit) in digits.bytes().enumerate() {
-        if group && at > 0 && (digits.len() - at) % 3 == 0 {
-            result.push(',');
+        if group && at > 0 && (digits.len() - at).is_multiple_of(3) {
+            result.push(symbols.group);
         }
-        result.push(char::from(digit));
+        result.push(symbols.digit(digit));
     }
     result
 }
@@ -57,7 +125,7 @@ fn as_string(value: Boxed) -> String {
 // Java promotes Float to Double before %f formatting. Round the shortest
 // decimal spelling half up, keeping negative zero. Binary scaling or Rust's
 // nearest-even formatter gives an incorrect result for e.g. 2.675.
-fn fixed(n: f64, precision: usize, group: bool) -> Result<String> {
+fn fixed(n: f64, precision: usize, group: bool, symbols: Symbols) -> Result<String> {
     if let Some(s) = special(n) {
         return Ok(s.into());
     }
@@ -89,13 +157,14 @@ fn fixed(n: f64, precision: usize, group: bool) -> Result<String> {
     let mut out = separators(
         core::str::from_utf8(&digits[start..split]).map_err(|_| Bad)?,
         group,
+        symbols,
     );
     if n.is_sign_negative() {
         out.insert(0, '-');
     }
     if precision > 0 {
-        out.push('.');
-        out.push_str(core::str::from_utf8(&digits[split..]).map_err(|_| Bad)?);
+        out.push(symbols.radix);
+        out.extend(digits[split..].iter().map(|&digit| symbols.digit(digit)));
     }
     Ok(out)
 }
@@ -104,16 +173,20 @@ pub(super) fn render(
     template: &str,
     args: &[Value],
     numbers: &[Boxed],
+    symbols: Symbols,
     text: impl Fn(Value) -> Result<String>,
 ) -> Result<String> {
     parse(template, args, |value, specifier, group, precision| {
         let number = |id: u8| numbers.get(usize::from(id)).copied().ok_or(Bad);
         match (specifier, value) {
             (_, Value::Int(0)) => Ok("null".into()),
-            ('s' | 'd', Value::Integer(n)) => Ok(separators(&n.to_string(), group)),
+            ('d', Value::Integer(n)) => Ok(separators(&n.to_string(), group, symbols)),
+            ('s', Value::Integer(n)) => Ok(n.to_string()),
             ('s', Value::Real(id)) => Ok(as_string(number(id)?)),
             ('s', v) => text(v),
-            ('f', Value::Real(id)) => fixed(number(id)?.number(), precision.unwrap_or(6), group),
+            ('f', Value::Real(id)) => {
+                fixed(number(id)?.number(), precision.unwrap_or(6), group, symbols)
+            }
             _ => Err(Bad),
         }
     })

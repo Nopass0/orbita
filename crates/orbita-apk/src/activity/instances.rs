@@ -278,7 +278,8 @@ impl State {
                     object.phase = Phase::Ready;
                 }
             }
-            (InstanceResult::Int, Some(Value::Int(_)))
+            (InstanceResult::Mutation, None)
+            | (InstanceResult::Int, Some(Value::Int(_)))
             | (InstanceResult::Boolean, Some(Value::Int(0 | 1)))
                 if object.phase == Phase::Ready => {}
             _ => return Err(Bad),
@@ -295,7 +296,9 @@ impl State {
         store: bool,
     ) -> Result<()> {
         match kind {
-            Field::MemberInt(class, offset) | Field::MemberLong(class, offset) => {
+            Field::MemberInt(class, offset)
+            | Field::MutableInt(class, offset)
+            | Field::MemberLong(class, offset) => {
                 let long = matches!(kind, Field::MemberLong(..));
                 let method = frame.member.ok_or(Bad)?;
                 if frame.get(actor)? != Value::Instance(method.slot) {
@@ -307,6 +310,15 @@ impl State {
                 }
                 let cell = instance.fields.get_mut(usize::from(offset)).ok_or(Bad)?;
                 if store {
+                    if matches!(kind, Field::MutableInt(..))
+                        && method.result == InstanceResult::Mutation
+                    {
+                        if instance.phase != Phase::Ready || cell.is_none() {
+                            return Err(Bad);
+                        }
+                        *cell = Some(i64::from(frame.get(register)?.int()?));
+                        return Ok(());
+                    }
                     let expected = if long {
                         InstanceResult::RecordInit
                     } else {
@@ -356,7 +368,7 @@ impl State {
                     frame.put(register, Value::Ints(id));
                 }
             }
-            Field::Instance(class) => {
+            Field::Instance(class) | Field::CreatedInstance(class) => {
                 if frame.member.is_some() || frame.get(actor)? != Value::This {
                     return Err(Bad);
                 }
@@ -370,7 +382,11 @@ impl State {
                     return Err(Bad);
                 }
                 if store {
-                    if frame.method != self.screen.init || field != Value::Int(0) {
+                    let owner = match kind {
+                        Field::CreatedInstance(_) => self.screen.create,
+                        _ => self.screen.init,
+                    };
+                    if frame.method != owner || field != Value::Int(0) {
                         return Err(Bad);
                     }
                     self.fields[index] = value;
@@ -393,6 +409,34 @@ mod tests {
             .unwrap()
             .launch()
             .unwrap()
+    }
+
+    #[test]
+    fn tally_private_mutators_retain_values_and_argb_across_relaunch() {
+        let package = || {
+            crate::Package::inspect(include_bytes!("../../tests/tally/Tally.apk").to_vec()).unwrap()
+        };
+        let pkg = package();
+        pkg.installable().unwrap();
+        let mut app = pkg.launch().unwrap();
+        assert_eq!(app.content_background(), Some(0xff243d16));
+        assert_eq!(app.column_gravity(), Some((0.5, 0.5)));
+        assert_eq!(app.views()[0].color, Some(u32::MAX));
+        assert_eq!(app.views().len(), 4);
+        assert_eq!(app.views()[0].text, "0");
+        for (button, expected) in [(2, "0"), (1, "1"), (1, "2"), (2, "1")] {
+            app.click(button).unwrap();
+            assert_eq!(app.views()[0].text, expected);
+            assert_eq!(app.state.instances.len(), 1);
+            assert!(app.needs_save());
+        }
+        let mut reopened = package()
+            .launch_with(app.state.preferences.clone())
+            .unwrap();
+        assert_eq!(reopened.views()[0].text, "1");
+        reopened.click(3).unwrap();
+        assert_eq!(reopened.views()[0].text, "0");
+        assert_eq!(app.views()[0].text, "1");
     }
 
     #[test]

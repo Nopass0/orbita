@@ -40,19 +40,19 @@ impl MediaBitmap {
         if x >= self.width || y >= self.height {
             return Err(Bad);
         }
-        let [a, r, g, b] = self.pixels[y * self.width + x].to_be_bytes();
-        if a == 0 {
-            return Ok(0);
-        }
-        let alpha = u16::from(a);
-        let straight = |n: u8| ((u16::from(n) * 255 + alpha / 2) / alpha).min(255) as u8;
-        Ok(i32::from_be_bytes([
-            a,
-            straight(r),
-            straight(g),
-            straight(b),
-        ]))
+        Ok(straight(self.pixels[y * self.width + x]))
     }
+}
+
+/// Android Bitmap.getPixel returns straight ARGB for any native source.
+pub(super) fn straight(pixel: u32) -> i32 {
+    let [a, r, g, b] = pixel.to_be_bytes();
+    if a == 0 {
+        return 0;
+    }
+    let alpha = u16::from(a);
+    let channel = |n: u8| ((u16::from(n) * 255 + alpha / 2) / alpha).min(255) as u8;
+    i32::from_be_bytes([a, channel(r), channel(g), channel(b)])
 }
 
 impl Activity {

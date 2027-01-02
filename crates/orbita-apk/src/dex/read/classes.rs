@@ -100,6 +100,7 @@ impl Handlers {
             phases: self.phases,
             sensor_listener: self.sensor_callbacks[0],
             changes: 0,
+            orientation: None,
             manifest_slot: None,
             radio: self.radio,
             seek: if let [Some(start), Some(progress), Some(stop)] = self.seek {
@@ -162,6 +163,7 @@ fn builtin(owner: &str, name: &str, ty: &str) -> Option<Field> {
     crate::device::field(owner, name, ty)
         .or_else(|| bytes::field(owner, name, ty))
         .or_else(|| chars::field(owner, name, ty))
+        .or_else(|| graphics::field(owner, name, ty))
         .or_else(|| sensors::field(owner, name, ty))
         .or_else(|| display::field(owner, name, ty))
         .or_else(|| catalog::field(owner, name, ty))
@@ -679,6 +681,9 @@ pub(super) fn read(
                         Field::MemberInts(class, i as u8)
                     }
                     _ if instance.is_some() => return Err(Error::Framework),
+                    (false, ty) if screen && access == 2 && hierarchy.instances.contains_key(ty) => {
+                        Field::CreatedInstance(hierarchy.instances[ty])
+                    }
                     (false, ty) if screen && hierarchy.instances.contains_key(ty) => {
                         if !matches!(access, 0x10 | 0x11 | 0x12 | 0x14) {
                             return Err(Error::Framework);
@@ -694,6 +699,9 @@ pub(super) fn read(
                     (false, web::CALLBACK) if entry => Field::WebCallback,
                     (false, looper::HANDLER) if screen => Field::Handler,
                     (false, web::WEB | camera::IMAGE) if screen => Field::View,
+                    (false, ty) if screen && Graphic::class(ty).is_some() => {
+                        Field::Graphic(Graphic::class(ty).ok_or(Bad)?)
+                    }
                     (true, CONTEXT) if helper && inheritance::valid_base(name) => {
                         let initial = if i < supplied {
                             let tag = d.at(values, 1)?[0];
@@ -727,7 +735,7 @@ pub(super) fn read(
                     (true, STRING) if i < supplied && access & 0x10 != 0 => {
                         Field::Literal(literal(d, &mut values, strings.len())?)
                     }
-                    (true, STRING_ARRAY) if screen && access & 0x10 != 0 => {
+                    (true, ty @ (STRING_ARRAY | "[D")) if screen && access & 0x10 != 0 => {
                         // VALUE_NULL fills gaps when a subsequent field has
                         // an encoded constant. The checked <clinit> still
                         // must supply every item of the array.
@@ -737,7 +745,11 @@ pub(super) fn read(
                             }
                             values += 1;
                         }
-                        Field::Strings(None)
+                        if ty == STRING_ARRAY {
+                            Field::Strings(None)
+                        } else {
+                            Field::Doubles(None)
+                        }
                     }
                     (false, collections::LIST | collections::ARRAY) if screen => {
                         Field::Group(GroupKind::List)
@@ -763,6 +775,8 @@ pub(super) fn read(
                     }
                     (false, "I" | "Z") => Field::Int,
                     (false, "F") if screen => Field::Float,
+                    (false, "[F") if screen => Field::FloatArray,
+                    (false, "J" | "D") if screen => Field::Wide,
                     (
                         false,
                         TEXT | BUTTON | EDIT | CHECKBOX | SWITCH | RADIO | RADIO_GROUP

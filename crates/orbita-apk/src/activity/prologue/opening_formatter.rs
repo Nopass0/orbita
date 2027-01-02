@@ -34,6 +34,8 @@ pub(super) struct Formatting {
     computed: Option<key_hash::Hashed>,
     miss: Option<lookup::Miss>,
     creation: Option<object::Creating>,
+    insert: Option<(usize, [Value; 3])>,
+    delegate: Option<(usize, usize, [Value; 4])>,
     printer: Option<printer::Printer>,
     parsed: Option<pattern::Parsed>,
     initialized: Option<estimates::Initialized>,
@@ -60,6 +62,7 @@ impl Formatting {
                 .as_ref()
                 .map_or(0, estimates::Initialized::completed)
             + self.parsing.as_ref().map_or(0, parser::Parsing::completed)
+            + 4 * usize::from(self.insert.is_some())
     }
 
     pub(super) fn validate(&self, body: &Inherited, chain: &Chain) -> Result<()> {
@@ -80,7 +83,8 @@ impl Formatting {
                 .chain(plan.pattern().map(|p| p.key()))
                 .chain(self.parsed.iter().flat_map(|p| p.keys()))
                 .chain(self.initialized.iter().flat_map(|p| p.keys()))
-                .chain(self.parsing.iter().flat_map(|p| p.keys())))
+                .chain(self.parsing.iter().flat_map(|p| p.keys()))
+                .chain(self.delegate.map(|v| v.0)))
             || self.parsing.is_some() != (self.initialized.is_some() && plan.parsing().is_some())
             || self.initialized.is_some()
                 != (self.parsed.as_ref().and_then(|p| p.returned()).is_some()
@@ -134,6 +138,26 @@ impl Formatting {
                 self.params,
             )?
         }
+        let returned = self.creation.as_ref().and_then(|s| s.returned);
+        if returned.is_some() != self.parsing.as_ref().is_some_and(parser::Parsing::returned)
+            || self.insert.is_some() != returned.is_some()
+        {
+            return Err(Bad);
+        }
+        if let Some((_, _, created)) = returned {
+            let cache = plan.cache.as_ref().ok_or(Bad)?;
+            let map = instance.map(instance.receiver, cache.field)?;
+            if self.insert != Some((link.insert, [map, Value::FormatKey, created])) {
+                return Err(Bad);
+            }
+        }
+        let expected = self.insert.and_then(|(_, [receiver, key, value])| {
+            plan.insertion()
+                .map(|(owner, target)| (owner, target, [receiver, key, value, Value::Int(1)]))
+        });
+        if self.delegate != expected {
+            return Err(Bad);
+        }
         Ok(())
     }
     pub(super) fn report(&self, body: &Inherited, out: &mut dyn core::fmt::Write) -> Result<()> {
@@ -182,6 +206,22 @@ impl Formatting {
         if let Some(state) = &self.parsing {
             state.report(body, out)?
         }
+        if let Some((id, _)) = self.insert {
+            let c = plan.creation().ok_or(Bad)?;
+            writeln!(out,"APK prologue format_return parser={}/{} stored={} constructors={},{} factory={} bridge={} requested={}/{}",
+                c.file,c.parser.constructor,c.parser.field,c.second.id,c.first.id,c.factory.id,c.bridge.id,c.file,id).map_err(|_| Bad)?;
+        }
+        if let Some((key, target, _)) = self.delegate {
+            writeln!(
+                out,
+                "APK prologue map_insert entered={}/{} only_if_absent=true requested={}/{}",
+                key >> 16,
+                key & 65535,
+                key >> 16,
+                target
+            )
+            .map_err(|_| Bad)?;
+        }
         writeln!(out,"APK prologue format_bindings dex={} locale={} key={} ctor={} get={} create={} bridge={} put={}",
             link.file,link.locale,link.key,link.key_ctor,link.get,link.create,link.bridge,link.insert).map_err(|_|Bad)
     }
@@ -221,6 +261,8 @@ impl Event<'_> {
             computed: None,
             miss: None,
             creation: None,
+            insert: None,
+            delegate: None,
             printer: None,
             parsed: None,
             initialized: None,
@@ -425,6 +467,53 @@ impl Event<'_> {
         }
         if plan.creation().is_some() {
             run.creation = Some(run.create_object(self, body, app, chain)?);
+            if let Some((_, _, created)) = run.creation.as_ref().and_then(|state| state.returned) {
+                run.deliver(self, &mut search, created)?;
+                let Op::Startup(StartupOp::ReadMember {
+                    dst,
+                    receiver,
+                    field,
+                }) = run.step(self, &mut search)?
+                else {
+                    return Err(Bad);
+                };
+                let current = chain
+                    .instance
+                    .as_ref()
+                    .ok_or(Bad)?
+                    .map(search.frame.get(receiver)?, field)?;
+                if current != map {
+                    return Err(Bad);
+                }
+                search.frame.put(dst, current);
+                let Op::Invoke {
+                    target: Call::Local(id),
+                    args,
+                    argc: 3,
+                } = run.step(self, &mut search)?
+                else {
+                    return Err(Bad);
+                };
+                let args = object::arguments::<3>(&search.frame, args)?;
+                if id != link.insert || args != [map, Value::FormatKey, created] {
+                    return Err(Bad);
+                }
+                run.insert = Some((id, args));
+                if let Some((key, _)) = plan.insertion() {
+                    let mut concrete = self.enter_linked(body, app, key, &args)?;
+                    run.entered.push(key);
+                    let Op::Invoke {
+                        target: Call::Local(target),
+                        args,
+                        argc: 4,
+                    } = run.step(self, &mut concrete)?
+                    else {
+                        return Err(Bad);
+                    };
+                    run.delegate =
+                        Some((key, target, object::arguments::<4>(&concrete.frame, args)?));
+                }
+            }
         }
         run.validate(body, chain)?;
         Ok(run)

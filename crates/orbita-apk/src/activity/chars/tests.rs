@@ -55,6 +55,28 @@ fn character_digit_codepoint_at_and_simple_uppercase_follow_java() {
         Ok(Some(Int(9)))
     );
     assert!(invoke(Digit, &[Int(0x1d7d7), Int(10)]).is_err());
+    for c in ['0', '9', '५', '٧', '３', '۹', '𝟡'] {
+        let n = c as i32;
+        assert!(is_digit(n));
+        assert_eq!(invoke(IsDigitPoint, &[Int(n)]), Ok(Some(Int(1))));
+        if n <= 0xffff {
+            assert_eq!(invoke(IsDigit, &[Int(n)]), Ok(Some(Int(1))));
+        } else {
+            assert!(invoke(IsDigit, &[Int(n)]).is_err());
+        }
+    }
+    for n in [
+        -1,
+        0xd800,
+        0x110000,
+        'a' as i32,
+        '²' as i32,
+        'Ⅵ' as i32,
+        '３' as i32 + 7,
+    ] {
+        assert!(!is_digit(n));
+        assert_eq!(invoke(IsDigitPoint, &[Int(n)]), Ok(Some(Int(0))));
+    }
     assert_eq!(invoke(Upper, &[Int('ß' as i32)]), Ok(Some(Int(0xdf))));
     assert_eq!(invoke(Upper, &[Int('я' as i32)]), Ok(Some(Int('Я' as i32))));
     for (i, expect) in [0x41, 0x1f642, 0xde42, 0x42].into_iter().enumerate() {

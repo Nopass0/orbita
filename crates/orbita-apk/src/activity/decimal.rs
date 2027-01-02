@@ -79,6 +79,18 @@ impl State {
         match (op, args) {
             (FloatBox, [f]) => b.box_number(Boxed::Float(narrow(*f)?)),
             (DoubleBox, [_, _]) => b.box_number(Boxed::Double(double(args)?)),
+            // Math.abs(MIN_VALUE) returns MIN_VALUE on both integer widths.
+            (AbsInt, [n]) => Ok(Value::Int(n.int()?.wrapping_abs())),
+            (AbsLong, [_, _]) => Ok(Value::Long(wide::value(args)?.wrapping_abs())),
+            (AbsFloat, [n]) => Ok(Value::Int(n.int()? & i32::MAX)),
+            (AbsDouble, [_, _]) => Ok(Value::Long(wide::value(args)? & i64::MAX)),
+            (MinInt, [x, y]) => Ok(Value::Int(x.int()?.min(y.int()?))),
+            (MaxInt, [x, y]) => Ok(Value::Int(x.int()?.max(y.int()?))),
+            (MinLong | MaxLong, [_, _, _, _]) => {
+                let x = wide::value(&args[..2])?;
+                let y = wide::value(&args[2..])?;
+                Ok(Value::Long(if op == MinLong { x.min(y) } else { x.max(y) }))
+            }
             (MinFloat | MaxFloat, [x, y]) => {
                 let choose = left_wins(
                     f64::from(narrow(*x)?),
@@ -99,12 +111,30 @@ impl State {
             (RoundDouble, [_, _]) => Ok(Value::Long(round_to_long(double(args)?))),
             (Log, [_, _]) => Ok(real(libm::log(double(args)?))),
             (Log10, [_, _]) => Ok(real(libm::log10(double(args)?))),
-            (Format, [Value::UsLocale | Value::RootLocale, text, Value::Array(id)]) => {
+            (ToDegrees, [_, _]) => Ok(real(double(args)?.to_degrees())),
+            (ToRadians, [_, _]) => Ok(real(double(args)?.to_radians())),
+            (FormatDefault, [text, Value::Array(id)])
+            | (
+                Format,
+                [
+                    Value::UsLocale | Value::RootLocale | Value::Locale | Value::Int(0),
+                    text,
+                    Value::Array(id),
+                ],
+            ) => {
+                let symbols = if op == FormatDefault || args[0] == Value::Locale {
+                    let (language, _, country) = p.resources.locale_parts();
+                    formatter::Symbols::select(language, country)
+                } else {
+                    formatter::Symbols::ROOT
+                };
                 let template = text.string_ref(p, self)?;
                 b.charge(template.len())?;
                 let values = b.arrays.get(usize::from(*id)).ok_or(Bad)?;
                 let rendered =
-                    formatter::render(&template, values, &b.boxed_numbers, |v| v.text(p, self))?;
+                    formatter::render(&template, values, &b.boxed_numbers, symbols, |v| {
+                        v.text(p, self)
+                    })?;
                 b.charge(rendered.len())?;
                 self.keep_text(&rendered, &mut b.live)
             }
@@ -128,20 +158,23 @@ impl Frame {
                     0x80 => self.long(src)? ^ i64::MIN,
                     0x83 => f64::from(self.get(src)?.int()?).to_bits() as i64,
                     0x85 => {
-                        return Ok(
-                            self.put(dst, Value::Int((self.long(src)? as f32).to_bits() as i32))
-                        );
+                        self.put(dst, Value::Int((self.long(src)? as f32).to_bits() as i32));
+                        return Ok(());
                     }
                     0x86 => (self.long(src)? as f64).to_bits() as i64,
                     0x88 => narrow(self.get(src)?)? as i64,
                     0x89 => f64::from(narrow(self.get(src)?)?).to_bits() as i64,
-                    0x8a => return Ok(self.put(dst, Value::Int(self.read_double(src)? as i32))),
+                    0x8a => {
+                        self.put(dst, Value::Int(self.read_double(src)? as i32));
+                        return Ok(());
+                    }
                     0x8b => self.read_double(src)? as i64,
                     0x8c => {
-                        return Ok(self.put(
+                        self.put(
                             dst,
                             Value::Int((self.read_double(src)? as f32).to_bits() as i32),
-                        ));
+                        );
+                        return Ok(());
                     }
                     _ => return Err(Bad),
                 };

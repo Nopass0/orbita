@@ -18,6 +18,8 @@ pub(super) fn field(owner: &str, name: &str, ty: &str) -> Option<Field> {
 pub(crate) enum CharOp {
     Digit,
     DigitPoint,
+    IsDigit,
+    IsDigitPoint,
     ForDigit,
     Upper,
     UpperPoint,
@@ -81,6 +83,8 @@ pub(super) fn resolve(owner: &str, name: &str, p: &Proto) -> Option<Target> {
     let (op, argc) = match (owner, name, p.descriptor.as_str()) {
         (CHARACTER, "digit", "(CI)I") => (Digit, 2),
         (CHARACTER, "digit", "(II)I") => (DigitPoint, 2),
+        (CHARACTER, "isDigit", "(C)Z") => (IsDigit, 1),
+        (CHARACTER, "isDigit", "(I)Z") => (IsDigitPoint, 1),
         (CHARACTER, "forDigit", "(II)C") => (ForDigit, 2),
         (CHARACTER, "toUpperCase", "(C)C") => (Upper, 1),
         (CHARACTER, "toUpperCase", "(I)I") => (UpperPoint, 1),
@@ -125,6 +129,8 @@ mod tests {
         assert!(field(LOCALE, "UK", LOCALE).is_none());
         for (owner, name, desc, count, op, code) in [
             (CHARACTER, "digit", "(CI)I", 2, CharOp::Digit, 0x71),
+            (CHARACTER, "isDigit", "(C)Z", 1, CharOp::IsDigit, 0x71),
+            (CHARACTER, "isDigit", "(I)Z", 1, CharOp::IsDigitPoint, 0x71),
             (CHARACTER, "forDigit", "(II)C", 2, CharOp::ForDigit, 0x71),
             (CHARACTER, "toUpperCase", "(C)C", 1, CharOp::Upper, 0x71),
             (CHARACTER, "charCount", "(I)I", 1, CharOp::Count, 0x71),

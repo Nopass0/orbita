@@ -1,6 +1,8 @@
 //! Resolve the covariant factory bridge and both constructors in the
 //! formatter's own DEX. The printer and parser are separate active uses.
 use super::*;
+#[path = "create_control.rs"]
+mod control;
 #[path = "create_date_parser.rs"]
 mod parser;
 pub(crate) use parser::Parsing;

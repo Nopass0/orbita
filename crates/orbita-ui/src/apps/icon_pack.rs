@@ -389,7 +389,11 @@ pub(crate) fn decode(raw: &[u8]) -> Option<Tile> {
 }
 
 pub(crate) fn android_package(package: &orbita_apk::Package) -> Option<Tile> {
-    android_artwork(package.icon(), package.vector_icon(), package.icon_background())
+    android_artwork(
+        package.icon(),
+        package.vector_icon(),
+        package.icon_background(),
+    )
 }
 
 pub(crate) fn android_artwork(
@@ -403,11 +407,14 @@ pub(crate) fn android_artwork(
         (None, Some(data), None) if data.len() <= 16 * 1024 => {
             // Rasterize once per reviewed or installed snapshot. The same
             // immutable pixels feed the launcher, dock and notifications.
-            let image = svg::render(data, svg::Options {
-                size: Some((96, 96)),
-                pixels: 96 * 96,
-                ..Default::default()
-            })?;
+            let image = svg::render(
+                data,
+                svg::Options {
+                    size: Some((96, 96)),
+                    pixels: 96 * 96,
+                    ..Default::default()
+                },
+            )?;
             Some(((crc32(data) ^ 0x5645_4354) as usize, Arc::new(image)))
         }
         _ => None,

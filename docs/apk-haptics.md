@@ -134,3 +134,21 @@ cargo test --locked -p orbita-mobile --lib
 cargo test --locked -p orbita-apk --features startup-probe --lib haptic
 cargo test --locked -p orbita-ui --features test-kit --lib haptic
 ```
+
+### Проверка импортов внешнего приложения
+
+Релиз [thumb 1.12](https://github.com/m1ab0t/thumb/releases/tag/v1.12)
+содержит пять обращений к `Vibrator` и `VibrationEffect`, в том числе
+`createPredefined(EFFECT_CLICK)`. Проверить их без запуска приложения
+можно с исходным файлом `thumb-v1.12.apk`. Его SHA-256 равен
+`043d9ce09583647970548f2e99fafd2425516192b19e2847f26ce352fda206f2`.
+
+```sh
+ORBITA_THUMB_APK="$PWD/thumb-v1.12.apk" \
+  cargo test --locked -p orbita-apk --features startup-probe --lib \
+  full_thumb_haptic_imports -- --ignored
+```
+
+Статическая проверка подтверждает наличие обработчиков для пяти
+дескрипторов. Запуск самого клиента, подключение к телевизору и его
+интерфейс требуют дополнительной поддержки.

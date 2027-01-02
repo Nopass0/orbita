@@ -49,8 +49,10 @@ pub(crate) struct Delivery {
     imports: [Import; 2],
     staged: Vec<Option<Method>>,
     edges: early::Edges,
-    // Check the sparse dispatcher independently under the same limits.
+    // Each dispatcher has an independent set of validated continuations.
+    // A parser method cannot borrow a printer transition at the same PC.
     pattern_edges: early::Edges,
+    parser_edges: early::Edges,
 }
 impl Delivery {
     pub(crate) fn allows(
@@ -64,18 +66,21 @@ impl Delivery {
         if self.bound.is_none() {
             return false;
         }
-        let edges = if self.activation.as_ref().is_some_and(|plan| {
-            plan.pattern()
-                .is_some_and(|pattern| pattern.keys().any(|key| key == id))
-                || plan
-                    .parsing()
-                    .is_some_and(|parser| parser.keys().any(|key| key == id))
-        }) {
-            &self.pattern_edges
-        } else {
-            &self.edges
-        };
-        edges.allows(id, entry, site, cost, writes)
+        if let Some(plan) = &self.activation {
+            if plan
+                .parsing()
+                .is_some_and(|p| p.keys().any(|key| key == id))
+            {
+                return self.parser_edges.allows(id, entry, site, cost, writes);
+            }
+            if plan
+                .pattern()
+                .is_some_and(|p| p.keys().any(|key| key == id))
+            {
+                return self.pattern_edges.allows(id, entry, site, cost, writes);
+            }
+        }
+        self.edges.allows(id, entry, site, cost, writes)
     }
     fn resolve(&self, loader: &SignedClassPath) -> Result<[Definition; 2]> {
         if !loader.external_definition(PLATFORM_LOG) || !loader.external_definition(WRITER) {
@@ -106,7 +111,12 @@ impl Inherited {
             self.methods.append(&mut delivery.staged);
             if let Ok(chain) = loader.activate_format(targets[0]) {
                 chain.append(&mut self.methods, &mut delivery.edges)?;
-                chain.append_pattern(&mut self.methods, &mut delivery.pattern_edges)?;
+                chain.append_pattern(
+                    &mut self.methods,
+                    &mut delivery.pattern_edges,
+                    &mut delivery.parser_edges,
+                )?;
+                chain.append_insert(&mut self.methods, &mut delivery.edges)?;
                 delivery.activation = Some(chain);
             }
         }
@@ -188,7 +198,7 @@ impl Inherited {
         }
     }
     #[cfg(all(test, any(unix, windows)))]
-    pub(crate) fn formatter_sizes(&self) -> [(usize, usize); 41] {
+    pub(crate) fn formatter_sizes(&self) -> [(usize, usize); 53] {
         core::array::from_fn(|i| Self::generated(self.methods[18 + i].as_ref().unwrap()))
     }
     #[cfg(all(test, any(unix, windows)))]
@@ -494,6 +504,7 @@ impl<'a, 'b> Cursor<'a, 'b> {
             ],
             edges,
             pattern_edges: early::Edges::default(),
+            parser_edges: early::Edges::default(),
         })
     }
 }

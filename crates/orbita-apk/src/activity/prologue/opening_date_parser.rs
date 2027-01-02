@@ -7,6 +7,8 @@ mod calendar;
 mod regex;
 #[path = "opening_date_strategies.rs"]
 mod strategies;
+#[path = "opening_date_match.rs"]
+mod tokenizer;
 
 #[derive(PartialEq, Eq)]
 struct Locale {
@@ -60,15 +62,24 @@ pub(super) struct Parsing {
     compiled: Option<Compiled>,
     strategies: Option<strategies::Table>,
     instance: Option<calendar::Instance>,
+    tokenizer: Option<tokenizer::Tokenization>,
 }
 impl Parsing {
+    pub(super) fn returned(&self) -> bool {
+        self.tokenizer
+            .as_ref()
+            .is_some_and(tokenizer::Tokenization::returned)
+    }
     pub(super) fn keys(&self) -> impl Iterator<Item = usize> + '_ {
         core::iter::once(self.key)
             .chain(self.strategies.iter().flat_map(|s| s.keys()))
             .chain(self.instance.iter().map(|i| i.key))
+            .chain(self.tokenizer.iter().flat_map(|t| t.keys()))
     }
     pub(super) fn completed(&self) -> usize {
         self.strategies.as_ref().map_or(0, |s| s.keys().count() + 1)
+            + self.tokenizer.as_ref().map_or(0, |t| t.completed())
+            + 2 * usize::from(self.returned())
     }
     pub(super) fn validate(
         &self,
@@ -117,6 +128,12 @@ impl Parsing {
         if let Some(state) = &self.instance {
             state.validate(body, params)?;
         }
+        if self.tokenizer.is_some() != (self.instance.is_some() && link.tokenizer.is_some()) {
+            return Err(Bad);
+        }
+        if let Some(state) = &self.tokenizer {
+            state.validate(body)?;
+        }
         if let Some(table) = &self.strategies {
             table.validate(body, &self.fields)?;
         }
@@ -156,6 +173,9 @@ impl Parsing {
             state.report(body, out)?;
         }
         if let Some(state) = &self.instance {
+            state.report(body, out)?;
+        }
+        if let Some(state) = &self.tokenizer {
             state.report(body, out)?;
         }
         Ok(())
@@ -323,6 +343,7 @@ impl Formatting {
         };
         let mut state = Parsing {
             instance: None,
+            tokenizer: None,
             strategies,
             compiled,
             request,
@@ -333,7 +354,14 @@ impl Formatting {
             compile: (id, source),
         };
         if state.strategies.is_some() && link.instance.is_some() {
-            state.instance = Some(self.construct_parser(event, body, app, caller, &state)?);
+            let (instance, mut ctor) = self.construct_parser(event, body, app, caller, &state)?;
+            state.instance = Some(instance);
+            if link.tokenizer.is_some() {
+                state.tokenizer = Some(self.start_tokenizer(event, body, app, &state)?);
+                if state.returned() && !matches!(self.step(event, &mut ctor)?, Op::Return(None)) {
+                    return Err(Bad);
+                }
+            }
         }
         state.validate(body, request, self.params)?;
         Ok(state)

@@ -6,7 +6,7 @@ use crate::dex::{Access, Navigation, Phase, WindowOp};
 const KEEP_SCREEN_ON: i32 = 0x80;
 
 impl State {
-    fn transition(&mut self, p: &Program, phase: Phase) -> Result<()> {
+    pub(super) fn transition(&mut self, p: &Program, phase: Phase) -> Result<()> {
         let Some(method) = self.screen.phases[phase as usize] else {
             return Ok(());
         };
@@ -57,6 +57,17 @@ impl State {
         }
         let (flags, mask) = match (op, args) {
             (WindowOp::Get, [This]) => return Ok(Some(Window)),
+            (WindowOp::Orientation, [This]) => {
+                return Ok(Some(Int(self.screen.orientation.map_or(-1, |v| v as i32))));
+            }
+            (WindowOp::RequestOrientation, [This, Int(v)]) => {
+                self.screen.orientation = match *v {
+                    -1 => None,
+                    0..=14 => Some(*v as u32),
+                    _ => return Err(Error::Framework),
+                };
+                return Ok(None);
+            }
             (WindowOp::Add, [Window, Int(v)]) => (*v, *v),
             (WindowOp::Clear, [Window, Int(v)]) => (0, *v),
             (WindowOp::Set, [Window, Int(flags), Int(mask)]) => (*flags, *mask),
@@ -82,7 +93,12 @@ impl Budget {
         phase: Phase,
         args: &[Value],
     ) -> Result<()> {
-        if entry != Some(method) || args != [Value::This] || self.phase != Some((phase, false)) {
+        let valid = match phase {
+            Phase::Save | Phase::Restore => args == [Value::This, Value::Bundle(0)]
+                && self.bundles.first().is_some_and(Option::is_some),
+            _ => args == [Value::This],
+        };
+        if entry != Some(method) || !valid || self.phase != Some((phase, false)) {
             return Err(Bad);
         }
         self.phase = Some((phase, true));
@@ -93,7 +109,17 @@ impl Budget {
     // to nested helpers sharing this callback's budget. Local UI, observers
     // and sensor registration still use their normal permission checks.
     pub(super) fn check_phase(&self, target: Call) -> Result<()> {
-        if self.phase.is_some()
+        // A recreated onCreate may initialise the same private preferences
+        // as the first onCreate. They stay in the draft until restoration and
+        // resume succeed. Constructors, save/restore and focus events cannot
+        // edit the store or cause an external action.
+        if self.recreating == Some(saved::Step::Create)
+            && self.phase.is_none()
+            && matches!(target, Call::Preferences(_))
+        {
+            return Ok(());
+        }
+        if (self.phase.is_some() || self.recreating.is_some())
             && matches!(
                 target,
                 Call::File(_)

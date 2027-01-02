@@ -241,6 +241,8 @@ impl Visitor for Context {
                     });
                     info.activity_changes
                         .push(attrs.number("configChanges").unwrap_or(0));
+                    info.activity_orientations
+                        .push(attrs.number("screenOrientation").filter(|&v| v <= 14));
                     if !can_launch {
                         return Ok(());
                     }

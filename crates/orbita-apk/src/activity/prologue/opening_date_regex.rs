@@ -9,6 +9,7 @@ const MAX_GROUP_DEPTH: u8 = 4;
 
 enum Atom {
     Char(u8),
+    DecimalDigit,
     Set {
         inverse: bool,
         ranges: Vec<(u8, u8)>,
@@ -18,7 +19,7 @@ enum Atom {
 struct Piece {
     atom: Atom,
     repeat: bool,
-    required: bool,
+    minimum: usize,
 }
 pub(super) struct Program {
     alternatives: Vec<Vec<Piece>>,
@@ -42,6 +43,28 @@ impl Compiler<'_> {
         }
         self.rest = &self.rest[1..];
         true
+    }
+    fn token(&mut self, marker: &[u8]) -> bool {
+        if let Some(tail) = self.rest.strip_prefix(marker) {
+            self.rest = tail;
+            true
+        } else {
+            false
+        }
+    }
+    fn width(&mut self) -> Result<usize> {
+        let mut width = 0;
+        while self.rest.first().is_some_and(u8::is_ascii_digit) {
+            width = width * 10 + usize::from(self.take()? - b'0');
+            if width > MAX_SOURCE {
+                return Err(Error::Framework);
+            }
+        }
+        if width == 0 || !self.consume(b'}') {
+            return Err(Error::Framework);
+        }
+        self.consume(b'+');
+        Ok(width)
     }
     fn endpoint(&mut self) -> Result<u8> {
         match self.take()? {
@@ -70,38 +93,61 @@ impl Compiler<'_> {
     }
     fn sequence(&mut self, depth: u8) -> Result<Vec<Piece>> {
         let mut sequence = Vec::new();
-        while !matches!(self.rest.first(), None | Some(b'|' | b')')) {
-            let atom = match self.take()? {
-                b'(' if depth < MAX_GROUP_DEPTH => {
-                    self.groups += 1;
-                    let group = self.sequence(depth + 1)?;
-                    if !self.consume(b')') {
+        let mut quoted = false;
+        while !self.rest.is_empty() {
+            let atom = if quoted {
+                let ch = self.take()?;
+                quoted = !self.token(br"\E");
+                Atom::Char(ch)
+            } else if self.token(br"\Q") {
+                quoted = !self.token(br"\E");
+                continue;
+            } else if self.token(br"\p{Nd}") {
+                Atom::DecimalDigit
+            } else if self.token(br"\\") {
+                Atom::Char(b'\\')
+            } else if matches!(self.rest.first(), Some(b'|' | b')')) {
+                break;
+            } else {
+                match self.take()? {
+                    b'(' if depth < MAX_GROUP_DEPTH => {
+                        self.groups += 1;
+                        let group = self.sequence(depth + 1)?;
+                        if !self.consume(b')') {
+                            return Err(Error::Framework);
+                        }
+                        Atom::Group(group)
+                    }
+                    b'[' => self.set()?,
+                    b'(' | b']' | b'{' | b'}' | b'\\' | b'^' | b'$' | b'.' | b'?' | b'+' | b'*' => {
                         return Err(Error::Framework);
                     }
-                    Atom::Group(group)
+                    c => Atom::Char(c),
                 }
-                b'[' => self.set()?,
-                b'(' | b']' | b'{' | b'}' | b'\\' | b'^' | b'$' | b'.' | b'?' | b'+' | b'*' => {
-                    return Err(Error::Framework);
-                }
-                c => Atom::Char(c),
             };
             self.atoms += 1;
-            let zero = self.consume(b'*');
-            let repeat = zero || self.consume(b'+');
+            let zero = !quoted && self.consume(b'*');
+            let repeat = !quoted && (zero || self.consume(b'+'));
             if repeat
                 && !self.consume(b'+')
                 && (depth != 0 || !matches!(self.rest.first(), None | Some(b'|')))
             {
                 return Err(Error::Framework);
             }
+            let minimum = if zero {
+                0
+            } else if !quoted && !repeat && self.consume(b'{') {
+                self.width()?
+            } else {
+                1
+            };
             sequence.push(Piece {
                 atom,
                 repeat,
-                required: !zero,
+                minimum,
             });
         }
-        if !sequence.iter().any(|piece| piece.required) {
+        if quoted || !sequence.iter().any(|piece| piece.minimum > 0) {
             return Err(Error::Framework);
         }
         Ok(sequence)
@@ -146,17 +192,18 @@ impl Program {
 fn sequence(pieces: &[Piece], input: &[u16]) -> Option<usize> {
     let mut next = 0;
     for piece in pieces {
-        let start = next;
+        let mut count = 0;
         while let Some(width) = piece.atom.prefix(input.get(next..)?) {
             if width == 0 {
                 return None;
             }
             next = next.checked_add(width)?;
-            if !piece.repeat {
+            count += 1;
+            if !piece.repeat && count == piece.minimum {
                 break;
             }
         }
-        if piece.required && next == start {
+        if count < piece.minimum {
             return None;
         }
     }
@@ -167,6 +214,10 @@ impl Atom {
         let first = *input.first()?;
         match self {
             Atom::Char(ch) => (first == u16::from(*ch)).then_some(1),
+            Atom::DecimalDigit => {
+                let ch = char::decode_utf16(input.iter().copied()).next()?.ok()?;
+                crate::activity::chars::is_digit(ch as i32).then_some(ch.len_utf16())
+            }
             Atom::Set { inverse, ranges } => {
                 let member = ranges
                     .iter()
@@ -227,6 +278,22 @@ mod tests {
         assert_eq!(p.looking_at(&[0xd83c]), Some(1));
     }
     #[test]
+    fn decimal_width_and_quoted_metacharacters_respect_utf16_units() {
+        let re = Program::compile(r"(\p{Nd}{2}+)\Q.|+[]()\E(\p{Nd}++)").unwrap();
+        assert_eq!((re.count(), re.groups, re.atoms), (1, 2, 11));
+        let run = |s: &str| re.looking_at(&s.encode_utf16().collect::<Vec<_>>());
+        assert_eq!(run("٠𝟙.|+[]()2４x"), Some(12));
+        assert_eq!(run("12.|+[]()7"), Some(10));
+        assert_eq!(run("12a|+[]()7"), None);
+        assert_eq!(run("123.|+[]()7"), None);
+        assert_eq!(run("²1.|+[]()7"), None);
+        assert_eq!(run("01.|+[]()"), None);
+        let escaped = Program::compile(r"\Q|\E\\E\Q.\E").unwrap();
+        assert_eq!(tokens(&escaped, r"|\E."), [r"|\E."]);
+        let re = Program::compile(r"\Qab\E++").unwrap();
+        assert_eq!(tokens(&re, "abbbab"), ["abbb", "ab"]);
+    }
+    #[test]
     fn reject_nullable_malformed_and_backtracking_programs() {
         for source in [
             "",
@@ -249,6 +316,13 @@ mod tests {
             "(a|b)",
             "((((((a))))))",
             "a{1,2}",
+            "a{}",
+            "a{0}",
+            "a{9999999999999999}",
+            r"\p{L}",
+            r"\Qunterminated",
+            r"\Q\E",
+            r"\E",
             "a\n",
             "\\w",
         ] {
