@@ -207,9 +207,15 @@ def status(job, samples):
     return "window_candidate"
 
 
+def verified_start(before, after, job):
+    """One complete USB timing row must follow the frame of the selected job."""
+    return reuse.profile.read(before, after, job.get("pid"), 2, reuse.SYSTEM, expected="mount_ms" in job)
+
+
 def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=None, offline_page=False,
           resource_pair=False, jitless=False, retain_resources=False, widget_file=False, widget_map=False,
-          tool_trace=None, interactive_page=False, fast_typing=False, origin_watch=False):
+          tool_trace=None, interactive_page=False, fast_typing=False, origin_watch=False,
+          verified_reads="default"):
     if origin_watch and (app != release.bundle.PROFILE or release.bundle.LIBRARY_PATH not in pins
                          or first_run or arm or offline_page or tool_trace):
         raise ValueError("extended observation requires an offline pinned origin")
@@ -228,7 +234,8 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
     widget = release.private.WIDGET_PATH in pins
     sectors = desktop_usb.LARGE_SECTORS if widget else desktop_usb.SECTORS
     before, target = USB["select"](qmp, serial, key, remember, name=query, run_button=True, sectors=sectors)
-    trace = desktop_usb_reads.Trace(root) if offline_page else None
+    measure = verified_reads != "default"
+    trace = desktop_usb_reads.Trace(root) if offline_page or measure else None
     if tool_trace is not None:
         if trace is not None or app != release.private.PARENT or not any(".tools/" in key for key in pins):
             raise ValueError("read comparison requires one offline installer")
@@ -417,7 +424,12 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
         try:
             if app == release.bundle.PROFILE:
                 report["linkage"] = discord_client.linkage(program)
-            if trace is not None:
+            if measure:
+                report["verified_reads"] = verified_reads
+                if not halt:
+                    report["guest_start"] = verified_start(before, after, job)
+                report["usb_reads"] = trace.result(pins, sectors, reads, widths=True)
+            elif trace is not None:
                 report["usb_reads"] = trace.result(pins, sectors, reads)
         finally:
             # A malformed private trace must not destroy the launch evidence.
@@ -574,18 +586,27 @@ def boot(args, program, *, arm=None):
         pins.update({name: (row["bytes"], row["sha256"]) for name, row in report["files"].items()})
         verify_inputs(pins, args.app, program, resources, tools, widget=widget, origin=origin, addon=addon)
 
+    verified_reads = getattr(args, "verified_reads", "default")
     args.pkg = media
     run(args, lambda *a: trial(*a, app=args.app, program=program, pins=pins, first_run=args.first_run,
                                arm=arm, offline_page=args.offline_page, resource_pair=args.resource_pair,
                                interactive_page=args.interactive_page, fast_typing=args.fast_typing,
                                jitless=args.jitless, retain_resources=args.retain_resources,
                                widget_file=args.widget_file, widget_map=args.widget_map,
-                               origin_watch=getattr(args, "origin_watch", False)),
-        network=False, cpus=1, memory_mib=3072, usb_boot=True, usb_read_proof=args.offline_page)
+                               origin_watch=getattr(args, "origin_watch", False), verified_reads=verified_reads),
+        network=False, cpus=1, memory_mib=3072, usb_boot=True, usb_read_proof=args.offline_page or verified_reads != "default")
 
 
 def page_requirements(args):
     """Keep the same pinned widget and offline checks with default V8 arguments."""
+    mode = getattr(args, "verified_reads", "default")
+    if mode != "default":
+        pinned = ((args.app == "yandex" and args.crashpad_root)
+                  or (args.app == release.bundle.PROFILE and args.origin_root))
+        if (mode not in ("control", "wide") or not pinned or not args.resources
+                or not args.retain_resources or args.paired_efi or args.resource_pair
+                or args.cpu_accelerator != "kvm"):
+            return "--verified-reads requires KVM and a single retained pinned owner"
     if getattr(args, "origin_watch", False) and not (
             getattr(args, "origin_root", None) and args.app == release.bundle.PROFILE and args.resources):
         return "--origin-watch requires discord-client with --origin-root and --resources"
@@ -620,6 +641,8 @@ if __name__ == "__main__":
                         help="add only the selected release's reviewed data files")
     for flag in ("--system", "--index", "--extra"):
         parser.add_argument(flag, type=Path)
+    parser.add_argument("--verified-reads", choices=("default", "control", "wide"), default="default",
+                        help="record verified owner loading and SCSI widths for one matching offline EFI")
     parser.add_argument("--retain-resources", action="store_true",
                         help="expect desktop-usb-apps to reuse full, read-only mappings in one boot")
     parser.add_argument("--resource-pair", action="store_true",

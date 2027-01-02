@@ -72,6 +72,8 @@ desktop-usb-tools = [
 ]
 # Paired experiment only. Verify all 32 pages before publishing any byte.
 desktop-tool-pair = ["desktop-usb-tools", "desktop-r128-seq", "orbita-compat/source-verified-pair", "orbita-linux-abi/source-r128-next"]
+# Forward existing paired reads through the verified owner, keeping page admission unchanged.
+desktop-verified-reads = ["desktop-r128-seq", "orbita-compat/source-verified-pair"]
 # Independently pinned, range-verified browser and its sole crash reporter.
 desktop-usb-crashpad = [
     "desktop-usb-extra", "desktop-usb-resources", "orbita-linux-abi/source-crashpad",

@@ -17,7 +17,7 @@ MAX_BYTES = 4 << 20
 MAX_COMMANDS = 65536
 
 
-def summarize(data, window, layout, names, sectors, reads):
+def summarize(data, window, layout, names, sectors, reads, *, widths=False):
     """Use the verified cluster allocation, including a file's final padding."""
     if (not 1 <= len(names) <= 32 or len(data) > MAX_BYTES or type(reads) is not int
             or reads < 0 or reads % 512 or window is not None and
@@ -32,6 +32,9 @@ def summarize(data, window, layout, names, sectors, reads):
         files.append(dict(lba=first+(begin-2)*spc, sectors=(end+1-begin)*spc, commands=0, requested=0))
     # Slot zero includes FAT, directories and commands spanning file boundaries.
     other = dict(commands=0, requested=0)
+    if widths:
+        for file in (*files, other):
+            file["commands_128k"] = 0
     last = deque(maxlen=12)
     total = offset = 0
     for index, row in enumerate(data.splitlines(keepends=True), 1):
@@ -52,6 +55,8 @@ def summarize(data, window, layout, names, sectors, reads):
         else:
             file = other
             last.append([0, 0, count])
+        if widths and count == 256:
+            file["commands_128k"] += 1
         file["commands"] += 1
         file["requested"] += count
     if reads and not total:
@@ -89,10 +94,10 @@ class Trace:
             raise ValueError("truncated USB read trace")
         return data
 
-    def result(self, pins, sectors, reads):
+    def result(self, pins, sectors, reads, *, widths=False):
         data = self.snapshot()
         # Run only after capture and readback. Do not access the program
         # or filesystem during launch, or add per-sample QMP commands.
         files = {name: (name, pin[0]) for name, pin in pins.items()}
         layout = placement.allocation_for(self.path.parent / "packages.img", files, sectors=sectors)
-        return summarize(data, self.window, layout, list(files), sectors, reads)
+        return summarize(data, self.window, layout, list(files), sectors, reads, widths=widths)
