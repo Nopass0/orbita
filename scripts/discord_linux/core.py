@@ -47,7 +47,7 @@ def members(raw):
     return result
 
 
-def fetch(work):
+def checked(work, inspect):
     if (client.VERSION, client.SHA256, client.HOST) != (HOST_VERSION, OWNER, HOST):
         raise ValueError("Desktop Core is bound to a different release")
     path = work / "core-distribution"
@@ -59,4 +59,8 @@ def fetch(work):
     with tempfile.TemporaryFile(dir=work) as raw:
         if client.unpack(path, raw) > UNPACKED:
             raise ValueError("oversized Desktop Core distribution")
-        return members(raw)
+        return inspect(raw)
+
+
+def fetch(work):
+    return checked(work, members)

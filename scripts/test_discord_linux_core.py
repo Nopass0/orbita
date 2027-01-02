@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 import brotli
-from discord_linux import core, guest, image, run
+from discord_linux import core, core_inventory, guest, image, run
 
 
 def distribution(extra=(), *, exclude=None):
@@ -35,6 +35,19 @@ def distribution(extra=(), *, exclude=None):
 
 
 class Module(unittest.TestCase):
+    def test_fixed_inventory_drops_arbitrary_paths_contents_and_targets(self):
+        raw = distribution([("files/user-data/hidden.node", b"\x7fELFprivate"),
+                            ("files/sensitive.link", None)])
+        report = core_inventory.inventory(raw)
+        self.assertEqual(report["counts"]["links"], 1)
+        self.assertFalse(report["launched"])
+        self.assertEqual(report["entries"][-1], dict(shape=["files", "other", "other"],
+                                                   depth=3, suffix=".node", bytes=11, kind="native"))
+        with self.assertRaises(ValueError):
+            core.members(distribution([("files/user-data/hidden.node", b"\x7fELFprivate")]))
+        for hidden in ("user-data", "hidden", "private", "sensitive", "ignored"):
+            self.assertNotIn(hidden, json.dumps(report))
+
     def test_approved_release_url_and_full_hash_precede_brotli(self):
         original = brotli.compress(distribution().read(), quality=1)
         digest = sha256(original).hexdigest()
