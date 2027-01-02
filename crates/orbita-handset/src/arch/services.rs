@@ -249,7 +249,7 @@ impl SystemPort for Services {
         self.local.exec_at(cwd, s)
     }
     #[cfg(feature = "test-android-bootstrap")]
-    fn exec_session(&mut self, cwd: &mut String, line: &str, _: &mut orbita_ui::shell::Settings) -> ExecOutput {
+    fn exec_session(&mut self, cwd: &mut String, line: &str, settings: &mut orbita_ui::shell::Settings) -> ExecOutput {
         if !line.starts_with("apk-prologue ") {
             return self.exec_at(cwd, line);
         }
@@ -257,8 +257,8 @@ impl SystemPort for Services {
         if let Some(storage) = &self.storage {
             storage.probe_disk("before");
         }
-        let (status, report) = orbita_apk::storage::probe_command(
-            &mut self.apk_probe, &mut self.local.fs, uid, cwd, line,
+        let (status, report) = orbita_apk::storage::probe_command_with_zone(
+            &mut self.apk_probe, &mut self.local.fs, uid, cwd, line, settings.android_time_zone(),
         );
         if let Some(storage) = &self.storage {
             storage.probe_disk("after");
@@ -400,8 +400,9 @@ impl SystemPort for Services {
     fn android_stream_apply(
         &mut self, review: &mut orbita_apk::storage::StreamReview,
         action: orbita_apk::storage::StreamAction, started_ms: Option<u64>,
+        zone: orbita_apk::TimeZone,
     ) -> Result<Option<orbita_apk::storage::StreamStop>, orbita_apk::Error> {
-        let result = self.local.android_stream_apply(review, action, started_ms);
+        let result = self.local.android_stream_apply(review, action, started_ms, zone);
         #[cfg(feature = "test-android-bootstrap")]
         {
             let elapsed = started_ms.zip(self.android_uptime_ms()).and_then(|(a, b)| b.checked_sub(a));

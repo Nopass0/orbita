@@ -262,6 +262,17 @@ impl StreamReview {
         fs: &mut MemoryVolume,
         action: StreamAction,
     ) -> Result<Option<StreamStop>> {
+        self.apply_with_zone(fs, action, crate::TimeZone::default())
+    }
+
+    /// Apply an interactive decision using the current shell clock profile.
+    /// Only Open provides a snapshot to the new application process.
+    pub fn apply_with_zone(
+        &mut self,
+        fs: &mut MemoryVolume,
+        action: StreamAction,
+        zone: crate::TimeZone,
+    ) -> Result<Option<StreamStop>> {
         self.check(fs)?;
         let uid = self.source.uid;
         match (action, self.registered()) {
@@ -274,7 +285,7 @@ impl StreamReview {
             (StreamAction::Open, true) => {
                 let plan = self.link()?;
                 record::current(fs, uid, plan)?;
-                crate::activity::prologue::open_source(plan).map(Some)
+                crate::activity::prologue::open_source(plan, zone).map(Some)
             }
             (StreamAction::Remove, true) => {
                 record::remove(fs, uid, &self.id, self.kind())?;

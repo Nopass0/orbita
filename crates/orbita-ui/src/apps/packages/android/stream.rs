@@ -288,7 +288,7 @@ impl Android {
         let review = self.stream.review.as_mut().ok_or(Error::Changed)?;
         match (
             action,
-            cx.sys.android_stream_apply(review, action, started_ms)?,
+            cx.sys.android_stream_apply(review, action, started_ms, cx.settings.android_time_zone())?,
         ) {
             (StreamAction::Install, None) if review.registered() => (),
             (StreamAction::Open, Some(stop)) => self.stream.stopped = Some(stop),

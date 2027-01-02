@@ -131,6 +131,20 @@ impl NightHours {
 }
 
 impl Settings {
+    /// Snapshot the active session for an explicit native APK launch. The
+    /// process retains no reference to the desktop or mutable preferences.
+    pub fn android_time_zone(&self) -> orbita_apk::TimeZone {
+        use orbita_apk::TimeZone;
+        self.region
+            .and_then(|region| {
+                TimeZone::regional(region.name(), self.utc_offset, |id, minute| {
+                    Some(Region::find(id)?.at(minute))
+                })
+            })
+            .or_else(|| TimeZone::fixed(self.utc_offset))
+            .unwrap_or_default()
+    }
+
     /// Apply the selected location's rules to a UTC instant. Outside the
     /// database range, use the manually configured fallback offset.
     pub fn offset_at(&self, utc: WallClock) -> i16 {
@@ -289,6 +303,39 @@ mod tests {
             minute,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn android_zone_is_a_snapshot_of_the_active_profile() {
+        let mut settings = Settings::default();
+        let blank = settings.android_time_zone();
+        assert_eq!(blank.id(), "GMT");
+        assert_eq!(blank.offset_at_ms(0), 0);
+        Desktop::shell_command(&mut settings, "timezone 345");
+        let fixed = settings.android_time_zone();
+        Desktop::shell_command(&mut settings, "timezone America/New_York");
+        let ny = settings.android_time_zone();
+        assert_eq!(ny.id(), "America/New_York");
+        for (utc, ms) in [
+            (at(2024, 2, 29, 0, 30), 1_709_166_600_000),
+            (at(2026, 3, 8, 6, 59), 1_772_953_199_999),
+            (at(2026, 3, 8, 7, 0), 1_772_953_200_000),
+            (at(2026, 11, 1, 5, 59), 1_793_512_799_999),
+            (at(2026, 11, 1, 6, 0), 1_793_512_800_000),
+            (at(2101, 1, 1, 0, 0), 4_133_980_800_000),
+        ] {
+            assert_eq!(ny.offset_at_ms(ms), settings.offset_at(utc));
+        }
+        for region in Region::all() {
+            settings.region = Some(region);
+            let zone = settings.android_time_zone();
+            assert_eq!(zone.id(), region.name());
+            assert_eq!(zone.offset_at_ms(946_684_800_000), region.at(0));
+        }
+        assert_eq!(fixed.id(), "GMT+05:45");
+        assert_eq!(fixed.offset_at_ms(1_772_953_200_000), 345);
+        assert_eq!(blank.offset_at_ms(1_772_953_200_000), 0);
+        assert_eq!(ny.offset_at_ms(1_772_953_200_000), -240);
     }
 
     #[test]

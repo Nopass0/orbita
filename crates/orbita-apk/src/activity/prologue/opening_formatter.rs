@@ -9,7 +9,8 @@ pub(super) struct Formatting {
     pub(super) entered: Vec<usize>,
     params: [Value; 2],
     arguments: Option<[Value; 4]>,
-    pending: Option<usize>,
+    zone: Option<(usize, crate::TimeZone)>,
+    pending: Option<u16>,
 }
 impl Formatting {
     fn step(&mut self, event: &mut Event<'_>, active: &mut linked::Active<'_>) -> Result<Op> {
@@ -29,7 +30,8 @@ impl Formatting {
             || !matches!(pattern, Value::NewString(_))
             || !matches!(locale, Value::Instance(_))
             || self.arguments != Some([instance.receiver, pattern, Value::Int(0), locale])
-            || self.pending != Some(link.zone)
+            || self.zone.map(|(id, _)| id) != Some(link.zone)
+            || self.pending != Some(link.key)
         {
             return Err(Bad);
         }
@@ -41,9 +43,19 @@ impl Formatting {
         let [factory, lookup] = self.entered.as_slice() else {
             return Err(Bad);
         };
-        writeln!(out,"APK prologue format_call entered={}/{} cache={} virtual={}/{} pattern={} locale={} calls={} steps={} waiting={}/{} Ljava/util/TimeZone;->getDefault()Ljava/util/TimeZone;",
+        let (returned, zone) = self.zone.ok_or(Bad)?;
+        writeln!(out,"APK prologue format_call entered={}/{} cache={} virtual={}/{} pattern={} locale={} calls={} steps={} returned={}/{} Ljava/util/TimeZone;->getDefault()Ljava/util/TimeZone;",
            factory>>16,factory&65535,plan.entries[0].field,lookup>>16,lookup&65535,
-           body.delivery.configure.pattern,body.delivery.configure.locale,self.calls,self.steps,link.file,self.pending.ok_or(Bad)?).map_err(|_|Bad)?;
+           body.delivery.configure.pattern,body.delivery.configure.locale,self.calls,self.steps,link.file,returned).map_err(|_|Bad)?;
+        writeln!(
+            out,
+            "APK prologue time_zone id={} fallback={} next_allocation={}/{}",
+            zone.id(),
+            zone.fallback_minutes(),
+            link.file,
+            self.pending.ok_or(Bad)?
+        )
+        .map_err(|_| Bad)?;
         writeln!(out,"APK prologue format_bindings dex={} locale={} key={} ctor={} get={} create={} bridge={} put={}",
             link.file,link.locale,link.key,link.key_ctor,link.get,link.create,link.bridge,link.insert).map_err(|_|Bad)
     }
@@ -72,6 +84,7 @@ impl Event<'_> {
             entered: Vec::new(),
             params,
             arguments: None,
+            zone: None,
             pending: None,
         };
         let mut active = self.enter_linked(body, app, factory, &params)?;
@@ -129,7 +142,28 @@ impl Event<'_> {
             return Err(Bad);
         }
         run.entered.push(lookup);
-        run.pending = Some(id);
+        run.zone = Some((id, self.zone));
+        search.frame.result = Some(Value::DefaultTimeZone);
+        let Op::Result(dst) = run.step(self, &mut search)? else {
+            return Err(Bad);
+        };
+        let zone = search.frame.result.take().ok_or(Bad)?;
+        search.frame.put(dst, zone);
+        // Locale.US was explicitly supplied. The signed branch must skip
+        // Locale.getDefault and reach the verified cache-key allocation.
+        let Op::Startup(StartupOp::Allocate { dst: 0, kind }) = run.step(self, &mut search)? else {
+            return Err(Bad);
+        };
+        let frame = &search.frame;
+        if kind != link.key
+            || frame.get(3)? != *receiver
+            || frame.get(4)? != params[0]
+            || frame.get(5)? != zone
+            || frame.get(6)? != params[1]
+        {
+            return Err(Bad);
+        }
+        run.pending = Some(kind);
         run.validate(body, chain)?;
         Ok(run)
     }

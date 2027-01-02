@@ -171,14 +171,14 @@ impl KernelPort {
         let (fs, env) = unsafe { (&mut *self.k.fs, &mut *self.k.env) };
         #[cfg(feature = "test-android-bootstrap")]
         if let TerminalInput::Line(line) = &input
-            && preferences.is_some() && line.starts_with("apk-prologue ")
+            && let Some(settings) = preferences.as_deref() && line.starts_with("apk-prologue ")
         {
             // Only the graphical terminal supplies settings and its own cwd.
             let uid = env.login_uid().unwrap_or(1000);
             #[cfg(feature = "test-android-source-usb")]
             let start = between::now_ns();
-            let (status, report) = orbita_apk::storage::probe_command(
-                &mut self.apk_probe, fs, uid, env.cwd(), line,
+            let (status, report) = orbita_apk::storage::probe_command_with_zone(
+                &mut self.apk_probe, fs, uid, env.cwd(), line, settings.android_time_zone(),
             );
             #[cfg(feature = "test-android-source-usb")]
             let elapsed = between::now_ns().saturating_sub(start);
@@ -744,6 +744,7 @@ impl SystemPort for KernelPort {
     fn android_stream_apply(
         &mut self, review: &mut orbita_apk::storage::StreamReview,
         action: orbita_apk::storage::StreamAction, _started_ms: Option<u64>,
+        zone: orbita_apk::TimeZone,
     ) -> Result<Option<orbita_apk::storage::StreamStop>, orbita_apk::Error> {
         // SAFETY: keep the ordinary installation policy even on a cached card.
         if cfg!(feature = "live-usb") || unsafe { (*self.k.disk).is_none() } {
@@ -751,7 +752,7 @@ impl SystemPort for KernelPort {
         }
         // SAFETY: source code receives no filesystem reference. The GUI
         // exclusively owns the volume throughout this synchronous action.
-        let result = review.apply(unsafe { &mut *self.k.fs }, action);
+        let result = review.apply_with_zone(unsafe { &mut *self.k.fs }, action, zone);
         #[cfg(feature = "test-android-bootstrap")]
         {
             let elapsed = _started_ms.zip(self.android_uptime_ms()).and_then(|(a, b)| b.checked_sub(a));

@@ -174,7 +174,25 @@ pub fn probe_command(
     cwd: &str,
     line: &str,
 ) -> (u32, String) {
-    let result = session.dispatch(fs, uid, cwd, line, crate::activity::prologue::run);
+    probe_command_with_zone(session, fs, uid, cwd, line, crate::TimeZone::default())
+}
+
+/// Execute a diagnostic command with a snapshot of the active desktop's clock settings.
+#[cfg(all(
+    feature = "startup-probe",
+    any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
+))]
+pub fn probe_command_with_zone(
+    session: &mut ProbeSession,
+    fs: &mut MemoryVolume,
+    uid: u32,
+    cwd: &str,
+    line: &str,
+    zone: crate::TimeZone,
+) -> (u32, String) {
+    let result = session.dispatch(fs, uid, cwd, line, |plan| {
+        crate::activity::prologue::run(plan, zone)
+    });
     match result {
         Ok(result) => result,
         Err(error) => (1, format!("APK prologue refused {error}")),

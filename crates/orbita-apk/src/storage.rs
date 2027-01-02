@@ -13,7 +13,7 @@ use orbita_fs::{AccessRequest, DesktopFiles, FileSource, FsError, MemoryVolume};
     feature = "startup-probe",
     any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
 ))]
-pub use prologue::{ProbeSession, probe_command};
+pub use prologue::{ProbeSession, probe_command, probe_command_with_zone};
 #[cfg(feature = "stream-launch")]
 pub use prologue::{StreamAction, StreamReview, StreamStop, stream_catalog, stream_review};
 pub(crate) use state::Binding;

@@ -849,6 +849,7 @@ pub trait SystemPort {
     fn android_stream_apply(
         &mut self, _review: &mut orbita_apk::storage::StreamReview,
         _action: orbita_apk::storage::StreamAction, _started_ms: Option<u64>,
+        _zone: orbita_apk::TimeZone,
     ) -> Result<Option<orbita_apk::storage::StreamStop>, orbita_apk::Error> {
         Err(orbita_apk::Error::Storage)
     }
@@ -1244,8 +1245,9 @@ mod shell_port {
         fn android_stream_apply(
             &mut self, review: &mut orbita_apk::storage::StreamReview,
             action: orbita_apk::storage::StreamAction, _started_ms: Option<u64>,
+            zone: orbita_apk::TimeZone,
         ) -> Result<Option<orbita_apk::storage::StreamStop>, orbita_apk::Error> {
-            review.apply(&mut self.fs, action)
+            review.apply_with_zone(&mut self.fs, action, zone)
         }
         fn android_snapshot(&mut self, path: &str) -> Result<alloc::sync::Arc<Vec<u8>>, orbita_apk::Error> {
             orbita_apk::storage::snapshot(&self.fs, path)

@@ -401,6 +401,8 @@ enum Value {
     ProviderAuthority,
     #[cfg(feature = "stream-launch")]
     ProviderText(u8),
+    #[cfg(feature = "stream-launch")]
+    DefaultTimeZone,
     Failure(crate::dex::ProviderFailure, Option<u16>),
     PackageLoader,
     Inflater,

@@ -57,7 +57,7 @@ def counts(arm, providers=False):
         application = 3632 + 1116 if arm else 2573 + 850
         logger = 136 + 628 + 972 + 2528 if arm else 106 + 447 + 723 + 1748
         formatter = 256 + 2588 + 1452 + 1324 + 228 + 1220 if arm else 184 + 1864 + 1062 + 1162 + 165 + 914
-        return image + provider + application + logger + formatter, calls + 1916, steps + 2549
+        return image + provider + application + logger + formatter, calls + 1918, steps + 2552
     return image, calls, steps
 
 
@@ -287,8 +287,9 @@ def expected(arm, level, providers=False, *, sample=None, processors=None):
             "cache_object allocated=4/6145 parent=4/33087 returned=4/32902 base=5617 member=43015 "
             "map=2/4128 capacity=7 control=16 calls=13 steps=36",
             "format_class returned=4/32905 field=42934 next_call=4/32927",
-            "format_call entered=4/32927 cache=42934 virtual=4/33093 pattern=14074 locale=221 calls=3 steps=6 "
-            "waiting=4/6455 Ljava/util/TimeZone;->getDefault()Ljava/util/TimeZone;",
+            "format_call entered=4/32927 cache=42934 virtual=4/33093 pattern=14074 locale=221 calls=5 steps=9 "
+            "returned=4/6455 Ljava/util/TimeZone;->getDefault()Ljava/util/TimeZone;",
+            "time_zone id=GMT fallback=0 next_allocation=4/6174",
             "format_bindings dex=4 locale=6384 key=6174 ctor=33083 get=6521 create=33088 bridge=32903 put=6522",
             ATTACHED,
         ]
@@ -548,7 +549,10 @@ def validate(text, arm, level, providers=False, *, cpus=None):
             "formatter_entries": [[4, 32927], [4, 33093]] if providers else [],
             "formatter_bytes": (1220 if arm else 914) if providers else None,
             "formatter_arguments": {"pattern": 14074, "locale": 221} if providers else None,
-            "formatter_pending": [4, 6455] if providers else None,
+            "formatter_zone_returned": [4, 6455] if providers else None,
+            "formatter_pending_allocation": [4, 6174] if providers else None,
+            "time_zone_id": "GMT" if providers else None,
+            "time_zone_fallback": 0 if providers else None,
             "application_clock": [1, 345] if providers else None,
             "application_elapsed_realtime_ms": sample, "application_time_field": 791 if providers else None,
             "settings_initializer_bytes": (1116 if arm else 850) if providers else None,

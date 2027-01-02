@@ -177,6 +177,8 @@ struct Event<'a> {
     #[cfg(feature = "stream-launch")]
     opening: Option<opening::Opening>,
     #[cfg(feature = "stream-launch")]
+    zone: crate::TimeZone,
+    #[cfg(feature = "stream-launch")]
     provider_xml: Option<crate::providers::Document<'a>>,
 }
 
@@ -200,6 +202,8 @@ impl<'a> Event<'a> {
             provider: None,
             #[cfg(feature = "stream-launch")]
             opening: None,
+            #[cfg(feature = "stream-launch")]
+            zone: crate::TimeZone::default(),
             #[cfg(feature = "stream-launch")]
             provider_xml: None,
         }
@@ -945,20 +949,21 @@ impl<'a> Event<'a> {
     feature = "startup-probe",
     any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
 ))]
-pub(crate) fn run(plan: &Bootstrap) -> Result<(u32, String)> {
-    execute(plan, None).map(|(status, report, _)| (status, report))
+pub(crate) fn run(plan: &Bootstrap, zone: crate::TimeZone) -> Result<(u32, String)> {
+    execute(plan, None, zone).map(|(status, report, _)| (status, report))
 }
 
 #[cfg(feature = "stream-launch")]
-pub(crate) fn open_source(plan: &Bootstrap) -> Result<StreamStop> {
+pub(crate) fn open_source(plan: &Bootstrap, zone: crate::TimeZone) -> Result<StreamStop> {
     let contract = plan.installed_attach_contract()?;
-    execute(plan, contract)?.2.ok_or(Bad)
+    execute(plan, contract, zone)?.2.ok_or(Bad)
 }
 
 #[cfg(feature = "stream-launch")]
 fn execute(
     plan: &Bootstrap,
     installed_contract: Option<Contract>,
+    zone: crate::TimeZone,
 ) -> Result<(u32, String, Option<StreamStop>)> {
     #[cfg(any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64")))]
     use crate::native::begin;
@@ -972,6 +977,7 @@ fn execute(
     let mut executor = begin(image)?;
     let mut event = Event::new(plan, image, executor.as_mut());
     event.installed_contract = installed_contract;
+    event.zone = zone;
     event.run()
 }
 
@@ -982,11 +988,16 @@ fn execute(
     target_os = "linux",
     target_arch = "x86_64"
 ))]
-pub(crate) fn test_pinned_event(plan: &Bootstrap, ordinary: bool) -> Result<(u32, String)> {
+pub(crate) fn test_pinned_event(
+    plan: &Bootstrap,
+    ordinary: bool,
+    zone: crate::TimeZone,
+) -> Result<(u32, String)> {
     extern crate std;
     let image = plan.native_image()?;
     let mut worker = crate::native::signed_host::start(plan)?;
     let mut event = Event::new(plan, image, &mut worker);
+    event.zone = zone;
     if ordinary {
         event.installed_contract = plan.installed_attach_contract()?;
     }
@@ -1004,7 +1015,7 @@ pub(crate) fn test_pinned_event(plan: &Bootstrap, ordinary: bool) -> Result<(u32
             pending: 12856
         })
     );
-    assert_eq!(worker.position(), (2004, Some((170, 2))));
+    assert_eq!(worker.position(), (2006, Some((170, 7))));
     Ok((status, report))
 }
 

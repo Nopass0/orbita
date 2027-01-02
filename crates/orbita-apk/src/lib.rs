@@ -28,6 +28,8 @@ mod resources;
 mod signature;
 #[cfg(feature = "storage")]
 pub mod storage;
+mod time_zone;
+pub use time_zone::TimeZone;
 mod xml;
 
 pub use activity::{

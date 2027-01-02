@@ -890,6 +890,8 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert!(!d.allows(lookup,0,2,2,0));
         assert!(d.allows(lookup,0,31,2,0));
         assert!(d.allows(lookup,4,7,2,0));
+        assert!(!d.allows(lookup,4,7,1,0));
+        assert!(!d.allows(lookup,4,7,2,1));
         assert!(!d.allows((2<<16)|33093,0,2,3,0));
         let format_sizes=body.formatter_sizes();
         std::println!("formatter body sizes x86_64/aarch64 {format_sizes:?}");
