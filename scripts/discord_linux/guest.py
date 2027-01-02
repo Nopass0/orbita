@@ -64,10 +64,28 @@ def candidates(root):
             root / CORE_NAME / "index.js", root / CORE_NAME / "core.asar")
 
 
+def direct(root):
+    # A lookup for the module directly under a directory differs from
+    # looking up the directory itself. Account for Node file extensions
+    # and package entry points without enumerating a user's directory.
+    name = root / CORE_NAME
+    return (name, name.with_suffix(".js"), name.with_suffix(".json"), name.with_suffix(".node"),
+            name / "package.json", name / "index.js", name / "core.asar")
+
+
 LOOKUPS = {
     "owner_info": (ROOT / "resources/build_info.json",),
     "configuration": (PROFILE_ROOT, PROFILE_ROOT / "settings.json"),
     "version": (MODULES.parent,),
+    "version_entry": direct(MODULES.parent),
+    "version_index": (MODULES.parent / "installed.json", MODULES.parent / "modules.json"),
+    "profile_entry": direct(PROFILE_ROOT),
+    "owner_entry": direct(ROOT),
+    "resource_entry": direct(ROOT / "resources"),
+    "node_version": candidates(MODULES.parent / "node_modules"),
+    "node_profile": candidates(PROFILE_ROOT / "node_modules"),
+    "node_owner": candidates(ROOT / "node_modules"),
+    "node_unpacked": candidates(ROOT / "resources/app.asar.unpacked/node_modules"),
     "modules": (MODULES,),
     "module_index": (CORE_WATCH["module_index"],),
     "core_directory": (CORE_ROOT,),
