@@ -2,6 +2,8 @@ use super::*;
 use crate::runtime::unix::MAX_QUEUED;
 use orbita_abi::window::{CanvasInput, CanvasKey};
 
+#[cfg(feature = "source-origin")]
+mod selection;
 mod stream;
 
 #[test]

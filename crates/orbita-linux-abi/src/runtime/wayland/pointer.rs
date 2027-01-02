@@ -322,6 +322,10 @@ impl Client {
                 )?;
             }
         }
+        #[cfg(all(feature = "source-origin", not(feature = "tools")))]
+        if !buttons.is_empty() && let Some(link) = &mut self.selection {
+            link.input(button, self.serial);
+        }
         Ok(true)
     }
 }

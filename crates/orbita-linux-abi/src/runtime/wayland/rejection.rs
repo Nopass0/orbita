@@ -28,6 +28,13 @@ fn interface(object: &Object) -> u8 {
         Decoration(_) => 20,
         Positioner(_) => 21,
         Popup(_) => 22,
+        #[cfg(all(feature = "source-origin", not(feature = "tools")))]
+        Data(data) => match data {
+            super::selection::Data::Manager(_) => 23,
+            super::selection::Data::Device(_) => 24,
+            super::selection::Data::Source(_) => 25,
+            super::selection::Data::Offer(_) => 26,
+        },
     }
 }
 

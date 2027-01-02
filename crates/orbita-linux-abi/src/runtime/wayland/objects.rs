@@ -12,6 +12,8 @@ const GLOBALS: &[(&str, u32)] = &[
     ("xdg_wm_base", 1),
     ("zxdg_decoration_manager_v1", 1),
     ("zxdg_output_manager_v1", 3),
+    #[cfg(all(feature = "source-origin", not(feature = "tools")))]
+    ("wl_data_device_manager", 2),
 ];
 
 impl Object {
@@ -27,6 +29,8 @@ impl Object {
             Pointer(_) => "wl_pointer",
             #[cfg(not(feature = "tools"))]
             Keyboard(_) => "wl_keyboard",
+            #[cfg(all(feature = "source-origin", not(feature = "tools")))]
+            Data(data) => data.name(),
             Shm => "wl_shm",
             Pool(_) => "wl_shm_pool",
             Buffer(_) => "wl_buffer",
@@ -76,6 +80,10 @@ impl Client {
                 }
                 Ok(())
             }
+            #[cfg(all(feature = "source-origin", not(feature = "tools")))]
+            "wl_data_device_manager" if self.selection.is_some() => {
+                self.create(id, Data(super::selection::Data::Manager(version)))
+            }
             "xdg_wm_base" => self.create(id, Shell),
             "zxdg_decoration_manager_v1" if self.interactive => self.create(id, DecorationManager),
             _ => Err("unknown display global"),
@@ -95,6 +103,10 @@ impl Client {
         match (object, r.opcode) {
             (Display, 0) => {
                 let id = r.word()?;
+                #[cfg(all(feature = "source-origin", not(feature = "tools")))]
+                if self.selection.as_ref().is_some_and(|link| link.pending()) {
+                    self.selection_events()?;
+                }
                 self.create(id, Callback)?;
                 let serial = self.next_serial();
                 self.callback(id, serial)?;
@@ -103,6 +115,10 @@ impl Client {
                 let id = r.word()?;
                 self.create(id, Registry)?;
                 for (index, &(name, version)) in GLOBALS.iter().enumerate() {
+                    #[cfg(all(feature = "source-origin", not(feature = "tools")))]
+                    if name == "wl_data_device_manager" && self.selection.is_none() {
+                        continue;
+                    }
                     if !self.interactive && name == "zxdg_decoration_manager_v1" {
                         continue;
                     }
@@ -128,6 +144,8 @@ impl Client {
             (Seat(version), 1) if self.interactive => self.get_keyboard(*version, r.word()?)?,
             #[cfg(not(feature = "tools"))]
             (Keyboard(keys), 0) if keys.version >= 3 => retain = false,
+            #[cfg(all(feature = "source-origin", not(feature = "tools")))]
+            (Data(data), _) => retain = self.data_request(data, &mut r)?,
             (Pointer(pointer), _) => retain = pointer.request(&mut r, &self.objects)?,
             (Compositor, 0) => self.create(r.word()?, Surface(Default::default()))?,
             (Compositor, 1) => self.create(r.word()?, Region)?,

@@ -299,6 +299,7 @@ WAYLAND_INTERFACES = (
     "wl_shm", "wl_shm_pool", "wl_buffer", "wl_region", "wl_callback", "wl_surface",
     "xdg_wm_base", "xdg_surface", "xdg_toplevel", "zxdg_decoration_manager_v1",
     "zxdg_toplevel_decoration_v1", "xdg_positioner", "xdg_popup",
+    "wl_data_device_manager", "wl_data_device", "wl_data_source", "wl_data_offer",
 )
 WAYLAND_REASONS = (
     "other", "unknown_object", "object_id", "unsupported", "shell_or_stale_serial",

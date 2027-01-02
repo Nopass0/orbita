@@ -141,10 +141,11 @@ class LaunchStop(unittest.TestCase):
                          dict(interface="xdg_surface", opcode=4, reason="shell_or_stale_serial"))
         other = observe("", prefix + "0/0/7\n" + EXIT)
         self.assertEqual(other["wait"]["first_rejection"]["reason"], "send")
-        for index, name in ((21, "xdg_positioner"), (22, "xdg_popup")):
-            popup = observe("", prefix + f"{index}/0/15\n" + EXIT)
-            self.assertEqual(popup["wait"]["first_rejection"]["interface"], name)
-        for wrong in ("", "1/1/1/1", "23/4/4", "17/33/3", "17/0/16", "0/1/1",
+        for index, name in enumerate(("xdg_positioner", "xdg_popup", "wl_data_device_manager",
+                                      "wl_data_device", "wl_data_source", "wl_data_offer"), 21):
+            event = observe("", prefix + f"{index}/0/15\n" + EXIT)
+            self.assertEqual(event["wait"]["first_rejection"]["interface"], name)
+        for wrong in ("", "1/1/1/1", "27/4/4", "17/33/3", "17/0/16", "0/1/1",
                       "17/2/1 reject=15/1/1", "17/12/path", "-1/2/1", "2/00/1"):
             with self.assertRaises(ValueError):
                 observe("", prefix + wrong + "\n" + EXIT)

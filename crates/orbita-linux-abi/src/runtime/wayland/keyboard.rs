@@ -78,6 +78,10 @@ impl Client {
             && map.presented.as_ptr() == Rc::as_ptr(old)
         {
             map.presented = new.map_or_else(Weak::new, Rc::downgrade);
+            #[cfg(feature = "source-origin")]
+            if let Some(link) = &mut self.selection {
+                link.resize(new);
+            }
         }
     }
 
@@ -86,6 +90,10 @@ impl Client {
     fn focus_keys(&mut self, target: Option<(u32, &Rc<(u32, u32)>)>) -> Result<()> {
         if let Some(map) = &mut self.keymap {
             map.presented = target.map_or_else(Weak::new, |(_, owner)| Rc::downgrade(owner));
+        }
+        #[cfg(feature = "source-origin")]
+        if let Some(link) = &mut self.selection {
+            link.focus(target.map(|(_, owner)| owner));
         }
         let mut changes = Vec::new();
         for (&id, object) in &self.objects {
@@ -170,6 +178,10 @@ impl Client {
                 self.output.truncate(start);
                 return Err(problem);
             }
+        }
+        #[cfg(feature = "source-origin")]
+        if self.serial != serial && let Some(link) = &mut self.selection {
+            link.input(self.serial.wrapping_add(1).max(1), serial);
         }
         self.serial = serial;
         Ok(self.output.len() > start)

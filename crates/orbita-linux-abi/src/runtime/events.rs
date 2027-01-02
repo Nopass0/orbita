@@ -197,6 +197,12 @@ impl Passed {
         Self { descriptor: Descriptor::keymap(lease), source: None }
     }
 
+    /// Only the writer of a guest pipe can receive a private selection.
+    #[cfg(all(feature = "source-origin", not(feature = "tools")))]
+    pub(super) fn selection_writer(&self) -> bool {
+        matches!(self.source, Some(Source::Pipe { output: true, .. }))
+    }
+
     /// Only a readable open file in this overlay may back a display pool.
     /// Keep its lease, not its process-local descriptor number or pathname.
     pub(super) fn into_display_file(self) -> Result<Descriptor> {

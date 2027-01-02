@@ -31,6 +31,8 @@ mod refresh;
 mod keyboard;
 #[cfg(not(feature = "tools"))]
 mod keymap;
+#[cfg(all(feature = "source-origin", not(feature = "tools")))]
+mod selection;
 mod objects;
 #[cfg(feature = "source-child-proof")]
 mod rejection;
@@ -105,6 +107,8 @@ pub(super) struct Display {
     socket: Named,
     #[cfg(not(feature = "tools"))]
     keymap: Option<keyboard::Map>,
+    #[cfg(all(feature = "source-origin", not(feature = "tools")))]
+    selection: Option<selection::Shared>,
     clients: Vec<Client>,
     start: Instant,
     diagnostic: bool,
@@ -119,6 +123,8 @@ impl Display {
             socket: namespace
                 .service_listener("/run/user/1000/wayland-0", MAX_CLIENTS)
                 .map_err(|_| "Wayland socket in use")?,
+            #[cfg(all(feature = "source-origin", not(feature = "tools")))]
+            selection: None,
             clients: Vec::new(),
             #[cfg(not(feature = "tools"))]
             keymap: None,
@@ -207,6 +213,11 @@ impl Display {
                 #[cfg(not(feature = "tools"))]
                 {
                     client.keymap = self.keymap.clone();
+                    #[cfg(feature = "source-origin")]
+                    if self.interactive && self.keymap.is_some() {
+                        let hub = self.selection.get_or_insert_with(Default::default);
+                        client.selection = Some(selection::Link::new(hub.clone()));
+                    }
                 }
                 client.client_frame = self.client_frame;
                 self.clients.push(client);
@@ -249,6 +260,22 @@ impl Display {
                 }
             }
         });
+        // A data offer can need work on a different, otherwise idle connection.
+        #[cfg(all(feature = "source-origin", not(feature = "tools")))]
+        if self.selection.as_ref().is_some_and(selection::changed) {
+            self.clients.retain_mut(|client| {
+                if let Err(why) = client.selection_events().and_then(|()| client.flush()) {
+                    if let Some(stats) = &mut self.frame.metrics {
+                        #[cfg(feature = "source-child-proof")]
+                        stats.rejection.get_or_insert_with(|| rejection::transport(why));
+                        stats.errors += 1;
+                        stats.last = Some(why);
+                    }
+                    return false;
+                }
+                true
+            });
+        }
         if self.clients.len() != previous {
             self.socket
                 .set_service_slots(MAX_CLIENTS - self.clients.len());
@@ -336,6 +363,8 @@ enum Object {
     Pointer(pointer::Pointer),
     #[cfg(not(feature = "tools"))]
     Keyboard(keyboard::Keyboard),
+    #[cfg(all(feature = "source-origin", not(feature = "tools")))]
+    Data(selection::Data),
     Shm,
     Pool(Pool),
     Buffer(Rc<Buffer>),
@@ -362,6 +391,8 @@ struct Client {
     refresh: refresh::Refresh,
     #[cfg(not(feature = "tools"))]
     keymap: Option<keyboard::Map>,
+    #[cfg(all(feature = "source-origin", not(feature = "tools")))]
+    selection: Option<selection::Link>,
     serial: u32,
     trace_budget: u32,
     interactive: bool,
@@ -387,6 +418,8 @@ impl Client {
             refresh: refresh::Refresh::default(),
             #[cfg(not(feature = "tools"))]
             keymap: None,
+            #[cfg(all(feature = "source-origin", not(feature = "tools")))]
+            selection: None,
             serial: 0,
             trace_budget: 128,
             interactive: false,
@@ -472,7 +505,8 @@ impl Client {
             }
             if dispatched? {
                 self.objects.insert(id, object);
-            } else {
+            } else if id < 0xff00_0000 {
+                // Only client-allocated IDs wait for wl_display.delete_id.
                 event(&mut self.output, 1, 1, &[Word(id)])?;
             }
             self.current = 0;

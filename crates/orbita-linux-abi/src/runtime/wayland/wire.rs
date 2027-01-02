@@ -32,6 +32,15 @@ impl<'a> Request<'a> {
         Ok(u32::from_le_bytes(*value))
     }
 
+    #[cfg(all(feature = "source-origin", not(feature = "tools")))]
+    pub fn nullable_string(&mut self) -> Result<Option<&'a str>> {
+        if self.tail.starts_with(&[0; 4]) {
+            self.word()?;
+            return Ok(None);
+        }
+        self.string().map(Some)
+    }
+
     pub fn string(&mut self) -> Result<&'a str> {
         let len = self.word()? as usize;
         if !(1..=4096).contains(&len) || self.tail.len() < len.next_multiple_of(4) {
