@@ -133,6 +133,9 @@ struct Identity {
     session: Actor,
     child_tid: u64,
     execed: bool,
+    #[cfg(all(feature = "source-key-proof", feature = "source-origin",
+              not(any(feature = "tools", target_os = "orbita"))))]
+    after_archive: bool,
     // A successful exec seals only maps created before that exec.
     initializing_maps: bool,
     proc: ProcFiles,
@@ -214,6 +217,9 @@ impl Default for Family {
                 session: Actor::from(1),
                 child_tid: 0,
                 execed: false,
+                #[cfg(all(feature = "source-key-proof", feature = "source-origin",
+                          not(any(feature = "tools", target_os = "orbita"))))]
+                after_archive: false,
                 initializing_maps: false,
                 proc: ProcFiles::default(),
                 #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
@@ -565,6 +571,12 @@ impl Machine<'_> {
         Ok(0)
     }
 
+    #[cfg(all(feature = "source-key-proof", feature = "source-origin",
+              not(any(feature = "tools", target_os = "orbita"))))]
+    pub(super) fn preparing_image(&self) -> bool {
+        self.family.active.after_archive && !self.family.active.execed
+    }
+
     pub(super) fn spawn_process(
         &mut self,
         regs: &Registers,
@@ -746,6 +758,10 @@ impl Machine<'_> {
                 session: self.family.active.session,
                 child_tid: if flags & CHILD_TID != 0 { ctid } else { 0 },
                 execed: false,
+                #[cfg(all(feature = "source-key-proof", feature = "source-origin",
+                          not(any(feature = "tools", target_os = "orbita"))))]
+                after_archive: self.tail.origin.opened_archive()
+                    && (self.family.pid() == 1 || self.preparing_image()),
                 initializing_maps: new_user.is_some(),
                 proc,
                 #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
@@ -960,6 +976,9 @@ impl Machine<'_> {
         self.family.active.request.record_exec(
             &requested, self.fs.links.get("/proc/self/exe").map(|name| name.as_str()),
         );
+        #[cfg(all(feature = "source-key-proof", feature = "source-origin",
+                  not(any(feature = "tools", target_os = "orbita"))))]
+        self.tail.forks.target(self.family.active.request.target());
         if self.trace {
             // Keep the trace useful for optional helper discovery. Avoid
             // printing the parent directory, argv or the environment.

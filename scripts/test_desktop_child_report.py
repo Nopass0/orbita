@@ -8,6 +8,49 @@ TOTAL = "usb-child-summary: pid=3 children=1 threads=3 overflow=0\n"
 
 
 class ChildReport(unittest.TestCase):
+    def test_post_archive_process_launch_is_bounded_and_preserves_first_errors(self):
+        base = ("usb-loading: pid=2 turns=0 calls=17 timers=2 unsupported=0 children=0 clients=0"
+                " protocol=0 commits=0 read=0 mapped=0 phase=1 free_bytes=32 free_blocks=2 used_frames=3"
+                " origin=2/3/1 waits=3/1/0/1/0/1/0/0/0/0/0/0/1 seen=9 leader=5"
+                " recent=2/202/0/1,1/232/0/1 errors=1/257/2/2 files=1/3/7")
+        observed = [1, 1, 1, 1, 0, 0, 1, 2, 0, 64, 17, 56, 14, 72, 9, 2]
+
+        def row(values, mask=9, turn=0):
+            return (base.replace("turns=0", f"turns={turn}") + " forks="
+                    + "/".join(map(str, values)) + f" assets=1/{mask}/128/0/0")
+
+        job = dict(pid=2, mapping_ms=0)
+        report.startup(row(observed), job)
+        launch = job["startup"][0]["activity"]["primary"]["process_launch"]
+        self.assertEqual(launch["children"], 1)
+        self.assertEqual(launch["accepted_roles"], ["other_absolute"])
+        self.assertEqual(launch["rejected_roles"], ["unclassified", "crash_reporter"])
+        self.assertEqual(launch["setup_failure"], dict(number=72, errno=9))
+        self.assertEqual(launch["owner_failure"], dict(number=56, errno=14))
+        self.assertEqual(launch["exec_errno"], 2)
+        for index, value in ((0, 256), (1, 8), (2, 0), (3, 2), (4, 2), (8, 1), (9, 0),
+                             (10, 7), (11, 59), (12, 0), (13, 513), (13, 59), (14, 0), (15, 0)):
+            changed = observed.copy()
+            changed[index] = value
+            with self.subTest(index=index, value=value), self.assertRaises(ValueError):
+                report.startup(row(changed), dict(pid=2, mapping_ms=0))
+        for invalid in (row(observed, 1), row(observed, 8), row(observed[:-1]),
+                        row([0] * 17), row([0] * 15 + ["not-a-number"])):
+            with self.assertRaises(ValueError):
+                report.startup(invalid, dict(pid=2, mapping_ms=0))
+        for index, value in ((0, 0), (9, 2), (10, 16), (11, 57), (14, 13), (15, 9)):
+            changed = observed.copy()
+            changed[index] = value
+            with self.subTest(index=index, value=value), self.assertRaises(ValueError):
+                report.startup(row(changed, turn=1), job)
+        with self.assertRaises(ValueError):
+            report.startup(base.replace("turns=0", "turns=1") + " assets=1/9/128/0/0", job)
+        report.startup(row(observed, turn=1), job)
+        early = dict(pid=2, mapping_ms=0)
+        report.startup(base, early)
+        report.startup(row([0] * 16, mask=1, turn=1), early)
+        report.startup(row(observed, turn=2), early)
+
     def test_startup_census_is_bounded_and_attached_only_to_complete_turns(self):
         job = dict(pid=2, mapping_ms=0)
         base = ("usb-loading: pid=2 turns=0 calls=17 timers=2 unsupported=0 children=0 clients=0"

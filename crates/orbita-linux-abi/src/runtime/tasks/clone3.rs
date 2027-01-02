@@ -53,6 +53,9 @@ impl Machine<'_> {
             count,
             cgroup,
         ] = fields;
+        #[cfg(all(feature = "source-key-proof", feature = "source-origin",
+                  not(any(feature = "tools", target_os = "orbita"))))]
+        self.tail.forks.clone3(flags);
         if flags & 0xff != 0
             || flags & NAMESPACES != 0 && (signal != 17 || !namespace_clone(flags | signal))
             || flags & (CLEAR_SIGHAND | SIGHAND) == CLEAR_SIGHAND | SIGHAND

@@ -3,6 +3,7 @@ import re
 
 import desktop_failure as detail
 import desktop_origin_progress
+import desktop_origin_forks
 
 TAG = "usb-child-"
 MODE_TAG = "usb-jitless:"
@@ -77,6 +78,7 @@ def startup(line, job):
             current["services"] = desktop_origin_progress.services(counters, fields, previous)
         if prior and current["primary"] is not None and previous["primary"] is not None:
             desktop_origin_progress.advice_history(current["primary"], previous["primary"])
+            desktop_origin_forks.history(current["primary"], previous["primary"])
             if (("clock" in current) != ("clock" in previous) or "clock" in current
                     and current["clock"]["elapsed_ms"] < previous["clock"]["elapsed_ms"]):
                 raise ValueError("inconsistent startup clock")

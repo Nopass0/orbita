@@ -216,3 +216,109 @@ fn reporter_rejects_unrelated_paths_and_keeps_only_the_first_result() {
         assert_eq!(assets.masks, [0, 1, 0, 0, 0, expected]);
     }
 }
+
+#[cfg(feature = "source-key-proof")]
+#[test]
+fn post_archive_forks_distinguish_preparation_rejected_and_loaded_images() {
+    let mut fs = Store::new();
+    fs.insert("/opt/Discord/resources/app.asar", vec![0x41; 32]);
+    fs.insert("/opt/Discord/resources/build_info.json", vec![0x42; 32]);
+    fs.insert("/bin/helper", crate::image::tests::sample());
+    let mut m = Machine::new(&mut fs, false);
+    let p = m.vm.allocate(4096, 4096, 3).unwrap();
+    m.vm.write(p, b"/opt/Discord/chrome_crashpad_handler\0").unwrap();
+    m.vm.write(p + 128, b"/opt/Discord/resources/app.asar\0").unwrap();
+    m.vm.write(p + 256, b"/opt/Discord/resources/build_info.json\0").unwrap();
+    m.vm.write(p + 384, b"/bin/helper\0").unwrap();
+    m.vm.put(p + 512, p + 384).unwrap();
+    m.vm.put(p + 600, 1).unwrap();
+    m.fs.pending.origin = Some(Rc::new(DesktopFile::open(Synthetic::new(1 << 20)).unwrap()));
+    let call = |m: &mut Machine<'_>, n, args| {
+        m.dispatch(&mut Registers { rax: n, ..Default::default() }, args).unwrap()
+    };
+    assert_eq!(call(&mut m, 53, [1, 5, 0, p + 640, 0, 0]), Ok(0));
+    assert!(!m.startup_activity().to_string().contains(" forks="));
+    call(&mut m, 2, [p + 128, 0, 0, 0, 0, 0]).unwrap();
+    assert!(m.startup_activity().to_string().contains(" forks=0/0/0/"));
+    call(&mut m, 2, [p + 256, 0, 0, 0, 0, 0]).unwrap();
+    assert_eq!(call(&mut m, 53, [1, 5, 0, p + 640, 0, 0]), Ok(0));
+    let fd = u32::from_le_bytes(m.vm.read(p + 640, 4).unwrap().try_into().unwrap());
+    assert_eq!(call(&mut m, 54, [u64::from(fd), 1, 16, p + 600, 4, 0]), Ok(0));
+    // Invalid thread-only clone requests do not count as process failures.
+    m.vm.put(p + 720, 0x10000).unwrap();
+    assert_eq!(call(&mut m, 435, [p + 720, 88, 0, 0, 0, 0]), Err(22));
+    assert_eq!(call(&mut m, 56, [0x1011, 0, 0, 0, 0, 0]), Err(14));
+    let id = call(&mut m, 57, [0; 6]).unwrap();
+    let mut regs = Registers { rax: id, ..Default::default() };
+    m.rotate(&mut regs, false).unwrap();
+    assert_eq!(m.family.pid(), id);
+    assert_eq!(call(&mut m, 72, [1023, 1, 0, 0, 0, 0]), Err(9));
+    assert_eq!(call(&mut m, 59, [p, 0, 0, 0, 0, 0]), Err(2));
+    assert_eq!(call(&mut m, 59, [u64::MAX, 0, 0, 0, 0, 0]), Err(14));
+    assert_eq!(call(&mut m, 59, [p + 384, p + 512, 0, 0, 0, 0]), Ok(0));
+    // A later request from the new image is not part of the handoff.
+    assert!(call(&mut m, 59, [0; 6]).is_err());
+    let result = m.startup_activity().to_string();
+    assert!(result.contains(" forks=1/1/1/1/0/0/1/2/0/64/17/56/14/72/9/2 assets="), "{result}");
+    assert!(!result.contains("Discord") && !result.contains("helper"));
+}
+
+#[cfg(feature = "source-key-proof")]
+#[test]
+fn post_archive_double_fork_inherits_only_the_pending_image_observation() {
+    let mut fs = Store::new();
+    fs.insert("/opt/Discord/resources/app.asar", vec![0x41; 32]);
+    let mut m = Machine::new(&mut fs, false);
+    let p = m.vm.allocate(4096, 4096, 3).unwrap();
+    m.vm.write(p, b"/opt/Discord/resources/app.asar\0").unwrap();
+    m.vm.write(p + 128, b"relative\0").unwrap();
+    m.fs.pending.origin = Some(Rc::new(DesktopFile::open(Synthetic::new(1 << 20)).unwrap()));
+    let call = |m: &mut Machine<'_>, n, args| {
+        m.dispatch(&mut Registers { rax: n, ..Default::default() }, args).unwrap()
+    };
+    call(&mut m, 2, [p, 0, 0, 0, 0, 0]).unwrap();
+    // Give clone3 an explicit SIGCHLD and a private address space.
+    m.vm.put(p + 256 + 32, 17).unwrap();
+    let child = call(&mut m, 435, [p + 256, 88, 0, 0, 0, 0]).unwrap();
+    let mut regs = Registers { rax: child, ..Default::default() };
+    m.rotate(&mut regs, false).unwrap();
+    assert_eq!(m.family.pid(), child);
+    let grandchild = call(&mut m, 57, [0; 6]).unwrap();
+    regs.rax = grandchild;
+    m.rotate(&mut regs, false).unwrap();
+    assert_eq!(m.family.pid(), grandchild);
+    assert_eq!(call(&mut m, 59, [p + 128, 0, 0, 0, 0, 0]), Err(2));
+    let result = m.startup_activity().to_string();
+    assert!(result.contains(" forks=0/0/1/0/0/1/0/1/0/0/128/0/0/0/0/2 assets="), "{result}");
+}
+
+#[cfg(feature = "source-key-proof")]
+#[test]
+fn archive_observation_excludes_older_processes_and_counts_actual_vfork_exits() {
+    let mut fs = Store::new();
+    fs.insert("/opt/Discord/resources/app.asar", vec![0x41; 32]);
+    let mut m = Machine::new(&mut fs, false);
+    let p = m.vm.allocate(4096, 4096, 3).unwrap();
+    m.vm.write(p, b"/opt/Discord/resources/app.asar\0").unwrap();
+    m.fs.pending.origin = Some(Rc::new(DesktopFile::open(Synthetic::new(1 << 20)).unwrap()));
+    let call = |m: &mut Machine<'_>, n, args| {
+        m.dispatch(&mut Registers { rax: n, ..Default::default() }, args).unwrap()
+    };
+    let early = call(&mut m, 57, [0; 6]).unwrap();
+    call(&mut m, 2, [p, 0, 0, 0, 0, 0]).unwrap();
+    let mut regs = Registers { rax: early, ..Default::default() };
+    m.rotate(&mut regs, false).unwrap();
+    assert_eq!(m.family.pid(), early);
+    assert!(call(&mut m, 59, [0; 6]).is_err());
+    m.rotate(&mut regs, true).unwrap();
+    assert_eq!(m.family.pid(), 1);
+    assert_eq!(call(&mut m, 53, [1, 5, 0, 0, 0, 0]), Err(14));
+    let child = call(&mut m, 58, [0; 6]).unwrap();
+    regs.rax = child;
+    m.rotate(&mut regs, false).unwrap();
+    assert_eq!(m.family.pid(), child);
+    call(&mut m, 231, [0; 6]).unwrap();
+    let result = m.startup_activity().to_string();
+    assert!(result.contains(" forks=0/0/1/0/1/0/0/0/1/0/0/53/14/0/0/0 assets="), "{result}");
+    assert!(core::mem::size_of_val(&m.tail.forks) <= 24);
+}

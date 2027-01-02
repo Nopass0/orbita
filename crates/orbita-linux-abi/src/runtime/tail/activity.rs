@@ -51,6 +51,12 @@ pub(in crate::runtime) struct Request {
 
 #[cfg(all(feature = "source-outcome", not(feature = "tools")))]
 impl Request {
+    #[cfg(all(feature = "source-key-proof", feature = "source-origin",
+              not(any(feature = "tools", target_os = "orbita"))))]
+    pub(in crate::runtime) fn target(&self) -> u8 {
+        self.target
+    }
+
     // Classify only the request. Do not resolve it a second time, probe
     // availability, retain a path or assume the request actually succeeded.
     pub(in crate::runtime) fn record_exec(&mut self, path: &str, image: Option<&str>) {

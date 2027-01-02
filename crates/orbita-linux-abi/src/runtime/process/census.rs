@@ -192,6 +192,10 @@ impl core::fmt::Display for Startup<'_> {
         #[cfg(not(target_os = "orbita"))]
         self.tail.advice.write(f)?;
         #[cfg(not(target_os = "orbita"))]
+        if self.tail.origin.opened_archive() {
+            self.tail.forks.write(f)?;
+        }
+        #[cfg(not(target_os = "orbita"))]
         self.tail.origin.write(f)?;
         Ok(())
     }

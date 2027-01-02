@@ -86,6 +86,16 @@ fn asset(path: &str) -> Option<Asset> {
 }
 
 impl Assets {
+    #[cfg(feature = "source-key-proof")]
+    pub(in crate::runtime) fn opened_archive(&self) -> bool {
+        self.masks[1] & (1 << Asset::AppArchive as u8) != 0
+    }
+
+    #[cfg(feature = "source-key-proof")]
+    pub(in crate::runtime) fn opened_build_info(&self) -> bool {
+        self.masks[1] & (1 << Asset::BuildInfo as u8) != 0
+    }
+
     fn pending(&self) -> Option<Request> {
         use Request::*;
         let tag = self.status & 15;
