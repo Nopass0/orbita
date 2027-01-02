@@ -59,12 +59,8 @@ impl Event<'_> {
             cells: class.fields.clone(),
             ..Log::default()
         };
-        let grant = method
-            .ops
-            .len()
-            .min(STEPS.checked_sub(self.capacity).ok_or(Bad)?);
-        self.capacity += grant;
-        self.fuel += grant;
+        self.application_budget
+            .reserve(&mut self.capacity, &mut self.fuel, method)?;
         loop {
             if self.fuel == 0 {
                 return Err(Error::Budget);

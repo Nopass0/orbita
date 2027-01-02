@@ -4,6 +4,9 @@
 //! is supplied to the caller.
 use super::*;
 use crate::dex::bootstrap::Inherited;
+#[path = "opening_budget.rs"]
+mod budget;
+pub(super) use budget::ApplicationBudget;
 #[path = "opening_frame.rs"]
 mod linked;
 #[path = "opening_logging.rs"]
@@ -194,14 +197,19 @@ impl Event<'_> {
             providers: count,
             ..Opening::default()
         };
+        // after_attach has validated the callbacks and the XML cursor.
+        // Bind a single checkpoint to this event, irrespective of APK identity.
+        self.application_budget.begin(
+            &self.phase,
+            count,
+            self.provider.as_ref().ok_or(Bad)?.completed(),
+            self.capacity,
+            self.fuel,
+        )?;
         self.phase = Phase::Creating;
         let mut prior = vec![None; usize::from(registers)];
-        let grant = method
-            .ops
-            .len()
-            .min(STEPS.checked_sub(self.capacity).ok_or(Bad)?);
-        self.capacity += grant;
-        self.fuel += grant;
+        self.application_budget
+            .reserve(&mut self.capacity, &mut self.fuel, method)?;
         loop {
             if self.fuel == 0 {
                 return Err(Error::Budget);

@@ -40,12 +40,8 @@ impl Event<'_> {
         let mut frame = Frame::from_methods(&body.methods, slot, args)?;
         frame.method = app.checked_add(slot).ok_or(Bad)?;
         let prior = vec![None; usize::from(method.registers)];
-        let grant = method
-            .ops
-            .len()
-            .min(STEPS.checked_sub(self.capacity).ok_or(Bad)?);
-        self.capacity += grant;
-        self.fuel += grant;
+        self.application_budget
+            .reserve(&mut self.capacity, &mut self.fuel, method)?;
         Ok(Active {
             frame,
             body,

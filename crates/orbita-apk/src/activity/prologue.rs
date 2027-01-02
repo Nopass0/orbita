@@ -177,6 +177,8 @@ struct Event<'a> {
     #[cfg(feature = "stream-launch")]
     opening: Option<opening::Opening>,
     #[cfg(feature = "stream-launch")]
+    application_budget: opening::ApplicationBudget,
+    #[cfg(feature = "stream-launch")]
     zone: crate::TimeZone,
     #[cfg(feature = "stream-launch")]
     provider_xml: Option<crate::providers::Document<'a>>,
@@ -202,6 +204,8 @@ impl<'a> Event<'a> {
             provider: None,
             #[cfg(feature = "stream-launch")]
             opening: None,
+            #[cfg(feature = "stream-launch")]
+            application_budget: opening::ApplicationBudget::default(),
             #[cfg(feature = "stream-launch")]
             zone: crate::TimeZone::default(),
             #[cfg(feature = "stream-launch")]
@@ -692,6 +696,10 @@ impl<'a> Event<'a> {
                 return Err(Bad);
             }
             run.validate(body, self.provider.as_ref().ok_or(Bad)?.completed())?;
+            let (_, used) = self.application_budget.usage(self.capacity, self.fuel)?;
+            if used < run.total_calls()? {
+                return Err(Bad);
+            }
             completed + run.completed()
         } else {
             completed
@@ -907,6 +915,9 @@ impl<'a> Event<'a> {
                                     .and_then(|c| c.inherited.as_ref())
                             {
                                 body.report(&mut out)?;
+                                let (prior, used) =
+                                    self.application_budget.usage(self.capacity, self.fuel)?;
+                                writeln!(out,"APK prologue Application budget prior={prior} used={used} limit={STEPS}").map_err(|_|Bad)?;
                                 self.opening.as_ref().ok_or(Bad)?.report(body, &mut out)?;
                             }
                             write!(out,"APK prologue providers={} initialized={initialized} pending={remaining}. No provider published or Activity.",names.len()).map_err(|_|Bad)?;

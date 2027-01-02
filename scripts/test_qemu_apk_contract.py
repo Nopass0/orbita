@@ -50,6 +50,35 @@ class Contract(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             sample([line.format(0)]*2)
 
+    def test_application_budget_is_one_transition_for_both_native_targets(self):
+        read = probe["application_budget"]
+        record = "Application budget prior=4096 used=4096 limit=4096"
+        self.assertEqual(read([record], 8192), {"before": 4096, "used": 4096, "limit": 4096})
+        for records, total in [
+                ([], 0), ([record]*2, 8192), ([record], 8191),
+                ([record.replace("prior=4096", "prior=4097")], 8193),
+                ([record.replace("used=4096", "used=4097")], 8193),
+                ([record.replace("limit=4096", "limit=8192")], 8192),
+                ([record.replace("used=4096", "used=0")], 4096),
+                ([record.replace("used=4096", "used=18446744073709551616")], 4096)]:
+            with self.assertRaises(RuntimeError):
+                read(records, total)
+        for level in (19, 20):
+            reports = []
+            for arm in (False, True):
+                text = "\n".join(lines(arm, level, True))
+                with redirect_stdout(StringIO()):
+                    report = probe["validate"](text, arm, level, True)
+                budget = report["application_budget"]
+                self.assertEqual(budget, {"before": 2392, "used": report["steps"] - 2392, "limit": 4096})
+                reports.append(budget)
+                original = f"prior=2392 used={budget['used']}"
+                shifted = f"prior=2391 used={budget['used'] + 1}"
+                self.assertIn(original, text)
+                with self.assertRaises(RuntimeError):
+                    probe["validate"](text.replace(original, shifted), arm, level, True)
+            self.assertEqual(reports[0], reports[1])
+
     def test_map_cpu_sample_matches_the_configured_guest(self):
         for arm in (False, True):
             start = 1 if arm else 2
@@ -114,6 +143,7 @@ class Contract(unittest.TestCase):
                 self.assertIs(result["application_on_create_entered"], False)
                 self.assertIs(result["application_on_create_returned"], False)
                 self.assertIsNone(result["application_pending_method"])
+                self.assertIsNone(result["application_budget"])
                 self.assertIs(result["ordinary_application_on_create_entered"], True)
                 self.assertIs(result["ordinary_application_on_create_returned"], False)
                 self.assertEqual(result["calls"], 88)

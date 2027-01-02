@@ -81,6 +81,17 @@ def processor_sample(rows):
     return int(match[1])
 
 
+def application_budget(rows, total):
+    entries = [row for row in rows if row.startswith("Application budget ")]
+    require(len(entries) == 1, "missing or repeated Application budget")
+    record = re.fullmatch(r"Application budget prior=([1-9][0-9]{0,3}) used=([1-9][0-9]{0,3}) limit=4096",
+                          entries[0])
+    require(record is not None, "invalid Application budget")
+    prior, used = map(int, record.groups())
+    require(max(prior, used) <= 4096 and prior + used == total, "inconsistent Application budget")
+    return {"before": prior, "used": used, "limit": 4096}
+
+
 def expected(arm, level, providers=False, *, sample=None, processors=None):
     if processors is None and providers:
         processors = 1 if arm else 2
@@ -261,6 +272,7 @@ def expected(arm, level, providers=False, *, sample=None, processors=None):
             "provider boxed=3/63365 Ljava/lang/Boolean;->valueOf(Z)Ljava/lang/Boolean; result=true",
             "provider returned=3/24726 result=true cache_get=64561 hits=1 cached=2 visiting=0 startup_ended_step=2384",
             "Application linked=1/9446 units=273 ops=126 handlers=4 imports=28 literals=8 loader=12133 native=13016",
+            f"Application budget prior=2392 used={steps - 2392} limit=4096",
             "Application entered=1/9446 calls=17 steps=20 completed=false providers=4 receiver=774 context=771 "
             "getter=9425 super=41 field=802 unit=13 initialized=1/9492 Lorg/telegram/messenger/BuildVars;-><clinit>()V",
             "settings returned=1/9492 units=71 ops=39 calls=22 steps=32 stores=12 cells=11 "
@@ -345,6 +357,7 @@ def validate(text, arm, level, providers=False, *, cpus=None):
             require(event is not None, "diagnostic before native entry")
             rows.append(line.split(MARKER, 1)[1].rstrip())
     require(event == counts(arm, providers), f"unexpected service accounting {event}")
+    budget = application_budget(rows, event[2]) if providers else None
     sample = clock_sample(rows) if providers else None
     processors = processor_sample(rows) if providers else None
     if providers:
@@ -514,6 +527,7 @@ def validate(text, arm, level, providers=False, *, cpus=None):
             "ordinary_application_on_create_entered": True, "ordinary_application_on_create_returned": False,
             "application_callback_bytes": (3632 if arm else 2573) if providers else None,
             "application_pending_method": [1, 12856] if providers else None,
+            "application_budget": budget,
             "settings_initializer": [1, 9492] if providers else None,
             "settings_initializer_returned": providers,
             "settings_open": [1, 105] if providers else None, "settings_boolean_queries": 0,
