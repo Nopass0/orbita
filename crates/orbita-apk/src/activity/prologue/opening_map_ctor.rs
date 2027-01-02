@@ -17,13 +17,16 @@ struct Sizing {
 #[derive(Default)]
 pub(super) struct Construction {
     pub(super) calls: usize,
-    steps: usize,
+    pub(super) steps: usize,
     parent: Option<AbstractMap>,
     sizing: Option<Sizing>,
     stored: Option<(u16, i64, i32)>,
     returned: Option<usize>,
 }
 impl Construction {
+    pub(super) fn control(&self) -> Result<i32> {
+        Ok(self.stored.ok_or(Bad)?.2)
+    }
     pub(super) fn completed(&self) -> usize {
         usize::from(self.sizing.is_some()) + usize::from(self.returned.is_some())
     }

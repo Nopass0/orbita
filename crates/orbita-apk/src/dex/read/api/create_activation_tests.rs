@@ -226,12 +226,39 @@ fn verified_foss_initializer_bodies_reject_wrong_cross_file_calls() {
         factory(&d, def, &class, &mut work)
     }
     let report = check(&review.bytes).unwrap();
+    let cache = report.cache.as_ref().expect("cache constructors");
+    assert_eq!(cache.keys(), [32902, 33087].map(|n| (4 << 16) | n));
     let [outer, inner] = report.entries;
     assert_eq!(outer.defaults.get(&42933), Some(&StaticValue::Int(3)));
     assert_eq!(outer.defaults.get(&42937), Some(&StaticValue::Long(2)));
     assert_eq!(inner.defaults.get(&43013), Some(&StaticValue::Int(-1)));
     assert_eq!(inner.code.capacity, Some((1, 7)));
     let mut copied = review.bytes;
+    for (start, units) in [(0x3e0d30, 4), (0x3e3c88, 12)] {
+        for offset in (0..units).map(|i| 16 + 2 * i).chain([0, 2, 4, 6, 12]) {
+            copied[start + offset] ^= 1;
+            assert!(
+                check(&copied).ok().is_none_or(|p| p.cache.is_none()),
+                "accepted cache constructor {start:#x} at {offset}"
+            );
+            copied[start + offset] ^= 1;
+        }
+    }
+    for (pos, mask) in [
+        (9338832, 16u8),
+        (9338832, 2),
+        (9338832, 8),
+        (799084, 1),
+        (799086, 1),
+    ] {
+        copied[pos] ^= mask;
+        assert!(
+            check(&copied).ok().is_none_or(|p| p.cache.is_none()),
+            "accepted cache field {pos}"
+        );
+        copied[pos] ^= mask;
+    }
+    assert!(check(&copied).unwrap().cache.is_some());
     for (start, changes) in [
         (
             0x3e1260,

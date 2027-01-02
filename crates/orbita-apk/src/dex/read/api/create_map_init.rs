@@ -122,7 +122,7 @@ impl Link {
     }
 }
 
-struct Decoder<'a, 'b, 'c> {
+pub(super) struct Decoder<'a, 'b, 'c> {
     symbols: &'a mut Symbols<'b, 'c>,
     code: &'a [u8],
     pc: usize,
@@ -133,7 +133,7 @@ struct Decoder<'a, 'b, 'c> {
     owners: BTreeMap<u16, String>,
 }
 impl<'a, 'b: 'a, 'c> Decoder<'a, 'b, 'c> {
-    fn plain(
+    pub(super) fn plain(
         symbols: &'a mut Symbols<'b, 'c>,
         class: &DexClass,
         method: &DexMethod,
@@ -169,7 +169,7 @@ impl<'a, 'b: 'a, 'c> Decoder<'a, 'b, 'c> {
             owners: BTreeMap::new(),
         })
     }
-    fn finish(self, method: &DexMethod) -> Result<Body> {
+    pub(super) fn finish(self, method: &DexMethod) -> Result<Body> {
         let at = method.code_offset.ok_or(Bad)?;
         let d = self.symbols.d;
         if self.pc != method.code_units
@@ -188,18 +188,21 @@ impl<'a, 'b: 'a, 'c> Decoder<'a, 'b, 'c> {
     }
 }
 impl Decoder<'_, '_, '_> {
-    fn word(&mut self) -> Result<u16> {
+    pub(super) fn emit(&mut self, op: Op) {
+        self.ops.push(op)
+    }
+    pub(super) fn word(&mut self) -> Result<u16> {
         let w = File(self.code).u16(2 * self.pc)?;
         self.pc += 1;
         Ok(w as u16)
     }
-    fn require(&mut self, word: u16) -> Result<()> {
+    pub(super) fn require(&mut self, word: u16) -> Result<()> {
         if self.word()? != word {
             return Err(Bad);
         }
         Ok(())
     }
-    fn fixed(&mut self, word: u16, op: Op) -> Result<()> {
+    pub(super) fn fixed(&mut self, word: u16, op: Op) -> Result<()> {
         self.require(word)?;
         self.ops.push(op);
         Ok(())
@@ -229,7 +232,7 @@ impl Decoder<'_, '_, '_> {
             .push(Op::Startup(StartupOp::Store { src, field, opcode }));
         Ok(field)
     }
-    fn invoke(
+    pub(super) fn invoke(
         &mut self,
         opcode: u8,
         args: &[u8],
@@ -259,7 +262,7 @@ impl Decoder<'_, '_, '_> {
         });
         Ok(id)
     }
-    fn allocate(&mut self, dst: u8, owner: &str) -> Result<u16> {
+    pub(super) fn allocate(&mut self, dst: u8, owner: &str) -> Result<u16> {
         self.require(u16::from_le_bytes([0x22, dst]))?;
         let kind = self.word()?;
         if self.symbols.ty(usize::from(kind))? != owner {

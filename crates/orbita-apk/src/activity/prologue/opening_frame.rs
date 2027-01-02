@@ -32,12 +32,7 @@ impl Event<'_> {
         ]
         .iter()
         .copied()
-        .chain(
-            d.activation
-                .iter()
-                .flat_map(|a| a.entries.iter().map(|e| e.key())),
-        )
-        .chain(d.activation.iter().flat_map(|a| a.map.keys()))
+        .chain(d.activation.iter().flat_map(|a| a.keys()))
         .position(|m| m == id)
         .ok_or(Bad)?
             + 3;

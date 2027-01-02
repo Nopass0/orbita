@@ -4,6 +4,8 @@
 use super::*;
 use crate::dex::StartupOp;
 
+#[path = "create_cache_ctor.rs"]
+mod cache;
 #[path = "create_map_init.rs"]
 mod map_init;
 const FORMAT: &str = "Ljava/text/Format;";
@@ -101,8 +103,9 @@ impl Body {
     }
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone)]
 struct Factory {
+    cache: Option<cache::Constructors>,
     methods: Vec<u16>,
     entries: [Entry; 2],
 }
@@ -138,9 +141,17 @@ impl Map {
 pub(crate) struct Plan {
     pub entries: [Entry; 2],
     pub map: Map,
-    source: Definition,
+    pub cache: Option<cache::Constructors>,
+    pub source: Definition,
 }
 impl Plan {
+    pub(crate) fn keys(&self) -> impl Iterator<Item = usize> + '_ {
+        self.entries
+            .iter()
+            .map(|e| e.key())
+            .chain(self.map.keys())
+            .chain(self.cache.iter().flat_map(|c| c.keys()))
+    }
     pub(super) fn append(
         &self,
         methods: &mut Vec<Option<Method>>,
@@ -162,9 +173,18 @@ impl Plan {
                 build.append(methods, edges)?
             }
         }
+        if let Some(cache) = &self.cache {
+            cache.append(methods, edges)?
+        }
         Ok(())
     }
     pub(super) fn validate(&self, loader: &SignedClassPath, source: Definition) -> Result<()> {
+        if let Some(cache) = &self.cache {
+            cache.validate(&self.entries[0], &self.entries[1])?;
+            if self.map.init.as_ref().is_none_or(|i| i.build.is_none()) {
+                return Err(Bad);
+            }
+        }
         if let Some(init) = &self.map.init {
             init.validate(loader, self.map.definition, &self.map.owner)?;
             if init
@@ -284,6 +304,10 @@ impl Catalog {
             .ok_or(Bad)?;
         let plan = Plan {
             entries: factory.entries.clone(),
+            cache: factory
+                .cache
+                .clone()
+                .filter(|_| map.init.as_ref().is_some_and(|i| i.build.is_some())),
             map: map.clone(),
             source,
         };
@@ -404,7 +428,9 @@ fn factory(d: &File<'_>, def: usize, class: &DexClass, work: &mut usize) -> Resu
     {
         return Err(Bad);
     }
+    let cache = cache::link(&mut s, &child, &base, base_at, &outer, &inner).ok();
     Ok(Factory {
+        cache,
         methods,
         entries: [outer, inner],
     })

@@ -104,10 +104,7 @@ impl Inherited {
             Some(pair)
                 if d.staged.is_empty()
                     && self.methods.len()
-                        == 8 + d
-                            .activation
-                            .as_ref()
-                            .map_or(0, |plan| plan.entries.len() + plan.map.keys().count())
+                        == 8 + d.activation.as_ref().map_or(0, |plan| plan.keys().count())
                     && d.configure.bound == Some(d.configure.resolve(loader)?)
                     && d.resolve(loader)? == pair
                     && d.writer != d.queue
@@ -172,6 +169,10 @@ impl Inherited {
                     .is_err()
             );
         }
+    }
+    #[cfg(all(test, any(unix, windows)))]
+    pub(crate) fn cache_constructor_sizes(&self) -> [(usize, usize); 2] {
+        [16, 17].map(|i| Self::generated(self.methods[i].as_ref().unwrap()))
     }
     #[cfg(all(test, any(unix, windows)))]
     pub(crate) fn map_constructor_sizes(&self) -> [(usize, usize); 2] {

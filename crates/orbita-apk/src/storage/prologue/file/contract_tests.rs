@@ -872,6 +872,15 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert!(!d.allows(size,0,18,16,4));
         assert!(!d.allows(size,0,18,15,3));
         assert!(!d.allows((4<<16)|4181,0,18,16,3));
+        let cache=chain.cache.as_ref().expect("cache constructors");
+        assert_eq!((cache.child.id,cache.parent.id,cache.object,cache.field,cache.capacity),(32902,33087,5617,43015,7));
+        let [child,parent]=cache.keys();
+        assert!(d.allows(child,0,0,1,0));
+        assert!(d.allows(parent,2,3,2,2));
+        assert!(!d.allows(parent,2,3,2,1));
+        assert!(!d.allows((2<<16)|33087,2,3,2,2));
+        let cache_sizes=body.cache_constructor_sizes();
+        std::println!("cache constructor body sizes x86_64/aarch64 {cache_sizes:?}");
         let cc=body.map_constructor_sizes();
         std::println!("map constructor body sizes x86_64/aarch64 {cc:?}");
         let access=body.accessor_sizes();
@@ -880,7 +889,7 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         std::println!("map body sizes x86_64/aarch64 {map:?}");
         let cross=body.activation_sizes();
         std::println!("activation body sizes x86_64/aarch64 {cross:?}");
-        assert_eq!(full.code().len()-6561,39120+2573+850+sizes.0+more[0].0+more[1].0+added[0].0+added[1].0+info.0+cross[0].0+cross[1].0+map.0+access[0].0+access[1].0+access[2].0+cc[0].0+cc[1].0);
+        assert_eq!(full.code().len()-6561,39120+2573+850+sizes.0+more[0].0+more[1].0+added[0].0+added[1].0+info.0+cross[0].0+cross[1].0+map.0+access[0].0+access[1].0+access[2].0+cc[0].0+cc[1].0+cache_sizes[0].0+cache_sizes[1].0);
         assert_eq!((body.logging.units,body.logger()?.ops.len(), body.logging.fields.len(),body.logging.literals.len()),(7,5,7,2));
         assert_eq!((body.logging.flag,body.logging.instance),(957,955));
         assert!(body.logging.allows(9897,0,1,2,1));

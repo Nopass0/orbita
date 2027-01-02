@@ -13,7 +13,7 @@ fn checked(plan: &Bootstrap, ordinary: bool) -> Result<(u32, String)> {
     }
     let code = plan.native_image()?.code().len();
     assert!(text.contains(&alloc::format!(
-        "entered=29 completed=22 calls=1985 steps=2617 stores=13 code={code}"
+        "entered=33 completed=27 calls=2001 steps=2656 stores=13 code={code}"
     )));
     assert!(text.contains("defer_resume=3/18884 calls=12 steps=12 component=24718 calls=3 steps=3 query=24715 calls=7 steps=8"));
     assert!(text.contains(
@@ -50,7 +50,7 @@ fn checked(plan: &Bootstrap, ordinary: bool) -> Result<(u32, String)> {
     assert!(text.contains("message entered=1/9902 delegate=1/9910 calls=3 steps=4 flag=802 task=4/23110 post=4/22336 target=1/9913"));
     assert!(text.contains("singleton entered=1/9913 field=955 reads=2 ctor=1/9898 base=1125 stores=9 flag=802 calls=18 steps=23 target=1/9916"));
     assert!(text.contains("log_init entered=1/9916 flag=964 ready=false locale=221 pattern=14074 calls=6 steps=7 waiting=1/12856 factory=4/32927 format=4/32910 queue=4/22324"));
-    assert!(text.contains("format_init entered=4/32905 fields=6 request=6145 parent=4/33086 fields=2 request=969 calls=5 steps=6 target=2/4126"));
+    assert!(text.contains("format_init entered=4/32905 fields=6 request=6145 parent=4/33086 fields=2 request=969 calls=8 steps=9 target=2/4126"));
     let available = std::thread::available_parallelism().unwrap().get();
     assert!(text.contains(&alloc::format!("map_init entered=2/4126 runtime=9360 processors=9359 cpus={available} field=951 ints=5 array=967 records=3 calls=70 steps=82")));
     assert!(text.contains("atomic returned=2/4233 initializer=2/4226 getter=2/4234 member=975 destination=959 calls=15 steps=18"));
@@ -58,6 +58,8 @@ fn checked(plan: &Bootstrap, ordinary: bool) -> Result<(u32, String)> {
     assert!(text.contains("map_object allocated=2/369 slots=10 capacity=7 returned=2/4128 base=9518 field=969 offset=56 value=16 calls=6 steps=28"));
     assert!(text.contains("table_size returned=2/4181 input=11 result=16"));
     assert!(text.contains("cache_class returned=4/33086 field=43014 next_allocation=4/6145"));
+    assert!(text.contains("cache_object allocated=4/6145 parent=4/33087 returned=4/32902 base=5617 member=43015 map=2/4128 capacity=7 control=16 calls=13 steps=36"));
+    assert!(text.contains("format_class returned=4/32905 field=42934 next_call=4/32927"));
     assert!(text.contains("field=774 applicationLoaderInstance=Application"));
     assert!(text.contains("field=771 applicationContext=Application"));
     assert!(text.contains("Application linked=1/9446 units=273 ops=126 handlers=4 imports=28 literals=8 loader=12133 native=13016"));

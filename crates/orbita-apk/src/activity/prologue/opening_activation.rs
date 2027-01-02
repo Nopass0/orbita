@@ -4,6 +4,8 @@
 use super::*;
 use alloc::collections::BTreeMap;
 
+#[path = "opening_cache_ctor.rs"]
+mod cache;
 #[path = "opening_map_ctor.rs"]
 mod constructor;
 #[path = "opening_map_init.rs"]
@@ -32,6 +34,7 @@ pub(super) struct Chain {
     target: Option<Definition>,
     map: Option<map_init::State>,
     requested: Option<Requested>,
+    instance: Option<cache::Instance>,
 }
 impl Chain {
     fn constructor(&self) -> Option<&constructor::Construction> {
@@ -39,6 +42,7 @@ impl Chain {
     }
     pub(super) fn completed(&self) -> usize {
         self.map.as_ref().map_or(0, map_init::State::completed)
+            + self.instance.as_ref().map_or(0, cache::Instance::completed)
             + self
                 .constructor()
                 .map_or(0, constructor::Construction::completed)
@@ -46,6 +50,7 @@ impl Chain {
     }
     pub(super) fn entered(&self) -> usize {
         self.started.len()
+            + self.instance.as_ref().map_or(0, cache::Instance::completed)
             + self.map.as_ref().map_or(0, map_init::State::entered)
             + self
                 .constructor()
@@ -55,6 +60,10 @@ impl Chain {
         self.calls
             + self.map.as_ref().map_or(0, map_init::State::total_calls)
             + self.constructor().map_or(0, |s| s.calls)
+            + self
+                .instance
+                .as_ref()
+                .map_or(0, cache::Instance::total_calls)
     }
     fn step(&mut self, event: &mut Event<'_>, active: &mut linked::Active<'_>) -> Result<Op> {
         let (op, cost) = active.step(event)?;
@@ -97,18 +106,33 @@ impl Chain {
             (_, None) if self.map.as_ref().is_none_or(|m| m.returned.is_none()) => {}
             _ => return Err(Bad),
         }
+        if self.instance.is_some() != plan.cache.is_some() {
+            return Err(Bad);
+        }
+        if let Some(cache) = &self.instance {
+            cache.validate(body, self)?
+        }
         for (index, (active, link)) in self.started.iter().zip(&plan.entries).enumerate() {
-            let done = index == 1 && self.constructor().is_some();
+            let completed = if index == 0 {
+                self.instance.as_ref().map(|c| c.receiver)
+            } else {
+                self.requested
+                    .as_ref()
+                    .filter(|r| r.build.is_some())
+                    .map(|r| r.receiver)
+            };
             if active.method != link.definition
                 || active.request != link.allocation
                 || active.fields.len() != link.defaults.len()
-                || active.returned != done.then_some(link.definition.2)
+                || active.returned != completed.map(|_| link.definition.2)
             {
                 return Err(Bad);
             }
             for (&field, &initial) in &link.defaults {
-                let value = if done && field == link.field {
-                    Cell::Reference(self.requested.as_ref().ok_or(Bad)?.receiver)
+                let value = if field == link.field
+                    && let Some(value) = completed
+                {
+                    Cell::Reference(value)
                 } else {
                     Cell::Initial(initial)
                 };
@@ -144,7 +168,20 @@ impl Chain {
                     format.method.0,
                     format.request
                 )
-                .map_err(|_| Bad)?
+                .map_err(|_| Bad)?;
+                if let Some(instance) = &self.instance {
+                    instance.report(body, out)?;
+                    writeln!(
+                        out,
+                        "APK prologue format_class returned={}/{} field={} next_call={}/{}",
+                        format.method.0,
+                        format.returned.ok_or(Bad)?,
+                        plan.entries[0].field,
+                        plan.source.0,
+                        plan.source.2
+                    )
+                    .map_err(|_| Bad)?
+                }
             } else {
                 let (file, ty, method) = request.constructor;
                 writeln!(
@@ -244,6 +281,7 @@ impl Event<'_> {
     pub(super) fn activate_format(&mut self, body: &Inherited, app: usize) -> Result<Chain> {
         let plan = body.delivery.activation.as_ref().ok_or(Bad)?;
         let mut run = Chain::default();
+        let mut outer = None;
         for (index, entry) in plan.entries.iter().enumerate() {
             let mut active = self.enter_linked(body, app, entry.key(), &[])?;
             let Op::Startup(StartupOp::Allocate { kind, dst }) = run.step(self, &mut active)?
@@ -269,7 +307,13 @@ impl Event<'_> {
             });
             if index == 1 {
                 self.activate_map(body, app, &mut run, &mut active, dst)?
+            } else {
+                outer = Some((active, dst))
             }
+        }
+        if plan.cache.is_some() {
+            let (mut active, dst) = outer.ok_or(Bad)?;
+            self.create_cache(body, app, &mut run, &mut active, dst)?
         }
         run.validate(body)?;
         Ok(run)
