@@ -4,12 +4,16 @@
 //! is supplied to the caller.
 use super::*;
 use crate::dex::bootstrap::Inherited;
+#[path = "opening_frame.rs"]
+mod linked;
 #[path = "opening_logging.rs"]
 mod logging;
 #[path = "opening_message.rs"]
 mod message;
 #[path = "opening_settings.rs"]
 mod settings;
+#[path = "opening_singleton.rs"]
+mod singleton;
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 enum Progress {
@@ -47,6 +51,7 @@ pub(super) struct Opening {
     settings: Option<settings::Initialization>,
     logger: Option<logging::Log>,
     forwarded: Option<message::Forward>,
+    construction: Option<singleton::Construction>,
 }
 
 impl Opening {
@@ -57,15 +62,21 @@ impl Opening {
             .checked_add(self.logger.as_ref().ok_or(Bad)?.calls)
             .ok_or(Bad)?
             .checked_add(self.forwarded.as_ref().map_or(0, |f| f.calls))
+            .ok_or(Bad)?
+            .checked_add(self.construction.as_ref().map_or(0, |s| s.calls))
             .ok_or(Bad)
     }
     pub(super) fn entered(&self) -> usize {
-        3 + if self.forwarded.is_some() { 2 } else { 0 }
+        3 + 2 * usize::from(self.forwarded.is_some()) + 2 * usize::from(self.construction.is_some())
     }
     fn pending(&self, body: &Inherited) -> Result<usize> {
-        match (&self.forwarded, body.delivery.bound) {
-            (None, None) => Ok(body.setup.log.level),
-            (Some(path), Some(_)) => path.validate(body),
+        match (&self.forwarded, &self.construction, body.delivery.bound) {
+            (None, None, None) => Ok(body.setup.log.level),
+            (Some(path), Some(factory), Some(_))
+                if path.validate(body)? == body.delivery.getter =>
+            {
+                factory.validate(body)
+            }
             _ => Err(Bad),
         }
     }
@@ -104,7 +115,8 @@ impl Opening {
             self.sample.ok_or(Bad)?,log.start,log.append_time,log.finish,log.level,log.call_unit,log.initializer,body.logging_owner()?.escape_default()).map_err(|_|Bad)?;
         self.logger.as_ref().ok_or(Bad)?.report(body, out)?;
         if let Some(path) = &self.forwarded {
-            path.report(body, out)?
+            path.report(body, out)?;
+            self.construction.as_ref().ok_or(Bad)?.report(body, out)?;
         }
         Ok(())
     }
@@ -393,6 +405,7 @@ impl Event<'_> {
                     if body.delivery.bound.is_some() {
                         run.forwarded =
                             Some(self.forward(body, slot, &run, frame.get(args[0])?)?);
+                        run.construction = Some(self.start_singleton(body, slot, &run)?);
                     }
                     let pending = run.pending(body)?;
                     run.waiting = Some(pending);

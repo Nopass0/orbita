@@ -28,7 +28,7 @@ impl Forward {
     pub(super) fn report(&self, body: &Inherited, out: &mut dyn core::fmt::Write) -> Result<()> {
         let d = &body.delivery;
         let [(task, _, ctor), (queue, _, post)] = d.bound.ok_or(Bad)?;
-        writeln!(out,"APK prologue message entered=1/{} delegate=1/{} calls={} steps={} flag={} task={}/{} post={}/{} waiting=1/{}",
+        writeln!(out,"APK prologue message entered=1/{} delegate=1/{} calls={} steps={} flag={} task={}/{} post={}/{} target=1/{}",
             body.setup.log.level,self.delegate.ok_or(Bad)?,self.calls,self.steps,self.read.ok_or(Bad)?,task,ctor,queue,post,self.validate(body)?).map_err(|_|Bad)
     }
 }
@@ -53,39 +53,13 @@ impl Event<'_> {
         run.logger.as_ref().ok_or(Bad)?.validate(body)?;
         let mut path = Forward::default();
         let d = &body.delivery;
-        for (slot, id, args) in [
-            (3usize, body.setup.log.level, &[text][..]),
-            (4, d.ensure, &[][..]),
-        ] {
-            let method = body.methods.get(slot).and_then(Option::as_ref).ok_or(Bad)?;
-            let mut frame = Frame::from_methods(&body.methods, slot, args)?;
-            frame.method = app.checked_add(slot).ok_or(Bad)?;
-            let registers = usize::from(method.registers);
-            let mut prior = vec![None; registers];
-            let grant = method
-                .ops
-                .len()
-                .min(STEPS.checked_sub(self.capacity).ok_or(Bad)?);
-            self.capacity += grant;
-            self.fuel += grant;
+        for (id, args) in [(body.setup.log.level, &[text][..]), (d.ensure, &[][..])] {
+            let mut active = self.enter_linked(body, app, id, args)?;
             loop {
-                if self.fuel == 0 {
-                    return Err(Error::Budget);
-                }
-                let before = self.fuel;
-                let from = frame.ip;
-                prior.copy_from_slice(&frame.regs[..registers]);
-                frame.service(self.image, self.executor, method.registers, &mut self.fuel)?;
-                self.checked_context()?;
-                let writes = changed_registers(&prior, &frame.regs[..registers]);
-                let cost = before.checked_sub(self.fuel).ok_or(Bad)?;
-                if frame.result.is_some() || !d.allows(id, from, frame.ip, cost, writes) {
-                    return Err(Bad);
-                }
-                let op = *method.ops.get(frame.ip).ok_or(Bad)?;
+                let (op, cost) = active.step(self)?;
                 path.steps += cost;
                 path.calls += 1;
-                frame.ip += 1;
+                let frame = &mut active.frame;
                 match op {
                     Op::Startup(StartupOp::ReadStatic {
                         opcode: 0x63,

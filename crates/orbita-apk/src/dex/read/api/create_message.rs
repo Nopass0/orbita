@@ -2,6 +2,16 @@
 //! it delegates to. Publication waits for the two secondary declarations.
 use super::*;
 
+#[path = "create_singleton.rs"]
+mod singleton;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Form {
+    Static,
+    Guarded,
+    Constructor,
+}
+
 type Definition = (u16, u16, u16);
 struct Import {
     source: Target,
@@ -27,6 +37,7 @@ pub(crate) struct Delivery {
     pub initialize: usize,
     pub platform: usize,
     pub writer: u16,
+    pub singleton: singleton::Link,
     pub queue: u16,
     pub units: [usize; 2],
     pub bound: Option<[Definition; 2]>,
@@ -49,6 +60,7 @@ impl Delivery {
         if !loader.external_definition(PLATFORM_LOG) || !loader.external_definition(WRITER) {
             return Err(Error::Framework);
         }
+        self.singleton.validate(loader)?;
         Ok([
             self.imports[0].resolve(loader)?,
             self.imports[1].resolve(loader)?,
@@ -62,7 +74,7 @@ impl Inherited {
         loader: &SignedClassPath,
     ) -> Result<()> {
         let delivery = &mut self.delivery;
-        if self.methods.len() != 3 || delivery.staged.len() != 2 || delivery.bound.is_some() {
+        if self.methods.len() != 3 || delivery.staged.len() != 4 || delivery.bound.is_some() {
             return Err(Bad);
         }
         if let Ok(definitions) = delivery.resolve(loader) {
@@ -76,7 +88,7 @@ impl Inherited {
         match d.bound {
             Some(pair)
                 if d.staged.is_empty()
-                    && self.methods.len() == 5
+                    && self.methods.len() == 7
                     && d.resolve(loader)? == pair
                     && d.writer != d.queue
                     && d.ensure != d.getter
@@ -89,7 +101,7 @@ impl Inherited {
             {
                 Ok(())
             }
-            None if self.methods.len() == 3 && d.staged.len() == 2 => Ok(()),
+            None if self.methods.len() == 3 && d.staged.len() == 4 => Ok(()),
             _ => Err(Bad),
         }
     }
@@ -142,6 +154,7 @@ impl<'a, 'b> Cursor<'a, 'b> {
         &self,
         owner: &'a str,
         method: &DexMethod,
+        form: Form,
         params: usize,
         outs: usize,
         blocked: &mut Vec<(usize, usize)>,
@@ -156,15 +169,28 @@ impl<'a, 'b> Cursor<'a, 'b> {
             || regs <= params
             || d.u16(at + 2)? != params
             || d.u16(at + 4)? != outs
-            || d.u16(at + 6)? != 0
+            || d.u16(at + 6)? != usize::from(form == Form::Guarded)
             || !(1..=64).contains(&units)
             || d.word(at + 12)? != units
             || !method.direct
-            || method.access != 9
+            || method.access
+                != if form == Form::Constructor {
+                    0x10001
+                } else {
+                    9
+                }
         {
             return Err(Bad);
         }
-        let end = at + 16 + units * 2;
+        // A guarded form must have a single canonical catch-all. Its
+        // extent and each boundary are checked again against the decoder.
+        let end = at
+            + 16
+            + if form == Form::Guarded {
+                units.next_multiple_of(2) * 2 + 11
+            } else {
+                units * 2
+            };
         if blocked.iter().any(|&(lo, hi)| at < hi && lo < end)
             || bindings
                 .iter()
@@ -264,7 +290,16 @@ impl<'a, 'b> Cursor<'a, 'b> {
             .method(&logging.member, "(Ljava/lang/String;)V")
             .ok_or(Bad)?;
         let mut edges = early::Edges::default();
-        let mut c = self.delegated(owner, method, 1, 2, &mut forbidden, bindings, &mut work)?;
+        let mut c = self.delegated(
+            owner,
+            method,
+            Form::Static,
+            1,
+            2,
+            &mut forbidden,
+            bindings,
+            &mut work,
+        )?;
         let flag = c.read_known(0x63, setup.flag)?;
         let enabled = c.branch(0x39, flag)?;
         c.end_void()?;
@@ -321,7 +356,16 @@ impl<'a, 'b> Cursor<'a, 'b> {
             .iter()
             .find(|m| m.id == ensure.method)
             .ok_or(Bad)?;
-        let mut c = self.delegated(owner, init, 0, 1, &mut forbidden, bindings, &mut work)?;
+        let mut c = self.delegated(
+            owner,
+            init,
+            Form::Static,
+            0,
+            1,
+            &mut forbidden,
+            bindings,
+            &mut work,
+        )?;
         if c.invoke(0x71, Dispatch::Static, &[], &signature)? != getter {
             return Err(Bad);
         }
@@ -329,7 +373,18 @@ impl<'a, 'b> Cursor<'a, 'b> {
         let initialize = c.invoke(0x6e, Dispatch::Virtual(log.owner), &[instance], "()V")?;
         c.end_void()?;
         let prepare = c.end_delegate(init, 0, &mut edges)?;
+        let (singleton, fetch, construct) = self.singleton(
+            setup,
+            logging,
+            getter,
+            initialize,
+            &mut forbidden,
+            bindings,
+            &mut work,
+            &mut edges,
+        )?;
         Ok(Delivery {
+            singleton,
             ensure: usize::from(ensure.method),
             getter: usize::from(getter.method),
             initialize: usize::from(initialize.method),
@@ -339,7 +394,7 @@ impl<'a, 'b> Cursor<'a, 'b> {
             units: [method.code_units, init.code_units],
             bound: None,
             imports,
-            staged: vec![Some(emit), Some(prepare)],
+            staged: vec![Some(emit), Some(prepare), Some(fetch), Some(construct)],
             edges,
         })
     }

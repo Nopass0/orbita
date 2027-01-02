@@ -63,6 +63,12 @@ enum Object {
     Set(BTreeSet<String>),
     Tokens(Tokens),
     Builder(String),
+    #[cfg(feature = "stream-launch")]
+    Local {
+        owner: u16,
+        fields: alloc::collections::BTreeMap<u16, StaticValue>,
+        base: Option<usize>,
+    },
 }
 
 enum Output {
@@ -154,6 +160,68 @@ impl Runtime {
         Ok(receiver)
     }
 
+    #[cfg(feature = "stream-launch")]
+    pub(super) fn local_object(
+        &mut self,
+        owner: u16,
+        defaults: &alloc::collections::BTreeMap<u16, StaticValue>,
+    ) -> Result<Value> {
+        if self.objects.len() >= MAX_OBJECTS {
+            return Err(Error::Budget);
+        }
+        let id = self.objects.len() as u8;
+        self.objects.push(Object::Local {
+            owner,
+            fields: defaults.clone(),
+            base: None,
+        });
+        Ok(Value::Instance(id))
+    }
+    #[cfg(feature = "stream-launch")]
+    pub(super) fn initialize_base(
+        &mut self,
+        receiver: Value,
+        owner: u16,
+        method: usize,
+    ) -> Result<()> {
+        let Object::Local {
+            owner: kind, base, ..
+        } = self.object(receiver)?
+        else {
+            return Err(Bad);
+        };
+        if *kind != owner || base.is_some() {
+            return Err(Bad);
+        }
+        *base = Some(method);
+        Ok(())
+    }
+    #[cfg(feature = "stream-launch")]
+    pub(super) fn clear_reference(
+        &mut self,
+        receiver: Value,
+        owner: u16,
+        field: u16,
+        method: usize,
+    ) -> Result<()> {
+        let Object::Local {
+            owner: kind,
+            fields,
+            base,
+        } = self.object(receiver)?
+        else {
+            return Err(Bad);
+        };
+        if *kind != owner || *base != Some(method) {
+            return Err(Bad);
+        }
+        let cell = fields.get_mut(&field).ok_or(Bad)?;
+        if *cell != StaticValue::Null {
+            return Err(Bad);
+        }
+        *cell = StaticValue::Null;
+        Ok(())
+    }
     fn allocate(&mut self, kind: ObjectKind) -> Result<Value> {
         if self.objects.len() >= MAX_OBJECTS {
             return Err(Error::Budget);
@@ -784,6 +852,28 @@ mod tests {
         ));
         assert!(runtime.invoke(early, Service::Init(kind), &input).is_err());
         receiver
+    }
+    #[cfg(feature = "stream-launch")]
+    #[test]
+    fn inherited_instance_writes_require_declared_owner_receiver_field_and_base() {
+        let mut r = Runtime::new(&Early::default());
+        let defaults = alloc::collections::BTreeMap::from([
+            (1, StaticValue::Null),
+            (2, StaticValue::Boolean(false)),
+        ]);
+        let object = r.local_object(8, &defaults).unwrap();
+        let other = r.local_object(8, &defaults).unwrap();
+        assert_ne!(object, other);
+        assert!(r.clear_reference(object, 8, 1, 37).is_err());
+        assert!(r.initialize_base(object, 9, 37).is_err());
+        r.initialize_base(object, 8, 37).unwrap();
+        assert!(r.initialize_base(object, 8, 37).is_err());
+        assert!(r.clear_reference(other, 8, 1, 37).is_err());
+        assert!(r.clear_reference(object, 8, 1, 38).is_err());
+        assert!(r.clear_reference(object, 9, 1, 37).is_err());
+        assert!(r.clear_reference(object, 8, 2, 37).is_err());
+        assert!(r.clear_reference(object, 8, 3, 37).is_err());
+        r.clear_reference(object, 8, 1, 37).unwrap();
     }
     #[test]
     fn native_properties_have_no_vm_identity_or_host_environment() {

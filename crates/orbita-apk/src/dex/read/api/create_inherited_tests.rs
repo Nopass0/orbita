@@ -196,6 +196,83 @@ pub(in crate::dex::read::api::directory::bootstrap) fn check(
             bytes[at..at + 2].copy_from_slice(old);
         }
     }
+    for (id, mutations) in [
+        (
+            9913,
+            &[
+                (0, 0x0063u16),
+                (1, 957),
+                (3, 22),
+                (5, 2297),
+                (6, 0x011e),
+                (8, 957),
+                (9, 0x1007),
+                (11, 9),
+                (13, 2297),
+                (15, 9910),
+                (16, 1),
+                (17, 0x1007),
+                (18, 0x0069),
+                (19, 957),
+                (20, 0x021e),
+                (21, 0x0328),
+                (22, 0x010d),
+                (23, 0x021e),
+                (24, 0x0127),
+                (25, 0x0111),
+            ][..],
+        ),
+        (
+            9898,
+            &[
+                (0, 0x106e),
+                (1, 9898),
+                (2, 0),
+                (3, 0x1012),
+                (4, 0x005b),
+                (5, 958),
+                (17, 964),
+                (22, 0x0062),
+                (23, 957),
+                (25, 2),
+                (26, 0x000f),
+                (27, 0x1070),
+                (28, 9910),
+                (29, 0),
+                (30, 0x0011),
+            ][..],
+        ),
+    ] {
+        let start = log
+            .methods
+            .iter()
+            .find(|m| m.id == id)
+            .unwrap()
+            .code_offset
+            .unwrap()
+            + 16;
+        for &(pc, word) in mutations {
+            let at = start + 2 * pc;
+            let old = &unit.d.0[at..at + 2];
+            bytes[at..at + 2].copy_from_slice(&word.to_le_bytes());
+            assert!(
+                check(&bytes),
+                "accepted changed singleton word {id} at {pc}"
+            );
+            bytes[at..at + 2].copy_from_slice(old);
+        }
+        if id == 9913 {
+            for i in 0..11 {
+                let at = start + 2 * 26 + i;
+                bytes[at] ^= 1;
+                assert!(
+                    check(&bytes),
+                    "accepted changed monitor protection byte {i}"
+                );
+                bytes[at] ^= 1;
+            }
+        }
+    }
     let start = log.method("<clinit>", "()V").unwrap().code_offset.unwrap() + 16;
     for (pc, word) in [
         (0, 0x2012u16),

@@ -8,14 +8,22 @@ pub(super) struct Log {
     pub(super) calls: usize,
     steps: usize,
     cells: BTreeMap<u16, StaticValue>,
+    pub(super) lock: core::sync::atomic::AtomicBool,
     writes: Vec<u16>,
     returned: Option<usize>,
 }
 
 impl Log {
+    pub(super) fn instance(&self, body: &Inherited) -> Result<Value> {
+        match self.cells.get(&body.logging.instance) {
+            Some(StaticValue::Null) => Ok(Value::Int(0)),
+            _ => Err(Bad),
+        }
+    }
     pub(super) fn validate(&self, body: &Inherited) -> Result<()> {
         let class = &body.logging;
-        if self.calls == 0
+        if self.lock.load(core::sync::atomic::Ordering::Acquire)
+            || self.calls == 0
             || self.calls > self.steps
             || self.returned != Some(body.logger()?.ops.len())
             || self.cells.len() != class.fields.len()
