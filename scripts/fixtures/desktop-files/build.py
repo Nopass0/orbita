@@ -27,7 +27,11 @@ def package_disk(disk: Path, images: dict[str, bytes]) -> dict[str, str]:
     def run(*command):
         subprocess.run(command, cwd=disk.parent, check=True, timeout=40, env=env)
 
-    run("mformat", "-C", "-i", disk, "-N", "0x20000101", "-T", "8192", "-c", "1", "::")
+    # mformat 4.0.43 with -C writes variable bytes in the unused last sector.
+    # Create a zero-filled file ourselves and let mformat initialize only FAT.
+    with disk.open("xb") as target:
+        target.truncate(4 * MIB)
+    run("mformat", "-i", disk, "-N", "0x20000101", "-T", "8192", "-c", "1", "::")
     run("mmd", "-i", disk, "::/pkg")
     checksums = {}
     for image, data in images.items():

@@ -50,12 +50,24 @@ class DesktopDiskTest(unittest.TestCase):
             self.assertEqual(data[root:root + 11], b"PKG        ")
             self.assertEqual(data[root + 14:root + 18], b"\x00\x00\x21\x28")
             self.assertEqual(data[root + 22:root + 26], b"\x00\x00\x21\x28")
+            for disk in disks:
+                self.assertEqual(disk[-sector:], bytes(sector))
             self.assertTrue(disks[0] == disks[1])
 
     def test_command_disk_still_rejects_a_changed_file(self):
-        with (patch("subprocess.run"), patch("subprocess.check_output", return_value=b"bad"),
+        with (TemporaryDirectory() as tmp, patch("subprocess.run"),
+              patch("subprocess.check_output", return_value=b"bad"),
               self.assertRaisesRegex(ValueError, "package round-trip failed")):
-            self.package(Path("disk.img"), {"winhome.exe": b"expected"})
+            self.package(Path(tmp) / "disk.img", {"winhome.exe": b"expected"})
+
+    def test_command_disk_never_reuses_an_existing_file(self):
+        with TemporaryDirectory() as tmp, patch("subprocess.run") as run:
+            disk = Path(tmp) / "disk.img"
+            disk.write_bytes(b"existing")
+            with self.assertRaises(FileExistsError):
+                self.package(disk, {})
+            run.assert_not_called()
+            self.assertEqual(disk.read_bytes(), b"existing")
 
 
 class DesktopFilesTest(unittest.TestCase):
