@@ -764,7 +764,10 @@ class Pairs(unittest.TestCase):
         abi = tomllib.loads((root / "crates/orbita-linux-abi/Cargo.toml").read_text())["features"]
         flag = "desktop-tcp-pair"
         reference = "desktop-usb-tcp128"
-        self.assertEqual(kernel["desktop-usb-release"], ["desktop-usb-tcp256", "desktop-tcp-cache"])
+        self.assertEqual(kernel["desktop-usb-scan"], ["desktop-usb-tcp256", "desktop-tcp-cache"])
+        self.assertEqual(kernel["desktop-usb-release"], [
+            "desktop-usb-scan", "desktop-tcp-slices", "desktop-usb-hold"])
+        self.assertEqual(kernel["desktop-reopen-profile"], ["desktop-tcp-reopen"])
         self.assertEqual(kernel["desktop-usb-tcp256"], [reference, "desktop-tcp-quad"])
         self.assertIn(flag, kernel[reference])
         self.assertEqual(kernel[flag], ["desktop-r128", "orbita-linux-abi/source-tcp-pair"])
@@ -800,7 +803,7 @@ class Pairs(unittest.TestCase):
         self.assertIn("cargo desktop-usb-tcp128 --features desktop-tcp-reuse", build)
         self.assertIn("--efi target/desktop-files-tcp-pair.efi --reuse-efi target/desktop-files-tcp-reuse.efi", trial)
         self.assertIn("policies=(pair reuse)", trial)
-        self.assertNotIn("desktop-usb-hold", kernel["desktop-usb-release"])
+        self.assertNotIn("desktop-usb-hold", kernel["desktop-usb-scan"])
         self.assertEqual(kernel["desktop-usb-hold"], ["desktop-usb-files"])
         self.assertIn("cargo desktop-usb-tcp128 --features desktop-usb-hold", build)
         self.assertIn("--efi target/desktop-files-tcp-pair.efi --hold-efi target/desktop-files-tcp-hold.efi", trial)
@@ -814,17 +817,17 @@ class Pairs(unittest.TestCase):
         self.assertIn("policies=(recent slices)", trial)
         self.assertIn("--slices-efi target/desktop-files-tcp-slices.efi", trial)
         for policy in ("slices", "reopen"):
-            self.assertIn(f"cargo desktop-usb --features desktop-tcp-{policy},desktop-usb-hold", build)
+            self.assertIn(f"cargo desktop-usb-scan --features desktop-tcp-{policy},desktop-usb-hold,desktop-reopen-profile", build)
         self.assertIn("--recent-efi target/desktop-files-tcp-recent.efi", trial)
-        self.assertIn("features=desktop-tcp-reopen", build)
+        self.assertIn("features=desktop-tcp-reopen,desktop-reopen-profile", build)
         self.assertIn("features+=,desktop-usb-hold", build)
-        self.assertNotIn("desktop-usb-hold", kernel["desktop-usb-release"])
-        self.assertIn("cargo desktop-usb --features desktop-usb-profile,desktop-tcp-work", build)
+        self.assertNotIn("desktop-usb-hold", kernel["desktop-usb-scan"])
+        self.assertIn("cargo desktop-usb-scan --features desktop-usb-profile,desktop-tcp-work", build)
         self.assertIn("protected-file-quad,protected-file-work", build)
         self.assertIn("source-tcp-cache,source-tcp-work", build)
         self.assertNotIn("desktop-usb-work", kernel["desktop-usb-release"])
-        self.assertIn("cargo desktop-usb --features desktop-usb-work\n", build)
-        self.assertIn("cargo desktop-usb --features desktop-tcp-burst,desktop-usb-work\n", build)
+        self.assertIn("cargo desktop-usb-scan --features desktop-usb-work\n", build)
+        self.assertIn("cargo desktop-usb-scan --features desktop-tcp-burst,desktop-usb-work\n", build)
         self.assertIn("target/desktop-files-tcp-burst.efi --measure-work)", trial)
         self.assertNotIn("desktop-tcp-work", kernel["desktop-usb-release"])
         self.assertEqual(kernel["desktop-tcp-work"], [flag, "orbita-linux-abi/source-tcp-work"])
@@ -833,6 +836,8 @@ class Pairs(unittest.TestCase):
         aliases = tomllib.loads((root / ".cargo/config.toml").read_text())["alias"]
         common = aliases["desktop-usb"].split()[-1].split(",")
         self.assertEqual(common.pop(), "desktop-usb-release")
+        self.assertEqual(aliases["desktop-usb-scan"],
+                         aliases["desktop-usb"].replace("desktop-usb-release", "desktop-usb-scan"))
         self.assertEqual(aliases[reference], aliases["desktop-usb"].replace("desktop-usb-release", reference))
         expected = common + [f for f in kernel[reference] if f != flag]
         self.assertIn('if [[ "$RELEASE_PAIR" == files-tcp-pair ]]; then', build)
@@ -879,7 +884,7 @@ class Pairs(unittest.TestCase):
         self.assertEqual(kernel["desktop-tcp-cache"], ["desktop-tcp-quad", "desktop-tcp-reuse",
                                                        "orbita-linux-abi/source-tcp-cache"])
         self.assertEqual(abi["source-tcp-cache"], ["source-tcp-reuse", "source-tcp-quad"])
-        self.assertRegex(build, r"cargo desktop-usb\n +cp target/x86_64-orbita-uefi/release/"
+        self.assertRegex(build, r"cargo desktop-usb-scan\n +cp target/x86_64-orbita-uefi/release/"
                          r"orbita-kernel\.efi target/desktop-files-tcp-cache\.efi\n")
         self.assertIn("--efi target/desktop-files-tcp-quad.efi --cache-efi "
                       "target/desktop-files-tcp-cache.efi", trial)

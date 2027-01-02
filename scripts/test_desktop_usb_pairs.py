@@ -28,7 +28,9 @@ class Pairs(unittest.TestCase):
         profile = "desktop-usb-release"
         reference = "desktop-usb-tcp128"
         quad = "desktop-usb-tcp256"
-        self.assertEqual(kernel[profile], [quad, "desktop-tcp-cache"])
+        scan = "desktop-usb-scan"
+        self.assertEqual(kernel[scan], [quad, "desktop-tcp-cache"])
+        self.assertEqual(kernel[profile], [scan, "desktop-tcp-slices", "desktop-usb-hold"])
         self.assertEqual(kernel[quad], [reference, "desktop-tcp-quad"])
         self.assertEqual(kernel[reference], [cases.FAST, "desktop-r128-seq", "desktop-worker-series",
                                            "desktop-tcp-pair", "desktop-usb-pair-port"])
@@ -51,12 +53,18 @@ class Pairs(unittest.TestCase):
         previous = closure(kernel[reference])
         self.assertEqual(previous - control, {extra, "desktop-usb-port"})
         self.assertFalse(control - previous)
-        # A normal build changes the consent scan alone. It still avoids
-        # preload tables, benchmarks, guest logs and archive-wide quads.
+        # Frozen controls never include the release's short retention.
+        self.assertTrue(closure([scan]).isdisjoint({"desktop-usb-hold", "desktop-tcp-reopen"}))
+        self.assertEqual(closure(kernel[profile]) - closure(kernel[scan]), {
+            scan, "desktop-tcp-reopen", "desktop-tcp-slices", "desktop-usb-hold",
+            "orbita-linux-abi/source-tcp-reopen", "orbita-linux-abi/source-tcp-slices"})
+        self.assertTrue(closure([profile]).isdisjoint({
+            "desktop-reopen-profile", "desktop-usb-profile", "desktop-usb-work",
+            "desktop-tcp-meter", "desktop-tcp-pages", "test-kit"}))
         self.assertEqual(closure(kernel[quad]) - previous, {
             reference, "desktop-tcp-quad", "orbita-hw/protected-read-quad",
             "orbita-fs/protected-file-quad", "orbita-linux-abi/source-tcp-quad"})
-        self.assertEqual(closure(kernel[profile]) - closure(kernel[quad]), {
+        self.assertEqual(closure(kernel[scan]) - closure(kernel[quad]), {
             quad, "desktop-tcp-cache", "desktop-tcp-reuse",
             "orbita-linux-abi/source-tcp-cache", "orbita-linux-abi/source-tcp-reuse"})
         self.assertNotIn("desktop-tcp-cache", closure([quad]))

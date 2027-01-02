@@ -280,7 +280,7 @@ jobs:
               control=v8-browser,v8-inline-url,desktop-screenshots,package-pipeline,desktop-usb-fast,desktop-r128-seq,desktop-worker-series,desktop-usb-pair-port
               RUSTFLAGS="-D warnings" cargo kernel --locked --no-default-features --features "$control"
             else
-              RUSTFLAGS="-D warnings" cargo desktop-usb
+              RUSTFLAGS="-D warnings" cargo desktop-usb-scan
             fi
             cp target/x86_64-orbita-uefi/release/orbita-kernel.efi target/desktop-files-tcp.efi
           fi
@@ -306,16 +306,16 @@ jobs:
               wayland::native::online:: sockets::client:: profile::tests::public_tcp \
               store::desktop::file::reuse:: memory::desktop::tests::file::
             if [[ "$RELEASE_PAIR" == files-tcp-slices || "$RELEASE_PAIR" == files-tcp-sealed ]]; then
-              RUSTFLAGS="-D warnings" cargo desktop-usb --features desktop-tcp-reopen,desktop-usb-hold
+              RUSTFLAGS="-D warnings" cargo desktop-usb-scan --features desktop-tcp-reopen,desktop-usb-hold,desktop-reopen-profile
               cp target/x86_64-orbita-uefi/release/orbita-kernel.efi target/desktop-files-tcp-recent.efi
             elif [[ "$RELEASE_PAIR" == files-tcp-burst ]]; then
-              RUSTFLAGS="-D warnings" cargo desktop-usb --features desktop-usb-work
+              RUSTFLAGS="-D warnings" cargo desktop-usb-scan --features desktop-usb-work
               cp target/x86_64-orbita-uefi/release/orbita-kernel.efi target/desktop-files-tcp-cache.efi
             elif [[ "$RELEASE_PAIR" == files-tcp-quad-work ]]; then
-              RUSTFLAGS="-D warnings" cargo desktop-usb --features desktop-usb-profile
+              RUSTFLAGS="-D warnings" cargo desktop-usb-scan --features desktop-usb-profile
               cp target/x86_64-orbita-uefi/release/orbita-kernel.efi target/desktop-files-tcp-cache.efi
             elif [[ "$RELEASE_PAIR" == files-tcp-512k || "$RELEASE_PAIR" == files-tcp-balance || "$RELEASE_PAIR" == files-tcp-progress || "$RELEASE_PAIR" == files-tcp-archive || "$RELEASE_PAIR" == files-tcp-memory || "$RELEASE_PAIR" == files-tcp-reopen || "$RELEASE_PAIR" == files-tcp-recent ]]; then
-              RUSTFLAGS="-D warnings" cargo desktop-usb
+              RUSTFLAGS="-D warnings" cargo desktop-usb-scan
               cp target/x86_64-orbita-uefi/release/orbita-kernel.efi target/desktop-files-tcp-cache.efi
             elif [[ "$RELEASE_PAIR" == files-tcp-quad-cpu || "$RELEASE_PAIR" == files-tcp-cache ]]; then
               RUSTFLAGS="-D warnings" cargo desktop-usb-tcp256
@@ -328,51 +328,51 @@ jobs:
             if [[ "$RELEASE_PAIR" == files-tcp-burst ]]; then
               cargo test --locked -p orbita-linux-abi --lib --features "desktop-profile,source-desktop-volume,source-system,private-fork,source-r128-seq,worker-series,source-tcp-cache" -- \
                 wayland::native::online::
-              RUSTFLAGS="-D warnings" cargo desktop-usb --features desktop-tcp-burst,desktop-usb-work
+              RUSTFLAGS="-D warnings" cargo desktop-usb-scan --features desktop-tcp-burst,desktop-usb-work
               cp target/x86_64-orbita-uefi/release/orbita-kernel.efi target/desktop-files-tcp-burst.efi
             elif [[ "$RELEASE_PAIR" == files-tcp-quad-work ]]; then
               cargo test --locked -p orbita-fs --lib --features protected-file-quad,protected-file-work -- fat::frozen memory::source
               cargo test --locked -p orbita-linux-abi --lib --features "desktop-profile,source-desktop-volume,source-system,private-fork,source-r128-seq,worker-series,source-tcp-cache,source-tcp-work" -- \
                 wayland::native::online:: store::desktop::file::reuse::
-              RUSTFLAGS="-D warnings" cargo desktop-usb --features desktop-usb-profile,desktop-tcp-work
+              RUSTFLAGS="-D warnings" cargo desktop-usb-scan --features desktop-usb-profile,desktop-tcp-work
               cp target/x86_64-orbita-uefi/release/orbita-kernel.efi target/desktop-files-tcp-quadwork.efi
             elif [[ "$RELEASE_PAIR" == files-tcp-memory ]]; then
               cargo test --locked -p orbita-linux-abi --lib --features "desktop-profile,source-desktop-volume,source-system,private-fork,source-r128-seq,worker-series,source-cache-r256" -- \
                 memory::desktop::tests::file::pair::
-              RUSTFLAGS="-D warnings" cargo desktop-usb --features desktop-cache-r256
+              RUSTFLAGS="-D warnings" cargo desktop-usb-scan --features desktop-cache-r256
               cp target/x86_64-orbita-uefi/release/orbita-kernel.efi target/desktop-files-tcp-memory.efi
             elif [[ "$RELEASE_PAIR" == files-tcp-archive ]]; then
-              RUSTFLAGS="-D warnings" cargo desktop-usb --features desktop-tcp-archive
+              RUSTFLAGS="-D warnings" cargo desktop-usb-scan --features desktop-tcp-archive
               cp target/x86_64-orbita-uefi/release/orbita-kernel.efi target/desktop-files-tcp-archive.efi
             elif [[ "$RELEASE_PAIR" == files-tcp-slices ]]; then
               cargo test --locked -p orbita-linux-abi --lib --features "desktop-profile,source-desktop-volume,source-system,private-fork,source-r128-seq,worker-series,source-tcp-slices" -- \
                 wayland::native::reopen:: wayland::native::online:: store::desktop::file::reuse::
-              RUSTFLAGS="-D warnings" cargo desktop-usb --features desktop-tcp-slices,desktop-usb-hold
+              RUSTFLAGS="-D warnings" cargo desktop-usb-scan --features desktop-tcp-slices,desktop-usb-hold,desktop-reopen-profile
               cp target/x86_64-orbita-uefi/release/orbita-kernel.efi target/desktop-files-tcp-slices.efi
             elif [[ "$RELEASE_PAIR" == files-tcp-reopen || "$RELEASE_PAIR" == files-tcp-recent ]]; then
               cargo test --locked -p orbita-linux-abi --lib --features "desktop-profile,source-desktop-volume,source-system,private-fork,source-r128-seq,worker-series,source-tcp-reopen" -- \
                 wayland::native::reopen:: wayland::native::online:: store::desktop::file::reuse::
-              features=desktop-tcp-reopen
+              features=desktop-tcp-reopen,desktop-reopen-profile
               if [[ "$RELEASE_PAIR" == files-tcp-recent ]]; then
                 features+=,desktop-usb-hold
               fi
-              RUSTFLAGS="-D warnings" cargo desktop-usb --features "$features"
+              RUSTFLAGS="-D warnings" cargo desktop-usb-scan --features "$features"
               cp target/x86_64-orbita-uefi/release/orbita-kernel.efi "target/desktop-$RELEASE_PAIR.efi"
             elif [[ "$RELEASE_PAIR" == files-tcp-progress ]]; then
-              RUSTFLAGS="-D warnings" cargo desktop-usb --features desktop-tcp-progress
+              RUSTFLAGS="-D warnings" cargo desktop-usb-scan --features desktop-tcp-progress
               cp target/x86_64-orbita-uefi/release/orbita-kernel.efi target/desktop-files-tcp-progress.efi
             elif [[ "$RELEASE_PAIR" == files-tcp-balance ]]; then
               cargo test --locked -p orbita-linux-abi --lib --features "desktop-profile,source-desktop-volume,source-system,private-fork,source-r128-seq,worker-balance,source-tcp-cache" -- \
                 wayland::tests::startup::budget:: wayland::native::online::
-              RUSTFLAGS="-D warnings" cargo desktop-usb --features desktop-worker-balance
+              RUSTFLAGS="-D warnings" cargo desktop-usb-scan --features desktop-worker-balance
               cp target/x86_64-orbita-uefi/release/orbita-kernel.efi target/desktop-files-tcp-balance.efi
             elif [[ "$RELEASE_PAIR" == files-tcp-512k ]]; then
-              RUSTFLAGS="-D warnings" cargo desktop-usb --features desktop-tcp-512k
+              RUSTFLAGS="-D warnings" cargo desktop-usb-scan --features desktop-tcp-512k
               cp target/x86_64-orbita-uefi/release/orbita-kernel.efi target/desktop-files-tcp-512k.efi
             elif [[ "$RELEASE_PAIR" == files-tcp-cache ]]; then
               cargo test --locked -p orbita-linux-abi --lib --features "desktop-profile,source-desktop-volume,source-system,private-fork,source-r128-seq,worker-series,source-tcp-cache" -- \
                 wayland::native::online:: store::desktop::file::reuse:: memory::desktop::tests::file::
-              RUSTFLAGS="-D warnings" cargo desktop-usb
+              RUSTFLAGS="-D warnings" cargo desktop-usb-scan
               cp target/x86_64-orbita-uefi/release/orbita-kernel.efi target/desktop-files-tcp-cache.efi
             elif [[ "$RELEASE_PAIR" == files-tcp-quad-cpu ]]; then
               RUSTFLAGS="-D warnings" cargo desktop-usb-tcp256 --features desktop-sha-admission

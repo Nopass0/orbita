@@ -29,9 +29,11 @@ desktop-usb-files = [
 desktop-usb-fast = [
     "desktop-usb-files", "desktop-owner-gdtr", "desktop-private-fork", "desktop-media-gdtr",
 ]
-# Reuse the bytes of the consented identity scan until the first frame,
-# only while enough heap remains. Never retain a launch or network grant.
-desktop-usb-release = ["desktop-usb-tcp256", "desktop-tcp-cache"]
+# Keep immutable data briefly for one offline reopen. Never retain a
+# process, private pages, handles, user input or permission to use TCP.
+desktop-usb-release = ["desktop-usb-scan", "desktop-tcp-slices", "desktop-usb-hold"]
+# Fixed control with transient scan bytes only until the first frame.
+desktop-usb-scan = ["desktop-usb-tcp256", "desktop-tcp-cache"]
 # A fixed 256 KiB control without retention for same-revision trials.
 desktop-usb-tcp256 = ["desktop-usb-tcp128", "desktop-tcp-quad"]
 # Freeze the 128 KiB control for same-revision comparisons, including
@@ -184,6 +186,8 @@ desktop-cache-r256 = ["desktop-tcp-cache", "desktop-r128-seq", "orbita-linux-abi
 # One offline reopen from touched immutable blocks of an accepted first frame.
 desktop-tcp-reopen = ["desktop-tcp-cache", "orbita-linux-abi/source-tcp-reopen"]
 desktop-tcp-slices = ["desktop-tcp-reopen", "orbita-linux-abi/source-tcp-slices"]
+# Report retention and expiry only in controlled comparisons.
+desktop-reopen-profile = ["desktop-tcp-reopen"]
 desktop-tcp-cache = ["desktop-tcp-quad", "desktop-tcp-reuse", "orbita-linux-abi/source-tcp-cache"]
 # Only the authorized program file can issue an eight-buffer command.
 desktop-tcp-512k = [

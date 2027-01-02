@@ -366,7 +366,8 @@ class Summary(unittest.TestCase):
         manifest = Path(__file__).resolve().parents[1] / "crates/orbita-kernel/Cargo.toml"
         kernel = tomllib.loads(manifest.read_text())["features"]
         self.assertEqual(kernel[feature], ["desktop-r128", "desktop-usb-port"])
-        self.assertIn("desktop-usb-tcp256", kernel[cases.RELEASE])
+        self.assertIn("desktop-usb-scan", kernel[cases.RELEASE])
+        self.assertIn("desktop-usb-tcp256", kernel["desktop-usb-scan"])
         self.assertIn("desktop-usb-tcp128", kernel["desktop-usb-tcp256"])
         self.assertEqual(cases.BEFORE_PORT.split(",") + [feature], kernel["desktop-usb-tcp128"])
         self.assertNotIn(feature, kernel[cases.FAST])
@@ -423,7 +424,9 @@ class Summary(unittest.TestCase):
             self.assertFalse(cases.valid_sample(name, {"--fast-seq-worker"}, run=True, full=True, profile=False))
         crates = Path(__file__).resolve().parents[1] / "crates"
         kernel = tomllib.loads((crates / "orbita-kernel/Cargo.toml").read_text())["features"]
-        self.assertEqual(kernel[cases.RELEASE], ["desktop-usb-tcp256", "desktop-tcp-cache"])
+        self.assertEqual(kernel[cases.RELEASE], [
+            "desktop-usb-scan", "desktop-tcp-slices", "desktop-usb-hold"])
+        self.assertEqual(kernel["desktop-usb-scan"], ["desktop-usb-tcp256", "desktop-tcp-cache"])
         self.assertEqual(kernel["desktop-usb-tcp256"], ["desktop-usb-tcp128", "desktop-tcp-quad"])
         self.assertEqual(kernel["desktop-usb-tcp128"], [
             cases.FAST, "desktop-r128-seq", "desktop-worker-series", "desktop-tcp-pair",
