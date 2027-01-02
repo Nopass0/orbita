@@ -1,10 +1,9 @@
 """No runtime instrumentation, paths or tasks of the host are necessary."""
-import base64
 import copy
 import json
 from pathlib import Path
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, call, patch
 
 from discord_linux import guest, processes, run
 
@@ -15,7 +14,7 @@ def contents(group, label, count=1, dropped=0):
 
 
 def receipt(data):
-    return b"LINUX1 " + base64.b64encode(json.dumps(data).encode()) + b" \n"
+    return b"LINUX1 " + guest.encode_result(data) + b" \n"
 
 
 def example():
@@ -49,7 +48,7 @@ class ProcessChecks(unittest.TestCase):
                 self.assertNotIn("argv", rule)
                 self.assertNotIn("*", rule)
                 self.assertLess(len(rule), 512)
-                if group == "leader" and label != "probe":
+                if group in processes.PRIMARY and label != "probe":
                     self.assertIn("common_pid == 123456", rule)
                 raw = contents(group, label, 70000)
                 self.assertEqual(processes.counts(group, raw), {label: 65535})
@@ -60,6 +59,46 @@ class ProcessChecks(unittest.TestCase):
         self.assertNotIn("ustring", processes.rule("loaded", "reporter"))
         with self.assertRaises(ValueError):
             processes.rule("leader", "tasks", 1)
+
+    def test_primary_socket_counts_are_only_entry_categories_and_require_a_leader(self):
+        for group, (_, labels) in processes.IPC.items():
+            self.assertIn("common_pid == 1", processes.rule(group, "probe"))
+            for label in labels:
+                with self.assertRaises(ValueError):
+                    processes.rule(group, label)
+                rule = processes.rule(group, label, 123456)
+                for expr in ("optval", "optlen", "usockvec", "fd", "address", "ustring"):
+                    self.assertNotIn(expr, rule)
+        route = processes.rule("socket", "route", 123456)
+        self.assertIn("family == 16 && protocol == 0", route)
+        self.assertNotIn("protocol", processes.rule("socket", "netlink", 123456))
+        pair = processes.rule("pair", "seqpacket", 123456)
+        self.assertIn("family == 1", pair)
+        for flags in (0, 2048, 524288, 526336):
+            self.assertIn(f"type == {flags + 5}", pair)
+        self.assertIn("level == 1 && optname == 16", processes.rule("cred", "passcred", 123456))
+        data = example()
+        data["processes"]["samples"]["last"][2]["socket"][0] -= 1
+        with self.assertRaises(ValueError):
+            run.checked(receipt(data), "files_crashpad")
+
+    def test_socket_calibration_uses_only_closed_local_endpoints(self):
+        left, right = MagicMock(), MagicMock()
+        with (patch.object(guest.socket, "socket") as create,
+              patch.object(guest.socket, "socketpair", return_value=(left, right)) as pair):
+            for group in processes.IPC:
+                self.assertTrue(guest.calibration(group))
+            self.assertEqual(create.call_args_list, [
+                call(guest.socket.AF_UNIX, guest.socket.SOCK_DGRAM),
+                call(guest.socket.AF_UNIX, guest.socket.SOCK_STREAM),
+            ])
+            pair.assert_called_once_with(guest.socket.AF_UNIX, guest.socket.SOCK_SEQPACKET)
+            left.__exit__.assert_called_once()
+            right.__exit__.assert_called_once()
+            self.assertEqual(create.return_value.__exit__.call_count, 2)
+            probe = create.return_value.__enter__.return_value
+            probe.setsockopt.assert_called_once_with(guest.socket.SOL_SOCKET, guest.socket.SO_PASSCRED, 1)
+            self.assertEqual(len(probe.method_calls), 1)
 
     def test_profile_uses_only_literal_names_and_excludes_init_checks(self):
         self.assertIn("sig < 1 || sig > 64", processes.rule("signals", "invalid"))
@@ -102,7 +141,9 @@ class ProcessChecks(unittest.TestCase):
             read.side_effect = lambda group: {"probe": 1}
             watcher = processes.Observer(lambda program: program == "/usr/bin/true", lambda _: True)
             self.assertEqual(watcher.status["leader"], "setup_failed")
-            watcher.arm("leader", 123456)
+            for group in processes.PRIMARY:
+                self.assertEqual(watcher.status[group], "setup_failed")
+                watcher.arm(group, 123456)
             self.assertEqual(set(watcher.status.values()), {"observed"})
             read.side_effect = lambda group: dict.fromkeys(("probe", *processes.EVENTS[group][1]), 1)
             watcher.sample("armed", lambda: 0)
@@ -161,6 +202,6 @@ class ProcessChecks(unittest.TestCase):
             result, frame = guest.observe(None, {}, True, watcher, 42, launches)
             self.assertEqual(result["exit_code"], 1)
             self.assertFalse(frame)
-            launches.arm.assert_called_once_with("leader", 123456)
+            self.assertEqual(launches.arm.call_args_list, [call(group, 123456) for group in processes.PRIMARY])
             self.assertEqual([call.args[0] for call in launches.sample.call_args_list],
                              ["armed", "app_archive", "last"])

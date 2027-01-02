@@ -174,6 +174,19 @@ def counters(text, call):
 
 
 def calibration(call):
+    # No external address, bind, connection, payload, or client descriptor.
+    # Only anonymous local sockets, each closed before the actual test.
+    if call == "socket":
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM):
+            return True
+    if call == "pair":
+        left, right = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        with left, right:
+            return True
+    if call == "cred":
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:
+            stream.setsockopt(socket.SOL_SOCKET, socket.SO_PASSCRED, 1)
+            return True
     # PID 1 touches only a pinned public file before installing the IN_OPEN
     # watches. Raw calls avoid glibc changing which stat interface it uses.
     kernel = ctypes.CDLL(None, use_errno=True)
@@ -424,6 +437,11 @@ def session(channel):
     raise RuntimeError("private session failed")
 
 
+def encode_result(result):
+    # Keep the same 4096-byte payload limit even at saturated counters.
+    return base64.b64encode(json.dumps(result, separators=(",", ":")).encode())
+
+
 def run_probe(program):
     try:
         return subprocess.run([program], env=ENV, stdout=subprocess.DEVNULL, timeout=3,
@@ -443,7 +461,8 @@ def observe(channel, env, jitless, watcher, home, launches=None):
 
     process = spawn(args, env, ROOT)
     if launches is not None:
-        launches.arm("leader", process.pid)
+        for group in processes.PRIMARY:
+            launches.arm(group, process.pid)
         launches.sample("armed", elapsed)
     while True:
         ms = elapsed()
@@ -519,7 +538,7 @@ def boot():
                 result["layout"] = layout
     except Exception:
         result, picture = {"failure": step}, b""
-    data = b"LINUX1 " + base64.b64encode(json.dumps(result).encode())
+    data = b"LINUX1 " + encode_result(result)
     data += b" " + base64.b64encode(picture) + b"\n"
     while data:
         data = data[os.write(port, data):]

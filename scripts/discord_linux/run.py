@@ -100,6 +100,8 @@ def process_samples(raw, report):
                     and all(type(n) is int and prior.get((key, i), 0) <= n <= 65535
                             for i, n in enumerate(counts)))
             item[key] = dict(zip(labels, counts, strict=True))
+            if key == "socket":
+                require(item[key]["route"] <= item[key]["netlink"])
             prior.update({(key, i): n for i, n in enumerate(counts)})
     return dict(status=status, samples=result)
 

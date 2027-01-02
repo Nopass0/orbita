@@ -30,7 +30,17 @@ PROFILE_FILES = {
     "cache": PROFILE + "Cache",
 }
 PROFILE_CALLS = ("openat", "statx")
+# These three syscall groups are armed only for the original thread.
+# No argument other than the protocol constants is inspected. In
+# particular, never inspect the recipient, peer, descriptor or option data.
+IPC = {
+    "socket": ("syscalls/sys_enter_socket", ("netlink", "route")),
+    "pair": ("syscalls/sys_enter_socketpair", ("seqpacket",)),
+    "cred": ("syscalls/sys_enter_setsockopt", ("passcred",)),
+}
+PRIMARY = ("leader", *IPC)
 EVENTS = {
+    **IPC,
     "requested": ("syscalls/sys_enter_execve", tuple(TARGETS)),
     "loaded": ("sched/sched_process_exec", tuple(TARGETS)),
     "signals": ("syscalls/sys_enter_rt_sigaction", ("kill", "stop", "invalid")),
@@ -65,6 +75,23 @@ def rule(group, label, leader=None):
             condition = "common_pid != 1 && (sig < 1 || sig > 64)"
         else:
             condition = f"common_pid != 1 && act != 0 && sig == {9 if label == 'kill' else 19}"
+    elif group in IPC:
+        if label != "probe" and (type(leader) is not int or leader <= 1):
+            raise ValueError("missing primary task")
+        condition = "common_pid == 1" if label == "probe" else f"common_pid == {leader}"
+        if group == "socket":
+            # Calibrate only with a local datagram socket in the guest.
+            if label == "probe":
+                condition += " && family == 1 && (type == 2 || type == 524290)"
+            else:
+                condition += " && family == 16"
+                if label == "route":
+                    condition += " && protocol == 0"
+        elif group == "pair":
+            # SOCK_SEQPACKET alone or with SOCK_NONBLOCK and/or SOCK_CLOEXEC.
+            condition += " && family == 1 && (type == 5 || type == 2053 || type == 524293 || type == 526341)"
+        else:
+            condition += " && level == 1 && optname == 16"
     elif label == "probe":
         condition = "common_pid == 1"
     else:
@@ -123,11 +150,11 @@ class Observer:
         for group, state in self.status.items():
             if state == "probe_failed":
                 try:
-                    if group in PROFILE_CALLS and (calibrate is None or not calibrate(group)):
+                    if group in (*PROFILE_CALLS, *IPC) and (calibrate is None or not calibrate(group)):
                         continue
                     if read(group) == {"probe": 1}:
                         self.status[group] = "setup_failed"
-                        if group != "leader":
+                        if group not in PRIMARY:
                             self.arm(group)
                 except (ValueError, OSError):
                     pass
