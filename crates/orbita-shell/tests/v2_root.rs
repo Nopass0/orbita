@@ -248,3 +248,110 @@ fn only_a_complete_single_slot_is_eligible() {
     let layout = select(&p, &start).unwrap();
     assert_eq!(v2_fixed::single(layout, &p), None);
 }
+
+#[test]
+fn win64_console_uses_only_the_separate_sparse_policy() {
+    use orbita_compat::Task;
+    let shell = prepare(&ordinary_shell());
+    for raw in [
+        include_bytes!("../../orbita-compat/tests/examples/hello.exe").as_slice(),
+        include_bytes!("../../orbita-compat/tests/examples/reader.exe").as_slice(),
+    ] {
+        let task = Task::new("console.exe", raw.to_vec(), &[]).unwrap();
+        let program = task.native_program().unwrap().unwrap();
+        let serialized = native::image::import(raw).unwrap();
+        let stored = native::image::read(&serialized).unwrap();
+        for image in [&program, &stored] {
+            assert_eq!(select(image, &shell), None);
+            let layout = v2_root::select_windows(image, &shell).unwrap();
+            assert_eq!(layout, Layout::Sparse);
+            assert_eq!(v2_fixed::single(layout, image), None);
+        }
+    }
+}
+
+#[test]
+fn win64_policy_excludes_dialogs_ia32_and_both_linux_layouts() {
+    use orbita_compat::Task;
+    let start = prepare(&ordinary_shell());
+    let refuses = |program: &native::Program<'_>| {
+        assert_eq!(v2_root::select_windows(program, &start), None);
+    };
+    let gui = Task::new(
+        "window.exe",
+        include_bytes!("../../orbita-compat/tests/examples/window.exe").to_vec(),
+        &[],
+    )
+    .unwrap()
+    .with_window()
+    .unwrap();
+    refuses(&gui.native_window().unwrap().unwrap());
+    let short = Task::new(
+        "short.exe",
+        include_bytes!("../../orbita-compat/tests/examples/hello32.exe").to_vec(),
+        &[],
+    )
+    .unwrap();
+    refuses(&short.native_ia32().unwrap().unwrap());
+    for (kind, addr) in [(1, 0x400000), (2, 0)] {
+        refuses(&native::image::read(&image(kind, addr, 4096)).unwrap());
+    }
+}
+
+#[test]
+fn win64_review_requires_one_unprivileged_owner() {
+    let raw = include_bytes!("../../orbita-compat/tests/examples/hello.exe");
+    let program = native::Program::parse(raw).unwrap();
+    let accepts = |s: &Startup| v2_root::select_windows(&program, s).is_some();
+    for uid in [0, 1, 999, 1000, 1001, u32::MAX - 1, u32::MAX] {
+        let mut start = Startup::new("test.exe", [], [])
+            .unwrap()
+            .with_identity(uid, uid);
+        assert!(!accepts(&start));
+        start.bounding_capabilities = 0;
+        assert_eq!(accepts(&start), (1000..u32::MAX).contains(&uid));
+    }
+    let edits: &[fn(&mut Startup)] = &[
+        |s| s.pid = 0,
+        |s| s.uid += 1,
+        |s| s.real_uid += 1,
+        |s| s.saved_uid += 1,
+        |s| s.gid += 1,
+        |s| s.real_gid += 1,
+        |s| s.saved_gid += 1,
+        |s| s.capabilities = 1,
+        |s| s.effective_capabilities = 2,
+        |s| s.inheritable_capabilities = 4,
+        |s| s.bounding_capabilities = 8,
+        |s| s.ambient_capabilities = 16,
+    ];
+    for edit in edits {
+        let mut start = prepare(&ordinary_shell());
+        edit(&mut start);
+        assert!(!accepts(&start));
+    }
+}
+
+#[test]
+fn win64_page_budget_includes_the_whole_zero_tail() {
+    let start = prepare(&ordinary_shell());
+    let cap = orbita_compat::MAX_IMAGE as u32;
+    for size in [cap - 4096, cap, cap + 4096] {
+        let mut bytes = Vec::from(native::image::MAGIC);
+        // One initialized instruction at the end of the allowed PE window.
+        let rva = (native::GATES - native::BASE) as u32 - size;
+        for word in [3, rva, 1, 1, 0, 0, rva, 1, size, 5] {
+            bytes.extend_from_slice(&word.to_le_bytes());
+        }
+        bytes.extend_from_slice(&[native::WinCall::Exit as u8, 0xc3]);
+        let program = native::image::read(&bytes).unwrap();
+        assert_eq!(
+            program.regions()[0].address() + u64::from(size),
+            native::GATES
+        );
+        assert_eq!(
+            v2_root::select_windows(&program, &start).is_some(),
+            size <= cap
+        );
+    }
+}

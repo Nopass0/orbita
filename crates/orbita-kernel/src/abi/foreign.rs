@@ -1311,15 +1311,25 @@ fn execute(
             random,
         )
         .map_err(|_| "run: invalid process arguments")?;
+    // Reviewed PE and explicit commands have separate launch authorities.
+    // Only ordinary noninteractive Win64 programs can opt in to both.
+    #[cfg(feature = "command-root")]
+    let win_root = cfg!(feature = "test-win-root")
+        && program.platform() == Platform::Windows;
     #[cfg(feature = "command-root")]
     let direct_client = if v2_console
-        && matches!(origin, Origin::Command { .. })
+        && (matches!(origin, Origin::Command { .. })
+            || (win_root && matches!(origin, Origin::Reviewed(_))))
         && !cfg!(feature = "parallel-quantum")
         && desktop::stack_bsp()
         && paging_setup::kernel_root_active()
         && scheduler::foreground_free()
     {
-        v2_root::select(program, &startup)
+        if win_root {
+            v2_root::select_windows(program, &startup)
+        } else {
+            v2_root::select(program, &startup)
+        }
     } else {
         None
     };
