@@ -5,12 +5,15 @@ use core::fmt;
 #[derive(Default)]
 pub(in crate::runtime) struct Assets {
     masks: [u16; 6],
-    pending: Option<Request>,
+    // Low nibble holds the current request, high nibble the first
+    // mkdir failure. Keep the entire optional receipt at 14 bytes.
+    status: u8,
     selected: Option<Asset>,
 }
 
+#[derive(Clone, Copy)]
 enum Request {
-    Stat,
+    Stat = 1,
     Open,
     Access,
     ReadLink,
@@ -19,8 +22,7 @@ enum Request {
     Reporter,
 }
 
-// Bit order shared with scripts/desktop_failure.py. The two enum options
-// occupy one byte each, even with the extra mask for permission probes.
+// Bit order shared with scripts/desktop_failure.py.
 enum Asset {
     AppArchive,
     FallbackArchive,
@@ -84,10 +86,21 @@ fn asset(path: &str) -> Option<Asset> {
 }
 
 impl Assets {
+    fn pending(&self) -> Option<Request> {
+        use Request::*;
+        let tag = self.status & 15;
+        [Stat, Open, Access, ReadLink, CreateLink, Directory, Reporter]
+            .into_iter().find(|kind| *kind as u8 == tag)
+    }
+
+    fn select_request(&mut self, request: Option<Request>) {
+        self.status = (self.status & 0xf0) | request.map_or(0, |kind| kind as u8);
+    }
+
     // Dispatch starts this record only after the syscall filter accepted
     // the primary process. No child or unbound program can add a class.
     pub(in crate::runtime) fn begin(&mut self, number: u64) {
-        self.pending = match number {
+        self.select_request(match number {
             2 | 257 => Some(Request::Open),
             4 | 6 | 262 | 332 => Some(Request::Stat),
             21 | 269 | 439 => Some(Request::Access),
@@ -95,7 +108,7 @@ impl Assets {
             88 | 266 => Some(Request::CreateLink),
             89 | 267 => Some(Request::ReadLink),
             _ => None,
-        };
+        });
         self.selected = None;
     }
 
@@ -109,23 +122,23 @@ impl Assets {
                 || cwd == "/opt/Discord"
                     && matches!(request, "chrome_crashpad_handler" | "./chrome_crashpad_handler"))
         {
-            self.pending = Some(Request::Reporter);
+            self.select_request(Some(Request::Reporter));
             self.selected = Some(Asset::CrashReporter);
         }
     }
 
     pub(in crate::runtime) fn resolved(&mut self, path: &str) {
-        if matches!(self.pending, Some(Request::Reporter)) {
+        if matches!(self.pending(), Some(Request::Reporter)) {
             return;
         }
-        if matches!(self.pending, Some(Request::Directory)) {
+        if matches!(self.pending(), Some(Request::Directory)) {
             self.selected = match path {
                 "/home/.config" => Some(Asset::Configuration),
                 "/home/.config/discord" | "/home/.config/Discord" => Some(Asset::Profile),
                 "/home/.config/discord/logs" | "/home/.config/Discord/logs" => Some(Asset::Logs),
                 _ => None,
             };
-        } else if let Some(request) = &self.pending {
+        } else if let Some(request) = self.pending() {
             self.selected = asset(path).filter(|kind| match kind {
                 Asset::SingletonLock => matches!(request, Request::ReadLink | Request::CreateLink),
                 _ => !matches!(request, Request::CreateLink),
@@ -134,7 +147,9 @@ impl Assets {
     }
 
     pub(in crate::runtime) fn complete(&mut self, error: Option<i32>) {
-        let (Some(request), Some(resource)) = (self.pending.take(), self.selected.take()) else {
+        let request = self.pending();
+        self.select_request(None);
+        let (Some(request), Some(resource)) = (request, self.selected.take()) else {
             return;
         };
         if matches!(request, Request::Reporter) {
@@ -156,7 +171,26 @@ impl Assets {
                 (Asset::Profile, None) => 2,
                 (Asset::Logs, None) => 3,
                 (_, Some(17)) => return,
-                (_, Some(_)) => 4,
+                (resource, Some(code)) => {
+                    // A recursive mkdir can legally see ENOENT on the leaf
+                    // before creating its parents. Keep the first category
+                    // separately from the three completed operations.
+                    if self.status == 0 {
+                        let stage = match resource {
+                            Asset::Configuration => 0,
+                            Asset::Profile => 1,
+                            Asset::Logs => 2,
+                            _ => return,
+                        };
+                        self.status = (4 * stage + match code {
+                            2 => 1,
+                            1 | 13 => 2,
+                            20 => 3,
+                            _ => 4,
+                        }) << 4;
+                    }
+                    4
+                }
                 _ => return,
             };
             self.masks[0] |= 1 << 12;
@@ -196,6 +230,7 @@ impl Assets {
     pub(in crate::runtime) fn write(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.masks != [0; 6] {
             let [stat, open, absent, denied, error, access] = self.masks;
+            let error = u32::from(error) | (u32::from(self.status >> 4) << 16);
             write!(f, " assets={stat}/{open}/{absent}/{denied}/{error}")?;
             if access != 0 {
                 write!(f, "/{access}")?;

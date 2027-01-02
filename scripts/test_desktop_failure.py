@@ -81,6 +81,22 @@ class OriginAssets(unittest.TestCase):
             with self.assertRaises(ValueError):
                 failure.origin_assets(raw, 3)
 
+    def test_first_mkdir_failure_has_one_fixed_reason_and_one_stage(self):
+        for stage, part in enumerate(("configuration", "profile", "logs")):
+            reasons = ("missing_parent", "denied", "not_directory", "other_error")
+            for code, reason in enumerate(reasons, 1):
+                bits = (4 * stage + code) * 65536 + 4096
+                observation = failure.origin_assets(f"4096/0/0/0/{bits}", 1)
+                self.assertEqual(observation["profile_mkdir"], [f"{part}_{reason}"])
+                self.assertEqual(observation["other_error"], [])
+        outcome = failure.origin_assets("4096/4096/4096/4096/593920", 4)
+        self.assertEqual(outcome["profile_mkdir"],
+                         ["configuration", "profile", "logs", "logs_missing_parent"])
+        for raw in ("4096/0/0/0/65536", "0/0/0/0/69632", "4096/0/0/0/856064",
+                    "4096/0/0/69632/0", "4096/0/0/0/4096/69632"):
+            with self.assertRaises(ValueError):
+                failure.origin_assets(raw, 3)
+
     def test_profile_modules_have_distinct_bounded_classes(self):
         fields = failure.origin_assets("0/128/24576/0/32768/24576", 6)
         self.assertEqual(fields["open"], ["updater_addon"])
@@ -553,5 +569,5 @@ class LaunchStop(unittest.TestCase):
         for key, maximum in dict(error=1, opened=32, used=32, terminal=4).items():
             longest = longest.replace(f" {key}={failure.MASK}", f" {key}={maximum}")
         longest = longest.replace(failure.PREFIX, "usb-window-stop: ")
-        longest += " mp=1 assets=61439/61439/61439/61439/61439/28671"
+        longest += " mp=1 assets=65535/65535/65535/65535/851967/65535"
         self.assertLessEqual(len(longest), 896)

@@ -411,6 +411,7 @@ ASSETS = ("app_archive", "fallback_archive", "loose_package", "build_info",
 # outcome, never an asset stat/open. Bit 12 in the first word tags
 # four private directory outcomes in the remaining original words.
 MKDIR = ("configuration", "profile", "logs", "error")
+MKDIR_FAILURE = ("missing_parent", "denied", "not_directory", "other_error")
 PROFILE_ASSETS = {13: "profile_module", 14: "profile_addon"}
 LOCK_OUTCOMES = ("read", "created", "absent", "occupied", "other_error")
 
@@ -427,7 +428,10 @@ def origin_assets(value, calls):
         keys += ("access",)
     directories = False
     for slot, (key, text) in enumerate(zip(keys, masks, strict=True)):
-        bits = number(text, 0xffff)
+        bits = number(text, 0xcffff if key == "other_error" else 0xffff)
+        detail, bits = divmod(bits, 1 << 16)
+        if detail and not bits & (1 << 12):
+            raise ValueError("mkdir failure without an error marker")
         if key == "access":
             flags = bits & ((1 << 12) | (1 << 15))
             if flags:
@@ -446,7 +450,11 @@ def origin_assets(value, calls):
             if slot == 0:
                 directories = True
             else:
-                result.setdefault("profile_mkdir", []).append(MKDIR[slot - 1])
+                status = MKDIR[slot - 1]
+                if detail:
+                    stage, code = divmod(detail - 1, len(MKDIR_FAILURE))
+                    status = f"{MKDIR[stage]}_{MKDIR_FAILURE[code]}"
+                result.setdefault("profile_mkdir", []).append(status)
     if directories != ("profile_mkdir" in result):
         raise ValueError("incomplete private mkdir observation")
     if not 0 < sum(map(len, result.values())) <= calls:

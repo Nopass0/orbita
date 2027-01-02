@@ -118,9 +118,27 @@ fn private_directories_count_creation_and_failures_without_probing_any_file() {
     assert_eq!(mkdir(&mut m, b"/home/.config/Discord\0", true), Ok(0));
     assert_eq!(mkdir(&mut m, b"/home/.config/Discord/logs\0", false), Ok(0));
     let report = m.tail.outcome(m.family.current_lookups()).to_string();
-    assert!(report.ends_with(" assets=4096/4096/4096/4096/4096"));
+    assert!(report.ends_with(" assets=4096/4096/4096/4096/593920"), "{report}");
     for detail in ["/home", ".config", "Discord", "discord", "logs"] {
         assert!(!report.contains(detail));
+    }
+}
+
+#[test]
+fn first_directory_failure_has_a_fixed_stage_and_reason() {
+    for (stage, path) in ["/home/.config", "/home/.config/Discord", "/home/.config/discord/logs"]
+        .into_iter().enumerate()
+    {
+        for (code, reason) in [(2, 1), (1, 2), (13, 2), (20, 3), (5, 4)] {
+            let mut assets = Assets::default();
+            for (name, error) in [(path, 17), (path, code), ("/home/.config/Discord", 5)] {
+                assets.begin(258);
+                assets.resolved(name);
+                assets.complete(Some(error));
+            }
+            assert_eq!(assets.status >> 4, 4 * stage as u8 + reason);
+            assert_eq!(assets.masks, [4096, 0, 0, 0, 4096, 0]);
+        }
     }
 }
 
