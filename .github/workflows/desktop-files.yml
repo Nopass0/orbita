@@ -1,0 +1,67 @@
+name: Native Linux and Win64 file timings
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  cold:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: nightly-2026-12-03
+          targets: x86_64-unknown-uefi, x86_64-unknown-none
+          components: rust-src
+      - name: Check the measurement tools
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends \
+            qemu-system-x86 ovmf acl mtools dosfstools ffmpeg binutils clang lld
+          bash scripts/qemu-ci-cpu.sh kvm
+          PYTHONPATH=scripts python3 -B -m unittest test_desktop_files test_desktop_file_pairs
+      - name: Build both stacks and one copy of each program disk
+        run: |
+          cargo build --release --locked -p orbita-build
+          cargo build --release --locked -p orbita-build --example gui_workflow_disk
+          common=(--raw-pe --win-paths --win-args tabs)
+          python3 -B scripts/fixtures/desktop-files/build.py --out target/plain "${common[@]}"
+          python3 -B scripts/fixtures/desktop-files/build.py --out target/probe "${common[@]}" \
+            --win-module --win-find mixed --win-offsets --allocate --timestamps --win-times \
+            --win-info --win-resize --win-tree --stack-probe
+          for mode in eager demand; do
+            stack=test-v2-stack-profile
+            if [[ $mode == demand ]]; then stack=test-v2-stack; fi
+            RUSTFLAGS="-D warnings" cargo kernel --locked --no-default-features \
+              --features "v8-browser,test-kit,$stack"
+            cp target/x86_64-orbita-uefi/release/orbita-kernel.efi "target/$mode.efi"
+          done
+      - name: Four alternating pairs and two file exchanges across reboot
+        run: |
+          python3 -B scripts/desktop_file_pairs.py \
+            --eager target/eager.efi --demand target/demand.efi \
+            --plain target/plain/desktop-pe.img --probe target/probe/desktop-pe.img \
+            --out target/file-proof
+      - name: Convert terminal screenshots
+        if: always()
+        run: |
+          shopt -s nullglob
+          for image in target/file-proof/*/*.ppm; do
+            ffmpeg -nostdin -v error -i "$image" -frames:v 1 -update 1 "${image%.ppm}.png"
+          done
+      - name: Keep results from completed processes
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-file-pairs
+          retention-days: 5
+          if-no-files-found: warn
+          path: |
+            target/file-proof/*.json
+            target/file-proof/*/*.json
+            target/file-proof/*/*.png
+            target/file-proof/*/*.log
