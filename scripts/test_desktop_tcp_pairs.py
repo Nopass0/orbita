@@ -655,6 +655,39 @@ class Pairs(unittest.TestCase):
                     result()
             path.write_text(original)
 
+        def measured():
+            return series.summary(self.root, self.hashes, policies, stages=True, prompt=True)
+
+        with self.assertRaisesRegex(ValueError, "stage timing"):
+            measured()
+        for sample, policy, online in series.schedule(policies):
+            path = self.root / sample / "results.json"
+            report = json.loads(path.read_text())
+            for row in report["runs"]:
+                start = dict.fromkeys(series.tcp.profile.FIELDS, 1)
+                start.update(pid=row["pid"], system_bytes=CLIENT["SYSTEM"][0],
+                             transfer_us=0, accepted_us=10, submitted_us=11)
+                row["guest_start"] = start
+            path.write_text(json.dumps(report))
+        with self.assertRaisesRegex(ValueError, "stage timing"):
+            result()
+        medians = measured()["policy_median"]
+        for policy in policies:
+            for prefix in ("client_", "reopen_client_"):
+                self.assertEqual(medians[policy][prefix + "submitted_us"], 11)
+                self.assertEqual(medians[policy][prefix + "active_us"], 1)
+        for sample, policy, online in series.schedule(policies):
+            path = self.root / sample / "results.json"
+            original = path.read_text()
+            for idx in range(2 if online else 1):
+                for field in ("pid", "active_us", "submitted_us"):
+                    report = json.loads(original)
+                    report["runs"][idx]["guest_start"][field] += 1
+                    path.write_text(json.dumps(report))
+                    with self.subTest(sample=sample, idx=idx, field=field), self.assertRaises(ValueError):
+                        measured()
+            path.write_text(original)
+
     def test_page_identity_compares_both_the_cold_owner_and_the_reopen(self):
         policies = series.PAGES
         paths = {p: self.root / p for p in policies}
@@ -830,9 +863,12 @@ class Pairs(unittest.TestCase):
         self.assertEqual(modes, {"files-tcp-" + m for m in (
             "pair", "work", "hold", "reuse", "pages", "retain", "dispatch", "verified",
             "cpu-smp", "quad-smp", "quad-cpu", "cache", "512k", "balance", "progress",
-            "archive", "burst", "memory", "reopen", "quad-work", "recent", "slices", "sealed", "shared",
+            "archive", "burst", "memory", "reopen", "quad-work", "recent", "slices", "sealed", "shared", "stages",
         )})
-        for mode in sorted(modes):
+        # Both measured images use the same release policies as shared.
+        self.assertIn("inputs.release_pair == 'files-tcp-stages' && 'files-tcp-shared' || inputs.release_pair", flow[0])
+        self.assertIn("MEASURE_STAGES: ${{ inputs.release_pair == 'files-tcp-stages' }}", flow[0])
+        for mode in sorted(modes - {"files-tcp-stages"}):
             self.assertIn("== " + mode + " ", build)
             if mode != "files-tcp-pair":
                 self.assertIn("== " + mode + " ", trial)
@@ -859,6 +895,9 @@ class Pairs(unittest.TestCase):
         self.assertIn("policies=(cache recent)", trial)
         self.assertIn("policies=(recent sealed)", trial)
         self.assertIn("policies=(sealed shared)", trial)
+        self.assertIn("stages=(--features desktop-usb-profile)", build)
+        self.assertIn('desktop-shared-block "${stages[@]}"', build)
+        self.assertIn('kernels+=(--measure-stages)', trial)
         self.assertIn("--efi target/desktop-files-tcp-sealed.efi --shared-efi target/desktop-files-tcp-shared.efi", trial)
         self.assertIn("cargo desktop-usb-telegram --features desktop-shared-block", build)
         self.assertIn("--sealed-efi target/desktop-files-tcp-sealed.efi", trial)

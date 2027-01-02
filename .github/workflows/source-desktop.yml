@@ -13,7 +13,7 @@ on:
       release_pair:
         description: Protected USB runs from Files (requires disk and usb, fast-short-video adds a separate recording)
         type: choice
-        options: [disabled, gdtr, cow, gdtr-cow, usb-pair, media-gdtr, gdtr-cow-media, compact-names, compact-profile, usb-profile, usb-work, compact-fat, compact-reader, usb-reader, usb-touch, usb-local, usb-rx32, usb-csw, base-gdtr-cow-media, base-gdtr-cow-media-smp, usb-r128, fast-index, fast-index-reads, fast-port, fast-worker, fast-worker-series, fast-archive-pair, fast-archive-quad, fast-fork-scalar, fast-archive-links, fast-r128-seq, fast-seq-worker, fast-seq-worker-smp, release-pair-port, release-pair-port-smp, release-thread-stacks, release-thread-stacks-smp, release-rx128-near, release-initial-paint, release-archive-both, release-archive-both-smp, files-tcp, files-tcp-pair, files-tcp-work, files-tcp-hold, files-tcp-reuse, files-tcp-pages, files-tcp-retain, files-tcp-dispatch, files-tcp-verified, files-tcp-cpu-smp, files-tcp-quad-smp, files-tcp-quad-cpu, files-tcp-cache, files-tcp-512k, files-tcp-balance, files-tcp-progress, files-tcp-archive, files-tcp-memory, files-tcp-burst, files-tcp-quad-work, files-tcp-reopen, files-tcp-recent, files-tcp-slices, files-tcp-sealed, files-tcp-shared, files-public, fast-short-combined, fast-short-frame-turn, fast-short-input-turn, fast-short-response, fast-short-work, fast-short, fast-short-video]
+        options: [disabled, gdtr, cow, gdtr-cow, usb-pair, media-gdtr, gdtr-cow-media, compact-names, compact-profile, usb-profile, usb-work, compact-fat, compact-reader, usb-reader, usb-touch, usb-local, usb-rx32, usb-csw, base-gdtr-cow-media, base-gdtr-cow-media-smp, usb-r128, fast-index, fast-index-reads, fast-port, fast-worker, fast-worker-series, fast-archive-pair, fast-archive-quad, fast-fork-scalar, fast-archive-links, fast-r128-seq, fast-seq-worker, fast-seq-worker-smp, release-pair-port, release-pair-port-smp, release-thread-stacks, release-thread-stacks-smp, release-rx128-near, release-initial-paint, release-archive-both, release-archive-both-smp, files-tcp, files-tcp-pair, files-tcp-work, files-tcp-hold, files-tcp-reuse, files-tcp-pages, files-tcp-retain, files-tcp-dispatch, files-tcp-verified, files-tcp-cpu-smp, files-tcp-quad-smp, files-tcp-quad-cpu, files-tcp-cache, files-tcp-512k, files-tcp-balance, files-tcp-progress, files-tcp-archive, files-tcp-memory, files-tcp-burst, files-tcp-quad-work, files-tcp-reopen, files-tcp-recent, files-tcp-slices, files-tcp-sealed, files-tcp-shared, files-tcp-stages, files-public, fast-short-combined, fast-short-frame-turn, fast-short-input-turn, fast-short-response, fast-short-work, fast-short, fast-short-video]
         default: disabled
       scheduler_pair:
         description: Compare worker handoffs on AHCI with verified transfer, compact owner and response
@@ -58,7 +58,8 @@ jobs:
       RESPONSE: ${{ inputs.response }}
       OWNER: ${{ inputs.owner }}
       FORK_PAIR: ${{ inputs.fork_pair }}
-      RELEASE_PAIR: ${{ inputs.release_pair }}
+      RELEASE_PAIR: ${{ inputs.release_pair == 'files-tcp-stages' && 'files-tcp-shared' || inputs.release_pair }}
+      MEASURE_STAGES: ${{ inputs.release_pair == 'files-tcp-stages' }}
       SCHEDULER_PAIR: ${{ inputs.scheduler_pair }}
       ARCHIVE_PAIR: ${{ inputs.archive_pair }}
       INDEX_PAIR: ${{ inputs.index_pair }}
@@ -400,10 +401,16 @@ jobs:
               export ORBITA_DESKTOP_CLIENT_PAGES="$RUNNER_TEMP/client.pages"
               python3 -B scripts/desktop_client_pages.py target/Telegram "$ORBITA_DESKTOP_CLIENT_PAGES"
               if [[ "$RELEASE_PAIR" == files-tcp-sealed || "$RELEASE_PAIR" == files-tcp-shared ]]; then
-                RUSTFLAGS="-D warnings" cargo desktop-usb-telegram
+                stages=()
+                if [[ "$MEASURE_STAGES" == true ]]; then
+                  stages=(--features desktop-usb-profile)
+                  RUSTFLAGS="-D warnings" cargo desktop-usb-telegram "${stages[@]}"
+                else
+                  RUSTFLAGS="-D warnings" cargo desktop-usb-telegram
+                fi
                 cp target/x86_64-orbita-uefi/release/orbita-kernel.efi target/desktop-files-tcp-sealed.efi
                 if [[ "$RELEASE_PAIR" == files-tcp-shared ]]; then
-                  RUSTFLAGS="-D warnings" cargo desktop-usb-telegram --features desktop-shared-block
+                  RUSTFLAGS="-D warnings" cargo desktop-usb-telegram --features desktop-shared-block "${stages[@]}"
                   cp target/x86_64-orbita-uefi/release/orbita-kernel.efi target/desktop-files-tcp-shared.efi
                 fi
               elif [[ "$RELEASE_PAIR" == files-tcp-verified ]]; then
@@ -783,6 +790,7 @@ jobs:
           elif [[ "$RELEASE_PAIR" == files-tcp-shared ]]; then
             policies=(sealed shared)
             kernels=(--efi target/desktop-files-tcp-sealed.efi --shared-efi target/desktop-files-tcp-shared.efi)
+            if [[ "$MEASURE_STAGES" == true ]]; then kernels+=(--measure-stages); fi
           elif [[ "$RELEASE_PAIR" == files-tcp-sealed ]]; then
             policies=(recent sealed)
             kernels=(--efi target/desktop-files-tcp-recent.efi --sealed-efi target/desktop-files-tcp-sealed.efi)

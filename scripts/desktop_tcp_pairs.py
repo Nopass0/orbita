@@ -230,7 +230,9 @@ def retained_pair(runs, online):
                 reuse_bound=use["bound"], reopen_free_mib=use["free_mib"])
 
 
-def summary(root, hashes, policies=POLICIES, *, scsi=False, activity=False, prompt=False):
+def summary(root, hashes, policies=POLICIES, *, scsi=False, activity=False, prompt=False, stages=False):
+    if stages and policies != SHARED:
+        raise ValueError("stage timing requires both verified readers")
     if policies in (SEALED, SHARED) and not prompt:
         raise ValueError("sealed comparison requires a prompt reopen on both sides")
     if prompt and policies not in PROMPT:
@@ -280,7 +282,10 @@ def summary(root, hashes, policies=POLICIES, *, scsi=False, activity=False, prom
             if online:
                 values.update(times[0])
                 values.update({"reopen_" + k: v for k, v in times[1].items()})
-        if policies in (BURST, QUAD_WORK):
+        if policies == SHARED and any(("guest_start" in row) != stages or "guest_work" in row
+                                      for row in report["runs"]):
+            raise ValueError("unexpected or missing verified reader stage timing")
+        if stages or policies in (BURST, QUAD_WORK):
             for index, row in enumerate(report["runs"]):
                 start = tcp.profile.check(row.get("guest_start"), row["pid"], 1, CLIENT["SYSTEM"][0])
                 work = work_counters(row, start) if activity else None
@@ -392,6 +397,8 @@ def main():
     variant.add_argument("--verified-efi", type=Path, help="Compare sealed reads and CPU admission with --efi")
     variant.add_argument("--pages-efi", type=Path, help="Compare a sealed release with full-file verification")
     variant.add_argument("--hold-efi", type=Path, help="Compare short system archive retention with --efi")
+    parser.add_argument("--measure-stages", action="store_true",
+                        help="Require launch timings for both verified readers, including reopen")
     parser.add_argument("--measure-work", action="store_true",
                         help="Require per-process activity in both burst kernels")
     parser.add_argument("--program", required=True, type=Path)
@@ -399,6 +406,8 @@ def main():
     args = parser.parse_args()
     if args.cpu_accelerator != "kvm" or args.program.name != "Telegram":
         parser.error("requires KVM and the original Telegram")
+    if args.measure_stages and args.shared_efi is None:
+        parser.error("--measure-stages requires --shared-efi")
     if args.measure_work and args.burst_efi is None:
         parser.error("--measure-work requires --burst-efi")
     if args.burst_efi is not None:
@@ -459,7 +468,8 @@ def main():
         boot(args, paths[policy], digests[policy], sample, online, paged=policy in PAGED, cpus=cpus,
              scsi=scsi and online, archive=archive_plan(policies, policy) if online else None,
              prompt=online and policies in PROMPT)
-    stats = summary(args.out, digests, policies, scsi=scsi, activity=args.measure_work, prompt=policies in PROMPT)
+    stats = summary(args.out, digests, policies, scsi=scsi, activity=args.measure_work,
+                    prompt=policies in PROMPT, stages=args.measure_stages)
     dest = args.out / "summary"
     dest.mkdir()
     (dest / "results.json").write_text(json.dumps(stats, indent=2) + "\n")
