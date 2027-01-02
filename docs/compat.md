@@ -1911,6 +1911,7 @@ python3 scripts/qemu-compat-upstream.py --efi "$DESKTOP_EFI" --compressed \
 | `w64devkit/w64devkit.exe` | 39 056 | `056290d0b3959dd7e3240f8524f18b5a530afca21ee75cd9d411c01fbceac0e2` |
 | `w64devkit/bin/pkg-config.exe` | 46 232 | `1abbdda5bf7b31762677e8131721d6bb9474b1b18a26d266a4d1ab0b304d2a01` |
 | `w64devkit/bin/vc++filt.exe` | 20 624 | `9bb8da93ba72bb3d919aba7b41c1a8e78b7e0464cdce2a0d3cc6211781c341e5` |
+| `w64devkit/bin/uuidgen.exe` | 21 656 | `68ca3aea338f1942051b30ca98c2260ffc6fac6e6bac42a686310059ee461e0a` |
 | `w64devkit/bin/nroff.exe` | 184 472 | `fd9eeb1e6b3e4f66c39b52a2626e215dfad7b3fa1ebece6c7c737866e5c29e04` |
 | `w64devkit/bin/xxd.exe` | 44 688 | `dc9742c877d76aae7bc20f1970de152e0f2132d68624e7931acd49e80b8fdfc2` |
 | `w64devkit/bin/make2compdb.exe` | 44 184 | `757e1f716ee4852020df07dd728e0f96e408a40d671d5c1accdc5f3875d47e9a` |
@@ -1963,6 +1964,34 @@ Windows в ring 3 с кодом возврата 0 и без неизвестн�
 и отсутствие управляющих последовательностей оформления, для `xxd.exe`
 побайтно сравниваются четыре строки с 27 байтами исходных данных
 в шестнадцатеричной записи.
+
+#### Два запуска UUID Generator
+
+[Исходный код утилиты](https://github.com/skeeto/w64devkit/blob/v2.12.1/src/uuidgen.c#L442-L472)
+показывает, что программа получает `SystemFunction036` по имени.
+При отказе она сама переходит на системное время. Поэтому для теста
+нужна настольная сборка `test-kit` с записью об успешном получении
+случайных байтов. Наличие UUID в окне отдельно этого не подтверждает.
+
+~~~sh
+7zz x -so "$archive" w64devkit/bin/uuidgen.exe > target/uuidgen.data
+python3 scripts/qemu-win-files.py --uuidgen target/uuidgen.data \
+  --efi "$DESKTOP_EFI" --pkg "$PKG" --verifier "$VERIFIER" --out target/uuid-first
+python3 scripts/qemu-win-files.py --uuidgen target/uuidgen.data \
+  --uuid-after target/uuid-first/uuid.txt \
+  --efi "$DESKTOP_EFI" --pkg "$PKG" --verifier "$VERIFIER" --out target/uuid-more
+~~~
+
+На первом томе файл `uuidgen.exe` открывается без аргументов, на
+втором — с параметрами `-c -n4`. Документ для ввода не выбирается.
+Каждый раз стенд проверяет источник случайных байтов, ответ системы
+на вызов 7 либо 11 и успешное завершение после ещё четырёх вызовов.
+Сохранённый через редактор текст читается обратно с тома. Каждая
+строка должна содержать UUID версии 4 с вариантом RFC. В первом
+файле ожидается одна строка в нижнем регистре, во втором — четыре
+в верхнем регистре. Проверяются все пять значений без учёта регистра.
+Одинаковые значения считаются ошибкой. По столь малой выборке качество
+генератора не оценивается.
 
 ### Проверка Nikon Shutter Count Reader
 

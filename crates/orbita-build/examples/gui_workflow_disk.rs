@@ -362,6 +362,7 @@ fn main() {
             || action.starts_with("seed-shutter=")
             || action.starts_with("seed-files-nroff=")
             || action.starts_with("seed-files-xxd=")
+            || action.starts_with("seed-files-uuidgen=")
             || action.starts_with("seed-launcher=")
             || action.starts_with("seed-wizard=")
             || action.starts_with("seed-portable=")
@@ -384,6 +385,8 @@ fn main() {
                 &[("nsis.exe", b"MZ")]
             } else if kind == "seed-shutter" {
                 &[("shuttercount.exe", b"MZ"), ("drop/DSC 0123.jpg", b"\xff\xd8")]
+            } else if kind == "seed-files-uuidgen" {
+                &[("uuidgen.exe", b"MZ"), ("zzout.txt", b"Ready")]
             } else if kind == "seed-files-nroff" {
                 &[("nroff.exe", b"MZ"), ("0-vimtutor.1", b".TH VIMTUTOR 1 "), ("zzout.txt", b"Ready")]
             } else if kind == "seed-files-xxd" {

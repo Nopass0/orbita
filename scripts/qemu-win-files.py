@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Open an unchanged W64DevKit program from Files and supply one input.
+"""Open an unchanged W64DevKit program from Files on a new test volume.
 
-The application reads a copy of the chosen bytes on stdin. Copy the
+The reader utilities take one input. uuidgen requests OS randomness. Copy the
 displayed text into the guest editor, save, and inspect the volume.
 No command, installation, executable conversion or host execution.
 """
@@ -19,6 +19,7 @@ WINDOW = runpy.run_path(str(HERE / "qemu-compat-window.py"))
 require = WINDOW["require"]
 MANUAL_SHA = "5a905a200dd11cf01814d87f7fb2319bd3745623e05e7d429800419954da6ecb"
 INPUTS = {"nroff": ("0-vimtutor.1", "-man"), "xxd": ("0-sample.bin", "-p -u -c 8")}
+UUIDGEN = ("uuidgen.exe", 21656, "68ca3aea338f1942051b30ca98c2260ffc6fac6e6bac42a686310059ee461e0a")
 OUTPUT = "zzout.txt"
 EMPTY = b"Ready\n"
 
@@ -36,6 +37,13 @@ def verified(path, length, digest):
 def prepare(work, program, profile, manual):
     if (profile == "nroff") != (manual is not None):
         raise ValueError("--manual is required for nroff only")
+    if profile == "uuidgen":
+        name, size, digest = UUIDGEN
+        code = verified(program, size, digest)
+        (work / name).write_bytes(code)
+        (work / OUTPUT).write_bytes(EMPTY)
+        print("Files inputs", name, digest, flush=True)
+        return name, code, None
     name, size, digest = UPSTREAM["WINDOWS"][profile]
     code = verified(program, size, digest)
     data = (verified(manual, 1058, MANUAL_SHA) if profile == "nroff"
@@ -47,18 +55,55 @@ def prepare(work, program, profile, manual):
     return name, code, data
 
 
-def process(log, *, complete=False):
+def uuid_output(data, previous=None):
+    # The editor preserves the initial LF style of zzout.txt. The executable
+    # emits CRLF, and paste converts those line breaks to the document style.
+    count = 1 if previous is None else 4
+    expected = data.lower() if count == 1 else data.upper()
+    require(data == expected and len(data) == count * 37 and data.endswith(b"\n"),
+            "wrong UUID count, case or line endings")
+    values = data[:-1].lower().split(b"\n")
+    require(len(values) == count and len(set(values)) == count and
+            all(re.fullmatch(rb"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", v)
+                for v in values), "expected distinct RFC variant v4 UUIDs")
+    if previous is not None:
+        uuid_output(previous)
+        require(previous[:-1] not in values, "repeated UUID from the other run")
+
+
+def first_uuid(path):
+    if path.is_symlink() or not path.is_file() or path.stat().st_size != 37:
+        raise ValueError("expected uuid.txt from the first uuidgen run")
+    with path.open("rb") as source:
+        data = source.read(38)
+    uuid_output(data)
+    return data
+
+
+def process(log, *, complete=False, uuid_count=0):
     WINDOW["check_document_boot"](log)
     events = [line for line in log.splitlines()
-              if line.startswith(("desktop: builtin terminal", "native:", "shell-clock:"))]
+              if line.startswith(("desktop: builtin terminal", "native:", "shell-clock:", "win32: random"))]
     require("compat offloaded to AP worker" not in log, "unexpected interpreter")
     if not complete:
         require(not events, f"ran before approval {events!r}")
         return
+    if uuid_count:
+        # The original utility switches to its own clock fallback if resolution
+        # or the fill fails. Validate the actual native call before any output.
+        source = re.findall(r"^Orbita OS: TLS entropy from ([^\r\n]+)", log, re.M)
+        require(len(source) == 1 and source[0] in ("UEFI RNG", "RDSEED", "RDRAND", "virtio-rng PCI"),
+                "missing system random source")
+        slot = {1: 7, 4: 11}[uuid_count]
+        require(events and events[0] == f"win32: random call={slot} ok=true",
+                f"missing successful native random fill {events!r}")
+        events = events[1:]
     require(len(events) == 1, f"expected one process and no terminal {events!r}")
     match = re.fullmatch(r"native: Windows ring3 pid=([1-9]\d*) calls=([1-9]\d*) exit=0 "
                          r"load_ms=\d+ run_ms=\d+ peak_threads=1 unknown=0", events[0])
     require(match, f"expected successful native Win64 process {events!r}")
+    if uuid_count:
+        require(int(match[2]) == slot + 4, "unexpected calls after random fill")
     return tuple(map(int, match.groups()))
 
 
@@ -79,15 +124,20 @@ def verify_output(profile, data):
         position = start + len(phrase)
 
 
-def exercise(qmp, out, root, verifier, *, profile, inputs):
+def exercise(qmp, out, root, verifier, *, profile, inputs, previous=None):
     serial = root / "serial.log"
     key, _, capture, persisted = actions(qmp, out, root, verifier, "stock")
     name, code, data = inputs
-    filename, flags = INPUTS[profile]
+    if profile == "uuidgen":
+        filename, flags = None, "" if previous is None else "-c -n4"
+        uuid_count = 1 if previous is None else 4
+    else:
+        filename, flags = INPUTS[profile]
+        uuid_count = 0
     gui["wait_ready"](serial, "software", 120)
 
     def check(complete=False):
-        return process(serial.read_text(errors="replace"), complete=complete)
+        return process(serial.read_text(errors="replace"), complete=complete, uuid_count=uuid_count)
 
     def settle():
         gui["wait_for_gui_cycles"](serial, 2)
@@ -112,17 +162,21 @@ def exercise(qmp, out, root, verifier, *, profile, inputs):
     select(name, "selected")
     review = capture("review")
     check()
-    touch(qmp, 910, 641)
-    type_text(flags)
-    typed = capture("arguments")
-    require(changed(review, typed, (635, 622, 1228, 663)) > 0.001, "missing arguments")
-    touch(qmp, 1158, 700)
-    picker = capture("input")
-    require(changed(typed, picker, (632, 380, 1232, 726)) > 0.02, "no input picker")
-    # The fixed '0-' prefix places this file first on the new test volume.
-    touch(qmp, 865, 462)
-    approval = capture("approval")
-    require(changed(typed, approval, (635, 674, 1228, 726)) > 0.002, "missing stdin caption")
+    typed = review
+    if flags:
+        touch(qmp, 910, 641)
+        type_text(flags)
+        typed = capture("arguments")
+        require(changed(review, typed, (635, 622, 1228, 663)) > 0.001, "missing arguments")
+    approval = typed
+    if filename is not None:
+        touch(qmp, 1158, 700)
+        picker = capture("input")
+        require(changed(typed, picker, (632, 380, 1232, 726)) > 0.02, "no input picker")
+        # The fixed '0-' prefix places this file first on the new test volume.
+        touch(qmp, 865, 462)
+        approval = capture("approval")
+        require(changed(typed, approval, (635, 674, 1228, 726)) > 0.002, "missing stdin caption")
     check()
     touch(qmp, 1024, 755)
     result = capture("result")
@@ -144,11 +198,17 @@ def exercise(qmp, out, root, verifier, *, profile, inputs):
     gui["wait_for_disk_sync"](serial, synced, timeout=70)
     capture("saved")
     output = persisted(OUTPUT)
-    verify_output(profile, output)
+    if uuid_count:
+        uuid_output(output, previous)
+    else:
+        verify_output(profile, output)
+        require(persisted(filename) == data, "stdin document changed")
     require(persisted(name) == code, "original executable changed")
-    require(persisted(filename) == data, "stdin document changed")
     require(check(complete=True) == (pid, calls), "unexpected second process")
     WINDOW["verify_guest"](serial)
+    if uuid_count:
+        with (out / "uuid.txt").open("xb") as report:
+            report.write(output)
     print("FILES_STOCK_WIN64_PASS", name, pid, calls, sha256(output).hexdigest(), flush=True)
 
 
@@ -157,11 +217,16 @@ if __name__ == "__main__":
     target = parser.add_mutually_exclusive_group(required=True)
     target.add_argument("--nroff", type=Path, help="original W64DevKit nroff.exe")
     target.add_argument("--xxd", type=Path, help="original W64DevKit xxd.exe")
+    target.add_argument("--uuidgen", type=Path, help="original W64DevKit uuidgen.exe")
+    parser.add_argument("--uuid-after", type=Path, help="compare -c -n4 with the first run's uuid.txt")
     parser.add_argument("--manual", type=Path, help="W64DevKit share/man/man1/vimtutor.1")
     args = parser.parse_args()
-    profile = "nroff" if args.nroff else "xxd"
+    if args.uuid_after and not args.uuidgen:
+        parser.error("--uuid-after requires --uuidgen")
+    previous = first_uuid(args.uuid_after) if args.uuid_after else None
+    profile = "uuidgen" if args.uuidgen else "nroff" if args.nroff else "xxd"
     with TemporaryDirectory(prefix="orbita-files-") as temp:
         work = Path(temp).resolve()
-        inputs = prepare(work, args.nroff or args.xxd, profile, args.manual)
-        run(args, lambda *a: exercise(*a, profile=profile, inputs=inputs),
+        inputs = prepare(work, args.nroff or args.xxd or args.uuidgen, profile, args.manual)
+        run(args, lambda *a: exercise(*a, profile=profile, inputs=inputs, previous=previous),
             cpus=2, seed=f"seed-files-{profile}={work}")

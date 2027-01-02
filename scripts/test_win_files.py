@@ -80,5 +80,72 @@ class StockWindowsFiles(unittest.TestCase):
                 verify("nroff", changed)
 
 
+class StockWindowsUuids(unittest.TestCase):
+    full = b"2cf6da01-bbac-4dcd-adcb-23456789abcd\n"
+    batch = b"".join(str(i).encode() + b"CF6DA01-BBAC-4DCD-ADCB-23456789ABCD\n" for i in range(3, 7))
+
+    def test_count_case_version_variant_and_different_processes(self):
+        check = files["uuid_output"]
+        check(self.full)
+        check(self.batch, self.full)
+        for changed in (self.full.upper(), self.full[:-1], self.full + b"\n",
+                        self.full.replace(b"-4dcd", b"-7dcd"),
+                        self.full.replace(b"-adcb", b"-4dcb"),
+                        self.full.replace(b"-adcb", b"-cdcb"),
+                        self.full.replace(b"2c", b"+c"), b"Ready\n"):
+            with self.subTest(data=changed), self.assertRaises(RuntimeError):
+                check(changed)
+        for changed in (self.batch.lower(), self.batch[:-37], self.batch + b"\n",
+                        self.batch[:37] * 4, self.full.upper() + self.batch[37:]):
+            with self.subTest(data=changed), self.assertRaises(RuntimeError):
+                check(changed, self.full)
+
+    def test_previous_is_one_validated_report(self):
+        previous = files["first_uuid"]
+        with TemporaryDirectory() as root:
+            source = Path(root) / "uuid.txt"
+            alias = Path(root) / "alias"
+            alias.symlink_to(source)
+            source.write_bytes(self.full)
+            self.assertEqual(previous(source), self.full)
+            with self.assertRaises(ValueError):
+                previous(alias)
+            source.write_bytes(self.batch)
+            with self.assertRaises(ValueError):
+                previous(source)
+            source.write_bytes(b"?" * 37)
+            with self.assertRaises(RuntimeError):
+                previous(source)
+
+    def test_requires_the_real_fill_before_completion(self):
+        check = files["process"]
+        boot = BOOT + "Orbita OS: TLS entropy from UEFI RNG\n"
+        for count, ordinal in [(1, 7), (4, 11)]:
+            event = f"win32: random call={ordinal} ok=true\n"
+            done = EVENT.replace("calls=31", f"calls={ordinal+4}")
+            log = boot + event + done
+            self.assertEqual(check(log, complete=True, uuid_count=count), (5, ordinal + 4))
+            check(boot, uuid_count=count)
+            with self.assertRaises(RuntimeError):
+                check(boot + event, uuid_count=count)
+            for bad in (BOOT + event + done, boot + done, boot + done + event,
+                        boot + event + event + done, log.replace("ok=true", "ok=false"),
+                        log.replace("UEFI RNG", "unknown"), boot + event + EVENT,
+                        log.replace(f"call={ordinal}", "call=1")):
+                with self.subTest(log=bad), self.assertRaises(RuntimeError):
+                    check(bad, complete=True, uuid_count=count)
+
+    def test_source_profile_is_pinned_and_has_no_stdin_document(self):
+        with TemporaryDirectory() as root:
+            work = Path(root)
+            code = work / "source"
+            code.write_bytes(b"MZ" + b"." * 21654)
+            with self.assertRaisesRegex(ValueError, "unexpected W64DevKit input"):
+                files["prepare"](work, code, "uuidgen", None)
+            self.assertEqual(set(work.iterdir()), {code})
+            with self.assertRaisesRegex(ValueError, "--manual"):
+                files["prepare"](work, code, "uuidgen", work / "manual")
+
+
 if __name__ == "__main__":
     unittest.main()
