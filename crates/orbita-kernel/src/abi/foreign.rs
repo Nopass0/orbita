@@ -17,7 +17,7 @@ mod reader_root;
 mod v2_root;
 #[cfg(feature = "test-v2-fixed")]
 mod v2_fixed;
-#[cfg(feature = "test-v2-stack")]
+#[cfg(feature = "command-stack")]
 mod v2_stack;
 #[cfg(feature = "v8-runtime")]
 mod resident;
@@ -65,7 +65,7 @@ const NXE: u64 = 1 << 11;
 const FOREGROUND_MS: u64 = 15_000;
 
 struct Memory {
-    #[cfg(feature = "test-v2-stack")]
+    #[cfg(feature = "command-stack")]
     stack_pages: Option<v2_stack::Pages>,
     #[cfg(feature = "test-v2-commit-profile")]
     data_commits: Option<DataCommits>,
@@ -88,7 +88,7 @@ impl Memory {
         let allowed = self.fixed.allows(address, len, write)
             || self.heap.allows(address, len, write)
             || self.windows.allows(address, len);
-        #[cfg(feature = "test-v2-stack")]
+        #[cfg(feature = "command-stack")]
         let allowed = allowed && self.prepare_stack(address, len);
         allowed
     }
@@ -1230,7 +1230,7 @@ fn execute(
     let root = foreground_root()?;
     // Preserve the isolated source reader's compact mapping and the full
     // stack of script workers. Neither participates in v2 measurements.
-    #[cfg(any(feature = "test-v2-stack-profile", feature = "test-v2-stack"))]
+    #[cfg(any(feature = "test-v2-stack-profile", feature = "command-stack"))]
     let v2_console = !program.ia32()
         && answer.is_none()
         && matches!(origin, Origin::Command { .. } | Origin::Reviewed(_))
@@ -1318,7 +1318,7 @@ fn execute(
         && matches!(&origin, Origin::Reader(source::Input::Command(_), _))
         && !cfg!(feature = "parallel-quantum")
         && desktop::stack_bsp() && scheduler::foreground_free();
-    #[cfg(feature = "test-v2-stack")]
+    #[cfg(feature = "command-stack")]
     let stack_pages = if v2_console
         && !reader
         && !cfg!(feature = "parallel-quantum")
@@ -1384,7 +1384,7 @@ fn execute(
         direct_client,
     )?;
     let stack_bytes = compact.as_ref().map_or(STACK_SIZE, |(_, bytes)| *bytes);
-    #[cfg(feature = "test-v2-stack")]
+    #[cfg(feature = "command-stack")]
     let stack_bytes = stack_pages.as_ref().map_or(stack_bytes, v2_stack::Pages::bytes);
     #[cfg(feature = "test-v2-stack-profile")]
     let install_us = mark_stack();
@@ -1478,7 +1478,7 @@ fn execute(
                 peak_threads: 1,
                 unknown: 0,
                 memory: Memory {
-                    #[cfg(feature = "test-v2-stack")]
+                    #[cfg(feature = "command-stack")]
                     stack_pages,
                     #[cfg(feature = "test-v2-commit-profile")]
                     data_commits: direct_client.map(|_| DataCommits::default()),
@@ -1506,9 +1506,9 @@ fn execute(
             initial,
         )
     };
-    #[cfg(feature = "test-v2-stack")]
+    #[cfg(feature = "command-stack")]
     let parent_active = syscall::ring3_active();
-    #[cfg(feature = "test-v2-stack")]
+    #[cfg(feature = "command-stack")]
     let ticket = state.memory.stack_pages.as_ref().map(|_| v2_stack::arm(root)).transpose()?;
     #[cfg(any(feature = "test-source-desktop-disk", feature = "desktop-usb-files"))]
     let range_reader = state.console.desktop_disk_request(0);
@@ -1535,7 +1535,7 @@ fn execute(
         // SAFETY: all image pages have final protections. Initial and resumed
         // entries restore only the checked pending frame on this private BSP root.
         let result = unsafe { syscall::enter_ring3(frame.rip, frame.rsp) };
-        #[cfg(feature = "test-v2-stack")]
+        #[cfg(feature = "command-stack")]
         if let Some(offset) = ticket.as_ref().and_then(|t| t.take()) {
             if result != 0 || syscall::ring3_active() != parent_active || !v2_stack::retry(root, offset) {
                 break syscall::FAULT_KILL_SENTINEL;
@@ -1566,7 +1566,7 @@ fn execute(
             break status;
         }
     };
-    #[cfg(feature = "test-v2-stack")]
+    #[cfg(feature = "command-stack")]
     drop(ticket);
     drop(mode);
     ACTIVE.store(false, Ordering::Relaxed);
@@ -1597,10 +1597,10 @@ fn execute(
     if let (Some(setup_us), Some(install_us), Some(installed_us), Some(ready_us)) =
         (setup_us, install_us, installed_us, ready_us)
     {
-        #[cfg(feature = "test-v2-stack")]
+        #[cfg(feature = "command-stack")]
         let (committed, faults) = process.memory.stack_pages.as_ref()
             .map_or((STACK_SIZE, 0), |s| (s.bytes(), s.faults()));
-        #[cfg(not(feature = "test-v2-stack"))]
+        #[cfg(not(feature = "command-stack"))]
         let (committed, faults) = (STACK_SIZE, 0);
         console_line(records.as_deref(), format_args!(
             "v2-stack: pid={pid} initial_bytes={stack_bytes} committed_bytes={committed} faults={faults} install_us={} setup_us={}",

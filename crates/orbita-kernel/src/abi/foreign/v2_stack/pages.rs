@@ -11,6 +11,7 @@ pub(crate) const SIZE: u64 = BLOCK * u64::BITS as u64;
 
 pub(crate) struct Pages {
     live: Cell<u64>,
+    #[cfg(any(test, feature = "test-v2-stack-profile"))]
     faults: Cell<u32>,
     #[cfg(feature = "test-v2-stack-extent")]
     extended: bool,
@@ -23,6 +24,7 @@ impl Pages {
         let first = u64::from(u64::BITS).checked_sub(count)?;
         Some(Self {
             live: Cell::new(u64::MAX << first),
+            #[cfg(any(test, feature = "test-v2-stack-profile"))]
             faults: Cell::new(0),
             #[cfg(feature = "test-v2-stack-extent")]
             extended: false,
@@ -77,6 +79,7 @@ impl Pages {
             }
     }
 
+    #[cfg(any(test, feature = "test-v2-stack-profile"))]
     pub(crate) fn faults(&self) -> u32 {
         self.faults.get()
     }
@@ -124,6 +127,7 @@ impl Pages {
         {
             return false;
         }
+        #[cfg(any(test, feature = "test-v2-stack-profile"))]
         self.faults.set(self.faults.get() + 1);
         true
     }

@@ -114,7 +114,7 @@ impl Resident {
             peak_threads: 1,
             unknown: 0,
             memory: Memory {
-                #[cfg(feature = "test-v2-stack")]
+                #[cfg(feature = "command-stack")]
                 stack_pages: None,
                 #[cfg(feature = "test-v2-commit-profile")]
                 data_commits: None,

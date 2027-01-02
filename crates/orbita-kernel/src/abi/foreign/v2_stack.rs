@@ -1,4 +1,4 @@
-//! Opt-in private stacks for ordinary x64 foreground commands. The exception
+//! Private stacks for ordinary x64 foreground commands. The exception
 //! hook records a miss. Only the stopped owner can allocate or change PTEs.
 use super::{ACTIVE, FILE_REQUEST, Memory, PROCESS, STACK_SIZE, cpu, native, scheduler, syscall};
 use core::sync::atomic::Ordering;
