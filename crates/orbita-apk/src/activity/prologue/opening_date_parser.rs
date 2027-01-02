@@ -3,6 +3,8 @@
 use super::*;
 #[path = "opening_date_regex.rs"]
 mod regex;
+#[path = "opening_date_strategies.rs"]
+mod strategies;
 
 #[derive(PartialEq, Eq)]
 struct Locale {
@@ -54,10 +56,14 @@ pub(super) struct Parsing {
     arguments: [Value; 4],
     compile: (usize, u16),
     compiled: Option<Compiled>,
+    strategies: Option<strategies::Table>,
 }
 impl Parsing {
-    pub(super) fn key(&self) -> usize {
-        self.key
+    pub(super) fn keys(&self) -> impl Iterator<Item = usize> + '_ {
+        core::iter::once(self.key).chain(self.strategies.iter().flat_map(|s| s.keys()))
+    }
+    pub(super) fn completed(&self) -> usize {
+        self.strategies.as_ref().map_or(0, |s| s.keys().count() + 1)
     }
     pub(super) fn validate(&self, body: &Inherited, request: (u8, u16)) -> Result<()> {
         let plan = body.delivery.activation.as_ref().ok_or(Bad)?;
@@ -79,6 +85,7 @@ impl Parsing {
             || self.fields.len() != link.defaults.len()
             || self.locale != Locale::new(label(a)?, label(b)?, label(c)?)?
             || self.compile != (link.compile, link.expression)
+            || self.strategies.is_some() != (self.compiled.is_some() && link.constructors.is_some())
         {
             return Err(Bad);
         }
@@ -94,6 +101,9 @@ impl Parsing {
         {
             return Err(Bad);
         }
+        if let Some(table) = &self.strategies {
+            table.validate(body, &self.fields)?;
+        }
         for (&field, &value) in &link.defaults {
             let expected = if field == link.imperial {
                 Cell::Reference(Value::ParserLocale)
@@ -101,6 +111,8 @@ impl Parsing {
                 Cell::Reference(Value::ParserPattern)
             } else if field == link.caches && self.compiled.is_some() {
                 Cell::Reference(Value::ParserCaches)
+            } else if let Some(value) = self.strategies.as_ref().and_then(|s| s.member(field)) {
+                Cell::Reference(value)
             } else {
                 Cell::Initial(value)
             };
@@ -123,6 +135,9 @@ impl Parsing {
             writeln!(out,"APK prologue parser_pattern returned={}/{} alternatives={} groups={} atoms={} stored={} caches={} size={} requested={}/{}",
                 link.file,self.compile.0,state.program.count(), state.program.groups,state.program.atoms,
                 link.pattern,link.caches,state.caches.len(),link.file,state.request.1).map_err(|_|Bad)?;
+        }
+        if let Some(state) = &self.strategies {
+            state.report(body, out)?;
         }
         Ok(())
     }
@@ -275,7 +290,19 @@ impl Formatting {
             Err(Error::Framework) => None,
             Err(error) => return Err(error),
         };
+        let strategies = match (&compiled, &link.constructors) {
+            (Some(code), Some(_)) => Some(self.build_strategies(
+                event,
+                body,
+                app,
+                &mut active,
+                &mut fields,
+                code.request,
+            )?),
+            _ => None,
+        };
         let state = Parsing {
+            strategies,
             compiled,
             request,
             key,

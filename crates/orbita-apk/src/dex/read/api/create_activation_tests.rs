@@ -554,6 +554,48 @@ fn verified_foss_initializer_bodies_reject_wrong_cross_file_calls() {
         copied[pos] ^= 1;
     }
     assert!(parser(&copied));
+    let strategies = |bytes: &[u8]| {
+        check(bytes)
+            .ok()
+            .and_then(|p| p.dispatch)
+            .and_then(|d| d.creation)
+            .and_then(|c| c.parsing)
+            .is_some_and(|p| p.constructors.is_some())
+    };
+    assert!(strategies(&copied));
+    for (at, units, flags) in [
+        (0x3e1504, 4, 9338702),
+        (0x3e151c, 4, 9338710),
+        (0x3e14a4, 7, 9417769),
+        (0x3e12d0, 4, 9487338),
+        (0x3e1334, 4, 9487360),
+        (0x3e1364, 4, 9487382),
+        (0x3e1394, 4, 9487404),
+    ] {
+        for pos in (0..units * 2)
+            .map(|i| at + 16 + i)
+            .chain([0, 2, 4, 6, 12].map(|i| at + i))
+            .chain([flags])
+        {
+            copied[pos] ^= 1;
+            assert!(
+                !strategies(&copied),
+                "accepted strategy constructor at {pos}"
+            );
+            copied[pos] ^= 1;
+        }
+    }
+    for pos in [
+        9417765, 798476, 798478, 798480, 1411948, 1457356, 1457388, 1457420, 1457452,
+    ] {
+        copied[pos] ^= 1;
+        assert!(
+            !strategies(&copied),
+            "accepted strategy field or hierarchy at {pos}"
+        );
+        copied[pos] ^= 1;
+    }
+    assert!(strategies(&copied));
     let hash = call.hash.as_ref().expect("key hash method");
     assert_eq!((hash.file, hash.method.id, hash.element), (4, 33085, 5622));
     for pos in (0..31)

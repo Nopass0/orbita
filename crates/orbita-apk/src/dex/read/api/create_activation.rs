@@ -188,7 +188,9 @@ impl Plan {
             }
         }
         if let Some(parser) = self.parsing() {
-            parser.initializer.append(parser.file, methods, edges)?;
+            for body in parser.bodies() {
+                body.append(parser.file, methods, edges)?;
+            }
         }
         Ok(())
     }
@@ -225,7 +227,7 @@ impl Plan {
             .chain(self.creation().into_iter().flat_map(|c| c.keys()))
             .chain(self.printing().into_iter().flat_map(|p| p.keys()))
             .chain(self.pattern().into_iter().flat_map(|p| p.keys()))
-            .chain(self.parsing().map(|p| p.key()))
+            .chain(self.parsing().into_iter().flat_map(|p| p.keys()))
     }
     pub(super) fn append(
         &self,

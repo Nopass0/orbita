@@ -1047,6 +1047,18 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert!(!d.allows((3<<16)|32970,6,6,1,0));
         assert!(d.allows(parser.key(),9,10,2,1));
         assert!(!d.allows(parser.key(),9,10,2,2));
+        let strategy=parser.constructors.as_ref().expect("strategy constructors");
+        let keys=strategy.keys(4);
+        assert_eq!(keys,[32954,32943,32945,32947,32949,32960,32959].map(|id|(4<<16)|id));
+        assert_eq!((strategy.object,strategy.field),(5617,42939));
+        assert!(d.allows(keys[0],0,1,2,1));
+        assert!(!d.allows(keys[0],0,1,2,2));
+        assert!(!d.allows(keys[0],0,1,1,1));
+        for &key in &keys[1..] {
+            assert!(d.allows(key,0,0,1,0));
+            assert!(!d.allows(key,0,0,1,1));
+            assert!(!d.allows(key,0,1,2,0));
+        }
         let format_sizes=body.formatter_sizes();
         std::println!("formatter body sizes x86_64/aarch64 {format_sizes:?}");
         let cache_sizes=body.cache_constructor_sizes();

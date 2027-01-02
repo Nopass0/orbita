@@ -3,6 +3,9 @@
 //! declaring type through the same DEX's numeric strategy and abstract base.
 use super::*;
 
+#[path = "create_date_strategies.rs"]
+mod strategies;
+
 const PATTERN: &str = "Ljava/util/regex/Pattern;";
 const INIT_LOCALE: &str = "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V";
 const COMPILE: &str = "(Ljava/lang/String;)Ljava/util/regex/Pattern;";
@@ -26,6 +29,7 @@ pub(crate) struct Parsing {
     pub pattern: u16,
     pub caches: u16,
     pub classes: [Strategy; 5],
+    pub constructors: Option<alloc::boxed::Box<strategies::Constructors>>,
     pub stores: Vec<(u16, u16)>,
     pub defaults: BTreeMap<u16, StaticValue>,
     base: (u16, String),
@@ -33,6 +37,12 @@ pub(crate) struct Parsing {
 impl Parsing {
     pub(crate) fn key(&self) -> usize {
         self.initializer.key(self.file)
+    }
+    pub(crate) fn bodies(&self) -> impl Iterator<Item = &Body> + '_ {
+        core::iter::once(&self.initializer).chain(self.constructors.iter().flat_map(|c| c.bodies()))
+    }
+    pub(crate) fn keys(&self) -> impl Iterator<Item = usize> + '_ {
+        self.bodies().map(|m| m.key(self.file))
     }
     pub(crate) fn ops(&self) -> usize {
         self.initializer.ops.len()
@@ -52,6 +62,17 @@ impl Parsing {
             || self.constructor == self.compile
         {
             return Err(Bad);
+        }
+        if let Some(ctors) = &self.constructors {
+            if ctors.object != creation.printing.as_ref().ok_or(Bad)?.object
+                || self
+                    .classes
+                    .iter()
+                    .zip(ctors.bodies())
+                    .any(|(class, body)| class.ctor != body.id)
+            {
+                return Err(Bad);
+            }
         }
         for (kind, name) in self
             .classes
@@ -295,7 +316,8 @@ pub(super) fn link(s: &mut Symbols<'_, '_>, file: usize, part: &Part) -> Result<
     }
     c.fixed(0x000e, Op::Return(None))?;
     let labels = core::mem::take(&mut c.labels);
-    Ok(Parsing {
+    let mut parser = Parsing {
+        constructors: None,
         file: u16::try_from(file).map_err(|_| Bad)?,
         initializer: c.finish(init)?,
         locale,
@@ -310,5 +332,9 @@ pub(super) fn link(s: &mut Symbols<'_, '_>, file: usize, part: &Part) -> Result<
         stores,
         defaults,
         base: (base_id, base),
-    })
+    };
+    parser.constructors = strategies::link(s, &parser)
+        .ok()
+        .map(alloc::boxed::Box::new);
+    Ok(parser)
 }

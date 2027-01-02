@@ -56,8 +56,8 @@ def counts(arm, providers=False):
         provider = 53676 if arm else 39120
         application = 3632 + 1116 if arm else 2573 + 850
         logger = 136 + 628 + 972 + 2528 if arm else 106 + 447 + 723 + 1748
-        formatter = 256 + 2588 + 1452 + 1324 + 228 + 20968 if arm else 184 + 1864 + 1062 + 1162 + 165 + 17188
-        return image + provider + application + logger + formatter, calls + 2570, steps + 3972
+        formatter = 256 + 2588 + 1452 + 1324 + 228 + 21440 if arm else 184 + 1864 + 1062 + 1162 + 165 + 17530
+        return image + provider + application + logger + formatter, calls + 2728, steps + 4157
     return image, calls, steps
 
 
@@ -135,6 +135,22 @@ ESTIMATES = (
 )
 
 
+# Field, Calendar index and optional concrete subclass constructor.
+STRATEGIES = (
+    (42949, 1, 32943), (42961, 2, 32945), (42956, 1, None), (42964, 3, None),
+    (42963, 4, None), (42952, 6, None), (42950, 5, None), (42951, 8, None),
+    (42953, 11, None), (42959, 11, 32947), (42960, 10, 32949), (42954, 10, None),
+    (42958, 12, None), (42962, 13, None), (42957, 14, None),
+)
+
+
+def strategy_methods():
+    for _, _, constructor in STRATEGIES:
+        if constructor is not None:
+            yield [4, constructor]
+        yield from ([4, 32954], [4, 32960], [4, 32959])
+
+
 def application_budget(rows, total):
     entries = [row for row in rows if row.startswith("Application budget ")]
     require(len(entries) == 1, "missing or repeated Application budget")
@@ -172,7 +188,7 @@ def expected(arm, level, providers=False, *, sample=None, processors=None):
         "Log.i MultiDex install done",
         "field=141 installedApk=Set(size=1)",
         "field=133 IS_VM_MULTIDEX_CAPABLE=Boolean(false)",
-        f"factory returned={base['APP']} entered={96 if providers else 13} completed={83 if providers else 13} calls={calls} steps={steps} stores={13 if providers else 10} code={size}",
+        f"factory returned={base['APP']} entered={145 if providers else 13} completed={133 if providers else 13} calls={calls} steps={steps} stores={13 if providers else 10} code={size}",
         f"BaseContext bound uid=1000 bytes={APK[1]}",
         *(f"{'initialized' if providers else 'pending'} provider={dex}/{ty} {name}"
           for dex, ty, name in PROVIDERS),
@@ -353,7 +369,7 @@ def expected(arm, level, providers=False, *, sample=None, processors=None):
             "cache_object allocated=4/6145 parent=4/33087 returned=4/32902 base=5617 member=43015 "
             "map=2/4128 capacity=7 control=16 calls=13 steps=36",
             "format_class returned=4/32905 field=42934 next_call=4/32927",
-            "format_call entered=4/32927 cache=42934 virtual=4/33093 pattern=14074 locale=221 calls=657 steps=1429 "
+            "format_call entered=4/32927 cache=42934 virtual=4/33093 pattern=14074 locale=221 calls=815 steps=1614 "
             "returned=4/6455 Ljava/util/TimeZone;->getDefault()Ljava/util/TimeZone;",
             "time_zone id=GMT fallback=0 allocated=4/6174",
             "format_key returned=4/33083 base=5617 values=3 field=43012 cache_member=43015 invoking=4/6521 "
@@ -377,6 +393,8 @@ def expected(arm, level, providers=False, *, sample=None, processors=None):
             "parser entered=4/32970 class=6156 ops=70 fields=19 locale=1230 ctor=6381 parts=ja,JP,JP calendar=japanese stored=42955",
             "parser_regex label=10989 length=96 requested=4/6659 pattern_field=42968 caches_field=42965 strategies=15",
             "parser_pattern returned=4/6659 alternatives=23 groups=1 atoms=30 stored=42968 caches=42965 size=17 requested=4/6147",
+            "parser_class returned=4/32970 strategies=15 constructors=49 numeric=32954 bridge=32960 base=32959 object=5617 member=42939",
+            "parser_strategies fields=" + ",".join(f"{field}:{value}" for field, value, _ in STRATEGIES),
             "format_bindings dex=4 locale=6384 key=6174 ctor=33083 get=6521 create=33088 bridge=32903 put=6522",
             ATTACHED,
         ]
@@ -425,14 +443,16 @@ def validate(text, arm, level, providers=False, *, cpus=None):
     require(rows == expected(arm, level, providers, sample=sample, processors=processors),
             f"unexpected diagnostic report {rows}")
     if arm:
-        arm_fixture.check_native(text)
+        # Both profiles already checked the ordinary installed open. The
+        # optional provider trace additionally proved the exact split.
+        arm_fixture.check_native(text, application_event=(*stream.installed_totals(True), 2392))
     return {"architecture": "aarch64" if arm else "x86_64", "file_sha256": APK[2],
             "certificate_sha256": CERT, "platform_sdk": 0, "ordinary_attach_api": 19,
             "ordinary_initialized_providers": len(PROVIDERS), "ordinary_pending_providers": 0,
             "ordinary_guest_open_ms": timings[1],
             "diagnostic_attach_api": level, "code_bytes": event[0], "calls": event[1], "steps": event[2],
-            "entered_methods": len(ROUTE) + (217 if providers else 0),
-            "completed_methods": len(ROUTE) + (204 if providers else 0),
+            "entered_methods": len(ROUTE) + (266 if providers else 0),
+            "completed_methods": len(ROUTE) + (254 if providers else 0),
             "initialized_providers": len(PROVIDERS) if providers else 0,
             "pending_providers": 0 if providers else len(PROVIDERS),
             "provider_xml": "res/xml/provider_paths.xml", "declared_roots": 4,
@@ -639,8 +659,9 @@ def validate(text, arm, level, providers=False, *, cpus=None):
                                   [2, 4178], [4, 32903], [4, 32904], [4, 32906], [4, 32907],
                                   [4, 33058], [2, 4128], [2, 4181], [4, 33059], [4, 33076],
                                   [4, 33078], *pattern_methods(),
-                                  *([4, key] for key, _ in ESTIMATES), [4, 32970]] if providers else [],
-            "formatter_bytes": (20968 if arm else 17188) if providers else None,
+                                  *([4, key] for key, _ in ESTIMATES), [4, 32970],
+                                  *strategy_methods()] if providers else [],
+            "formatter_bytes": (21440 if arm else 17530) if providers else None,
             "formatter_arguments": {"pattern": 14074, "locale": 221} if providers else None,
             "formatter_zone_returned": [4, 6455] if providers else None,
             "formatter_allocation": [4, 6174] if providers else None,
@@ -699,6 +720,9 @@ def validate(text, arm, level, providers=False, *, cpus=None):
             "parser_regex_program": {"alternatives": 23, "groups": 1, "atoms": 30} if providers else None,
             "parser_cache_slots": 17 if providers else None,
             "parser_strategy_request": [4, 6147] if providers else None,
+            "parser_initializer_returned": [4, 32970] if providers else None,
+            "parser_strategy_values": [n for _, n, _ in STRATEGIES] if providers else [],
+            "parser_constructor_returns": len(list(strategy_methods())) if providers else 0,
             "pattern_literal_class": [4, 6157] if providers else None,
             "time_zone_id": "GMT" if providers else None,
             "time_zone_fallback": 0 if providers else None,

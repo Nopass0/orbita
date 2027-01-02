@@ -45,7 +45,7 @@ READY = "ARM64 APK EL0 ready SVC=ok kernel=private text=RX slots=RW-NX guard=ok"
 EVENT = re.compile(r"ARM64 APK EL0 code=([0-9]{1,7}) calls=([0-9]{1,4}) steps=([0-9]{1,4})")
 
 
-def check_native(text, *, review_only=False, require_compute=True):
+def check_native(text, *, review_only=False, require_compute=True, application_event=None):
     """Require the boot isolation check and multiple metered EL0 events."""
     count = services = compute = 0
     ready = False
@@ -60,7 +60,16 @@ def check_native(text, *, review_only=False, require_compute=True):
         require(ready and match, "missing EL0 isolation or malformed activity event")
         code, calls, steps = map(int, match.groups())
         require(0 < code <= 4 << 20 and code % 4 == 0, "invalid AArch64 text span")
-        require(0 < calls <= steps <= 4096, "invalid EL0 call or step count")
+        # Ordinary events have one budget. A caller that independently
+        # verified an installed APK can supply its exact native event and
+        # the number of steps spent before all its providers returned.
+        limit = 4096
+        if application_event is not None and (code, calls, steps) == application_event[:3]:
+            prior = application_event[3]
+            require(0 < prior <= 4096 and 0 < steps - prior <= 4096,
+                    "invalid provider or Application step count")
+            limit += prior
+        require(0 < calls <= steps <= limit, "invalid EL0 call or step count")
         services += calls
         compute += steps - calls
         count += 1

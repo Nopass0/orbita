@@ -59,6 +59,7 @@ impl Formatting {
                 .initialized
                 .as_ref()
                 .map_or(0, estimates::Initialized::completed)
+            + self.parsing.as_ref().map_or(0, parser::Parsing::completed)
     }
 
     pub(super) fn validate(&self, body: &Inherited, chain: &Chain) -> Result<()> {
@@ -79,7 +80,7 @@ impl Formatting {
                 .chain(plan.pattern().map(|p| p.key()))
                 .chain(self.parsed.iter().flat_map(|p| p.keys()))
                 .chain(self.initialized.iter().flat_map(|p| p.keys()))
-                .chain(self.parsing.iter().map(|p| p.key())))
+                .chain(self.parsing.iter().flat_map(|p| p.keys())))
             || self.parsing.is_some() != (self.initialized.is_some() && plan.parsing().is_some())
             || self.initialized.is_some()
                 != (self.parsed.as_ref().and_then(|p| p.returned()).is_some()

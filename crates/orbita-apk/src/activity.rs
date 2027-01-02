@@ -437,6 +437,8 @@ enum Value {
     ParserPattern,
     #[cfg(feature = "stream-launch")]
     ParserCaches,
+    #[cfg(feature = "stream-launch")]
+    ParserStrategy(u8),
     Failure(crate::dex::ProviderFailure, Option<u16>),
     PackageLoader,
     Inflater,
