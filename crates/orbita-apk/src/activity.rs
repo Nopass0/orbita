@@ -418,6 +418,10 @@ enum Value {
     #[cfg(feature = "stream-launch")]
     DateOffset,
     #[cfg(feature = "stream-launch")]
+    DateBuilder,
+    #[cfg(feature = "stream-launch")]
+    DateToken,
+    #[cfg(feature = "stream-launch")]
     RuleList,
     Failure(crate::dex::ProviderFailure, Option<u16>),
     PackageLoader,

@@ -13,7 +13,7 @@ fn checked(plan: &Bootstrap, ordinary: bool, zone: crate::TimeZone) -> Result<(u
     }
     let code = plan.native_image()?.code().len();
     assert!(text.contains(&alloc::format!(
-        "entered=49 completed=34 calls=2088 steps=2813 stores=13 code={code}"
+        "entered=50 completed=35 calls=2112 steps=2876 stores=13 code={code}"
     )));
     assert!(text.contains("defer_resume=3/18884 calls=12 steps=12 component=24718 calls=3 steps=3 query=24715 calls=7 steps=8"));
     assert!(text.contains(
@@ -60,7 +60,7 @@ fn checked(plan: &Bootstrap, ordinary: bool, zone: crate::TimeZone) -> Result<(u
     assert!(text.contains("cache_class returned=4/33086 field=43014 next_allocation=4/6145"));
     assert!(text.contains("cache_object allocated=4/6145 parent=4/33087 returned=4/32902 base=5617 member=43015 map=2/4128 capacity=7 control=16 calls=13 steps=36"));
     assert!(text.contains("format_class returned=4/32905 field=42934 next_call=4/32927"));
-    assert!(text.contains("format_call entered=4/32927 cache=42934 virtual=4/33093 pattern=14074 locale=221 calls=87 steps=157 returned=4/6455 Ljava/util/TimeZone;->getDefault()Ljava/util/TimeZone;"));
+    assert!(text.contains("format_call entered=4/32927 cache=42934 virtual=4/33093 pattern=14074 locale=221 calls=111 steps=220 returned=4/6455 Ljava/util/TimeZone;->getDefault()Ljava/util/TimeZone;"));
     assert!(text.contains(&alloc::format!(
         "time_zone id={} fallback={} allocated=4/6174",
         zone.id(),
@@ -79,7 +79,8 @@ fn checked(plan: &Bootstrap, ordinary: bool, zone: crate::TimeZone) -> Result<(u
     );
     assert!(text.contains("printer allocated=4/6173 constructor=33059 base=5617 fields=43007,43009,43005 init=33076 invoking=4/33078"));
     assert!(text.contains("pattern entered=4/33078 units=630 ops=328 switch=21 symbols=1195 ctor=6110 list=1208 ctor=6158"));
-    assert!(text.contains("pattern_symbols arrays=2,13,13,8,8,2 length=23 index=0 waiting=4/33079 select=33081 add=6355"));
+    assert!(text.contains("pattern_symbols arrays=2,13,13,8,8,2 length=23 index=1 invoked=4/33079 select=33081 add=6355"));
+    assert!(text.contains("pattern_token returned=4/33079 units=119 ops=64 calls=17 steps=37 first=100 length=2 field=5 width=2 waiting=4/33081"));
     assert!(text.contains("format_bindings dex=4 locale=6384 key=6174 ctor=33083 get=6521 create=33088 bridge=32903 put=6522"));
     assert!(text.contains("field=774 applicationLoaderInstance=Application"));
     assert!(text.contains("field=771 applicationContext=Application"));

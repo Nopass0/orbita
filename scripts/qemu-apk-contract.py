@@ -56,8 +56,8 @@ def counts(arm, providers=False):
         provider = 53676 if arm else 39120
         application = 3632 + 1116 if arm else 2573 + 850
         logger = 136 + 628 + 972 + 2528 if arm else 106 + 447 + 723 + 1748
-        formatter = 256 + 2588 + 1452 + 1324 + 228 + 15036 if arm else 184 + 1864 + 1062 + 1162 + 165 + 12608
-        return image + provider + application + logger + formatter, calls + 2000, steps + 2700
+        formatter = 256 + 2588 + 1452 + 1324 + 228 + 17268 if arm else 184 + 1864 + 1062 + 1162 + 165 + 14501
+        return image + provider + application + logger + formatter, calls + 2024, steps + 2763
     return image, calls, steps
 
 
@@ -107,7 +107,7 @@ def expected(arm, level, providers=False, *, sample=None, processors=None):
         "Log.i MultiDex install done",
         "field=141 installedApk=Set(size=1)",
         "field=133 IS_VM_MULTIDEX_CAPABLE=Boolean(false)",
-        f"factory returned={base['APP']} entered={49 if providers else 13} completed={34 if providers else 13} calls={calls} steps={steps} stores={13 if providers else 10} code={size}",
+        f"factory returned={base['APP']} entered={50 if providers else 13} completed={35 if providers else 13} calls={calls} steps={steps} stores={13 if providers else 10} code={size}",
         f"BaseContext bound uid=1000 bytes={APK[1]}",
         *(f"{'initialized' if providers else 'pending'} provider={dex}/{ty} {name}"
           for dex, ty, name in PROVIDERS),
@@ -287,7 +287,7 @@ def expected(arm, level, providers=False, *, sample=None, processors=None):
             "cache_object allocated=4/6145 parent=4/33087 returned=4/32902 base=5617 member=43015 "
             "map=2/4128 capacity=7 control=16 calls=13 steps=36",
             "format_class returned=4/32905 field=42934 next_call=4/32927",
-            "format_call entered=4/32927 cache=42934 virtual=4/33093 pattern=14074 locale=221 calls=87 steps=157 "
+            "format_call entered=4/32927 cache=42934 virtual=4/33093 pattern=14074 locale=221 calls=111 steps=220 "
             "returned=4/6455 Ljava/util/TimeZone;->getDefault()Ljava/util/TimeZone;",
             "time_zone id=GMT fallback=0 allocated=4/6174",
             "format_key returned=4/33083 base=5617 values=3 field=43012 cache_member=43015 invoking=4/6521 "
@@ -301,7 +301,8 @@ def expected(arm, level, providers=False, *, sample=None, processors=None):
             "printer_cache returned=4/33058 field=43004 map=2/4128 capacity=7 control=16",
             "printer allocated=4/6173 constructor=33059 base=5617 fields=43007,43009,43005 init=33076 invoking=4/33078",
             "pattern entered=4/33078 units=630 ops=328 switch=21 symbols=1195 ctor=6110 list=1208 ctor=6158",
-            "pattern_symbols arrays=2,13,13,8,8,2 length=23 index=0 waiting=4/33079 select=33081 add=6355",
+            "pattern_symbols arrays=2,13,13,8,8,2 length=23 index=1 invoked=4/33079 select=33081 add=6355",
+            "pattern_token returned=4/33079 units=119 ops=64 calls=17 steps=37 first=100 length=2 field=5 width=2 waiting=4/33081",
             "format_bindings dex=4 locale=6384 key=6174 ctor=33083 get=6521 create=33088 bridge=32903 put=6522",
             ATTACHED,
         ]
@@ -355,8 +356,8 @@ def validate(text, arm, level, providers=False, *, cpus=None):
             "ordinary_initialized_providers": len(PROVIDERS), "ordinary_pending_providers": 0,
             "ordinary_guest_open_ms": timings[1],
             "diagnostic_attach_api": level, "code_bytes": event[0], "calls": event[1], "steps": event[2],
-            "entered_methods": len(ROUTE) + (170 if providers else 0),
-            "completed_methods": len(ROUTE) + (155 if providers else 0),
+            "entered_methods": len(ROUTE) + (171 if providers else 0),
+            "completed_methods": len(ROUTE) + (156 if providers else 0),
             "initialized_providers": len(PROVIDERS) if providers else 0,
             "pending_providers": 0 if providers else len(PROVIDERS),
             "provider_xml": "res/xml/provider_paths.xml", "declared_roots": 4,
@@ -558,8 +559,8 @@ def validate(text, arm, level, providers=False, *, cpus=None):
             "format_initializer_returned": providers,
             "format_static_field": [4, 42934] if providers else None,
             "format_next_call": [4, 32927] if providers else None,
-            "formatter_entries": [[4, 32927], [4, 33093], [4, 33083], [2, 4152], [4, 33085], [2, 4178], [4, 32903], [4, 32904], [4, 32906], [4, 32907], [4, 33058], [2, 4128], [2, 4181], [4, 33059], [4, 33076], [4, 33078]] if providers else [],
-            "formatter_bytes": (15036 if arm else 12608) if providers else None,
+            "formatter_entries": [[4, 32927], [4, 33093], [4, 33083], [2, 4152], [4, 33085], [2, 4178], [4, 32903], [4, 32904], [4, 32906], [4, 32907], [4, 33058], [2, 4128], [2, 4181], [4, 33059], [4, 33076], [4, 33078], [4, 33079]] if providers else [],
+            "formatter_bytes": (17268 if arm else 14501) if providers else None,
             "formatter_arguments": {"pattern": 14074, "locale": 221} if providers else None,
             "formatter_zone_returned": [4, 6455] if providers else None,
             "formatter_allocation": [4, 6174] if providers else None,
@@ -588,7 +589,12 @@ def validate(text, arm, level, providers=False, *, cpus=None):
             "pattern_symbol_arrays": [2, 13, 13, 8, 8, 2] if providers else [],
             "pattern_switch_keys": 21 if providers else None,
             "pattern_utf16_length": 23 if providers else None,
-            "pattern_pending_token": [4, 33079] if providers else None,
+            "pattern_returned_token": [4, 33079] if providers else None,
+            "pattern_token_index": 1 if providers else None,
+            "pattern_token_first": 100 if providers else None,
+            "pattern_token_length": 2 if providers else None,
+            "pattern_pending_number": [4, 33081] if providers else None,
+            "pattern_number_arguments": [5, 2] if providers else [],
             "time_zone_id": "GMT" if providers else None,
             "time_zone_fallback": 0 if providers else None,
             "application_clock": [1, 345] if providers else None,

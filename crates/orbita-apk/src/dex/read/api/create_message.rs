@@ -68,7 +68,7 @@ impl Delivery {
             .activation
             .as_ref()
             .and_then(|p| p.pattern())
-            .is_some_and(|p| p.key() == id)
+            .is_some_and(|p| p.keys().any(|k| k == id))
         {
             &self.pattern_edges
         } else {
@@ -187,7 +187,7 @@ impl Inherited {
         }
     }
     #[cfg(all(test, any(unix, windows)))]
-    pub(crate) fn formatter_sizes(&self) -> [(usize, usize); 14] {
+    pub(crate) fn formatter_sizes(&self) -> [(usize, usize); 15] {
         core::array::from_fn(|i| Self::generated(self.methods[18 + i].as_ref().unwrap()))
     }
     #[cfg(all(test, any(unix, windows)))]

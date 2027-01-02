@@ -48,6 +48,7 @@ impl Formatting {
             + usize::from(self.computed.is_some())
             + 2 * usize::from(self.miss.is_some())
             + self.printer.as_ref().map_or(0, printer::Printer::completed)
+            + self.parsed.as_ref().map_or(0, pattern::Parsed::completed)
     }
 
     pub(super) fn validate(&self, body: &Inherited, chain: &Chain) -> Result<()> {
@@ -65,7 +66,7 @@ impl Formatting {
                 .chain(plan.spread_key())
                 .chain(plan.creation().into_iter().flat_map(|c| c.keys()))
                 .chain(plan.printing().into_iter().flat_map(|p| p.keys()))
-                .chain(plan.pattern().map(|p| p.key())))
+                .chain(plan.pattern().into_iter().flat_map(|p| p.keys())))
             || self.parsed.is_some() != plan.pattern().is_some()
             || self.printer.is_some() != plan.printing().is_some()
             || self.creation.is_some() != plan.creation().is_some()

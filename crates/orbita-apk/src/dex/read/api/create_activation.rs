@@ -159,6 +159,9 @@ impl Plan {
     ) -> Result<()> {
         if let Some(p) = self.pattern() {
             p.method.append(p.file, methods, edges)?;
+            if let Some(scan) = &p.scanner {
+                scan.method.append(p.file, methods, edges)?;
+            }
         }
         Ok(())
     }
@@ -194,7 +197,7 @@ impl Plan {
             .chain(self.spread_key())
             .chain(self.creation().into_iter().flat_map(|c| c.keys()))
             .chain(self.printing().into_iter().flat_map(|p| p.keys()))
-            .chain(self.pattern().map(|p| p.key()))
+            .chain(self.pattern().into_iter().flat_map(|p| p.keys()))
     }
     pub(super) fn append(
         &self,

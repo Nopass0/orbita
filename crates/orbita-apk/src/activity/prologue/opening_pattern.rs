@@ -3,6 +3,9 @@
 //! strings and a caller's array edits cannot affect another object.
 use super::*;
 
+#[path = "opening_token.rs"]
+mod token;
+
 type Words = Vec<&'static str>;
 
 fn names(language: &str, country: &str, index: usize) -> Result<Words> {
@@ -54,8 +57,12 @@ pub(super) struct Parsed {
     offsets: Vec<i32>,
     arguments: [Value; 3],
     token: usize,
+    selected: Option<token::Selection>,
 }
 impl Parsed {
+    pub(super) fn completed(&self) -> usize {
+        usize::from(self.selected.is_some())
+    }
     pub(super) fn validate(&self, body: &Inherited, params: [Value; 2]) -> Result<()> {
         let link = body
             .delivery
@@ -70,11 +77,15 @@ impl Parsed {
             || self.arrays.len() != link.getters.len()
             || self.arrays.iter().any(|a| a.is_empty())
             || self.length <= 0
-            || self.offsets != [0]
+            || self.selected.is_some() != link.scanner.is_some()
+            || self.selected.is_none() && self.offsets != [0]
             || self.token != link.token
             || self.arguments != [Value::DatePrinter, params[0], Value::DateOffset]
         {
             return Err(Bad);
+        }
+        if let Some(selection) = &self.selected {
+            selection.validate(body, self)?;
         }
         Ok(())
     }
@@ -90,9 +101,13 @@ impl Parsed {
         let [a, b, c, d, e, f] = self.arrays.as_slice() else {
             return Err(Bad);
         };
-        writeln!(out,"APK prologue pattern_symbols arrays={},{},{},{},{},{} length={} index={} waiting={}/{} select={} add={}",
+        writeln!(out,"APK prologue pattern_symbols arrays={},{},{},{},{},{} length={} index={} {}={}/{} select={} add={}",
             a.len(),b.len(),c.len(),d.len(),e.len(),f.len(),self.length,self.offsets[0],
-            link.file,self.token,link.number,link.add).map_err(|_|Bad)
+            if self.selected.is_some(){"invoked"}else{"waiting"},link.file,self.token,link.number,link.add).map_err(|_|Bad)?;
+        if let Some(selection) = &self.selected {
+            selection.report(body, out)?;
+        }
+        Ok(())
     }
 }
 
@@ -263,7 +278,7 @@ impl Formatting {
             return Err(Bad);
         };
         let arguments = object::arguments::<3>(&active.frame, args)?;
-        let parsed = Parsed {
+        let mut parsed = Parsed {
             symbols,
             list,
             arrays,
@@ -271,7 +286,11 @@ impl Formatting {
             offsets,
             arguments,
             token,
+            selected: None,
         };
+        if link.scanner.is_some() {
+            parsed.selected = Some(self.first_token(event, body, app, &mut parsed, &mut active)?);
+        }
         parsed.validate(body, self.params)?;
         Ok(parsed)
     }

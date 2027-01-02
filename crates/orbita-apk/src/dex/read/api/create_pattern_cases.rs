@@ -28,12 +28,12 @@ pub(super) const BRANCHES: [(u8, usize); 21] = [
 ];
 
 #[derive(Default)]
-struct Control {
+pub(super) struct Control {
     labels: BTreeMap<usize, u16>,
     jumps: Vec<(usize, usize)>,
 }
 impl Control {
-    fn mark(&mut self, c: &Decoder<'_, '_, '_>, pc: usize) -> Result<()> {
+    pub(super) fn mark(&mut self, c: &Decoder<'_, '_, '_>, pc: usize) -> Result<()> {
         if c.pc != pc
             || self
                 .labels
@@ -48,11 +48,16 @@ impl Control {
         self.mark(c, pc)?;
         save(c)
     }
-    fn branch(&mut self, c: &mut Decoder<'_, '_, '_>, word: u16, to: usize) -> Result<()> {
+    pub(super) fn branch(
+        &mut self,
+        c: &mut Decoder<'_, '_, '_>,
+        word: u16,
+        to: usize,
+    ) -> Result<()> {
         let delta = i16::try_from(to as isize - c.pc as isize).map_err(|_| Bad)?;
         let [op, args] = word.to_le_bytes();
         let (condition, left, right) = match op {
-            0x33..=0x35 => (op - 0x32, args & 15, Some(args >> 4)),
+            0x33..=0x37 => (op - 0x32, args & 15, Some(args >> 4)),
             0x39 => (1, args, None),
             _ => return Err(Bad),
         };
@@ -68,7 +73,12 @@ impl Control {
         )?;
         c.require(delta as u16)
     }
-    fn jump(&mut self, c: &mut Decoder<'_, '_, '_>, to: usize, wide: bool) -> Result<()> {
+    pub(super) fn jump(
+        &mut self,
+        c: &mut Decoder<'_, '_, '_>,
+        to: usize,
+        wide: bool,
+    ) -> Result<()> {
         let delta = i16::try_from(to as isize - c.pc as isize).map_err(|_| Bad)?;
         self.jumps.push((c.ops.len(), to));
         if wide {
@@ -119,6 +129,9 @@ impl Control {
             c.require((target - 78) as u16)?;
             c.require(0)?;
         }
+        self.resolve(c)
+    }
+    pub(super) fn resolve(self, c: &mut Decoder<'_, '_, '_>) -> Result<()> {
         for (from, to) in self.jumps {
             let dest = *self.labels.get(&to).ok_or(Bad)?;
             match c.ops.get_mut(from).ok_or(Bad)? {
@@ -140,7 +153,7 @@ fn save(c: &mut Decoder<'_, '_, '_>) -> Result<()> {
     wide_move(c, 17, 1)?;
     wide_move(c, 18, 6)
 }
-fn small(c: &mut Decoder<'_, '_, '_>, dst: u8, n: u8) -> Result<()> {
+pub(super) fn small(c: &mut Decoder<'_, '_, '_>, dst: u8, n: u8) -> Result<()> {
     if n < 8 {
         c.fixed(
             u16::from_le_bytes([0x12, (n << 4) | dst]),
@@ -201,7 +214,7 @@ pub(super) fn decode(
     length: usize,
     token: usize,
     number: usize,
-) -> Result<usize> {
+) -> Result<(usize, usize)> {
     let mut flow = Control::default();
     flow.mark(c, 48)?;
     flow.branch(c, 0x9c35, 538)?;
@@ -418,5 +431,5 @@ pub(super) fn decode(
     flow.mark(c, 542)?;
     c.fixed(0x0211, Op::Return(Some(2)))?;
     flow.finish(c)?;
-    Ok(add)
+    Ok((char_at, add))
 }

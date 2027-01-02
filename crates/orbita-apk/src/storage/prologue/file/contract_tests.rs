@@ -970,6 +970,16 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert!(!d.allows(parse,39,305,7,mask));
         assert!(d.allows(parse,39,305,6,mask^2));
         assert!(!d.allows(parse,39,305,6,mask|4));
+        let scanner=pattern.scanner.as_ref().expect("UTF16 scanner");
+        let scan=scanner.key(pattern.file);
+        assert_eq!(scan,(4<<16)|33079);
+        assert_eq!((scanner.units,scanner.operations()),(119,64));
+        assert_eq!((pattern.char_at,scanner.builder,scanner.init,scanner.append,scanner.text),(5663,1091,5721,5724,5745));
+        assert!(d.allows(scan,2,3,2,2));
+        assert!(!d.allows(scan,2,3,2,1));
+        assert!(!d.allows((2<<16)|33079,2,3,2,2));
+        assert!(d.allows(parse,39,158,19,(1<<13)|(1<<17)|(1<<18)|2));
+        assert!(!d.allows(parse,39,158,18,0));
         let format_sizes=body.formatter_sizes();
         std::println!("formatter body sizes x86_64/aarch64 {format_sizes:?}");
         let cache_sizes=body.cache_constructor_sizes();

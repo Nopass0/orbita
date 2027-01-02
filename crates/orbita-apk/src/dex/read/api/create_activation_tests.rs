@@ -378,6 +378,28 @@ fn verified_foss_initializer_bodies_reject_wrong_cross_file_calls() {
         copied[pos] ^= 1;
     }
     assert!(pattern(&copied));
+    let token = |bytes: &[u8]| {
+        check(bytes)
+            .ok()
+            .and_then(|p| p.dispatch)
+            .and_then(|d| d.creation)
+            .and_then(|c| c.printing)
+            .and_then(|p| p.pattern)
+            .is_some_and(|p| p.scanner.is_some())
+    };
+    assert!(token(&copied));
+    for offset in (0..238).map(|i| 16 + i).chain([0, 2, 4, 6, 12]) {
+        let pos = 0x3e3060 + offset;
+        copied[pos] ^= 1;
+        assert!(!token(&copied), "accepted token at {offset}");
+        copied[pos] ^= 1;
+    }
+    for mask in [1, 4, 8] {
+        copied[9418508] ^= mask;
+        assert!(!token(&copied), "accepted token flags {mask}");
+        copied[9418508] ^= mask;
+    }
+    assert!(token(&copied));
     let hash = call.hash.as_ref().expect("key hash method");
     assert_eq!((hash.file, hash.method.id, hash.element), (4, 33085, 5622));
     for pos in (0..31)

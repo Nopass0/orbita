@@ -5,6 +5,8 @@ use super::*;
 
 #[path = "create_pattern_cases.rs"]
 mod cases;
+#[path = "create_token.rs"]
+mod token;
 const SYMBOLS: &str = "Ljava/text/DateFormatSymbols;";
 const ARRAY_LIST: &str = "Ljava/util/ArrayList;";
 const ARGUMENT: &str = "Ljava/lang/IllegalArgumentException;";
@@ -25,6 +27,8 @@ pub(crate) struct Pattern {
     pub getters: [usize; 6],
     pub length: usize,
     pub token: usize,
+    pub char_at: usize,
+    pub scanner: Option<alloc::boxed::Box<token::Token>>,
     pub number: usize,
     pub add: usize,
     pub codes: usize,
@@ -32,6 +36,9 @@ pub(crate) struct Pattern {
     bindings: Vec<(u16, String)>,
 }
 impl Pattern {
+    pub(crate) fn keys(&self) -> impl Iterator<Item = usize> + '_ {
+        core::iter::once(self.key()).chain(self.scanner.iter().map(|s| s.key(self.file)))
+    }
     pub(crate) fn operations(&self) -> usize {
         self.method.ops.len()
     }
@@ -49,6 +56,14 @@ impl Pattern {
             || [SYMBOLS, ARRAY_LIST, ARGUMENT, BUILDER, STRING, LIST]
                 .iter()
                 .any(|s| !loader.external_definition(s))
+        {
+            return Err(Bad);
+        }
+        if let Some(scan) = &self.scanner
+            && (usize::from(scan.method.id) != self.token
+                || scan.init == scan.text
+                || scan.builder == self.symbols
+                || self.char_at == self.length)
         {
             return Err(Bad);
         }
@@ -275,7 +290,7 @@ pub(super) fn link(
         return Err(Bad);
     }
     c.fixed(0x0c12, Op::Const(12, 0))?;
-    let add = cases::decode(
+    let (char_at, add) = cases::decode(
         &mut c,
         &bound,
         owner,
@@ -294,6 +309,10 @@ pub(super) fn link(
         getters,
         length,
         token: usize::from(token.id),
+        char_at,
+        scanner: token::link(s, class, token, length, char_at)
+            .ok()
+            .map(alloc::boxed::Box::new),
         number: usize::from(number.id),
         add,
         codes: method.code_units,
