@@ -157,6 +157,55 @@ class Module(unittest.TestCase):
             else:
                 self.assertEqual(staged, {})
 
+    def test_fixed_lookups_count_attempts_but_not_guest_names_or_memory(self):
+        def record(call, label, count, dropped=0):
+            return (f"# event histogram\n#\n# trigger info: {guest.rule(call, label).strip()} [active]\n"
+                    f"Totals:\n    Hits: {count}\n    Entries: 1\n    Dropped: {dropped}\n")
+
+        for call in guest.TRACE_CALLS:
+            base = record(call, "probe", 1)
+            self.assertIn("common_pid == 1", base)
+            self.assertEqual(guest.counters(base, call), {"probe": 1})
+            for bad in (base + base, record(call, "probe", 1, 2), record(call, "probe", -1)):
+                with self.assertRaises(ValueError):
+                    guest.counters(bad, call)
+            source = base + "".join(record(call, name, 70000 if name == "core_entry" else 0)
+                                     for name in guest.LOOKUPS)
+            with patch.object(Path, "read_text", return_value=source):
+                self.assertEqual(guest.lookups({call: "observed"}),
+                                 {call: {"status": "observed", "attempts": {"core_entry": 65535}}})
+            for bad in (base, source.replace("orb_" + call + "_modules", "orb_" + call + "_sensitive")):
+                with patch.object(Path, "read_text", return_value=bad):
+                    self.assertEqual(guest.lookups({call: "observed"}), {call: {"status": "invalid"}})
+            for key, paths in guest.LOOKUPS.items():
+                query = guest.rule(call, key)
+                self.assertIn("common_pid != 1", query)
+                self.assertEqual(query.count("filename.ustring == "), len(paths))
+                self.assertNotIn("*", query)
+                self.assertNotIn("~", query)
+        with patch.object(guest.os, "getpid", return_value=2), patch.object(Path, "open") as opened:
+            self.assertEqual(guest.start_lookup("openat"), "unavailable")
+            opened.assert_not_called()
+
+    def test_core_only_receipts_reject_unknown_lookups_incomplete_groups_and_unbounded_counts(self):
+        def checked(groups):
+            data = dict(jitless=False, layout="core", open_ms={"program": 0}, present_ms={},
+                        window_ms=None, frame_ms=None, observed_ms=20, exit_code=1, module_lookups=groups)
+            raw = b"LINUX1 " + base64.b64encode(json.dumps(data).encode()) + b" \n"
+            return run.checked(raw, "core")[0]["module_lookups"]
+
+        valid = {"openat": {"status": "observed", "attempts": {"module_index": 1}},
+                 "newfstatat": {"status": "unavailable"}, "statx": {"status": "probe_failed"}}
+        self.assertEqual(checked(valid), valid)
+        with self.assertRaises(ValueError):
+            checked({"openat": valid["openat"]})
+        for invalid in ({"status": "observed", "attempts": {"other": 1}},
+                        {"status": "observed", "attempts": {"core_package": 65536}},
+                        {"status": "observed", "attempts": {"core_package": True}},
+                        {"status": "invalid", "attempts": {}}, {"status": "unexpected"}):
+            with self.assertRaises(ValueError):
+                checked({**valid, "openat": invalid})
+
     def test_only_linux_with_the_reviewed_module_can_report_its_open(self):
         for mode in run.CORE:
             self.assertEqual(run.layout(mode), "core")

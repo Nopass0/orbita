@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import socket
 import stat
 import struct
@@ -45,6 +46,123 @@ ENV = {
 }
 UNPRIVILEGED = dict(user=1000, group=1000, extra_groups=(), start_new_session=True,
                     stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
+
+
+# A fixed list shared by the isolated guest and the host-side receipt
+# checker. Each counter tests equality at syscall entry. Failed lookups
+# are therefore visible even when they never produce IN_OPEN.
+PROFILE_ROOT = MODULES.parent.parent
+CORE_NAME = "discord_desktop_core"
+CORE_ROOT = MODULES / CORE_NAME
+TRACE_ROOT = Path("/run/core-check/events/syscalls")
+TRACE_CALLS = ("openat", "newfstatat", "statx")
+TRACE_STATES = ("unavailable", "unsupported", "probe_failed", "setup_failed", "invalid", "observed")
+
+
+def candidates(root):
+    return (root, root / "installed.json", root / CORE_NAME, root / CORE_NAME / "package.json",
+            root / CORE_NAME / "index.js", root / CORE_NAME / "core.asar")
+
+
+LOOKUPS = {
+    "owner_info": (ROOT / "resources/build_info.json",),
+    "configuration": (PROFILE_ROOT, PROFILE_ROOT / "settings.json"),
+    "version": (MODULES.parent,),
+    "modules": (MODULES,),
+    "module_index": (CORE_WATCH["module_index"],),
+    "core_directory": (CORE_ROOT,),
+    "core_package": (CORE_ROOT / "package.json",),
+    "core_entry": (CORE_WATCH["core_entry"],),
+    "core_archive": (CORE_WATCH["core_archive"],),
+    "numbered": candidates(MODULES / (CORE_NAME + "-1")),
+    "unversioned": candidates(PROFILE_ROOT / "modules"),
+    "uppercase": candidates(PROFILE_ROOT.with_name("Discord") / "1.0.177/modules"),
+    "bundled": candidates(ROOT / "modules"),
+    "packaged": candidates(ROOT / "resources/node_modules"),
+    "relative": (Path("installed.json"), Path(CORE_NAME), Path(CORE_NAME + "/index.js")),
+}
+
+
+def rule(call, label):
+    # No pathname, directory contents, argv, or user pointer is recorded.
+    # A single common_type bin receives hits only on the fixed names.
+    targets = LOOKUPS["owner_info"] if label == "probe" else LOOKUPS[label]
+    paths = " || ".join(f'filename.ustring == "{target}"' for target in targets)
+    who = "==" if label == "probe" else "!="
+    return (f"hist:keys=common_type:size=128:name=orb_{call}_{label} "
+            f"if common_pid {who} 1 && ({paths})\n")
+
+
+def counters(text, call):
+    # Parse aggregate counters only. Never forward trace text to the host.
+    counts = {}
+    for entry in text.split("# trigger info:")[1:]:
+        header = entry.splitlines()[0]
+        tag = re.findall(rf"\bname=orb_{call}_([a-z_]+)\b", header)
+        hits = re.findall(r"(?m)^\s*Hits:\s*([0-9]+)\s*$", entry)
+        drops = re.findall(r"(?m)^\s*Dropped:\s*([0-9]+)\s*$", entry)
+        if (len(tag) != 1 or tag[0] not in (*LOOKUPS, "probe") or tag[0] in counts
+                or drops != ["0"] or len(hits) != 1):
+            raise ValueError("invalid fixed lookup counters")
+        counts[tag[0]] = min(65535, int(hits[0]))
+    return counts
+
+
+def calibration(call):
+    # PID 1 touches only a pinned public file before installing the IN_OPEN
+    # watches. Raw calls avoid glibc changing which stat interface it uses.
+    kernel = ctypes.CDLL(None)
+    name = ctypes.c_char_p(os.fsencode(LOOKUPS["owner_info"][0]))
+    out = ctypes.create_string_buffer(512)
+    if call == "openat":
+        fd = kernel.syscall(257, -100, name, os.O_PATH | os.O_CLOEXEC, 0)
+        if fd >= 0:
+            os.close(fd)
+            return True
+        return False
+    if call == "newfstatat":
+        return kernel.syscall(262, -100, name, out, 0) == 0
+    return call == "statx" and kernel.syscall(332, -100, name, 0, 0x7ff, out) == 0
+
+
+def start_lookup(call):
+    if os.getpid() != 1 or os.getuid() != 0:
+        return "unavailable"
+    event = TRACE_ROOT / ("sys_enter_" + call)
+    if not (event / "hist").is_file():
+        return "unavailable"
+    phase = "unsupported"
+    try:
+        def add(label):
+            with (event / "trigger").open("a") as target:
+                target.write(rule(call, label))
+
+        add("probe")
+        phase = "probe_failed"
+        if not calibration(call) or counters((event / "hist").read_text(), call) != {"probe": 1}:
+            return phase
+        phase = "setup_failed"
+        for label in LOOKUPS:
+            add(label)
+        return "observed"
+    except (ValueError, OSError):
+        return phase
+
+
+def lookups(active):
+    result = {}
+    for call, state in active.items():
+        if state != "observed":
+            result[call] = {"status": state}
+            continue
+        try:
+            table = counters((TRACE_ROOT / ("sys_enter_" + call) / "hist").read_text(), call)
+            if table.pop("probe", 0) != 1 or table.keys() != LOOKUPS.keys():
+                raise ValueError("incomplete fixed lookup counters")
+            result[call] = {"status": state, "attempts": {k: n for k, n in table.items() if n}}
+        except (ValueError, OSError):
+            result[call] = {"status": "invalid"}
+    return result
 
 
 class Opens:
@@ -250,6 +368,7 @@ def boot():
             step = "compositor"
             env = session(channel)
             step = "watches"
+            active = {call: start_lookup(call) for call in TRACE_CALLS} if layout == "core" else {}
             watcher = Opens(ROOT, layout)
             step = "profile"
             home = os.open("/home", os.O_DIRECTORY)
@@ -258,6 +377,8 @@ def boot():
                 raise ValueError("unexpected reference profile")
             step = "observation"
             result, picture = observe(channel, env, jitless, watcher, home)
+            if active:
+                result["module_lookups"] = lookups(active)
             if layout != "full":
                 result["layout"] = layout
     except Exception:

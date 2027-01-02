@@ -54,9 +54,24 @@ def checked(raw, mode):
         return fields, None
     if mode in FILES + CORE:
         require(fields.pop("layout", None) == layout(mode))
+    observed = None
+    if mode in CORE and "module_lookups" in fields:
+        observed = fields.pop("module_lookups")
+        require(type(observed) is dict and observed.keys() == set(guest.TRACE_CALLS))
+        for row in observed.values():
+            require(type(row) is dict and row.get("status") in guest.TRACE_STATES)
+            if row["status"] == "observed":
+                require(row.keys() == {"status", "attempts"})
+                counts = row["attempts"]
+                require(type(counts) is dict and counts.keys() <= guest.LOOKUPS.keys())
+                require(all(type(n) is int and 0 < n <= 65535 for n in counts.values()))
+            else:
+                require(row.keys() == {"status"})
     require(fields.keys() == {"jitless", "open_ms", "present_ms", "window_ms", "frame_ms",
                               "observed_ms", "exit_code"})
     require(mode in MODES + FILES + CORE and fields["jitless"] is (mode not in ("default", "core")))
+    if observed is not None:
+        fields["module_lookups"] = observed
     end = fields["observed_ms"]
     require(type(end) is int and 0 <= end <= DEADLINE * 1000)
     status = fields["exit_code"]

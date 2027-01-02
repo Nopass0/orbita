@@ -13,6 +13,12 @@ mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs /dev/shm
 mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs /tmp
 chmod 0700 /run/user/1000 /run/compositor /home
 chown 1000:1000 /run/user/1000 /run/compositor /home
+# Optional aggregate counters in this offline RAM guest only. Leave the
+# application's sandbox and the host kernel untouched. Never enable a log.
+if grep -qw reference_layout=core /proc/cmdline; then
+  mkdir -m 0700 /run/core-check
+  mount -t tracefs -o nodev,nosuid,noexec,mode=0700 tracefs /run/core-check || true
+fi
 hostname control
 printf '127.0.0.1 localhost control\n' > /etc/hosts
 dbus-uuidgen > /etc/machine-id
