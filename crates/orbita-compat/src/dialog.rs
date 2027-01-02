@@ -18,7 +18,7 @@ pub struct Message {
     pub icon: DialogIcon,
     /// Whether the caller requested an additional Cancel button.
     pub can_cancel: bool,
-    /// An active resource-backed dialog, distinct from MessageBoxW.
+    /// An active resource-backed dialog, distinct from a message box.
     pub form: Option<crate::wizard::Form>,
 }
 
@@ -54,7 +54,11 @@ pub enum DialogAnswer {
 }
 
 impl Message {
-    pub(super) fn read(mem: &Memory, [owner, body, title, style]: [u64; 4]) -> Result<Self> {
+    pub(super) fn read(
+        mem: &Memory,
+        [owner, body, title, style]: [u64; 4],
+        utf16: bool,
+    ) -> Result<Self> {
         // No owners, user-specified icons, default buttons, modality or
         // desktop flags. Win64 passes the flags as a 32-bit UINT.
         let flags = style as u32;
@@ -69,10 +73,11 @@ impl Message {
             0x40 => DialogIcon::Information,
             _ => return Err(Error::Service),
         };
+        let read_text = if utf16 { wide } else { narrow };
         Ok(Self {
             icon,
-            title: wide(mem, title, 64, 1, "Windows")?,
-            text: wide(mem, body, 256, 4, "")?,
+            title: read_text(mem, title, 64, 1, "Windows")?,
+            text: read_text(mem, body, 256, 4, "")?,
             can_cancel: flags & 1 != 0,
             form: None,
         })
@@ -87,6 +92,41 @@ pub(super) fn plain_line(text: &str) -> bool {
                 '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{2028}' | '\u{2029}' | '\u{feff}'
             )
         })
+}
+
+fn checked_text(text: String, lines_max: usize) -> Result<String> {
+    let text = if text.contains('\r') {
+        text.replace("\r\n", "\n")
+    } else {
+        text
+    };
+    if text
+        .split('\n')
+        .enumerate()
+        .any(|(i, line)| i >= lines_max || !plain_line(line))
+    {
+        return Err(Error::Output);
+    }
+    Ok(text)
+}
+
+fn narrow(
+    mem: &Memory,
+    base: u64,
+    limit: usize,
+    lines_max: usize,
+    fallback: &str,
+) -> Result<String> {
+    if base == 0 {
+        return Ok(String::from(fallback));
+    }
+    // CP_UTF8 uses at most three bytes per UTF-16 unit, including surrogate pairs.
+    let bytes = mem.text(base, 3 * limit + 1, false)?;
+    let text = core::str::from_utf8(bytes).map_err(|_| Error::Output)?;
+    if text.encode_utf16().count() > limit {
+        return Err(Error::Limit);
+    }
+    checked_text(String::from(text), lines_max)
 }
 
 pub(super) fn wide(
@@ -105,12 +145,7 @@ pub(super) fn wide(
         let unit = mem.number(at, 2)? as u16;
         if unit == 0 {
             let text = String::from_utf16(&units).map_err(|_| Error::Output)?;
-            let text = text.replace("\r\n", "\n");
-            let lines = text.split('\n');
-            if lines.clone().count() > lines_max || !lines.into_iter().all(plain_line) {
-                return Err(Error::Output);
-            }
-            return Ok(text);
+            return checked_text(text, lines_max);
         }
         if i == limit {
             return Err(Error::Limit);
@@ -457,6 +492,114 @@ mod tests {
     }
 
     #[test]
+    fn message_box_a_waits_for_a_reviewed_answer_in_both_pe_formats() {
+        assert_eq!(
+            Api::parse(b"User32.DLL", b"MessageBoxA"),
+            Ok(Api::MessageBoxA)
+        );
+        assert_eq!(
+            Api::parse(b"user32.dll", b"messageboxa"),
+            Err(Error::Import)
+        );
+        for payload in [EXE, &include_bytes!("../tests/examples/window32.exe")[..]] {
+            // Reuse the two tiny window.rs examples with their own constant
+            // strings encoded as UTF-8. The call and return ABI is unchanged.
+            let mut bytes = payload.to_vec();
+            let import = bytes
+                .windows(12)
+                .position(|b| b == b"MessageBoxW\0")
+                .unwrap();
+            bytes[import + 10] = b'A';
+            let title = "Орбита · Математика";
+            let text = "Показать результат 6 × 7?";
+            for s in [title, text] {
+                let words: Vec<_> = s
+                    .encode_utf16()
+                    .chain([0])
+                    .flat_map(u16::to_le_bytes)
+                    .collect();
+                let pos = bytes.windows(words.len()).position(|b| b == words).unwrap();
+                assert!(s.len() < words.len());
+                bytes[pos..pos + s.len()].copy_from_slice(s.as_bytes());
+                bytes[pos + s.len()] = 0;
+            }
+            let task = Task::new("window.exe", bytes, &[]).unwrap();
+            let info = task.inspect().unwrap();
+            assert!(info.requires_window());
+            assert!(info.imports.contains(&"MessageBoxA"));
+            assert!(!info.imports.contains(&"MessageBoxW"));
+            assert_eq!(task.clone().run(), Err(Error::WindowRequired));
+            for (choice, status) in [(DialogAnswer::Cancel, 2), (DialogAnswer::Ok, 0)] {
+                let task = task.clone().with_window().unwrap();
+                let program = if info.bits == 32 {
+                    task.native_ia32().unwrap().unwrap()
+                } else {
+                    task.native_window().unwrap().unwrap()
+                };
+                assert!(
+                    program
+                        .imports()
+                        .contains(&crate::native::WinCall::MessageA)
+                );
+                assert_eq!(task.clone().run(), Err(Error::AwaitingUser));
+                let question = task.message().unwrap();
+                assert_eq!(question.title, title);
+                assert_eq!(question.text, text);
+                task.answer(choice).unwrap();
+                assert_eq!(task.run().unwrap().code, status);
+            }
+        }
+    }
+
+    #[test]
+    fn narrow_dialog_enforces_the_same_unit_line_owner_and_style_limits() {
+        let mut mem = Memory::new(&Plan::read(EXE).unwrap()).unwrap();
+        let at = STACK_TOP - 1024;
+        let mut load = |text: &str, title: bool| {
+            mem.write(at, text.as_bytes()).unwrap();
+            mem.write(at + text.len() as u64, &[0]).unwrap();
+            Message::read(
+                &mem,
+                if title { [0, 0, at, 0] } else { [0, at, 0, 1] },
+                false,
+            )
+        };
+        assert_eq!(load(&"界".repeat(64), true).unwrap().title, "界".repeat(64));
+        assert_eq!(
+            load(&"🙂".repeat(128), false).unwrap().text,
+            "🙂".repeat(128)
+        );
+        assert_eq!(load(&"a".repeat(65), true), Err(Error::Limit));
+        assert_eq!(load(&"界".repeat(65), true), Err(Error::Limit));
+        assert_eq!(load(&"🙂".repeat(129), false), Err(Error::Limit));
+        for bad in [
+            "one\n2\n3\n4\n5",
+            "a\u{202e}b",
+            "a\u{0007}b",
+            "a\rb",
+            "a\u{200d}",
+        ] {
+            assert_eq!(load(bad, false), Err(Error::Output));
+        }
+        assert_eq!(load("title\r\n2", true), Err(Error::Output));
+        mem.write(at, b"\xff\0").unwrap();
+        assert_eq!(
+            Message::read(&mem, [0, at, 0, 0], false),
+            Err(Error::Output)
+        );
+        assert_eq!(
+            Message::read(&mem, [0, 0, at, 0], false),
+            Err(Error::Output)
+        );
+        let empty = Message::read(&mem, [0; 4], false).unwrap();
+        assert_eq!(empty.title, "Windows");
+        assert!(empty.text.is_empty() && !empty.can_cancel);
+        for args in [[1, 0, 0, 0], [0, 0, 0, 2], [0, 0, 0, 0x1000]] {
+            assert_eq!(Message::read(&mem, args, false), Err(Error::Service));
+        }
+    }
+
+    #[test]
     fn resume_counts_prior_work_and_observes_cancellation() {
         let task = reviewed().with_window().unwrap();
         assert_eq!(task.clone().run(), Err(Error::AwaitingUser));
@@ -513,7 +656,7 @@ mod tests {
             Err(Error::Import)
         );
         assert_eq!(
-            Api::parse(b"user32.dll", b"MessageBoxA"),
+            Api::parse(b"kernel32.dll", b"MessageBoxA"),
             Err(Error::Import)
         );
     }
@@ -529,7 +672,11 @@ mod tests {
                 .flat_map(u16::to_le_bytes)
                 .collect();
             mem.write(at, &bytes).unwrap();
-            Message::read(&mem, if title { [0, 0, at, 0] } else { [0, at, 0, 1] })
+            Message::read(
+                &mem,
+                if title { [0, 0, at, 0] } else { [0, at, 0, 1] },
+                true,
+            )
         };
         assert_eq!(load("Привет\r\nмир", false).unwrap().text, "Привет\nмир");
         assert_eq!(load("Окно\nитог", true), Err(Error::Output));
@@ -540,26 +687,32 @@ mod tests {
         assert_eq!(load(&"a".repeat(65), true), Err(Error::Limit));
         assert!(!load(&"a".repeat(64), true).unwrap().can_cancel);
         mem.write(at, &[0, 0xd8, 0, 0]).unwrap();
-        assert_eq!(Message::read(&mem, [0, at, 0, 0]), Err(Error::Output));
+        assert_eq!(Message::read(&mem, [0, at, 0, 0], true), Err(Error::Output));
         assert_eq!(
-            Message::read(&mem, [0, u64::MAX, 0, 0]),
+            Message::read(&mem, [0, u64::MAX, 0, 0], true),
             Err(Error::Address)
         );
-        assert_eq!(Message::read(&mem, [0, 0, 0, 0x1000]), Err(Error::Service));
+        assert_eq!(
+            Message::read(&mem, [0, 0, 0, 0x1000], true),
+            Err(Error::Service)
+        );
         for (raw, expected) in [
             (0x10, DialogIcon::Error),
             (0x20, DialogIcon::Question),
             (0x30, DialogIcon::Warning),
             (0x40, DialogIcon::Information),
         ] {
-            let message = Message::read(&mem, [0, 0, 0, raw | 1]).unwrap();
+            let message = Message::read(&mem, [0, 0, 0, raw | 1], true).unwrap();
             assert!(message.can_cancel);
             assert_eq!(message.icon, expected);
         }
         for flags in [0x50, 0x80, 0x100, 0x10000, 0x40000] {
-            assert_eq!(Message::read(&mem, [0, 0, 0, flags]), Err(Error::Service));
+            assert_eq!(
+                Message::read(&mem, [0, 0, 0, flags], true),
+                Err(Error::Service)
+            );
         }
-        assert_eq!(Message::read(&mem, [1, 0, 0, 1]), Err(Error::Service));
+        assert_eq!(Message::read(&mem, [1, 0, 0, 1], true), Err(Error::Service));
     }
 
     #[test]

@@ -22,6 +22,7 @@ const INPUT_HANDLE: u64 = 0x100;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Api {
     Clock(ClockCall),
+    MessageBoxA,
     MessageBoxW,
     UnDecorateSymbolName,
     Window(crate::wizard::Call),
@@ -134,7 +135,8 @@ impl Api {
             | Self::GetEnvironmentVariableW
             | Self::GetFileAttributesExW
             | Self::GetFileAttributesExA => 3,
-            Self::MessageBoxW
+            Self::MessageBoxA
+            | Self::MessageBoxW
             | Self::SetFilePointer
             | Self::GetFileInformationByHandleEx
             | Self::GetFileTime
@@ -214,10 +216,10 @@ impl Api {
             return Ok(Self::Window(call));
         }
         if module.eq_ignore_ascii_case(b"user32.dll") {
-            return if name == b"MessageBoxW" {
-                Ok(Self::MessageBoxW)
-            } else {
-                Err(Error::Import)
+            return match name {
+                b"MessageBoxA" => Ok(Self::MessageBoxA),
+                b"MessageBoxW" => Ok(Self::MessageBoxW),
+                _ => Err(Error::Import),
             };
         }
         if module.eq_ignore_ascii_case(b"shell32.dll") {
@@ -307,6 +309,7 @@ impl Api {
     pub fn name(self) -> &'static str {
         match self {
             Self::Clock(call) => call.name(),
+            Self::MessageBoxA => "MessageBoxA",
             Self::MessageBoxW => "MessageBoxW",
             Self::UnDecorateSymbolName => "UnDecorateSymbolName",
             Self::Window(call) => call.name(),
@@ -516,8 +519,8 @@ impl Console {
         match api {
             Api::Clock(call) => call.invoke(mem, a),
             Api::Window(_) => Err(Error::Service),
-            Api::MessageBoxW => {
-                self.message = Some(super::Message::read(mem, args)?);
+            Api::MessageBoxA | Api::MessageBoxW => {
+                self.message = Some(super::Message::read(mem, args, api == Api::MessageBoxW)?);
                 Err(Error::AwaitingUser)
             }
             Api::Runtime(call) => self.runtime(mem, call, args, sp),

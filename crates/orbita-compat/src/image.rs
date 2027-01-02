@@ -80,7 +80,7 @@ impl<'a> Plan<'a> {
             || self
                 .imports
                 .iter()
-                .any(|(_, api)| matches!(api, Api::MessageBoxW))
+                .any(|(_, api)| matches!(api, Api::MessageBoxA | Api::MessageBoxW))
     }
 
     pub fn info(&self, size: usize) -> Info {

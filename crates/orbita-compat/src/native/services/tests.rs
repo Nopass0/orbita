@@ -138,6 +138,47 @@ fn invoke_abi(
 }
 
 #[test]
+fn both_abis_read_a_utf8_message_across_pages_and_stop_at_the_guard() {
+    let imports = [WinCall::MessageA];
+    let stack = Stack::windows(b"window.exe\0", &imports).unwrap();
+    let exe = include_bytes!("../../../tests/examples/window.exe");
+    let task = Task::new("window.exe", exe.to_vec(), &[]).unwrap();
+    assert!(matches!(
+        Services::windows(&stack, Some(&task), &imports, None),
+        Err(Error::WindowRequired)
+    ));
+    let task = task.with_window().unwrap();
+    for ia32 in [true, false] {
+        let mut host = User::new();
+        let mut engine = Services::windows(&stack, Some(&task), &imports, None).unwrap();
+        let end = LOW + 4 * PAGE;
+        let title = "Заголовок\0";
+        let caption = end - title.len() as u64;
+        let body = LOW + PAGE - 1;
+        assert!(host.write(caption, title.as_bytes()));
+        assert!(host.write(body, "Текст\r\n🙂\0".as_bytes()));
+        let args = [0, body, caption, 0x41];
+        assert_eq!(
+            invoke_abi(&mut engine, &mut host, ia32, imports[0], &args),
+            Action::Exit(126)
+        );
+        assert!(!engine.failed());
+        let message = engine.question().unwrap();
+        assert_eq!(message.title, "Заголовок");
+        assert_eq!(message.text, "Текст\n🙂");
+        assert_eq!(message.icon, crate::DialogIcon::Information);
+        assert!(message.can_cancel && message.form.is_none());
+        assert!(engine.question().is_none());
+        assert!(host.write(end - 1, b"x"));
+        assert_eq!(
+            invoke_abi(&mut engine, &mut host, ia32, imports[0], &args),
+            Action::Exit(126)
+        );
+        assert!(engine.failed() && engine.question().is_none());
+    }
+}
+
+#[test]
 fn both_abis_keep_narrow_and_wide_readers_independent_across_seeks_and_closes() {
     use WinCall::*;
     let imports = [

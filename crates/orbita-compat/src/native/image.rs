@@ -656,8 +656,10 @@ mod tests {
         }
         let mut bytes = import(WIN64).unwrap();
         let pos = HEADER + word(&bytes, 16) as usize * REGION;
-        bytes[pos + 1] = WinCall::Message as u8;
-        assert!(matches!(read(&bytes), Err(Error::WindowRequired)));
+        for call in [WinCall::Message, WinCall::MessageA] {
+            bytes[pos + 1] = call as u8;
+            assert!(matches!(read(&bytes), Err(Error::WindowRequired)));
+        }
         bytes[pos] = 255;
         assert!(matches!(read(&bytes), Err(Error::Import)));
         let mut bytes = import(LINUX).unwrap();

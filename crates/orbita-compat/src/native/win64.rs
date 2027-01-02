@@ -141,6 +141,7 @@ table! {
     FindFirstA => FindFirstFileA,
     FindFirstExA => FindFirstFileExA,
     FindNextA => FindNextFileA,
+    MessageA => MessageBoxA,
 }
 
 impl WinCall {
@@ -148,9 +149,14 @@ impl WinCall {
         matches!(self, Self::Exit | Self::CrtExit)
     }
 
+    /// A plain message can suspend execution without a dialog procedure.
+    pub fn message_box(self) -> bool {
+        matches!(self, Self::Message | Self::MessageA)
+    }
+
     /// True when this import requires an interactive window or dialog.
     pub fn interactive(self) -> bool {
-        matches!(self.api(), Api::MessageBoxW | Api::Window(_))
+        self.message_box() || matches!(self.api(), Api::Window(_))
     }
 
     pub(super) fn extended(self) -> bool {

@@ -6,7 +6,7 @@
 PE32 для x86 и PE32+ для x64 и ограниченный профиль
 [диалогов Windows](#диалог-windows). На настольной Orbita x86-64
 процессор исполняет совместимые консольные программы Linux, PE32 и PE32+
-в ring 3. Из оконных вызовов работают MessageBoxW обеих разрядностей
+в ring 3. Из оконных вызовов работают `MessageBoxA/W` обеих разрядностей
 и проверенный профиль Win64 с ресурсами RT_DIALOG. Функции импортов
 выполняет ядро Orbita. Во время запуска в прошивке нет декодера x86.
 [Эталонная реализация](../crates/orbita-compat/src/cpu/mod.rs) нужна
@@ -954,7 +954,7 @@ Windows GUI. Импорт функций возможен только по им
 | `KERNEL32.dll`, ошибки | `GetLastError` и `SetLastError` на одну задачу |
 | `KERNEL32.dll`, параметры | `SetEnvironmentVariableW`, `ExpandEnvironmentStringsW`, `GetFullPathNameA/W`, `SetCurrentDirectoryA/W`, `GetWindowsDirectoryW`, `GetVersion`, `VirtualFree` |
 | `KERNEL32.dll`, явный отказ | `CreateProcessW`, `GetExitCodeProcess`, `WaitForSingleObject`, `SetConsoleTitleW` |
-| `USER32.dll` | `MessageBoxW` для файлов GUI и CUI после подтверждения в карточке |
+| `USER32.dll` | `MessageBoxA/W` для файлов GUI и CUI после подтверждения в карточке |
 | `USER32.dll`, `GDI32.dll`, `COMCTL32.dll`, `KERNEL32.dll` | [Профиль `DialogBoxParamW` с дочерним шаблоном](#диалог-windows-из-ресурса-программы) для GUI |
 | `SHELL32.dll` | `CommandLineToArgvW` только для неизменённой командной строки, возвращённой `GetCommandLineW` |
 | `MSVCRT.dll` | `__getmainargs` без масок путей, `__iob_func`, `exit`, `fclose`, `fflush`, `ferror`, `fputs`, `fputc`, `putchar`, `strlen`, `strcmp`, `strncmp`, ограниченные `fprintf`, `vfprintf`, `perror` |
@@ -1191,22 +1191,28 @@ python3 -B scripts/qemu-win-clock.py --fixture target/clock-input --efi "$DESKTO
 Пример [window.rs](../crates/orbita-compat/tests/examples/window.rs)
 использует системное соглашение вызова. Файл собирается как PE32 и PE32+ с подсистемой
 `WINDOWS_GUI` и импортами из `KERNEL32.dll` и `USER32.dll`. Для профиля
-обязательны `ExitProcess` и `MessageBoxW`. Другие библиотеки не разрешены.
-К файлам CUI с импортом `MessageBoxW` применяются те же требования
+обязательны `ExitProcess` и хотя бы один из вызовов `MessageBoxA`
+или `MessageBoxW`. Другие библиотеки не разрешены.
+К файлам CUI с импортом `MessageBoxA/W` применяются те же требования
 явного подтверждения и ограничения профиля, что и к GUI.
 
 1. Откройте EXE двойным щелчком либо командой `compat open window.exe`.
    В карточке программы проверьте сведения и нажмите «Запустить».
-   Прямой `compat run` не открывает окон. Файлы и stdin для диалога
-   недоступны.
-2. При вызове `MessageBoxW(NULL, text, title, type)` обрабатываются
+   Прямой `compat run` не открывает окон. Доступа к stdin нет.
+   У просмотрщика Win64 с подходящими файловыми импортами можно
+   [выбрать один документ](#два-чтения-одного-документа-через-окно-win64).
+2. Вызовы `MessageBoxA` и `MessageBoxW` принимают одинаковые аргументы
+   `(NULL, text, title, type)`. Поддерживаются
    `MB_OK` и `MB_OKCANCEL`. Разрешены стандартные признаки
    `MB_ICONERROR`, `MB_ICONQUESTION`, `MB_ICONINFORMATION` и `MB_ICONWARNING`.
    Признаки рабочего стола и системной модальности запрещены.
-   Заголовок до 64 и сообщение до 256 кодовых
-   единиц UTF-16 читаются из памяти программы до обязательного NUL.
-   Допускаются четыре явные строки текста. Неверные пары суррогатов,
-   управляющие символы и переопределение направления текста отклоняются.
+   Строки должны завершаться NUL. Вариант A читает UTF-8, вариант W
+   читает UTF-16LE. Переключения на локальные кодовые страницы Windows нет.
+   Длина до преобразования CRLF в LF ограничена 64 кодовыми единицами UTF-16
+   для заголовка и 256 для сообщения, независимо от кодировки аргумента.
+   Заголовок однострочный, сообщение содержит до четырёх строк.
+   Неверные последовательности UTF-8 и UTF-16, управляющие символы
+   и переопределение направления текста отклоняются.
    Внешний текст не задаёт разметку или обработчики действий.
 3. [Карточка](../crates/orbita-compat/src/dialog.rs) принимает одно
    продолжение. На x86-64 [ядро](../crates/orbita-kernel/src/abi/foreign/dialog.rs)
@@ -1232,7 +1238,7 @@ sequenceDiagram
     participant App as Процесс PE32 или PE32+
     participant K as Ядро Orbita
     participant UI as Карточка EXE
-    App->>K: MessageBoxW через SYSCALL
+    App->>K: MessageBoxA/W через SYSCALL
     K->>K: Проверка места вызова и текста
     K->>UI: Данные сообщения и одно продолжение
     K->>K: Освобождение таблиц страниц
@@ -1303,7 +1309,7 @@ python3 scripts/qemu-compat-window.py --document-files \
 
 Отдельный профиль PE32+ GUI поддерживает `DialogBoxParamW` с числовым
 идентификатором `RT_DIALOG` в неизменяемой секции приложения и
-`ExitProcess`. Он не совмещается с `MessageBoxW`, CRT, доступом к файлам
+`ExitProcess`. Он не совмещается с `MessageBoxA/W`, CRT, доступом к файлам
 или стандартным вводом. Содержимое окна готовит сама программа в ring 3.
 После явного запуска [обработчики](../crates/orbita-compat/src/native/callbacks.rs)
 `WM_INITDIALOG` и `WM_COMMAND` работают на процессоре в том же адресном

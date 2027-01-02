@@ -950,7 +950,7 @@ pub(crate) fn reviewed(
 ) -> Result<orbita_compat::Output, orbita_compat::Error> {
     if let Some(image) = task.native_ia32() {
         let program = image?;
-        let answer = if program.imports().contains(&native::WinCall::Message) {
+        let answer = if program.imports().iter().any(|call| call.message_box()) {
             task.begin_dialog::<dialog::Pause>()?
         } else {
             None

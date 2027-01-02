@@ -437,7 +437,7 @@ impl Console {
         Ok(())
     }
 
-    /// Take a single validated MessageBoxW request while the thread is
+    /// Take a single validated MessageBox request while the thread is
     /// stopped at its own import gate. Its return value is supplied by the UI.
     pub fn question(&mut self) -> Option<crate::Message> {
         self.services.as_mut()?.question()

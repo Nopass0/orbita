@@ -44,7 +44,7 @@ pub struct Callbacks<F> {
 
 impl Program<'_> {
     /// Build callback state only for a reviewed, matching window. File
-    /// commands and ordinary MessageBoxW do not receive this API.
+    /// commands and ordinary message boxes do not receive this API.
     pub fn callbacks<F: Copy>(&self, task: &Task) -> Result<Callbacks<F>> {
         if self.ia32()
             || task.window.is_none()

@@ -145,7 +145,7 @@ impl Info {
     pub fn requires_window(&self) -> bool {
         self.imports
             .iter()
-            .any(|name| matches!(*name, "MessageBoxW" | "DialogBoxParamW"))
+            .any(|name| matches!(*name, "MessageBoxA" | "MessageBoxW" | "DialogBoxParamW"))
     }
 }
 

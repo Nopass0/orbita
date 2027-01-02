@@ -66,9 +66,10 @@ pub(super) fn park(
 ) -> Result<(), &'static str> {
     let (message, mut frame) = *process.question.take().ok_or("run: missing dialog")?;
     let remaining = process.deadline.saturating_sub(end);
-    let call = match (message.form.is_some(), process.callbacks.is_some()) {
-        (true, true) => native::WinCall::Modal,
-        (false, false) => native::WinCall::Message,
+    let call = program.imports().get(frame.rax as usize).copied();
+    let valid_call = match (message.form.is_some(), process.callbacks.is_some()) {
+        (true, true) => call == Some(native::WinCall::Modal),
+        (false, false) => call.is_some_and(native::WinCall::message_box),
         _ => return Err("run: mismatched Windows dialog"),
     };
     if process.platform != Platform::Windows
@@ -76,7 +77,7 @@ pub(super) fn park(
         || process.root != cpu::read_cr3()
         || frame.cr3 != process.root
         || frame.rsp >= 1 << 47
-        || program.imports().get(frame.rax as usize) != Some(&call)
+        || !valid_call
         || program.gate_return(frame.rax) != Some(frame.rip)
         || frame.code32 != u64::from(program.ia32())
     {
