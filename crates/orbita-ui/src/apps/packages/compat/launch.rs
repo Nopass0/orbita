@@ -94,10 +94,11 @@ pub(in crate::apps::packages) struct Invocation {
     review: Option<Box<Reviewed>>,
 }
 
-/// The first worker returned. The interpreter owns no worker ticket or
-/// external handles while the user reads the application's question.
+/// One suspended question. The foreground window owns its ordinal.
+/// No worker is held while the user reads the question.
 pub(in crate::apps::packages) struct Prompt {
     pub(super) message: orbita_compat::Message,
+    pub(super) turn: u16,
     pub(super) flow: prompt::Flow,
     pub(super) task: Task,
     review: Option<Box<Reviewed>>,
@@ -271,12 +272,16 @@ impl Panel {
             return None;
         };
         if let Err(e) = prompt.task.answer(choice) {
+            // A delayed answer must leave the current question visible.
+            if e == orbita_compat::Error::Arguments {
+                return None;
+            }
             return Some(Self::Failed(Fault::Binary(e)));
         }
         Some(Self::Running(Invocation {
             work: Worker::Binary(
                 Execution::new(prompt.task.clone()),
-                prompt.message.form.is_some().then(|| prompt.task.clone()),
+                Some(prompt.task.clone()),
             ),
             name: String::from(prompt.task.name()),
             format: prompt.format,
@@ -340,9 +345,10 @@ impl Panel {
                                     orbita_compat::Error::Service,
                                 )));
                             };
-                            let question = match task.message() {
-                                Ok(message) => Self::Prompt(Box::new(Prompt {
+                            let question = match task.message_with_turn() {
+                                Ok((message, turn)) => Self::Prompt(Box::new(Prompt {
                                     message,
+                                    turn,
                                     flow: Default::default(),
                                     task,
                                     review: job.review.take(),

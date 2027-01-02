@@ -6,7 +6,7 @@ use super::{Error, Result};
 use alloc::{string::String, vec::Vec};
 pub(crate) use resource::read as templates;
 
-const MAX_TURNS: u16 = 24;
+pub(crate) const MAX_TURNS: u16 = 24;
 const ROOT: u64 = 0x2000;
 const CHILD: u64 = 0x3000;
 const WM_INITDIALOG: u64 = 0x110;

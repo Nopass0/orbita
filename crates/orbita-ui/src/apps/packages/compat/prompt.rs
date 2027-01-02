@@ -139,20 +139,14 @@ impl Prompt {
                 continue;
             }
             let button = Rect { x, w, ..controls };
-            let (choice, key, label, kind) = if action == 0 {
+            let (key, label, kind) = if action == 0 {
                 (
-                    DialogAnswer::Cancel,
                     "compat-dialog-cancel",
                     l.text("Отмена", "Cancel"),
                     ButtonKind::Neutral,
                 )
             } else {
-                (
-                    DialogAnswer::Ok,
-                    "compat-dialog-ok",
-                    "OK",
-                    ButtonKind::Primary,
-                )
+                ("compat-dialog-ok", "OK", ButtonKind::Primary)
             };
             let key = id2(cx.id(key), sequence);
             // A delayed click from the Run button cannot select an answer.
@@ -167,7 +161,10 @@ impl Prompt {
                 .button(key, button, label, kind, ButtonSize::Md, None)
                 .clicked
             {
-                return Some(Action::Answer(choice));
+                return Some(Action::Answer(DialogAnswer::Button {
+                    turn: self.turn,
+                    cancel: action == 0,
+                }));
             }
             x += w + gap;
         }
@@ -238,8 +235,17 @@ mod tests {
                 }
                 cx.ui.end();
             }
-            assert_eq!(selected, Some(choice));
-            let mut resumed = question.answer(choice).unwrap();
+            let button = DialogAnswer::Button {
+                turn: 1,
+                cancel: choice == DialogAnswer::Cancel,
+            };
+            assert_eq!(selected, Some(button));
+            let wrong = DialogAnswer::Button {
+                turn: 2,
+                cancel: false,
+            };
+            assert!(question.answer(wrong).is_none());
+            let mut resumed = question.answer(button).unwrap();
             let Poll::Ready(Panel::Done(output)) = resumed.poll(cx.sys, 3.) else {
                 panic!("missing transcript");
             };

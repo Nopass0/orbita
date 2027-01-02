@@ -1,5 +1,5 @@
-//! One explicit USER32 interaction per reviewed binary. The guest's
-//! return address stays on its own stack. No worker waits on a user.
+//! One pending USER32 interaction per reviewed binary. A new question
+//! needs a fresh answer. No worker waits while the user reads the text.
 use super::{Error, Result, Task, memory::Memory, plain};
 #[cfg(not(any(target_os = "uefi", target_os = "none")))]
 use super::cpu::Frame;
@@ -40,10 +40,18 @@ pub enum DialogIcon {
 /// A choice made in the local Packages review window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DialogAnswer {
-    /// IDOK.
+    /// IDOK for a single, unnumbered message.
     Ok,
-    /// IDCANCEL, only for MB_OKCANCEL.
+    /// IDCANCEL for a single, unnumbered MB_OKCANCEL message.
     Cancel,
+    /// A button on the specific MessageBox shown to the user.
+    /// Numbered responses allow the application to request another box.
+    Button {
+        /// Ordinal returned by [Task::message_with_turn].
+        turn: u16,
+        /// False for IDOK, true for IDCANCEL on MB_OKCANCEL.
+        cancel: bool,
+    },
     /// WM_COMMAND for an offered root dialog button in this exact turn.
     Command {
         /// Current snapshot sequence.
@@ -163,30 +171,61 @@ enum Saved {
     Native(Box<dyn core::any::Any + Send>),
 }
 
+// A continuation cannot change its backend or the kernel's frame type.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Owner {
+    #[cfg(not(any(target_os = "uefi", target_os = "none")))]
+    Reference,
+    Native(core::any::TypeId),
+}
+
+impl Saved {
+    fn owner(&self) -> Owner {
+        match self {
+            #[cfg(not(any(target_os = "uefi", target_os = "none")))]
+            Self::Interpreter(_) => Owner::Reference,
+            Self::Native(frame) => Owner::Native(frame.as_ref().type_id()),
+        }
+    }
+}
+
 enum Phase {
     Fresh,
-    Running,
-    Waiting(Message, Saved),
+    Running(Owner),
+    Waiting(Message, Saved, u16),
     Ready(DialogAnswer, Saved),
-    Resumed(DialogAnswer),
+    Resumed(DialogAnswer, Owner),
+    Closed,
 }
 
 pub(super) struct Bridge(Mutex<Phase>);
 
 impl Bridge {
-    fn begin(&self) -> Result<Option<(DialogAnswer, Saved)>> {
+    fn begin(&self, owner: Owner) -> Result<Option<(DialogAnswer, Saved)>> {
         let mut phase = self.0.lock();
         match *phase {
             Phase::Fresh => {
-                *phase = Phase::Running;
+                *phase = Phase::Running(owner);
                 Ok(None)
             }
-            Phase::Ready(answer, _) => {
-                let Phase::Ready(value, frame) = core::mem::replace(&mut *phase, Phase::Resumed(answer))
+            Phase::Ready(_, _) => {
+                let Phase::Ready(answer, frame) = core::mem::replace(&mut *phase, Phase::Closed)
                 else {
                     return Err(Error::Service);
                 };
-                Ok(Some((value, frame)))
+                if frame.owner() != owner {
+                    drop(phase);
+                    return Err(Error::Service);
+                }
+                *phase = Phase::Resumed(answer, owner);
+                // The guest receives only a Win32 result. Keep the ordinal
+                // in the bridge so the next call cannot reuse this choice.
+                let button = match answer {
+                    DialogAnswer::Button { cancel: false, .. } => DialogAnswer::Ok,
+                    DialogAnswer::Button { cancel: true, .. } => DialogAnswer::Cancel,
+                    other => other,
+                };
+                Ok(Some((button, frame)))
             }
             _ => Err(Error::Service),
         }
@@ -194,7 +233,7 @@ impl Bridge {
 
     #[cfg(not(any(target_os = "uefi", target_os = "none")))]
     pub(super) fn start(&self) -> Result<Option<(DialogAnswer, Box<Frame>)>> {
-        match self.begin()? {
+        match self.begin(Owner::Reference)? {
             Some((answer, Saved::Interpreter(frame))) => Ok(Some((answer, frame))),
             Some(_) => Err(Error::Service),
             None => Ok(None),
@@ -203,17 +242,28 @@ impl Bridge {
 
     fn park(&self, message: Message, frame: Saved) -> Result<()> {
         let mut phase = self.0.lock();
-        // The first page may be a MessageBox or turn one of a modal
-        // form. Only a command that consumed the previous turn may offer
-        // the next page. A completed MessageBox can never open a form.
-        match (&*phase, &message.form) {
-            (Phase::Running, None) => {}
-            (Phase::Running, Some(form)) if form.turn == 1 => {}
-            (Phase::Resumed(DialogAnswer::Command { turn, .. }), Some(form))
-                if turn.checked_add(1) == Some(form.turn) => {}
+        let previous = match *phase {
+            Phase::Running(owner) if owner == frame.owner() => None,
+            Phase::Resumed(answer, owner) if owner == frame.owner() => Some(answer),
             _ => return Err(Error::Service),
-        }
-        *phase = Phase::Waiting(message, frame);
+        };
+        // Neither flow can enter the other. A legacy one-shot response
+        // cannot open another box or advance a resource-backed dialog.
+        let turn = match (previous, &message.form) {
+            (None, None) => 1,
+            (None, Some(form)) if form.turn == 1 => 1,
+            (Some(DialogAnswer::Button { turn, .. }), None) => turn
+                .checked_add(1)
+                .filter(|n| *n <= crate::wizard::MAX_TURNS)
+                .ok_or(Error::Limit)?,
+            (Some(DialogAnswer::Command { turn, .. }), Some(form))
+                if turn.checked_add(1) == Some(form.turn) =>
+            {
+                form.turn
+            }
+            _ => return Err(Error::Service),
+        };
+        *phase = Phase::Waiting(message, frame, turn);
         Ok(())
     }
 
@@ -273,7 +323,8 @@ impl Task {
     /// answer authorized by the current question.
     pub fn begin_dialog<T: Send + 'static>(&self) -> Result<Option<(DialogAnswer, Box<T>)>> {
         self.signal.check()?;
-        match self.window.as_ref().ok_or(Error::WindowRequired)?.begin()? {
+        let bridge = self.window.as_ref().ok_or(Error::WindowRequired)?;
+        match bridge.begin(Owner::Native(core::any::TypeId::of::<T>()))? {
             None => Ok(None),
             Some((answer, Saved::Native(frame))) => Ok(Some((
                 answer,
@@ -296,13 +347,20 @@ impl Task {
 
     /// Read the question after a worker reports [Error::AwaitingUser].
     pub fn message(&self) -> Result<Message> {
+        self.message_with_turn().map(|(message, _)| message)
+    }
+
+    /// Read the message and its one-based ordinal under the same lock.
+    /// Use [DialogAnswer::Button] with this ordinal for sequential messages.
+    /// Resource-backed forms continue to use [DialogAnswer::Command].
+    pub fn message_with_turn(&self) -> Result<(Message, u16)> {
         self.signal.check()?;
         let bridge = self.window.as_ref().ok_or(Error::Service)?;
         let phase = bridge.0.lock();
-        let Phase::Waiting(message, _) = &*phase else {
+        let Phase::Waiting(message, _, turn) = &*phase else {
             return Err(Error::Service);
         };
-        Ok(message.clone())
+        Ok((message.clone(), *turn))
     }
 
     /// Bind one explicit local button choice. A second worker can then
@@ -311,17 +369,19 @@ impl Task {
         self.signal.check()?;
         let bridge = self.window.as_ref().ok_or(Error::Service)?;
         let mut phase = bridge.0.lock();
-        let Phase::Waiting(message, _) = &*phase else {
+        let Phase::Waiting(message, _, offered) = &*phase else {
             return Err(Error::Service);
         };
         match (&message.form, choice) {
-            (None, DialogAnswer::Ok) => {}
-            (None, DialogAnswer::Cancel) if message.can_cancel => {}
+            (None, DialogAnswer::Ok) if *offered == 1 => {}
+            (None, DialogAnswer::Cancel) if *offered == 1 && message.can_cancel => {}
+            (None, DialogAnswer::Button { turn, cancel })
+                if *offered == turn && (!cancel || message.can_cancel) => {}
             (Some(form), DialogAnswer::Command { turn, id })
                 if turn == form.turn && form.label(id).is_some() => {}
             _ => return Err(Error::Arguments),
         }
-        let Phase::Waiting(_, frame) = core::mem::replace(&mut *phase, Phase::Running) else {
+        let Phase::Waiting(_, frame, _) = core::mem::replace(&mut *phase, Phase::Closed) else {
             return Err(Error::Service);
         };
         *phase = Phase::Ready(choice, frame);
@@ -434,6 +494,106 @@ mod tests {
             Err(Error::Service)
         );
         assert_eq!(bound.begin_dialog::<u64>(), Err(Error::Service));
+    }
+
+    #[test]
+    fn numbered_boxes_accept_only_the_visible_choice_and_preserve_the_frame() {
+        let box_task = reviewed().with_window().unwrap();
+        let mut prompt = Message {
+            title: "Photo".into(),
+            text: "Continue?".into(),
+            icon: DialogIcon::Question,
+            can_cancel: true,
+            form: None,
+        };
+        let button = |turn, cancel| DialogAnswer::Button { turn, cancel };
+        assert!(box_task.begin_dialog::<u64>().unwrap().is_none());
+        for turn in 1..=crate::wizard::MAX_TURNS {
+            prompt.can_cancel = turn % 2 == 0;
+            let token = 100 + u64::from(turn);
+            let pause = || box_task.park_dialog(prompt.clone(), Box::new(token));
+            assert_eq!(
+                box_task.park_dialog(prompt.clone(), Box::new(0u32)),
+                Err(Error::Service)
+            );
+            pause().unwrap();
+            assert_eq!(pause(), Err(Error::Service));
+            let offered = (prompt.clone(), turn);
+            assert_eq!(box_task.message_with_turn().unwrap(), offered);
+            for stale in [
+                button(turn - 1, false),
+                button(turn + 1, false),
+                DialogAnswer::Command { turn, id: 1 },
+            ] {
+                assert_eq!(box_task.answer(stale), Err(Error::Arguments));
+            }
+            if turn > 1 {
+                for stale in [DialogAnswer::Ok, DialogAnswer::Cancel] {
+                    assert_eq!(box_task.answer(stale), Err(Error::Arguments));
+                }
+            }
+            if !prompt.can_cancel {
+                assert_eq!(box_task.answer(button(turn, true)), Err(Error::Arguments));
+            }
+            assert_eq!(box_task.message_with_turn().unwrap(), offered);
+            let choice = button(turn, prompt.can_cancel);
+            let result = if prompt.can_cancel {
+                DialogAnswer::Cancel
+            } else {
+                DialogAnswer::Ok
+            };
+            box_task.answer(choice).unwrap();
+            assert_eq!(box_task.answer(choice), Err(Error::Service));
+            assert_eq!(box_task.message_with_turn(), Err(Error::Service));
+            assert_eq!(pause(), Err(Error::Service));
+            assert_eq!(
+                box_task.begin_dialog::<u64>(),
+                Ok(Some((result, Box::new(token))))
+            );
+            assert_eq!(box_task.begin_dialog::<u64>(), Err(Error::Service));
+        }
+        assert_eq!(
+            box_task.park_dialog(prompt, Box::new(1u64)),
+            Err(Error::Limit)
+        );
+    }
+
+    #[test]
+    fn cancellation_and_wrong_resume_type_close_numbered_boxes() {
+        let prompt = Message {
+            title: "Reading".into(),
+            text: "Next file".into(),
+            icon: DialogIcon::None,
+            can_cancel: false,
+            form: None,
+        };
+        for mismatch in [false, true] {
+            let task = reviewed().with_window().unwrap();
+            let park = || task.park_dialog(prompt.clone(), Box::new(7u64));
+            task.begin_dialog::<u64>().unwrap();
+            park().unwrap();
+            task.answer(DialogAnswer::Button {
+                turn: 1,
+                cancel: false,
+            })
+            .unwrap();
+            if mismatch {
+                assert_eq!(task.begin_dialog::<u32>(), Err(Error::Service));
+                assert_eq!(task.begin_dialog::<u64>(), Err(Error::Service));
+                assert_eq!(park(), Err(Error::Service));
+            } else {
+                task.begin_dialog::<u64>().unwrap();
+                park().unwrap();
+                let answer = DialogAnswer::Button {
+                    turn: 2,
+                    cancel: false,
+                };
+                task.cancellation().cancel();
+                assert_eq!(task.answer(answer), Err(Error::Cancelled));
+                assert_eq!(task.message_with_turn(), Err(Error::Cancelled));
+                assert_eq!(task.begin_dialog::<u64>(), Err(Error::Cancelled));
+            }
+        }
     }
 
     #[test]

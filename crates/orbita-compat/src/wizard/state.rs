@@ -387,6 +387,8 @@ mod tests {
         for turn in 1..=3 {
             pause(turn).unwrap();
             assert!(pause(turn).is_err());
+            let button = crate::DialogAnswer::Button { turn, cancel: false };
+            assert!(task.answer(button).is_err());
             assert!(task.answer(Command { turn: turn - 1, id: 1 }).is_err());
             assert!(task.answer(Command { turn, id: 2 }).is_err());
             let answer = Command { turn, id: 1 };
