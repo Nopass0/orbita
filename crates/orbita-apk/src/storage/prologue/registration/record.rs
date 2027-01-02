@@ -40,9 +40,17 @@ pub(in crate::storage::prologue) struct Receipt {
 struct Installation {
     vacant: FileAccessWatch,
     private: FileAccessWatch,
+    #[cfg(feature = "stream-launch")]
+    settings: state::SettingsSource,
 }
 
 impl Receipt {
+    #[cfg(feature = "stream-launch")]
+    pub(in crate::storage::prologue) fn settings(&self) -> Result<&state::SettingsSource> {
+        self.check()?;
+        Ok(&self.installation.as_ref().ok_or(Error::Storage)?.settings)
+    }
+
     pub(in crate::storage::prologue) fn installed(&self) -> bool {
         self.installation.is_some()
     }
@@ -217,11 +225,14 @@ fn receipt(fs: &MemoryVolume, id: &str, digest: [u8; 32], bytes: &Arc<Vec<u8>>) 
             return Err(Error::Storage);
         }
         let canonical = installed_path(id).ok_or(Error::Storage)?;
+        let private = state::checked_private(fs, id, digest)?;
         Some(Box::new(Installation {
             vacant: fs
                 .watch_desktop_absence(&canonical)
                 .map_err(|_| Error::Changed)?,
-            private: state::checked_private(fs, id, digest)?,
+            #[cfg(feature = "stream-launch")]
+            settings: state::SettingsSource::checked(fs, id, digest, &private)?,
+            private,
         }))
     } else {
         None

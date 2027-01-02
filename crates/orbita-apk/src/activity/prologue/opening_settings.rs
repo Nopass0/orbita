@@ -14,17 +14,30 @@ pub(super) struct Initialization {
     cells: BTreeMap<u16, Value>,
     last: Option<usize>,
     request: Option<u16>,
+    query: Option<u16>,
 }
 
 impl Initialization {
+    pub(super) fn flag(&self, body: &Inherited) -> Result<Value> {
+        self.validate(body)?;
+        match self.cells.get(&body.setup.flag).copied() {
+            Some(value @ Value::Int(0 | 1)) => Ok(value),
+            _ => Err(Bad),
+        }
+    }
+
     pub(super) fn validate(&self, body: &Inherited) -> Result<()> {
         let settings = &body.settings;
         if self.calls == 0
             || self.steps < self.calls
-            || self.last != Some(settings.open_site)
+            || self.last.and_then(|n| n.checked_add(1)) != Some(body.holder()?.ops.len())
+            || !matches!(body.holder()?.ops.last(), Some(Op::Return(None)))
             || self.reads == 0
             || self.writes < self.cells.len()
             || !self.cells.contains_key(&body.setup.flag)
+            || self
+                .query
+                .is_some_and(|key| !settings.text.get(&key).is_some_and(|s| preferences::key(s)))
             || !self
                 .request
                 .and_then(|key| settings.text.get(&key))
@@ -38,8 +51,8 @@ impl Initialization {
     pub(super) fn report(&self, body: &Inherited, out: &mut dyn core::fmt::Write) -> Result<()> {
         let setup = &body.setup;
         let settings = &body.settings;
-        writeln!(out,"APK prologue settings entered=1/{} units={} ops={} calls={} steps={} completed=false stores={} cells={} context={} reads={} mode=0 waiting=1/{} Landroid/content/Context;->getSharedPreferences(Ljava/lang/String;I)Landroid/content/SharedPreferences;",
-            setup.initializer,settings.units,body.holder()?.ops.len(),self.calls,self.steps,self.writes,self.cells.len(),setup.context,self.reads,settings.open).map_err(|_|Bad)
+        writeln!(out,"APK prologue settings returned=1/{} units={} ops={} calls={} steps={} stores={} cells={} context={} reads={} mode=0 opened=1/{} boolean=1/{} queries={} Landroid/content/Context;->getSharedPreferences(Ljava/lang/String;I)Landroid/content/SharedPreferences;",
+            setup.initializer,settings.units,body.holder()?.ops.len(),self.calls,self.steps,self.writes,self.cells.len(),setup.context,self.reads,settings.open,settings.query,usize::from(self.query.is_some())).map_err(|_|Bad)
     }
 
     fn access(
@@ -93,6 +106,7 @@ impl Event<'_> {
         let registers = usize::from(method.registers);
         let mut prior = vec![None; registers];
         let mut run = Initialization::default();
+        let mut store = None;
         let grant = method
             .ops
             .len()
@@ -111,7 +125,7 @@ impl Event<'_> {
             let writes = changed_registers(&prior, &frame.regs[..registers]);
             let cost = before.checked_sub(self.fuel).ok_or(Bad)?;
             if !settings.allows(setup.initializer, from, frame.ip, cost, writes)
-                || frame.result.is_some()
+                || frame.result.is_some() != matches!(method.ops.get(frame.ip), Some(Op::Result(_)))
             {
                 return Err(Bad);
             }
@@ -140,7 +154,7 @@ impl Event<'_> {
                     target: Call::Preferences(Access::Open),
                     argc: 3,
                     args,
-                } if run.last == Some(settings.open_site) => {
+                } if run.last == Some(settings.open_site) && store.is_none() => {
                     let (Value::Application, Value::String(name), Value::Int(0)) = (
                         frame.get(args[0])?,
                         frame.get(args[1])?,
@@ -148,12 +162,49 @@ impl Event<'_> {
                     ) else {
                         return Err(Bad);
                     };
+                    let context = self.checked_context()?;
+                    let file = self
+                        .plan
+                        .attach
+                        .as_ref()
+                        .and_then(|a| a.file.as_ref())
+                        .ok_or(Error::Storage)?;
+                    store = Some(file.private_store(
+                        context.package,
+                        &context.signer.file_sha256,
+                        settings.text.get(&name).ok_or(Bad)?,
+                    )?);
                     run.request = Some(name);
+                    frame.result = Some(Value::Store(0));
+                }
+                Op::Result(dst) => {
+                    let value = frame.result.take().ok_or(Bad)?;
+                    frame.put(dst, value);
+                }
+                Op::Invoke {
+                    target: Call::Preferences(Access::Flag),
+                    argc: 3,
+                    args,
+                } if run.last == Some(settings.query_site) && run.query.is_none() => {
+                    let (Value::Store(0), Value::String(key), Value::Int(default @ (0 | 1))) = (
+                        frame.get(args[0])?,
+                        frame.get(args[1])?,
+                        frame.get(args[2])?,
+                    ) else {
+                        return Err(Bad);
+                    };
+                    let result = store
+                        .as_ref()
+                        .ok_or(Bad)?
+                        .flag(settings.text.get(&key).ok_or(Bad)?, default != 0)?;
+                    run.query = Some(key);
+                    frame.result = Some(Value::Int(i32::from(result)));
+                }
+                Op::Return(None) if frame.ip == method.ops.len() && store.is_some() => {
                     run.validate(body)?;
-                    // Keep the actual request pending. Neither an empty
-                    // store nor a successful lookup may be inferred here.
                     return Ok(run);
                 }
+
                 _ => return Err(Error::Framework),
             }
         }

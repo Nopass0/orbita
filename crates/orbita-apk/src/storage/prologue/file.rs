@@ -51,7 +51,48 @@ pub(crate) struct ProbeFile {
     failed: AtomicBool,
 }
 
+// A single read-only MODE_PRIVATE namespace for one live installed
+// application. No path lookup or write access is exposed to native code.
+#[cfg(feature = "stream-launch")]
+pub(crate) struct PrivateStore<'a> {
+    file: &'a ProbeFile,
+    values: alloc::collections::BTreeMap<String, crate::activity::preferences::Scalar>,
+}
+
+#[cfg(feature = "stream-launch")]
+impl PrivateStore<'_> {
+    pub(crate) fn flag(&self, key: &str, default: bool) -> Result<bool> {
+        self.file.check()?;
+        if !crate::activity::preferences::key(key) {
+            return Err(Error::Storage);
+        }
+        let value = match self.values.get(key) {
+            Some(crate::activity::preferences::Scalar::Flag(v)) => *v,
+            None => default,
+            Some(_) => return Err(Error::Framework),
+        };
+        self.file.check()?;
+        Ok(value)
+    }
+}
+
 impl ProbeFile {
+    #[cfg(feature = "stream-launch")]
+    pub(crate) fn private_store(
+        &self,
+        package: &str,
+        digest: &[u8; 32],
+        name: &str,
+    ) -> Result<PrivateStore<'_>> {
+        self.check()?;
+        let Binding::Registered(receipt) = &self.binding else {
+            return Err(Error::Storage);
+        };
+        let values = receipt.settings()?.store(package, digest, name)?;
+        self.check()?;
+        Ok(PrivateStore { file: self, values })
+    }
+
     pub(super) fn new(
         input: Selection,
         seal: PageSeal,

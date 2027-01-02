@@ -13,7 +13,7 @@ fn checked(plan: &Bootstrap, ordinary: bool) -> Result<(u32, String)> {
     }
     let code = plan.native_image()?.code().len();
     assert!(text.contains(&alloc::format!(
-        "entered=15 completed=13 calls=1844 steps=2426 stores=12 code={code}"
+        "entered=15 completed=14 calls=1853 steps=2438 stores=12 code={code}"
     )));
     assert!(text.contains("defer_resume=3/18884 calls=12 steps=12 component=24718 calls=3 steps=3 query=24715 calls=7 steps=8"));
     assert!(text.contains(
@@ -33,8 +33,9 @@ fn checked(plan: &Bootstrap, ordinary: bool) -> Result<(u32, String)> {
     assert!(text.contains("provider observer_pop=3/21433 calls=5 steps=6 size=64224 remove=64219 parent=1 compare=21398 difference=0"));
     assert!(text.contains("provider observer_sync=3/21437 observers=1 eldest=10292 inherited=10329 calls=2 steps=2 newest=10295 inherited=10335 calls=2 steps=2 get_value=64553 target=10309 calls=4 steps=4"));
     assert!(text.contains("provider registry_add=3/21420 calls=43 steps=59"));
-    assert!(text.contains("Application entered=1/9446 calls=6 steps=7 completed=false providers=4 receiver=774 context=771 getter=9425 super=41 field=802 unit=13 initializing=1/9492 Lorg/telegram/messenger/BuildVars;-><clinit>()V"));
-    assert!(text.contains("settings entered=1/9492 units=71 ops=39 calls=18 steps=27 completed=false stores=11 cells=11 context=771 reads=2 mode=0 waiting=1/105 Landroid/content/Context;->getSharedPreferences(Ljava/lang/String;I)Landroid/content/SharedPreferences;"));
+    assert!(text.contains("Application entered=1/9446 calls=11 steps=14 completed=false providers=4 receiver=774 context=771 getter=9425 super=41 field=802 unit=13 initialized=1/9492 Lorg/telegram/messenger/BuildVars;-><clinit>()V"));
+    assert!(text.contains("settings returned=1/9492 units=71 ops=39 calls=22 steps=32 stores=12 cells=11 context=771 reads=2 mode=0 opened=1/105 boolean=1/148 queries=0 Landroid/content/Context;->getSharedPreferences(Ljava/lang/String;I)Landroid/content/SharedPreferences;"));
+    assert!(text.contains("Application resumed=1/9446 builder=923 ctor=1203 append=1215 unit=28 waiting=1/345 Landroid/os/SystemClock;->elapsedRealtime()J"));
     assert!(text.contains("field=774 applicationLoaderInstance=Application"));
     assert!(text.contains("field=771 applicationContext=Application"));
     assert!(text.contains("Application linked=1/9446 units=273 ops=126 handlers=4 imports=28 literals=8 loader=12133 native=13016"));

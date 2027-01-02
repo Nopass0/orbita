@@ -787,6 +787,11 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert!(body.allows(4,6,2,0));
         assert!(!body.allows(4,5,2,0));
         assert!(!body.allows(4,6,2,1));
+        let log=&setup.log;
+        assert_eq!((log.builder,log.constructor,log.append,log.clock,log.site,log.unit),(923,1203,1215,345,14,28));
+        assert!(body.allows(8,10,3,2));
+        assert!(!body.allows(8,10,2,2));
+        assert!(!body.allows(8,10,3,1));
         assert!(body.allows(7,7,1,0));
         assert!(!body.allows(7,8,2,0));
         assert_eq!(full.starts.load(Ordering::Relaxed),0);

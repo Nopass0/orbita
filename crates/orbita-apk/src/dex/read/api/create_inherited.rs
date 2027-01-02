@@ -77,7 +77,17 @@ struct Bindings {
     owners: BTreeMap<u16, String>,
 }
 
+pub(crate) struct InitialLog {
+    pub builder: u16,
+    pub constructor: usize,
+    pub literal: u16,
+    pub append: usize,
+    pub clock: usize,
+    pub site: usize,
+    pub unit: usize,
+}
 pub(crate) struct Setup {
+    pub log: InitialLog,
     pub receiver: u16,
     pub context: u16,
     pub getter: u16,
@@ -223,6 +233,13 @@ impl Inherited {
     pub(crate) fn holder(&self) -> Result<&Method> {
         self.methods.get(1).and_then(Option::as_ref).ok_or(Bad)
     }
+    pub(crate) fn initial_text(&self) -> Result<&str> {
+        self.names
+            .literals
+            .get(&self.setup.log.literal)
+            .map(String::as_str)
+            .ok_or(Bad)
+    }
     pub(crate) fn settings_owner(&self) -> Result<&str> {
         self.names
             .owners
@@ -235,6 +252,9 @@ impl Inherited {
             || self.at + 16 + self.units * 2 >= self.end
             || self.body()?.ops.is_empty()
             || self.holder()?.ops.is_empty()
+            || self.initial_text()?.is_empty()
+            || self.setup.log.site >= self.body()?.ops.len()
+            || self.setup.log.unit >= self.units
             || self.settings.units == 0
             || self.settings.open == self.settings.query
             || self.settings.open_site >= self.settings.query_site

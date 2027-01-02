@@ -16,6 +16,12 @@ enum Progress {
     Moved,
     Context,
     Super,
+    Initializing,
+    Ready,
+    Allocated,
+    Constructed,
+    Loaded,
+    Appended,
     Waiting,
 }
 
@@ -25,7 +31,7 @@ pub(super) struct Opening {
     calls: usize,
     steps: usize,
     last: Option<usize>,
-    waiting: Option<u16>,
+    waiting: Option<usize>,
     providers: usize,
     settings: Option<settings::Initialization>,
 }
@@ -49,9 +55,9 @@ impl Opening {
             || self.providers != providers
             || self.calls == 0
             || self.calls > self.steps
-            || self.last != Some(body.setup.site)
+            || self.last != Some(body.setup.log.site)
             || self.state != Progress::Waiting
-            || self.waiting != Some(body.setup.initializer)
+            || self.waiting != Some(body.setup.log.clock)
         {
             return Err(Bad);
         }
@@ -59,9 +65,12 @@ impl Opening {
     }
     pub(super) fn report(&self, body: &Inherited, out: &mut dyn core::fmt::Write) -> Result<()> {
         let setup = &body.setup;
-        writeln!(out,"APK prologue Application entered=1/{} calls={} steps={} completed=false providers={} receiver={} context={} getter={} super={} field={} unit={} initializing=1/{} {}-><clinit>()V",
-            body.method,self.calls,self.steps,self.providers,setup.receiver,setup.context,setup.getter,setup.parent,setup.flag,setup.unit,self.waiting.ok_or(Bad)?,body.settings_owner()?.escape_default()).map_err(|_|Bad)?;
-        self.settings.as_ref().ok_or(Bad)?.report(body, out)
+        writeln!(out,"APK prologue Application entered=1/{} calls={} steps={} completed=false providers={} receiver={} context={} getter={} super={} field={} unit={} initialized=1/{} {}-><clinit>()V",
+            body.method,self.calls,self.steps,self.providers,setup.receiver,setup.context,setup.getter,setup.parent,setup.flag,setup.unit,setup.initializer,body.settings_owner()?.escape_default()).map_err(|_|Bad)?;
+        self.settings.as_ref().ok_or(Bad)?.report(body, out)?;
+        let log = &body.setup.log;
+        writeln!(out,"APK prologue Application resumed=1/{} builder={} ctor={} append={} unit={} waiting=1/{} Landroid/os/SystemClock;->elapsedRealtime()J",
+            body.method,log.builder,log.constructor,log.append,log.unit,self.waiting.ok_or(Bad)?).map_err(|_|Bad)
     }
 }
 
@@ -108,6 +117,7 @@ impl Event<'_> {
         let callback = lifecycle.callback.as_ref().ok_or(Bad)?;
         let setup = &body.setup;
         let method = body.body()?;
+        let log = &setup.log;
         let registers = method.registers;
         let slot = plan
             .methods
@@ -194,14 +204,67 @@ impl Event<'_> {
                 Op::Startup(StartupOp::ReadStatic {
                     field,
                     opcode: 0x63,
-                    ..
+                    dst,
                 }) if field == setup.flag && run.last == Some(setup.site) => {
                     self.checked_context()?
                         .loader
                         .primary_class(body.settings_owner()?, usize::from(setup.owner))?;
-                    run.advance(Progress::Super, Progress::Waiting)?;
-                    run.waiting = Some(setup.initializer);
-                    run.settings = Some(self.begin_settings(body, slot, callback.owner_type)?);
+                    run.advance(Progress::Super, Progress::Initializing)?;
+                    let initialized = self.begin_settings(body, slot, callback.owner_type)?;
+                    // Supply the original read only after a checked void
+                    // return in the next native frame.
+                    frame.put(dst, initialized.flag(body)?);
+                    run.settings = Some(initialized);
+                    run.advance(Progress::Initializing, Progress::Ready)?;
+                }
+                Op::Startup(StartupOp::Allocate { dst, kind }) if kind == log.builder => {
+                    run.advance(Progress::Ready, Progress::Allocated)?;
+                    if run.settings.as_ref().ok_or(Bad)?.flag(body)? != Value::Int(1) {
+                        return Err(Bad);
+                    }
+                    frame.put(dst, self.early.as_mut().ok_or(Bad)?.new_builder()?);
+                }
+                Op::Invoke {
+                    target: Call::Local(id),
+                    argc: 1,
+                    args,
+                } if id == log.constructor => {
+                    run.advance(Progress::Allocated, Progress::Constructed)?;
+                    self.early
+                        .as_mut()
+                        .ok_or(Bad)?
+                        .initialize_builder(plan.early.as_ref().ok_or(Bad)?, frame.get(args[0])?)?;
+                }
+                Op::Label(dst, id) if id == log.literal => {
+                    run.advance(Progress::Constructed, Progress::Loaded)?;
+                    frame.put(dst, Value::String(id));
+                }
+                Op::Invoke {
+                    target: Call::Local(id),
+                    argc: 2,
+                    args,
+                } if id == log.append && frame.get(args[1])? == Value::String(log.literal) => {
+                    run.advance(Progress::Loaded, Progress::Appended)?;
+                    // No move-result follows this append. Its side effect
+                    // on the same builder still has to be performed.
+                    let receiver = frame.get(args[0])?;
+                    if self
+                        .early
+                        .as_mut()
+                        .ok_or(Bad)?
+                        .append(receiver, body.initial_text()?)?
+                        != receiver
+                    {
+                        return Err(Bad);
+                    }
+                }
+                Op::Invoke {
+                    target: Call::Local(id),
+                    argc: 0,
+                    ..
+                } if id == log.clock && run.last == Some(log.site) => {
+                    run.advance(Progress::Appended, Progress::Waiting)?;
+                    run.waiting = Some(id);
                     run.validate(body, count)?;
                     if self.phase != Phase::SuperCreated {
                         return Err(Bad);
@@ -210,7 +273,7 @@ impl Event<'_> {
                     return Ok(Some(StreamStop::ApplicationEntered {
                         providers: count,
                         method: body.method,
-                        pending: usize::from(body.settings.open),
+                        pending: id,
                     }));
                 }
                 _ => return Err(Error::Framework),
@@ -235,7 +298,16 @@ mod tests {
         run.advance(Progress::Moved, Progress::Context).unwrap();
         assert!(run.advance(Progress::Super, Progress::Waiting).is_err());
         run.advance(Progress::Context, Progress::Super).unwrap();
-        run.advance(Progress::Super, Progress::Waiting).unwrap();
+        assert!(run.advance(Progress::Appended, Progress::Waiting).is_err());
+        run.advance(Progress::Super, Progress::Initializing)
+            .unwrap();
+        assert!(run.advance(Progress::Ready, Progress::Allocated).is_err());
+        run.advance(Progress::Initializing, Progress::Ready)
+            .unwrap();
+        assert!(
+            run.advance(Progress::Initializing, Progress::Ready)
+                .is_err()
+        );
         assert!(run.advance(Progress::Context, Progress::Super).is_err());
     }
 }

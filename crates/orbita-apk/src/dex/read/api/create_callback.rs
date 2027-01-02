@@ -201,21 +201,55 @@ impl Cursor<'_, '_> {
         {
             return Err(Bad);
         }
+        let initializer = init.id;
+        let zero = self.zero()?;
+        let skip = self.branch(0x38, enabled)?;
+        let intro = self.mark();
+        let builder = self.builder()?;
+        let first_clock = self.mark();
+        let (clock, high) = self.clock()?;
+        // Keep the exact allocate, constructor, label, append and clock
+        // imports checked above. The platform overloads are not interchangeable.
+        let [
+            Op::Startup(StartupOp::Allocate { kind, .. }),
+            Op::Invoke {
+                target: Call::Local(ctor),
+                ..
+            },
+            Op::Label(_, literal),
+            Op::Invoke {
+                target: Call::Local(append),
+                ..
+            },
+            Op::Invoke {
+                target: Call::Local(timer),
+                ..
+            },
+            Op::WideResult(_),
+        ] = self.ops.get(intro.op..).ok_or(Bad)?
+        else {
+            return Err(Bad);
+        };
         let setup = Setup {
+            log: InitialLog {
+                builder: *kind,
+                constructor: *ctor,
+                literal: *literal,
+                append: *append,
+                clock: *timer,
+                site: first_clock.op,
+                unit: first_clock.pc,
+            },
             receiver,
             context,
             getter,
             parent,
             flag,
             owner: declaring as u16,
-            initializer: init.id,
+            initializer,
             site: access.op,
             unit: access.pc,
         };
-        let zero = self.zero()?;
-        let skip = self.branch(0x38, enabled)?;
-        let builder = self.builder()?;
-        let (clock, high) = self.clock()?;
         let start = self.store(clock, 0x68, "J", 9)?;
         self.platform(
             BUILDER,

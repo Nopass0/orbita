@@ -111,6 +111,30 @@ impl Runtime {
         runtime
     }
 
+    #[cfg(feature = "stream-launch")]
+    pub(super) fn new_builder(&mut self) -> Result<Value> {
+        self.allocate(ObjectKind::Builder)
+    }
+
+    #[cfg(feature = "stream-launch")]
+    pub(super) fn initialize_builder(&mut self, early: &Early, receiver: Value) -> Result<()> {
+        match self.invoke(early, Service::Init(ObjectKind::Builder), &[receiver])? {
+            Output::Value(None) => Ok(()),
+            _ => Err(Bad),
+        }
+    }
+
+    pub(super) fn append(&mut self, receiver: Value, text: &str) -> Result<Value> {
+        let Object::Builder(builder) = self.object(receiver)? else {
+            return Err(Bad);
+        };
+        if text.len() > MAX_TEXT - builder.len() {
+            return Err(Error::Budget);
+        }
+        builder.push_str(text);
+        Ok(receiver)
+    }
+
     fn allocate(&mut self, kind: ObjectKind) -> Result<Value> {
         if self.objects.len() >= MAX_OBJECTS {
             return Err(Error::Budget);
@@ -266,14 +290,7 @@ impl Runtime {
                 } else {
                     self.string(early, *input)?.to_string()
                 };
-                let Object::Builder(builder) = self.object(*receiver)? else {
-                    return Err(Bad);
-                };
-                if text.len() > MAX_TEXT - builder.len() {
-                    return Err(Error::Budget);
-                }
-                builder.push_str(&text);
-                *receiver
+                self.append(*receiver, &text)?
             }
             (Service::Text, [receiver]) => {
                 let Object::Builder(builder) = self.object(*receiver)? else {

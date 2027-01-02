@@ -51,7 +51,7 @@ def counts(arm, providers=False):
     image = base["totals"](arm, True)[0]
     calls, steps = sum(m[3] for m in ROUTE), sum(m[4] for m in ROUTE)
     if providers:
-        return image + (53676 + 3632 + 1116 if arm else 39120 + 2573 + 850), calls + 1756, steps + 2313
+        return image + (53676 + 3632 + 1116 if arm else 39120 + 2573 + 850), calls + 1765, steps + 2325
     return image, calls, steps
 
 
@@ -77,7 +77,7 @@ def expected(arm, level, providers=False):
         "Log.i MultiDex install done",
         "field=141 installedApk=Set(size=1)",
         "field=133 IS_VM_MULTIDEX_CAPABLE=Boolean(false)",
-        f"factory returned={base['APP']} entered={15 if providers else 13} completed=13 calls={calls} steps={steps} stores={12 if providers else 10} code={size}",
+        f"factory returned={base['APP']} entered={15 if providers else 13} completed={14 if providers else 13} calls={calls} steps={steps} stores={12 if providers else 10} code={size}",
         f"BaseContext bound uid=1000 bytes={APK[1]}",
         *(f"{'initialized' if providers else 'pending'} provider={dex}/{ty} {name}"
           for dex, ty, name in PROVIDERS),
@@ -231,11 +231,13 @@ def expected(arm, level, providers=False):
             "provider boxed=3/63365 Ljava/lang/Boolean;->valueOf(Z)Ljava/lang/Boolean; result=true",
             "provider returned=3/24726 result=true cache_get=64561 hits=1 cached=2 visiting=0 startup_ended_step=2384",
             "Application linked=1/9446 units=273 ops=126 handlers=4 imports=28 literals=8 loader=12133 native=13016",
-            "Application entered=1/9446 calls=6 steps=7 completed=false providers=4 receiver=774 context=771 "
-            "getter=9425 super=41 field=802 unit=13 initializing=1/9492 Lorg/telegram/messenger/BuildVars;-><clinit>()V",
-            "settings entered=1/9492 units=71 ops=39 calls=18 steps=27 completed=false stores=11 cells=11 "
-            "context=771 reads=2 mode=0 waiting=1/105 "
+            "Application entered=1/9446 calls=11 steps=14 completed=false providers=4 receiver=774 context=771 "
+            "getter=9425 super=41 field=802 unit=13 initialized=1/9492 Lorg/telegram/messenger/BuildVars;-><clinit>()V",
+            "settings returned=1/9492 units=71 ops=39 calls=22 steps=32 stores=12 cells=11 "
+            "context=771 reads=2 mode=0 opened=1/105 boolean=1/148 queries=0 "
             "Landroid/content/Context;->getSharedPreferences(Ljava/lang/String;I)Landroid/content/SharedPreferences;",
+            "Application resumed=1/9446 builder=923 ctor=1203 append=1215 unit=28 "
+            "waiting=1/345 Landroid/os/SystemClock;->elapsedRealtime()J",
             ATTACHED,
         ]
     return rows + [
@@ -283,7 +285,7 @@ def validate(text, arm, level, providers=False):
             "ordinary_guest_open_ms": timings[1],
             "diagnostic_attach_api": level, "code_bytes": event[0], "calls": event[1], "steps": event[2],
             "entered_methods": len(ROUTE) + (136 if providers else 0),
-            "completed_methods": len(ROUTE) + (134 if providers else 0),
+            "completed_methods": len(ROUTE) + (135 if providers else 0),
             "initialized_providers": len(PROVIDERS) if providers else 0,
             "pending_providers": 0 if providers else len(PROVIDERS),
             "provider_xml": "res/xml/provider_paths.xml", "declared_roots": 4,
@@ -436,12 +438,14 @@ def validate(text, arm, level, providers=False):
             "application_on_create_entered": providers, "application_on_create_returned": False,
             "ordinary_application_on_create_entered": True, "ordinary_application_on_create_returned": False,
             "application_callback_bytes": (3632 if arm else 2573) if providers else None,
-            "application_pending_method": [1, 105] if providers else None,
+            "application_pending_method": [1, 345] if providers else None,
             "settings_initializer": [1, 9492] if providers else None,
-            "settings_initializer_returned": False,
+            "settings_initializer_returned": providers,
+            "settings_open": [1, 105] if providers else None, "settings_boolean_queries": 0,
+            "application_resumed": providers,
             "settings_initializer_bytes": (1116 if arm else 850) if providers else None,
             "settings_context_reads": 2 if providers else 0,
-            "settings_stores": 11 if providers else 0,
+            "settings_stores": 12 if providers else 0,
             "application_on_create": False, "activity": False}
 
 

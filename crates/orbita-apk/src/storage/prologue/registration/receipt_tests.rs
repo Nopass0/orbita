@@ -208,3 +208,83 @@ fn installed_reference_requires_matching_live_private_state_on_cold_reopen() {
     assert!(cold(&mut fs).is_err());
     assert_eq!(fs.read_file_path(PRIVATE).unwrap(), saved);
 }
+
+#[test]
+fn installed_reference_preferences_keep_defaults_and_never_create_private_data() {
+    let (mut fs, program) = installed();
+    let digest = program.verified.file_sha256;
+    let file = program.attach.as_ref().unwrap().file.as_ref().unwrap();
+    let rev = fs.revision();
+    assert!(fs.stat_path_nofollow(PRIVATE).is_err());
+    let store = file.private_store(ID, &digest, "settings").unwrap();
+    assert_eq!(store.flag("enabled", false), Ok(false));
+    assert_eq!(store.flag("enabled", true), Ok(true));
+    assert!(store.flag("../enabled", true).is_err());
+    assert!(file.private_store(ID, &digest, "../other").is_err());
+    assert!(
+        file.private_store("dev.orbita.other", &digest, "settings")
+            .is_err()
+    );
+    assert!(file.private_store(ID, &[0; 32], "settings").is_err());
+    assert_eq!(fs.revision(), rev);
+    assert!(fs.stat_path_nofollow(PRIVATE).is_err());
+    fs.create_dir_all("/home/user/Android/.storage").unwrap();
+    assert_eq!(store.flag("enabled", true), Err(Error::Changed));
+    let active = cold(&mut fs).unwrap();
+    let file = active.attach.as_ref().unwrap().file.as_ref().unwrap();
+    let absent = file.private_store(ID, &digest, "settings").unwrap();
+    assert_eq!(absent.flag("enabled", true), Ok(true));
+    fs.replace_file_path(PRIVATE, b"untrusted").unwrap();
+    assert_eq!(absent.flag("enabled", true), Err(Error::Changed));
+    assert!(cold(&mut fs).is_err());
+}
+
+#[test]
+fn installed_reference_preferences_recheck_kind_owner_and_exact_version() {
+    use crate::activity::preferences::Scalar;
+    let mut original = volume(1024);
+    storage::install(&mut original, &Package::inspect(APP.to_vec()).unwrap()).unwrap();
+    let pkg = Package::inspect_snapshot(storage::snapshot(&original, CANONICAL).unwrap()).unwrap();
+    let mut prefs = storage::preferences(&original, &pkg).unwrap();
+    for (name, key, value) in [
+        ("settings", "enabled", Scalar::Flag(true)),
+        ("quiet", "enabled", Scalar::Flag(false)),
+        ("settings", "count", Scalar::Integer(3)),
+    ] {
+        prefs.data.insert((name.into(), key.into()), value);
+    }
+    prefs.dirty = true;
+    let mut app = pkg.launch_with(prefs).unwrap();
+    storage::save_preferences(&mut original, &mut app).unwrap();
+    let data = original.read_file_path(PRIVATE).unwrap().to_vec();
+    let (mut fs, _plan) = installed();
+    fs.create_dir_all("/home/user/Android/.storage").unwrap();
+    fs.replace_file_path(PRIVATE, &data).unwrap();
+    let program = cold(&mut fs).unwrap();
+    let file = program.attach.as_ref().unwrap().file.as_ref().unwrap();
+    let digest = program.verified.file_sha256;
+    let rev = fs.revision();
+    let store = file.private_store(ID, &digest, "settings").unwrap();
+    assert_eq!(store.flag("enabled", false), Ok(true));
+    assert_eq!(store.flag("other", false), Ok(false));
+    assert_eq!(store.flag("count", true), Err(Error::Framework));
+    assert_eq!(
+        file.private_store(ID, &digest, "quiet")
+            .unwrap()
+            .flag("enabled", true),
+        Ok(false)
+    );
+    assert!(
+        file.private_store("dev.orbita.other", &digest, "settings")
+            .is_err()
+    );
+    assert_eq!(fs.revision(), rev);
+    fs.replace_file_path(PRIVATE, &data).unwrap();
+    assert_eq!(store.flag("enabled", false), Err(Error::Changed));
+    assert!(file.private_store(ID, &digest, "settings").is_err());
+    let mut registry = volume(1024);
+    let mut registered = plan(&mut registry);
+    record::publish(&mut registry, 1000, &mut registered, Kind::Registration).unwrap();
+    let source = registered.attach.as_ref().unwrap().file.as_ref().unwrap();
+    assert!(source.private_store(ID, &digest, "settings").is_err());
+}

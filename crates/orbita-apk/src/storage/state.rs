@@ -180,6 +180,78 @@ pub(super) fn checked_private(
     fs.watch_desktop_absence(vacant).map_err(|_| Error::Storage)
 }
 
+// Keep no decoded values or private file buffers in a cached stream plan.
+// A weak version can be upgraded only while the corresponding receipt,
+// signed APK, profile, private permissions and exact bytes are still live.
+#[cfg(feature = "stream-launch")]
+#[derive(Clone)]
+pub(super) struct SettingsSource {
+    id: String,
+    digest: [u8; 32],
+    saved: Option<orbita_fs::FileVersionWatch>,
+}
+
+#[cfg(feature = "stream-launch")]
+impl SettingsSource {
+    pub(super) fn checked(
+        fs: &MemoryVolume,
+        id: &str,
+        digest: [u8; 32],
+        access: &orbita_fs::FileAccessWatch,
+    ) -> Result<Self> {
+        access.check().map_err(|_| Error::Changed)?;
+        let name = path(id)?;
+        let saved = if let Some(stamp) = record(fs, &name)? {
+            // checked_private already checked access and decoded the bounded
+            // version. A second path or a replacement must never be used.
+            owned(fs, ROOT, AccessRequest::EXECUTE)?;
+            owned(fs, &name, AccessRequest::READ)?;
+            let bytes = fs.file_version(&name).map_err(|_| Error::Changed)?;
+            if !core::ptr::eq(bytes.as_slice(), read(fs, stamp)?) {
+                return Err(Error::Changed);
+            }
+            Some(
+                fs.watch_file_version(&name, &bytes)
+                    .map_err(|_| Error::Changed)?,
+            )
+        } else {
+            None
+        };
+        access.check().map_err(|_| Error::Changed)?;
+        Ok(Self {
+            id: id.into(),
+            digest,
+            saved,
+        })
+    }
+    pub(super) fn store(
+        &self,
+        id: &str,
+        digest: &[u8; 32],
+        name: &str,
+    ) -> Result<alloc::collections::BTreeMap<String, Scalar>> {
+        if self.id != id || &self.digest != digest {
+            return Err(Error::Changed);
+        }
+        if !key(name) {
+            return Err(Error::Storage);
+        }
+        let Some(saved) = &self.saved else {
+            // The caller holds the live OrbitaFS absence watch.
+            return Ok(Default::default());
+        };
+        let snapshot = saved.open().map_err(|_| Error::Changed)?;
+        let values = snapshot
+            .with_bytes(|raw| decode(raw, id, Some(*digest)))
+            .map_err(|_| Error::Changed)??;
+        Ok(values
+            .data
+            .into_iter()
+            .filter_map(|((store, key), value)| (name == store).then_some((key, value)))
+            .collect())
+    }
+}
+
 /// Bind a private state snapshot only after the explicit launch decision.
 /// The SHA-256 here identifies the entire reviewed APK, not its publisher.
 pub fn preferences(fs: &MemoryVolume, p: &Package) -> Result<Preferences> {

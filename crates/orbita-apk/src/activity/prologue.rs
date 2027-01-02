@@ -680,14 +680,17 @@ impl<'a> Event<'a> {
     fn report(self) -> Result<String> {
         let completed = self.completed()?;
         #[cfg(feature = "stream-launch")]
-        if let Some(run) = &self.opening {
+        let completed = if let Some(run) = &self.opening {
             let target = self.plan.provider_target()?.ok_or(Bad)?;
             let body = self.plan.inherited_target(target)?.ok_or(Bad)?;
             if self.phase != Phase::SuperCreated {
                 return Err(Bad);
             }
             run.validate(body, self.provider.as_ref().ok_or(Bad)?.completed())?;
-        }
+            completed + 1
+        } else {
+            completed
+        };
         if self.installed_contract.is_some() {
             // after_attach validated any provider returns with the same
             // signed XML. Phone consumes that boundary without a transcript.
@@ -997,10 +1000,10 @@ pub(crate) fn test_pinned_event(plan: &Bootstrap, ordinary: bool) -> Result<(u32
         Some(StreamStop::ApplicationEntered {
             providers: 4,
             method: 9446,
-            pending: 105
+            pending: 345
         })
     );
-    assert_eq!(worker.position(), (1844, Some((152, 27))));
+    assert_eq!(worker.position(), (1853, Some((151, 14))));
     Ok((status, report))
 }
 
