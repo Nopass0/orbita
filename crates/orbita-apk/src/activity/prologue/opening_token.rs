@@ -2,6 +2,8 @@
 //! Service slots receive an event-owned UTF-16 buffer and one shared index.
 use super::*;
 
+#[path = "opening_literals.rs"]
+mod literals;
 #[path = "opening_numbers.rs"]
 mod numbers;
 
@@ -16,6 +18,10 @@ enum Branch {
         substring: usize,
         class: u16,
         text: Vec<u16>,
+        instance: Option<literals::Literal>,
+    },
+    Month {
+        field: u16,
     },
 }
 pub(super) struct Selection {
@@ -33,11 +39,21 @@ impl Selection {
             _ => None,
         }
     }
+    fn literal(&self) -> Option<&literals::Literal> {
+        match &self.branch {
+            Branch::Literal { instance, .. } => instance.as_ref(),
+            _ => None,
+        }
+    }
     pub(super) fn keys(&self) -> impl Iterator<Item = usize> + '_ {
-        core::iter::once(self.scanner).chain(self.number().into_iter().flat_map(|n| n.keys()))
+        core::iter::once(self.scanner)
+            .chain(self.number().into_iter().flat_map(|n| n.keys()))
+            .chain(self.literal().map(|l| l.key))
     }
     pub(super) fn receiver(&self) -> Option<Value> {
-        self.number().map(|n| n.receiver)
+        self.number()
+            .map(|n| n.receiver)
+            .or_else(|| self.literal().map(|l| l.receiver))
     }
     pub(super) fn validate(&self, body: &Inherited, parsed: &Parsed, slot: usize) -> Result<()> {
         let link = body
@@ -83,12 +99,22 @@ impl Selection {
                 substring,
                 class,
                 text,
+                instance,
             } => {
                 if *substring != link.substring
                     || self.token[0] != u16::from(b'\'')
                     || self.token[1..] != text[..]
                     || *class != link.literals[usize::from(text.len() != 1)]
+                    || instance.is_some() != link.text_rules.is_some()
                 {
+                    return Err(Bad);
+                }
+                if let Some(rule) = instance {
+                    rule.validate(body, slot, text)?;
+                }
+            }
+            Branch::Month { field } => {
+                if !link.months.contains(field) {
                     return Err(Bad);
                 }
             }
@@ -135,14 +161,26 @@ impl Selection {
                 substring,
                 class,
                 text,
+                instance,
             } => {
                 writeln!(
                     out,
-                    " substring={substring} units={} next_allocation={}/{class}",
+                    " substring={substring} units={} {}={}/{class}",
                     text.len(),
+                    if instance.is_some() {
+                        "allocated"
+                    } else {
+                        "next_allocation"
+                    },
                     link.file
                 )
                 .map_err(|_| Bad)?;
+                if let Some(rule) = instance {
+                    rule.report(out)?
+                }
+            }
+            Branch::Month { field } => {
+                writeln!(out, " waiting_static={}/{field}", link.file).map_err(|_| Bad)?;
             }
         }
         Ok(())
@@ -390,17 +428,32 @@ impl Formatting {
                     caller,
                     Value::Int(i32::try_from(text.len()).map_err(|_| Bad)?),
                 )?;
-                let Op::Startup(StartupOp::Allocate { kind: class, .. }) =
+                let Op::Startup(StartupOp::Allocate { dst, kind: class }) =
                     self.step(event, caller)?
                 else {
                     return Err(Bad);
+                };
+                if class != link.literals[usize::from(text.len() != 1)] {
+                    return Err(Bad);
+                }
+                let instance = if link.text_rules.is_some() {
+                    caller.frame.put(dst, Value::DateRule(slot));
+                    Some(self.construct_literal(event, body, app, caller, slot, &text)?)
+                } else {
+                    None
                 };
                 Branch::Literal {
                     substring,
                     class,
                     text,
+                    instance,
                 }
             }
+            Op::Startup(StartupOp::ReadStatic {
+                field,
+                opcode: 0x62,
+                ..
+            }) if link.months.contains(&field) => Branch::Month { field },
             _ => return Err(Error::Framework),
         };
         Ok(Selection {

@@ -997,6 +997,14 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert!(d.allows(pad,1,3,3,1));
         assert!(d.allows(pad,1,6,3,1));
         assert!(!d.allows(pad,1,6,3,2));
+        let [character,string]=pattern.text_rules.as_deref().expect("literal constructors");
+        assert_eq!((character.kind,character.constructor.id,character.object,character.field,character.character),(6157,33000,5617,42977,true));
+        assert_eq!((string.kind,string.constructor.id,string.object,string.field,string.character),(6161,33011,5617,42980,false));
+        assert_eq!(pattern.months,[42995,42998]);
+        assert!(d.allows(character.key(4),1,1,1,0));
+        assert!(!d.allows(character.key(4),1,1,1,1));
+        assert!(d.allows(string.key(4),1,1,1,0));
+        assert!(!d.allows(string.key(2),1,1,1,0));
         let format_sizes=body.formatter_sizes();
         std::println!("formatter body sizes x86_64/aarch64 {format_sizes:?}");
         let cache_sizes=body.cache_constructor_sizes();

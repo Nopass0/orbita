@@ -430,6 +430,35 @@ fn verified_foss_initializer_bodies_reject_wrong_cross_file_calls() {
         copied[pos] ^= 1;
     }
     assert!(numeric(&copied));
+    let literal = |bytes: &[u8]| {
+        check(bytes)
+            .ok()
+            .and_then(|p| p.dispatch)
+            .and_then(|d| d.creation)
+            .and_then(|c| c.printing)
+            .and_then(|p| p.pattern)
+            .is_some_and(|p| p.text_rules.is_some())
+    };
+    assert!(literal(&copied));
+    for start in [0x3e2530, 0x3e2684] {
+        for offset in (0..12).map(|i| 16 + i).chain([0, 2, 4, 6, 12]) {
+            let pos = start + offset;
+            copied[pos] ^= 1;
+            assert!(
+                !literal(&copied),
+                "accepted literal constructor {start:#x} at {offset}"
+            );
+            copied[pos] ^= 1;
+        }
+    }
+    for pos in [
+        9418150, 9418154, 9418192, 9418196, 798780, 798782, 798804, 798806, 1412072, 1412136,
+    ] {
+        copied[pos] ^= 1;
+        assert!(!literal(&copied), "accepted literal member {pos}");
+        copied[pos] ^= 1;
+    }
+    assert!(literal(&copied));
     let hash = call.hash.as_ref().expect("key hash method");
     assert_eq!((hash.file, hash.method.id, hash.element), (4, 33085, 5622));
     for pos in (0..31)

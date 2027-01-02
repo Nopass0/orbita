@@ -167,6 +167,11 @@ impl Plan {
                     body.append(p.file, methods, edges)?;
                 }
             }
+            if let Some(rules) = &p.text_rules {
+                for rule in rules.iter() {
+                    rule.constructor.append(p.file, methods, edges)?;
+                }
+            }
         }
         Ok(())
     }
