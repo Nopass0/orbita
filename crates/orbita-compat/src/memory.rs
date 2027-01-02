@@ -179,6 +179,30 @@ impl<'a> Memory<'a> {
         self.native.as_deref().ok_or(Error::Service)
     }
 
+    pub(super) fn random_into(&mut self, address: u64, len: usize) -> bool {
+        let Some(host) = self.native.as_mut() else {
+            return false;
+        };
+        // A small UUID seed needs no allocation. Stage larger requests up
+        // to the same bound as other input delivered to a Windows process.
+        if len == 0 || len > crate::MAX_INPUT || host.read(address, len).is_none() {
+            return false;
+        }
+        let mut short = [0u8; 256];
+        let mut large = Vec::new();
+        let bytes = if len <= short.len() {
+            &mut short[..len]
+        } else {
+            if large.try_reserve_exact(len).is_err() {
+                return false;
+            }
+            large.resize(len, 0);
+            large.as_mut_slice()
+        };
+        // Only publish after a successful fill, with a single checked write.
+        host.random(bytes) && host.write(address, bytes)
+    }
+
     pub fn virtual_free(&mut self, base: u64) -> bool {
         if let Some(host) = self.native.as_mut() {
             return host.release(base);

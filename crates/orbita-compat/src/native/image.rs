@@ -525,6 +525,51 @@ mod tests {
         check_windows_import("VirtualQuery", WinCall::Query, 111, 12);
     }
 
+    #[test]
+    fn library_and_proc_append_one_pointer_and_two_pointer_imports() {
+        check_windows_import("LoadLibraryA", WinCall::LoadA, 112, 4);
+        check_windows_import("GetProcAddress", WinCall::Resolve, 113, 8);
+        assert_eq!(WinCall::SystemRandom as u8, 114);
+        assert_eq!(WinCall::SystemRandom.api().x86_cleanup(), 8);
+    }
+
+    #[test]
+    fn dynamic_export_has_no_iat_slot_or_serialized_import() {
+        let win32 = include_bytes!("../../tests/examples/hello32.exe").as_slice();
+        for (source, lookup, iat, width) in [(win32, 0x5c, 0x6c, 4), (WIN64, 0x60, 0x80, 8)] {
+            let mut bytes = source.to_vec();
+            let section = bytes.windows(8).position(|s| s == b".rdata\0\0").unwrap();
+            bytes[section + 8..section + 12].copy_from_slice(&0x200u32.to_le_bytes());
+            let data = &mut bytes[0x600..0x800];
+            for (offset, symbol) in [(0, "LoadLibraryA"), (width, "GetProcAddress")] {
+                let at = 0x100 + offset * 8;
+                let name = alloc::format!("\0\0{symbol}\0");
+                data[at..at + name.len()].copy_from_slice(name.as_bytes());
+                for cell in [lookup + offset, iat + offset] {
+                    data[cell..cell + 4].copy_from_slice(&(0x2000 + at as u32).to_le_bytes());
+                }
+            }
+            let calls = [WinCall::Exit, WinCall::LoadA, WinCall::Resolve];
+            let task = crate::Task::new("tool.exe", bytes.clone(), &[]).unwrap();
+            assert_eq!(task.inspect().unwrap().imports.len(), 3);
+            let image = if width == 4 {
+                task.native_ia32().unwrap().unwrap()
+            } else {
+                task.native_program().unwrap().unwrap()
+            };
+            assert_eq!(image.imports(), &calls);
+            assert_eq!(image.gates().len(), if width == 4 { 128 } else { 64 });
+            assert!(image.gate_return(3).is_some());
+            assert_eq!(image.gate_return(4), None);
+            if width == 8 {
+                let stored = import(&bytes).unwrap();
+                let restored = read(&stored).unwrap();
+                assert_eq!(restored.imports(), &calls);
+                assert_eq!(restored.gates(), image.gates());
+            }
+        }
+    }
+
     fn check_windows_import(symbol: &str, call: WinCall, id: u8, cleanup: u16) {
         let win32 = include_bytes!("../../tests/examples/hello32.exe").as_slice();
         for (source, lookup, iat) in [(win32, 0x5c, 0x6c), (WIN64, 0x60, 0x80)] {

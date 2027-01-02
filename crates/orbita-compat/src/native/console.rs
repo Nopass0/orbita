@@ -395,12 +395,23 @@ impl Console {
             return Err(crate::Error::Service);
         }
         if self.ia32 || task.is_some() || self.imports.iter().any(|call| call.extended()) {
-            self.services = Some(Box::new(super::services::Services::windows(
+            let mut services = super::services::Services::windows(
                 stack,
                 task,
                 &self.imports,
                 self.input.take().map(|(bytes, _)| bytes),
-            )?));
+            )?;
+            if let Some(slot) = super::win64::random_slot(&self.imports, self.ia32) {
+                let direct = slot < self.imports.len();
+                if !direct {
+                    self.imports
+                        .try_reserve_exact(1)
+                        .map_err(|_| crate::Error::Limit)?;
+                    self.imports.push(WinCall::SystemRandom);
+                }
+                services.bind_random(self.ia32, slot, direct);
+            }
+            self.services = Some(Box::new(services));
         }
         Ok(())
     }
@@ -809,16 +820,24 @@ impl Console {
         Action::Resume(0)
     }
 
+    /// Identify a checked Windows operation by its process-local slot.
+    pub fn windows_import(&self, index: u64) -> Option<WinCall> {
+        if self.platform != Platform::Windows {
+            return None;
+        }
+        self.imports.get(usize::try_from(index).ok()?).copied()
+    }
+
     /// After a rejected service, identify the static ABI operation without
     /// exposing command lines, input bytes, addresses, or a dialog's text.
     pub fn rejected_import(&self, index: u64) -> Option<&'static str> {
-        if self.platform != Platform::Windows || !self.services.as_ref()?.failed() {
+        if !self.services.as_ref()?.failed() {
             return None;
         }
-        Some(self.imports.get(usize::try_from(index).ok()?)?.api().name())
+        Some(self.windows_import(index)?.api().name())
     }
 
-    /// Dispatch only an import selected by a validated PE32+ IAT. The fifth
+    /// Dispatch only a checked static or process-local operation. The fifth
     /// Win64 argument is above the return address and four home slots.
     pub fn windows(
         &mut self,

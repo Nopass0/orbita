@@ -84,11 +84,13 @@ impl<'a> Plan<'a> {
     }
 
     pub fn info(&self, size: usize) -> Info {
+        let mut advapi = false;
         let (mut crt, mut kernel, mut shell, mut debug) = (false, false, false, false);
         for (_, api) in &self.imports {
             match api {
                 Api::Runtime(_) => crt = true,
                 Api::ArgvW => shell = true,
+                Api::SystemFunction036 => advapi = true,
                 Api::UnDecorateSymbolName => debug = true,
                 _ => kernel = true,
             }
@@ -96,6 +98,8 @@ impl<'a> Plan<'a> {
         Info {
             orbimg: false,
             interface: match (crt, kernel, shell, debug) {
+                _ if advapi && self.dialog() => "Win32 · ADVAPI32 · USER32",
+                _ if advapi => "Win32 · ADVAPI32",
                 _ if shell && self.dialog() => "KERNEL32 · SHELL32 · USER32",
                 _ if self.dialog() => "KERNEL32 · USER32",
                 (false, false, false, false) => "Linux",

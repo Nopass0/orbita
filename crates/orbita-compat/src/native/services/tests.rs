@@ -1,6 +1,7 @@
 mod clock;
 mod parameters;
 mod system;
+mod exports;
 
 use super::*;
 use crate::native::{LOW, PAGE};
@@ -19,6 +20,9 @@ struct User {
     now: u64,
     utc: Option<u64>,
     processors: Option<(u32, u32)>,
+    entropy: Option<u8>,
+    fills: usize,
+    read_only: bool,
 }
 
 impl User {
@@ -34,6 +38,9 @@ impl User {
             now: 0,
             utc: None,
             processors: None,
+            entropy: None,
+            fills: 0,
+            read_only: false,
         }
     }
 }
@@ -77,6 +84,9 @@ impl Host for User {
             .get(..length)
     }
     fn write(&mut self, address: u64, bytes: &[u8]) -> bool {
+        if self.read_only {
+            return false;
+        }
         let Some(slice) = address
             .checked_sub(LOW)
             .and_then(|offset| self.data.get_mut(offset as usize..))
@@ -99,8 +109,10 @@ impl Host for User {
     fn unix(&self) -> Option<u64> {
         None
     }
-    fn random(&mut self, _: &mut [u8]) -> bool {
-        false
+    fn random(&mut self, bytes: &mut [u8]) -> bool {
+        self.fills += 1;
+        bytes.fill(self.entropy.unwrap_or(0xcc));
+        self.entropy.is_some()
     }
 }
 

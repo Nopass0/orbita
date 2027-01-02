@@ -979,6 +979,8 @@ Windows GUI. Импорт функций возможен только по им
 | `KERNEL32.dll`, выбранный снимок | `FindFirstFileA/W`, `FindFirstFileExA/W`, `FindNextFileA/W`, `FindClose`, `GetFileAttributesA/W` и `GetFileAttributesExA/W` |
 | `KERNEL32.dll`, кодировки | `MultiByteToWideChar` и `WideCharToMultiByte` для UTF-8 и UTF-16LE |
 | `KERNEL32.dll`, файлы | `CreateFileA/W` только для чтения выбранной копии, `GetFileSize`, `GetFileSizeEx`, `SetFilePointer`, `SetFilePointerEx`, `GetFileInformationByHandle` и `GetFinalPathNameByHandleA/W` для её открытого дескриптора |
+| `KERNEL32.dll`, [встроенный модуль](#получение-случайных-байтов-из-программы-windows) | `LoadLibraryA`, `GetProcAddress` |
+| `ADVAPI32.dll` | `SystemFunction036` для получения случайных байтов |
 | `KERNEL32.dll`, [процессор и память](#сведения-о-процессоре-и-памяти-в-программах-windows) | `GetSystemInfo`, `GetNativeSystemInfo`, `VirtualQuery` |
 | `KERNEL32.dll`, [время](#время-в-программах-windows) | `QueryPerformanceCounter`, `QueryPerformanceFrequency`, `GetTickCount`, `GetTickCount64`, `GetSystemTimeAsFileTime` |
 | `KERNEL32.dll`, ошибки | `GetLastError` и `SetLastError` на одну задачу |
@@ -1169,6 +1171,50 @@ Windows к нему не подключается. `GetConsoleMode` и `SetConso
 и `%c` без модификаторов, до восьми подстановок. У строки не более 4096
 байт, общий лимит просмотра строк составляет 256 КиБ. Ошибки вне профиля
 завершают запуск. Восстановление системных ошибок через errno недоступно.
+
+### Получение случайных байтов из программы Windows
+
+В нативном процессе PE32 или PE32+ можно запросить
+[`SystemFunction036`](https://learn.microsoft.com/windows/win32/api/ntsecapi/nf-ntsecapi-rtlgenrandom)
+из `ADVAPI32.dll` напрямую или по имени с помощью `LoadLibraryA` и
+`GetProcAddress`. Обозначение `RtlGenRandom` используется в заголовочных
+файлах. Экспорт называется `SystemFunction036` с указанным регистром.
+
+Загрузчик сохраняет порядок исходных импортов. Для пары вызовов
+поиска он отводит одно свободное место на странице переходов
+процесса, если его ещё нет в таблице прямых импортов. В профиле
+модальных окон это место занято возвратом из обработчика. При
+отсутствии места динамический поиск недоступен. На диске библиотека
+не открывается. Имена функций из файлов и порядковые номера не
+становятся адресами в ядре.
+
+```mermaid
+sequenceDiagram
+    participant App as Программа PE
+    participant Process as Таблица процесса
+    participant Kernel as Ядро Orbita
+    App->>Process: LoadLibraryA("advapi32")
+    Process-->>App: Дескриптор встроенного модуля
+    App->>Process: GetProcAddress(h, "SystemFunction036")
+    Process-->>App: Адрес перехода в памяти процесса
+    App->>Kernel: Запрос случайных байтов
+    Kernel-->>App: Запись в буфер и TRUE либо FALSE
+```
+
+Допустимы только `advapi32` и `advapi32.dll` в любом регистре.
+Неизвестный модуль или путь возвращает `NULL` и код 126. Порядковый
+номер и неизвестное имя функции возвращают `NULL` и код 127.
+До успешного разрешения дополнительного имени вызов отклоняется.
+При прямом импорте используется существующий переход.
+
+Запрос от 1 байта до 16 КиБ использует системный генератор Orbita.
+До 256 байт включительно временной памяти в куче не требуется.
+Если генератор недоступен, диапазон недопустим либо запись в
+буфер невозможна, результат равен `FALSE` и буфер не меняется.
+Время и адреса не служат заменой случайным байтам. В сборке
+`test-kit` для таких вызовов среди первых 64 обращений программы
+журнал содержит номер обращения и признак успеха без содержимого
+буфера.
 
 ### Сведения о процессоре и памяти в программах Windows
 

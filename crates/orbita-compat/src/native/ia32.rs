@@ -52,10 +52,16 @@ impl Program<'_> {
 }
 
 pub(super) fn gates(imports: &[WinCall]) -> Vec<u8> {
-    let mut bytes = alloc::vec![0xcc; imports.len() * STRIDE as usize];
+    let extra = super::win64::random_slot(imports, true) == Some(imports.len());
+    let calls = imports
+        .iter()
+        .copied()
+        .chain(extra.then_some(WinCall::SystemRandom));
+    let count = imports.len() + usize::from(extra);
+    let mut bytes = alloc::vec![0xcc; count * STRIDE as usize];
     for (index, (slot, call)) in bytes
         .chunks_exact_mut(STRIDE as usize)
-        .zip(imports)
+        .zip(calls)
         .enumerate()
     {
         let address = GATES + STRIDE * index as u64;

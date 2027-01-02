@@ -544,6 +544,17 @@ pub(super) fn dispatch(number: u64) -> bool {
             [frame.r10, frame.rdx, frame.r8, frame.r9],
         ),
     };
+    // Distinguish a real system fill from an application falling back to
+    // the clock. Never log the output, a buffer address or a procedure name.
+    #[cfg(feature = "test-kit")]
+    if process.platform == Platform::Windows && process.calls <= 64
+        && process.console.windows_import(frame.rax) == Some(native::WinCall::SystemRandom)
+    {
+        orbita_platform::log_line_fmt(format_args!(
+            "win32: random call={} ok={}",
+            process.calls, matches!(action, Action::Resume(1))
+        ));
+    }
     finish_action(process, frame, action)
 }
 

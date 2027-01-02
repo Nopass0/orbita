@@ -146,6 +146,9 @@ table! {
     SystemInfo => GetSystemInfo,
     NativeSystemInfo => GetNativeSystemInfo,
     Query => VirtualQuery,
+    LoadA => LoadLibraryA,
+    Resolve => GetProcAddress,
+    SystemRandom => SystemFunction036,
 }
 
 impl WinCall {
@@ -166,6 +169,31 @@ impl WinCall {
     pub(super) fn extended(self) -> bool {
         self as u8 > Self::Exit as u8
     }
+}
+
+// Keep the original IAT order and serialized image untouched. A dynamic
+// export may use only the next free slot on the same RX page. The modal
+// callback profile already uses that exact slot for its return gate.
+pub(super) fn random_slot(imports: &[WinCall], short: bool) -> Option<usize> {
+    let mut load = false;
+    let mut resolve = false;
+    let mut modal = false;
+    for (slot, call) in imports.iter().enumerate() {
+        match call {
+            WinCall::SystemRandom => return Some(slot),
+            WinCall::LoadA => load = true,
+            WinCall::Resolve => resolve = true,
+            WinCall::Modal => modal = true,
+            _ => {}
+        }
+    }
+    let stride = if short {
+        super::ia32::STRIDE
+    } else {
+        super::STRIDE
+    };
+    let room = imports.len() < (super::PAGE / stride) as usize;
+    (load && resolve && !modal && room).then_some(imports.len())
 }
 
 pub(super) struct Parameters {

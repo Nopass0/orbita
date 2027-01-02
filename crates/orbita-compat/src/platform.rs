@@ -7,6 +7,7 @@ pub(super) use crt::Call as RuntimeCall;
 #[cfg(feature = "storage")]
 pub(super) mod desktop;
 mod document;
+mod exports;
 mod file_pointer;
 mod process;
 pub(super) use process::Call as ProcessCall;
@@ -83,6 +84,9 @@ pub(super) enum Api {
     SetConsoleMode,
     VirtualAlloc,
     VirtualQuery,
+    LoadLibraryA,
+    GetProcAddress,
+    SystemFunction036,
     WriteConsoleA,
     WriteConsoleW,
     GetCommandLineA,
@@ -104,7 +108,8 @@ impl Api {
             | Self::GetCommandLineA
             | Self::GetCommandLineW
             | Self::Runtime(_) => 0,
-            Self::GetSystemInfo
+            Self::LoadLibraryA
+            | Self::GetSystemInfo
             | Self::GetNativeSystemInfo
             | Self::GetFileType
             | Self::SetEndOfFile
@@ -120,7 +125,9 @@ impl Api {
             | Self::GetFileAttributesA
             | Self::GetStdHandle
             | Self::ExitProcess => 1,
-            Self::FindFirstFileA
+            Self::GetProcAddress
+            | Self::SystemFunction036
+            | Self::FindFirstFileA
             | Self::FindNextFileA
             | Self::FindFirstFileW
             | Self::FindNextFileW
@@ -224,6 +231,12 @@ impl Api {
         if let Ok(call) = crate::wizard::Call::parse(module, name) {
             return Ok(Self::Window(call));
         }
+        if module.eq_ignore_ascii_case(b"advapi32.dll") {
+            return match name {
+                exports::RANDOM_NAME => Ok(Self::SystemFunction036),
+                _ => Err(Error::Import),
+            };
+        }
         if module.eq_ignore_ascii_case(b"user32.dll") {
             return match name {
                 b"MessageBoxA" => Ok(Self::MessageBoxA),
@@ -311,6 +324,8 @@ impl Api {
             b"SetConsoleMode" => Self::SetConsoleMode,
             b"VirtualAlloc" => Self::VirtualAlloc,
             b"VirtualQuery" => Self::VirtualQuery,
+            b"LoadLibraryA" => Self::LoadLibraryA,
+            b"GetProcAddress" => Self::GetProcAddress,
             b"WriteConsoleA" => Self::WriteConsoleA,
             b"WriteConsoleW" => Self::WriteConsoleW,
             b"GetCommandLineA" => Self::GetCommandLineA,
@@ -382,6 +397,9 @@ impl Api {
             Self::SetConsoleMode => "SetConsoleMode",
             Self::VirtualAlloc => "VirtualAlloc",
             Self::VirtualQuery => "VirtualQuery",
+            Self::LoadLibraryA => "LoadLibraryA",
+            Self::GetProcAddress => "GetProcAddress",
+            Self::SystemFunction036 => "SystemFunction036",
             Self::WriteConsoleA => "WriteConsoleA",
             Self::WriteConsoleW => "WriteConsoleW",
             Self::GetCommandLineA => "GetCommandLineA",
@@ -415,6 +433,7 @@ pub(super) struct Console {
     converted_input: usize,
     symbol_bytes: usize,
     module: win32::ModuleName,
+    exports: exports::Exports,
     pub narrow: u64,
     pub unicode: u64,
 }
@@ -683,6 +702,9 @@ impl Console {
             }
             Api::VirtualAlloc => Err(Error::Service),
             Api::VirtualQuery => self.virtual_query(mem, a, b, c),
+            Api::LoadLibraryA => self.load_library_a(mem, a),
+            Api::GetProcAddress => self.get_proc_address(mem, a, b),
+            Api::SystemFunction036 => self.system_random(mem, a, b),
             Api::ReadFile | Api::WriteFile | Api::WriteConsoleA | Api::WriteConsoleW
                 if matches!(a, 1 | 2 | INPUT_HANDLE) && self.pipe(a).is_none() =>
             {

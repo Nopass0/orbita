@@ -354,9 +354,14 @@ impl<'a> Program<'a> {
         if self.ia32() { ia32::GATES } else { GATES }
     }
 
-    /// Address immediately after a particular checked import's SYSCALL.
+    fn extra_random(&self) -> bool {
+        win64::random_slot(&self.imports, self.ia32()) == Some(self.imports.len())
+    }
+
+    /// Address immediately after a particular checked import or export's SYSCALL.
     pub fn gate_return(&self, index: u64) -> Option<u64> {
-        gate_return(self.ia32(), self.imports.len(), index)
+        let count = self.imports.len() + usize::from(self.extra_random());
+        gate_return(self.ia32(), count, index)
     }
 
     /// Bottom of the committed stack. The adjacent pages stay unmapped.
@@ -376,7 +381,8 @@ impl<'a> Program<'a> {
     pub fn regions(&self) -> &[Region<'a>] {
         &self.regions
     }
-    /// Trusted API order for filling the per-process entry table.
+    /// Trusted static imports in IAT order. A resolved, process-local
+    /// export may additionally occupy the next free gate.
     pub fn imports(&self) -> &[WinCall] {
         &self.imports
     }
@@ -388,7 +394,8 @@ impl<'a> Program<'a> {
         if self.ia32() {
             return ia32::gates(&self.imports);
         }
-        let mut bytes = alloc::vec![0xcc; self.imports.len() * STRIDE as usize];
+        let count = self.imports.len() + usize::from(self.extra_random());
+        let mut bytes = alloc::vec![0xcc; count * STRIDE as usize];
         for (index, slot) in bytes
             .as_chunks_mut::<{ STRIDE as usize }>()
             .0

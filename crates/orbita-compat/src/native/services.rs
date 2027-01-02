@@ -194,6 +194,15 @@ impl Services {
         self.reply(result)
     }
 
+    pub(super) fn bind_random(&mut self, short: bool, slot: usize, direct: bool) {
+        let (base, stride) = if short {
+            (super::ia32::GATES, super::ia32::STRIDE)
+        } else {
+            (super::GATES, super::STRIDE)
+        };
+        self.console.bind_random(base + stride * slot as u64, direct);
+    }
+
     pub(super) fn pipes(task: &Task) -> Result<Self> {
         task.signal.check()?;
         if task.selected.is_some() || task.window.is_some() {
