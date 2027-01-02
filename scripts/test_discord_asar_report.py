@@ -39,6 +39,45 @@ def pin(raw):
 
 
 class StaticArchive(unittest.TestCase):
+    def test_context_reports_only_approved_names_and_preserves_real_word_boundaries(self):
+        import discord_asar_context as context
+        prefix = b"unapprovedSensitiveName getPath("
+        body = b"discord_desktop_core"
+        entry = (prefix + body + b")" + b" " * 96 + b"modulesPath (" + b" " * 728
+                 + b"updater.node secret")
+        result = context.nearby(memoryview(entry))
+        seen = result["discord_desktop_core"]
+        self.assertEqual(seen, dict(sites=1, clipped=False, close=["getPath"], wider=["modulesPath"]))
+        self.assertNotIn("secret", json.dumps(result))
+        self.assertNotIn("Sensitive", json.dumps(result))
+        self.assertFalse(context.nearby(b"xglobalPaths discord_desktop_core.js \xffmodulesPath updater.node.old"))
+        cut = context.nearby(body + b" " * (768 - 5) + b"startOther")
+        self.assertEqual(cut["discord_desktop_core"]["wider"], [])
+
+    def test_context_caps_sites_and_uses_utf16_for_the_reference_column(self):
+        import discord_asar_context as context
+        many = context.nearby(b"crashReporter.start() " * 40)["crashReporter"]
+        self.assertEqual((many["clipped"], many["sites"], many["close"]), (True, 32, ["start"]))
+        prefix = b"\n" * 9 + ("🙂" * 500 + " " * 13535).encode()
+        entry = prefix + b'require("discord_desktop_core");' + b" " * 128 + b"getPath"
+        self.assertEqual(context.nearby(entry)["reference_site"], ["discord_desktop_core", "require"])
+        self.assertNotIn("reference_site", context.nearby(prefix + b"\xff discord_desktop_core"))
+        self.assertNotIn("reference_site", context.nearby(b"discord_desktop_core"))
+
+    def test_context_stays_within_the_pinned_main_entry(self):
+        prefix = b"crashReporter"
+        body = b'globalPaths.unshift("modules")'
+        manifest = b'{"main":"main.js","value":"updater.node"}'
+        files = {"other": {"offset": "0", "size": len(prefix)},
+                 "main.js": {"offset": str(len(prefix)), "size": len(body)},
+                 "package.json": {"offset": str(len(prefix) + len(body)), "size": len(manifest)}}
+        raw = encode({"files": files}, prefix + body + manifest)
+        with patch.object(bundle, "ARCHIVE_PIN", pin(raw)):
+            report = asar.inspect(BytesIO(raw[20:]), raw[:20], len(raw))
+        context = report["layout"]["main_context"]
+        self.assertEqual(set(context), {"globalPaths"})
+        self.assertEqual(context["globalPaths"]["close"], ["unshift", "modules"])
+
     def test_layout_uses_absolute_byte_ranges_and_handles_an_entry_larger_than_one_mib(self):
         raw, body, meta = fixture()
         prefix = len(raw) - body - meta

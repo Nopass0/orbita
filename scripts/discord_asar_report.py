@@ -4,6 +4,8 @@ import json
 import re
 import struct
 
+import discord_asar_context
+
 
 # Compare only a closed set of public names. These are byte matches in
 # the packed main entry, possibly in strings, comments or unused branches.
@@ -128,7 +130,10 @@ def _layout(raw):
         if path != ("package.json",) and all(map(_component, path)) and path in packed:
             offset, length = packed[path]
             report["main"] = dict(offset=offset, bytes=length)
-            report["main_literals"] = _literals(memoryview(raw)[offset:offset+length])
+            entry = memoryview(raw)[offset:offset+length]
+            report["main_literals"] = _literals(entry)
+            if context := discord_asar_context.nearby(entry):
+                report["main_context"] = context
     return report
 
 
