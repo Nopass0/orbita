@@ -33,17 +33,19 @@ ARCHIVE = ("cache", "archive")
 REOPEN = ("cache", "reopen")
 RECENT = ("cache", "recent")
 SLICES = ("recent", "slices")
-PROMPT = (REOPEN, RECENT, SLICES)
+SEALED = ("recent", "sealed")
+TRACED_PROMPT = (REOPEN, RECENT, SLICES)
+PROMPT = (*TRACED_PROMPT, SEALED)
 MEMORY = ("cache", "memory")
 BURST = ("cache", "burst")
 QUAD_WORK = ("cache", "quadwork")
 PROGRESS = ("cache", "progress")
-SCSI = (QUAD_SMP, QUAD_CPU, CACHE, WIDE, BALANCE, PROGRESS, *PROMPT, ARCHIVE, MEMORY, BURST, QUAD_WORK)
-SMP = (CPU_SMP, *SCSI)
+SCSI = (QUAD_SMP, QUAD_CPU, CACHE, WIDE, BALANCE, PROGRESS, *TRACED_PROMPT, ARCHIVE, MEMORY, BURST, QUAD_WORK)
+SMP = (CPU_SMP, *SCSI, SEALED)
 RETAIN = ("pages", "retain")
 DISPATCH = ("pages", "dispatch")
 METERED = (RETAIN, DISPATCH)
-PAGED = frozenset(p for comparison in METERED for p in comparison) | {"verified"}
+PAGED = frozenset(p for comparison in METERED for p in comparison) | {"verified", "sealed"}
 COMPARISONS = (POLICIES, OVERLAP, RETENTION, REUSE, PAGES, VERIFIED, *SMP, *METERED)
 RANKS = ("first", "second", "third")
 FRAMES = ("action_to_welcome", "start_release_to_form")
@@ -228,6 +230,8 @@ def retained_pair(runs, online):
 
 
 def summary(root, hashes, policies=POLICIES, *, scsi=False, activity=False, prompt=False):
+    if policies == SEALED and not prompt:
+        raise ValueError("sealed comparison requires a prompt reopen on both sides")
     if prompt and policies not in PROMPT:
         raise ValueError("prompt reopen requires matched cache and reopen kernels")
     if activity and policies != BURST:
@@ -243,6 +247,16 @@ def summary(root, hashes, policies=POLICIES, *, scsi=False, activity=False, prom
         report = json.loads((root / sample / "results.json").read_text())
         actual, values = checked(report, hashes[policy], sample, online, paged=policy in PAGED, cpus=cpus)
         first = report["runs"][0]
+        if policies == SEALED:
+            # The candidate must show the first screen without a complete
+            # client read. The full-file control is checked by checked_run.
+            if online and policy == "sealed" and first["read_bytes"] >= sum(
+                    CLIENT[k][0] for k in ("SYSTEM", "PROGRAM")):
+                raise ValueError("sealed launch did not avoid reading the complete file")
+            if any(("program_cache" in row) != (policy == "recent") for row in report["runs"]):
+                raise ValueError("unexpected program cache measurement")
+            if policy == "recent":
+                retained_pair(report["runs"], online)
         if policies == SLICES:
             retained = retained_pair(report["runs"], online)
             if online:
@@ -281,14 +295,14 @@ def summary(root, hashes, policies=POLICIES, *, scsi=False, activity=False, prom
             values.update(reads.checked(first["scsi"], first["read_bytes"],
                                         allow_quad=policy != "pair", allow_wide=policy == "wide",
                                         archive=archive_plan(policies, policy)))
-            if policies in (QUAD_CPU, CACHE, BALANCE, PROGRESS, *PROMPT, ARCHIVE, MEMORY, BURST, QUAD_WORK) and not values["scsi_program_256k"]:
+            if policies in (QUAD_CPU, CACHE, BALANCE, PROGRESS, *TRACED_PROMPT, ARCHIVE, MEMORY, BURST, QUAD_WORK) and not values["scsi_program_256k"]:
                 raise ValueError("missing 256 KiB control or candidate reads")
             if policies == WIDE:
                 if policy == "cache" and not values["scsi_program_256k"]:
                     raise ValueError("missing 256 KiB control reads")
                 if policy == "wide" and not values["scsi_program_512k"]:
                     raise ValueError("missing 512 KiB candidate reads")
-            if policies in (CACHE, WIDE, BALANCE, PROGRESS, *PROMPT, ARCHIVE, MEMORY, BURST, QUAD_WORK):
+            if policies in (CACHE, WIDE, BALANCE, PROGRESS, *TRACED_PROMPT, ARCHIVE, MEMORY, BURST, QUAD_WORK):
                 # A reduction in device bytes is meaningful only after a
                 # complete check of the file, on the same physical extent.
                 extra = values["scsi_program_bytes"] - CLIENT["PROGRAM"][0]
@@ -347,6 +361,8 @@ def main():
                          help="map sequential 256 KiB from verified memory in the candidate")
     variant.add_argument("--archive-efi", type=Path,
                          help="Compare system volume reads on the same 256 KiB program profile")
+    variant.add_argument("--sealed-efi", type=Path,
+                         help="compare fresh verified reads to the full scan with prompt offline reopen")
     variant.add_argument("--slices-efi", type=Path,
                          help="Compare 2 MiB and 256 KiB retention units, both with archive retention")
     variant.add_argument("--recent-efi", type=Path,
@@ -390,6 +406,8 @@ def main():
         policies, paths = MEMORY, dict(cache=args.efi, memory=args.memory_efi)
     elif args.archive_efi is not None:
         policies, paths = ARCHIVE, dict(cache=args.efi, archive=args.archive_efi)
+    elif args.sealed_efi is not None:
+        policies, paths = SEALED, dict(recent=args.efi, sealed=args.sealed_efi)
     elif args.slices_efi is not None:
         policies, paths = SLICES, dict(recent=args.efi, slices=args.slices_efi)
     elif args.recent_efi is not None:

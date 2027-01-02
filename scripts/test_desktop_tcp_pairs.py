@@ -556,6 +556,59 @@ class Pairs(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "identity"):
             series.summary(self.root, self.hashes, policies)
 
+    def test_sealed_compares_two_cores_with_a_short_reopen_and_no_full_read(self):
+        policies = series.SEALED
+        paths = {p: self.root / p for p in policies}
+        for name, path in paths.items():
+            path.write_text(name)
+        self.hashes = series.images(paths, policies)
+        self.assertIn(policies, series.PROMPT)
+        self.assertNotIn(policies, series.SCSI)
+        self.assertEqual(series.processor_count(policies), 2)
+        for sample, policy, online in series.schedule(policies):
+            report = self.record(sample, policy, online)
+            report["topology"] = cases.topology(2)
+            if policy == "sealed":
+                report["verification"] = "on_read"
+                report["runs"][0]["read_bytes"] = 156124160
+            else:
+                for row in report["runs"]:
+                    row["program_cache"] = dict(network=int(row["network"]), bytes=2 << 20 if online else 0,
+                                                bound=int(online), matched=int(online), free_mib=590)
+            if online:
+                report["runs"][1]["close_to_action_ns"] = 420000000
+            folder = self.root / sample
+            folder.mkdir()
+            (folder / "results.json").write_text(json.dumps(report))
+
+        def result():
+            return series.summary(self.root, self.hashes, policies, prompt=True)
+
+        self.assertLess(result()["paired_median"]["read_bytes"], 0)
+        self.assertEqual(result()["paired_median"]["reopen_read_bytes"], 0)
+        with self.assertRaisesRegex(ValueError, "prompt"):
+            series.summary(self.root, self.hashes, policies)
+        for name in ("second-sealed", "first-recent"):
+            path = self.root / name / "results.json"
+            original = path.read_text()
+            for change in ("cache", "timing", "read", "topology", "mode"):
+                report = json.loads(original)
+                first, second = report["runs"]
+                if change == "cache":
+                    first["program_cache"] = {}
+                elif change == "timing":
+                    del second["close_to_action_ns"]
+                elif change == "read":
+                    first["read_bytes"] = (450 if name.endswith("sealed") else 150) << 20
+                elif change == "topology":
+                    report["topology"] = cases.topology(1)
+                else:
+                    report["verification"] = "full" if name.endswith("sealed") else "on_read"
+                path.write_text(json.dumps(report))
+                with self.subTest(name=name, change=change), self.assertRaises(ValueError):
+                    result()
+            path.write_text(original)
+
     def test_page_identity_compares_both_the_cold_owner_and_the_reopen(self):
         policies = series.PAGES
         paths = {p: self.root / p for p in policies}
@@ -728,7 +781,7 @@ class Pairs(unittest.TestCase):
         self.assertEqual(modes, {"files-tcp-" + m for m in (
             "pair", "work", "hold", "reuse", "pages", "retain", "dispatch", "verified",
             "cpu-smp", "quad-smp", "quad-cpu", "cache", "512k", "balance", "progress",
-            "archive", "burst", "memory", "reopen", "quad-work", "recent", "slices",
+            "archive", "burst", "memory", "reopen", "quad-work", "recent", "slices", "sealed",
         )})
         for mode in sorted(modes):
             self.assertIn("== " + mode + " ", build)
@@ -755,6 +808,9 @@ class Pairs(unittest.TestCase):
         self.assertIn("--quad-work-efi target/desktop-files-tcp-quadwork.efi", trial)
         self.assertIn("policies=(cache quadwork)", trial)
         self.assertIn("policies=(cache recent)", trial)
+        self.assertIn("policies=(recent sealed)", trial)
+        self.assertIn("--sealed-efi target/desktop-files-tcp-sealed.efi", trial)
+        self.assertIn("cargo desktop-usb-tcp128 --features desktop-tcp-verified,desktop-tcp-retain,desktop-usb-hold", build)
         self.assertIn("policies=(recent slices)", trial)
         self.assertIn("--slices-efi target/desktop-files-tcp-slices.efi", trial)
         for policy in ("slices", "reopen"):
