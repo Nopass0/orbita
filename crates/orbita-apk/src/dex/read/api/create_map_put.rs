@@ -92,7 +92,10 @@ pub(super) fn link(
     c.fixed(0xab07, Op::Move(11, 10))?;
     f.branch(&mut c, 0xda32, 89)?;
     f.branch(&mut c, 0x0b38, 97)?;
-    c.invoke(0x6e, &[13, 11], OBJECT, "equals", "(Ljava/lang/Object;)Z")?;
+    same(
+        c.invoke(0x6e, &[13, 11], OBJECT, "equals", "(Ljava/lang/Object;)Z")?,
+        get.equals,
+    )?;
     c.fixed(0x0a0a, Op::Result(10))?;
     f.branch(&mut c, 0x0a38, 97)?;
     f.mark(&c, 89)?;

@@ -60,6 +60,7 @@ pub use haptics::{Vibration, Vibrator};
 pub(crate) mod files;
 mod input;
 mod instances;
+mod installer;
 mod intents;
 mod java;
 mod java_uri;
@@ -68,6 +69,7 @@ mod keys;
 pub use keys::{KeyCode, KeyEvent, MAX_KEY_EVENTS};
 mod layout;
 mod custom_view;
+pub use custom_view::TouchAction;
 mod list;
 mod listeners;
 mod logging;
@@ -438,6 +440,8 @@ impl Activity {
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(test, derive(Debug))]
 enum Value {
+    Install(installer::Ref),
+    Motion(TouchAction, [u32; 2]),
     // Opaque identities scoped to the verified package's startup.
     Factory,
     Provider,
@@ -448,11 +452,11 @@ enum Value {
     #[cfg(feature = "stream-launch")]
     DefaultTimeZone,
     #[cfg(feature = "stream-launch")]
-    FormatKey,
+    FormatKey(u8),
     #[cfg(feature = "stream-launch")]
-    FormatKeyArray,
+    FormatKeyArray(u8),
     #[cfg(feature = "stream-launch")]
-    DateFormat,
+    DateFormat(u8),
     #[cfg(feature = "stream-launch")]
     DatePrinter,
     #[cfg(feature = "stream-launch")]
@@ -538,7 +542,7 @@ enum Value {
     #[cfg(feature = "stream-launch")]
     MapBuckets,
     #[cfg(feature = "stream-launch")]
-    MapNode,
+    MapNode(u8),
     #[cfg(feature = "stream-launch")]
     FormatCache,
     MainLooper,
@@ -845,6 +849,7 @@ struct State {
     configured: Option<Viewport>,
     intent: intents::Intent,
     pending: Option<intents::Action>,
+    tickets: installer::Tickets,
     preferences: Preferences,
     stores: Vec<String>,
     // One listener identity, the foreground Activity, per private store.
@@ -913,6 +918,7 @@ struct Budget {
     filters: power::Filters,
     files: files::Handles,
     download: download::Draft,
+    install: installer::Draft,
     notices: notifications::Drafts,
     editors: Vec<preferences::Editor>,
     preference_change: Option<(u8, Value)>,
@@ -976,6 +982,7 @@ impl Budget {
             filters: Default::default(),
             files: Default::default(),
             download: Default::default(),
+            install: Default::default(),
             notices: Default::default(),
             editors: Vec::new(),
             preference_change: None,
@@ -1971,6 +1978,10 @@ impl State {
                         return Err(Bad);
                     }
                 }
+                Op::NewSessionParams(dst) => frame.put(dst, budget.install.allocate()?),
+                Op::OpenWrite(first) => {
+                    frame.result = Some(self.session_write(p, budget, frame, first)?);
+                }
                 Op::NewDownload(dst) => frame.put(dst, budget.download.allocate()?),
                 Op::NotificationClass(dst) => frame.put(dst, Value::NotificationClass),
                 Op::NotificationCast(r) => {
@@ -2600,6 +2611,7 @@ impl State {
                                 | Call::File(_)
                                 | Call::Web(_)
                                 | Call::Download(_)
+                                | Call::Install(_)
                                 | Call::Camera(_)
                                 | Call::Catalog(_)
                                 | Call::Navigate(_)
@@ -2629,6 +2641,7 @@ impl State {
                     if budget.transfer.is_some()
                         && !budget.selected_bitmap_call(target, params)
                         && !budget.selected_archive_call(target)
+                        && !matches!(target, Call::File(op) if budget.install.for_output(op, params))
                         // HostActivity is checked again against the mounted
                         // page and exact result method inside fragment_call.
                         && !(budget.selected
@@ -2894,6 +2907,10 @@ impl State {
                             frame.result = self.notification_call(p, op, params, budget)?;
                             None
                         }
+                        Call::Install(op) => {
+                            frame.result = self.install_call(p, op, params, budget)?;
+                            None
+                        }
                         Call::Download(op) => {
                             frame.result = self.download_call(p, op, params, budget)?;
                             None
@@ -2904,6 +2921,11 @@ impl State {
                         }
                         Call::Bytes(op) => {
                             frame.result = self.byte_call(p, op, params, budget, frame)?;
+                            None
+                        }
+                        Call::File(op) if budget.install.for_output(op, params) => {
+                            budget.session_output(op, params)?;
+                            frame.result = None;
                             None
                         }
                         Call::File(op) => {

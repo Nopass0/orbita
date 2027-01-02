@@ -13,6 +13,8 @@ pub(super) struct Progress {
     pattern: Option<u16>,
     stored: Option<(u16, Value)>,
     file_pattern: Option<u16>,
+    file_stored: Option<(u16, Value)>,
+    sample: Option<i64>,
     pending: Option<usize>,
     chain: Option<activation::Chain>,
 }
@@ -46,7 +48,12 @@ impl Progress {
             || self.ready != Some((plan.flag, Value::Int(0)))
             || !matches!(self.locale,Some((field,Value::Instance(_))) if field==plan.locale)
             || self.pattern != Some(plan.pattern)
-            || self.pending != Some(plan.factory)
+            || self.pending
+                != Some(if self.sample.is_some() {
+                    plan.format
+                } else {
+                    plan.factory
+                })
             || plan.bound.is_none()
         {
             return Err(Bad);
@@ -58,6 +65,21 @@ impl Progress {
         if self.chain.is_some() != body.delivery.activation.is_some()
             || self.stored != returned.map(|v| (plan.date_field, v))
             || self.file_pattern != returned.map(|_| plan.file_pattern)
+            || self.file_stored
+                != self
+                    .chain
+                    .as_ref()
+                    .and_then(activation::Chain::file_result)
+                    .map(|v| (plan.file_field, v))
+            || self.file_stored.is_some() != self.sample.is_some()
+            || self.file_stored.is_some()
+                != (returned.is_some()
+                    && body
+                        .delivery
+                        .activation
+                        .as_ref()
+                        .and_then(|a| a.equality())
+                        .is_some())
         {
             return Err(Bad);
         }
@@ -76,8 +98,30 @@ impl Progress {
             chain.report(body, out)?
         }
         if let Some((field, _)) = self.stored {
-            writeln!(out,"APK prologue log_date stored={} pattern={} next_pattern={} next_field={} waiting=1/{}",
-                field,plan.pattern,self.file_pattern.ok_or(Bad)?,plan.file_field,self.pending.ok_or(Bad)?).map_err(|_|Bad)?;
+            writeln!(
+                out,
+                "APK prologue log_date stored={} pattern={} next_pattern={} next_field={} {}=1/{}",
+                field,
+                plan.pattern,
+                self.file_pattern.ok_or(Bad)?,
+                plan.file_field,
+                if self.sample.is_some() {
+                    "invoking"
+                } else {
+                    "waiting"
+                },
+                plan.factory
+            )
+            .map_err(|_| Bad)?;
+        }
+        if let Some((field, _)) = self.file_stored {
+            self.chain.as_ref().ok_or(Bad)?.file_report(body, out)?;
+            writeln!(
+                out,
+                "APK prologue log_file_date stored={} clock=1/{} wide=true waiting=1/{}",
+                field, plan.clock, plan.format
+            )
+            .map_err(|_| Bad)?;
         }
         Ok(())
     }
@@ -225,6 +269,85 @@ impl Event<'_> {
             }
             run.pending = Some(id);
             run.file_pattern = Some(key);
+            if d.activation.as_ref().and_then(|a| a.equality()).is_some() {
+                // No new class initialization. Re-enter the same factory
+                // after charging and validating the entire first call.
+                let chain = run.chain.as_mut().ok_or(Bad)?;
+                chain.validate(body)?;
+                self.application_budget
+                    .after_formatter(self.capacity, self.fuel)?;
+                self.early.as_mut().ok_or(Bad)?.next_formatter()?;
+                let value = self.file_formatter(body, app, chain, [pattern, us])?;
+                run.pending = None;
+                active.frame.result = Some(value);
+                let Op::Result(dst) = run.step(self, &mut active)? else {
+                    return Err(Bad);
+                };
+                let result = active.frame.result.take().ok_or(Bad)?;
+                active.frame.put(dst, result);
+                let Op::Field {
+                    actor,
+                    register,
+                    field,
+                    store: true,
+                } = run.step(self, &mut active)?
+                else {
+                    return Err(Bad);
+                };
+                if active.frame.get(actor)? != receiver
+                    || active.frame.get(register)? != value
+                    || field != plan.file_field
+                {
+                    return Err(Bad);
+                }
+                self.early.as_mut().ok_or(Bad)?.store_formatter(
+                    receiver,
+                    body.setup.log.owner,
+                    field,
+                    d.singleton.base,
+                    result,
+                )?;
+                run.file_stored = Some((field, result));
+
+                let Op::Invoke {
+                    target: Call::Local(request),
+                    argc: 0,
+                    ..
+                } = run.step(self, &mut active)?
+                else {
+                    return Err(Bad);
+                };
+                if request != plan.clock {
+                    return Err(Bad);
+                }
+                let ns = self.executor.clock_ns(crate::dex::Clock::Unix);
+                active.frame.result = Some(crate::activity::time::sample(ns, true)?);
+                let Op::WideResult(dst) = run.step(self, &mut active)? else {
+                    return Err(Bad);
+                };
+                let Some(Value::Long(sample)) = active.frame.result.take() else {
+                    return Err(Bad);
+                };
+                active.frame.put_long(dst, sample)?;
+                let Op::Invoke {
+                    target: Call::Local(target),
+                    args,
+                    argc: 3,
+                } = run.step(self, &mut active)?
+                else {
+                    return Err(Bad);
+                };
+                let mut input = [Value::Int(0); 3];
+                active.frame.arguments(&mut input, &args, 2)?;
+                if target != plan.format
+                    || input[0] != result
+                    || crate::activity::wide::value(&input[1..])? != sample
+                {
+                    return Err(Bad);
+                }
+                run.sample = Some(sample);
+                run.pending = Some(target);
+            }
         }
         run.validate(body)?;
         Ok(run)

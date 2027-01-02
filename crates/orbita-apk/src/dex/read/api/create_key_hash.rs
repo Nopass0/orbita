@@ -8,11 +8,65 @@ pub(crate) struct HashMethod {
     pub file: u16,
     pub method: Body,
     pub element: usize,
+    pub equal: Option<Equality>,
+}
+#[derive(Clone)]
+pub(crate) struct Equality {
+    pub method: Body,
+    pub owner: u16,
+    pub arrays: usize,
 }
 impl HashMethod {
     pub(crate) fn key(&self) -> usize {
         self.method.key(self.file)
     }
+    pub(crate) fn equality_key(&self) -> Option<usize> {
+        Some(self.equal.as_ref()?.method.key(self.file))
+    }
+}
+
+fn equality(s: &mut Symbols<'_, '_>, component: &DexClass, keys: u16) -> Result<Equality> {
+    let m = component
+        .method("equals", "(Ljava/lang/Object;)Z")
+        .ok_or(Bad)?;
+    if m.direct || m.access != 1 {
+        return Err(Bad);
+    }
+    let mut c = Decoder::plain(s, component, m, (4, 2, 2, 12))?;
+    c.fixed(
+        0x2054,
+        Op::Startup(StartupOp::ReadMember {
+            dst: 0,
+            receiver: 2,
+            field: keys,
+        }),
+    )?;
+    c.require(keys)?;
+    c.fixed(0x3107, Op::Move(1, 3))?;
+    let owner = c.cast(1, &component.descriptor)?;
+    c.fixed(
+        0x1154,
+        Op::Startup(StartupOp::ReadMember {
+            dst: 1,
+            receiver: 1,
+            field: keys,
+        }),
+    )?;
+    c.require(keys)?;
+    let arrays = c.invoke(
+        0x71,
+        &[0, 1],
+        "Ljava/util/Arrays;",
+        "equals",
+        "([Ljava/lang/Object;[Ljava/lang/Object;)Z",
+    )?;
+    c.fixed(0x000a, Op::Result(0))?;
+    c.fixed(0x000f, Op::Return(Some(0)))?;
+    Ok(Equality {
+        method: c.finish(m)?,
+        owner,
+        arrays,
+    })
 }
 
 pub(super) fn link(
@@ -127,5 +181,6 @@ pub(super) fn link(
         file: u16::try_from(component.file).map_err(|_| Bad)?,
         method: c.finish(method)?,
         element,
+        equal: equality(s, component, keys).ok(),
     })
 }

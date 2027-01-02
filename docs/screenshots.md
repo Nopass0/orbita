@@ -1,5 +1,49 @@
 # Галерея Orbita OS
 
+<a id="jan02-70-courier"></a>
+
+## 2 января · Одно приложение Android запрашивает установку другого
+
+В гостевой системе ARM64 [Courier](apk-archive.md#session) получает
+по выбору пользователя копию **Sample.apk**. Выдать доступ ко всей
+папке нельзя. Справа показана отмена уже подготовленной сессии.
+
+<a href="media/orbita-jan02-70-courier-first-picker.webp"><img src="media/orbita-jan02-70-courier-first-picker.webp" width="200" alt="Выбор пакета в Загрузках"></a> <a href="media/orbita-jan02-70-courier-first-confirm.webp"><img src="media/orbita-jan02-70-courier-first-confirm.webp" width="200" alt="Разрешение передать один APK"></a> <a href="media/orbita-jan02-70-courier-discarded.webp"><img src="media/orbita-jan02-70-courier-discarded.webp" width="200" alt="Подготовка отменена"></a>
+
+Во второй попытке Courier передаёт пакет на системную проверку подписи.
+Запись в OrbitaFS происходит после нажатия **Установить**. На третьем
+кадре виден новый путь к установленному пакету.
+
+<a href="media/orbita-jan02-70-courier-staged.webp"><img src="media/orbita-jan02-70-courier-staged.webp" width="200" alt="Пакет готов к проверке"></a> <a href="media/orbita-jan02-70-courier-native-review.webp"><img src="media/orbita-jan02-70-courier-native-review.webp" width="200" alt="Системная проверка подписи и разрешений"></a> <a href="media/orbita-jan02-70-courier-installed-target.webp"><img src="media/orbita-jan02-70-courier-installed-target.webp" width="200" alt="Установленный Counter"></a>
+
+Из системной карточки открыт **Counter**. Оба нажатия обрабатывает
+установленный пакет в собственном процессе. Начальное значение 20
+меняется на 27 и 24.
+
+<a href="media/orbita-jan02-70-courier-counter-27.webp"><img src="media/orbita-jan02-70-courier-counter-27.webp" width="200" alt="Значение 27 после прибавления семи"></a> <a href="media/orbita-jan02-70-courier-counter-24.webp"><img src="media/orbita-jan02-70-courier-counter-24.webp" width="200" alt="Значение 24 после вычитания трёх"></a>
+
+<a id="jan02-70-touch"></a>
+
+## 2 января · Рисование пальцем в Android View
+
+[Touch](apk-custom-view.md#рисование-пальцем) получает координаты внутри поля.
+При касании и движении точка бирюзовая. Приложение отмечает отпускание
+жёлтым. При выходе за край поля система отменяет жест. Поддерживается один
+указатель. Кадры с виртуального телефона ARM64.
+
+<a href="media/orbita-jan02-70-touch-press.webp"><img src="media/orbita-jan02-70-touch-press.webp" width="200" alt="Нажатие в верхней части поля"></a> <a href="media/orbita-jan02-70-touch-corner.webp"><img src="media/orbita-jan02-70-touch-corner.webp" width="200" alt="Перемещение вниз и вправо"></a> <a href="media/orbita-jan02-70-touch-release.webp"><img src="media/orbita-jan02-70-touch-release.webp" width="200" alt="Конечная точка после отпускания"></a>
+
+Для [Plant Light](apk-sensors.md#plant-light) проверены возврат к
+исходному показанию 430 лк после яркого света, затемнение окна при
+старте журнала и новый запрос разрешения после закрытия приложения.
+
+<a href="media/orbita-jan02-70-plant-restored.webp"><img src="media/orbita-jan02-70-plant-restored.webp" width="200" alt="Показание 430 лк после пика"></a> <a href="media/orbita-jan02-70-plant-logging.webp"><img src="media/orbita-jan02-70-plant-logging.webp" width="200" alt="Журнал активен и окно затемнено"></a> <a href="media/orbita-jan02-70-plant-renew.webp"><img src="media/orbita-jan02-70-plant-renew.webp" width="200" alt="Повторный запрос разрешения на датчики"></a>
+
+После повторного разрешения датчика приложение показало 430 лк.
+Сохранились светодиодная лампа и папоротник. График нового сеанса пуст.
+
+<a href="media/orbita-jan02-70-plant-reopened.webp"><img src="media/orbita-jan02-70-plant-reopened.webp" width="200" alt="Новый сеанс с выбранной лампой и папоротником"></a>
+
 <a id="jan02-70-plant"></a>
 
 ## 2 января · От показаний датчика до рекомендации для растения

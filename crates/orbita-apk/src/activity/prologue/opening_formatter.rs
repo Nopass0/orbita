@@ -20,6 +20,7 @@ mod printer;
 mod writes;
 
 pub(super) struct Formatting {
+    slot: u8,
     pub(super) calls: usize,
     steps: usize,
     entered: Vec<usize>,
@@ -34,11 +35,12 @@ pub(super) struct Formatting {
     request: Option<(usize, Value, Value)>,
     hash: Option<(usize, Value)>,
     computed: Option<key_hash::Hashed>,
-    miss: Option<lookup::Miss>,
+    lookup: Option<lookup::Lookup>,
     creation: Option<object::Creating>,
     insert: Option<(usize, [Value; 3])>,
     delegate: Option<(usize, usize, [Value; 4])>,
     written: Option<writes::Written>,
+    cached: Option<Value>,
     printer: Option<printer::Printer>,
     parsed: Option<pattern::Parsed>,
     initialized: Option<estimates::Initialized>,
@@ -80,7 +82,9 @@ impl Formatting {
     pub(super) fn completed(&self) -> usize {
         usize::from(self.returned.is_some())
             + usize::from(self.computed.is_some())
-            + 2 * usize::from(self.miss.is_some())
+            + 2 * usize::from(self.lookup.is_some())
+            + self.lookup.as_ref().map_or(0, |g| g.keys().count())
+            + 2 * usize::from(self.cached.is_some())
             + self.printer.as_ref().map_or(0, printer::Printer::completed)
             + self.parsed.as_ref().map_or(0, pattern::Parsed::completed)
             + self
@@ -95,7 +99,63 @@ impl Formatting {
         self.written.is_some()
     }
     pub(super) fn result(&self) -> Option<Value> {
-        self.written.as_ref().map(|w| w.result)
+        self.written.as_ref().map(|w| w.result).or(self.cached)
+    }
+    fn same_zone(&self, other: &Self) -> bool {
+        match (self.zone, other.zone) {
+            (Some((a, x)), Some((b, y))) => {
+                a == b && x.id() == y.id() && x.fallback_minutes() == y.fallback_minutes()
+            }
+            _ => false,
+        }
+    }
+    pub(super) fn validate_pair(&self, second: Option<&Self>) -> Result<()> {
+        let first = self.written.as_ref().ok_or(Bad)?;
+        if self.slot != 0
+            || first.total_nodes()? != 1 + usize::from(second.is_some_and(Self::inserted))
+        {
+            return Err(Bad);
+        }
+        if let Some(other) = second {
+            if other.slot != 1 || self.params[1] != other.params[1] || !self.same_zone(other) {
+                return Err(Bad);
+            }
+            if let Some(next) = &other.written {
+                if !next.same_table(first)
+                    || next.result == first.result
+                    || !other
+                        .printer
+                        .as_ref()
+                        .ok_or(Bad)?
+                        .same_class(self.printer.as_ref().ok_or(Bad)?)
+                    || !other
+                        .parsing
+                        .as_ref()
+                        .ok_or(Bad)?
+                        .same_class(self.parsing.as_ref().ok_or(Bad)?)
+                {
+                    return Err(Bad);
+                }
+            } else if other.cached != Some(first.result) {
+                return Err(Bad);
+            }
+        }
+        Ok(())
+    }
+    pub(super) fn repeated_report(
+        &self,
+        body: &Inherited,
+        out: &mut dyn core::fmt::Write,
+    ) -> Result<()> {
+        let plan = body.delivery.activation.as_ref().ok_or(Bad)?;
+        let [factory, lookup, _] = plan.dispatch.as_ref().ok_or(Bad)?.keys();
+        let get = plan.search().ok_or(Bad)?;
+        writeln!(out,"APK prologue format_repeat factory={}/{} lookup={}/{} get={}/{} pattern={} calls={} steps={} hit={} returned=true",
+            factory>>16,factory&65535,lookup>>16,lookup&65535,get.file,get.method.id,body.delivery.configure.file_pattern,self.calls,self.steps,self.cached.is_some()).map_err(|_|Bad)?;
+        if let Some(write) = &self.written {
+            write.summary(out)?;
+        }
+        Ok(())
     }
     pub(super) fn validate_insert(
         &self,
@@ -103,7 +163,7 @@ impl Formatting {
         record: &Requested,
         capacity: i32,
     ) -> Result<()> {
-        let spread = self.miss.as_ref().ok_or(Bad)?.spread;
+        let spread = self.lookup.as_ref().ok_or(Bad)?.spread;
         self.written
             .as_ref()
             .ok_or(Bad)?
@@ -115,7 +175,10 @@ impl Formatting {
         let link = plan.dispatch.as_ref().ok_or(Bad)?;
         let instance = chain.instance.as_ref().ok_or(Bad)?;
         let [pattern, locale] = self.params;
-        if self.calls == 0
+        let creating = self.cached.is_none();
+        if self.slot > 1
+            || self.lookup.as_ref().and_then(lookup::Lookup::hit) != self.cached
+            || self.calls == 0
             || self.steps < self.calls
             || !self.entered.iter().copied().eq(link
                 .keys()
@@ -123,9 +186,21 @@ impl Formatting {
                 .chain(plan.search().map(|s| s.key()))
                 .chain(plan.key_hash().map(|h| h.key()))
                 .chain(plan.spread_key())
-                .chain(plan.creation().into_iter().flat_map(|c| c.keys()))
-                .chain(plan.printing().into_iter().flat_map(|p| p.keys()))
-                .chain(plan.pattern().map(|p| p.key()))
+                .chain(self.lookup.iter().flat_map(|g| g.keys()))
+                .chain(
+                    plan.creation()
+                        .filter(|_| creating)
+                        .into_iter()
+                        .flat_map(|c| c.keys()),
+                )
+                .chain(
+                    plan.printing()
+                        .filter(|_| creating)
+                        .into_iter()
+                        .flat_map(|p| p.keys())
+                        .skip(usize::from(self.slot)),
+                )
+                .chain(plan.pattern().filter(|_| creating).map(|p| p.key()))
                 .chain(self.parsed.iter().flat_map(|p| p.keys()))
                 .chain(self.initialized.iter().flat_map(|p| p.keys()))
                 .chain(self.parsing.iter().flat_map(|p| p.keys()))
@@ -136,26 +211,26 @@ impl Formatting {
             || self.initialized.is_some()
                 != (self.parsed.as_ref().and_then(|p| p.returned()).is_some()
                     && plan.pattern().is_some_and(|p| p.estimates.is_some()))
-            || self.parsed.is_some() != plan.pattern().is_some()
-            || self.printer.is_some() != plan.printing().is_some()
-            || self.creation.is_some() != plan.creation().is_some()
-            || self.miss.is_some() != plan.spread_key().is_some()
+            || self.parsed.is_some() != (creating && plan.pattern().is_some())
+            || self.printer.is_some() != (creating && plan.printing().is_some())
+            || self.creation.is_some() != (creating && plan.creation().is_some())
+            || self.lookup.is_some() != plan.spread_key().is_some()
             || self.computed.is_some() != plan.key_hash().is_some()
-            || self.hash != plan.search().map(|s| (s.hash, Value::FormatKey))
+            || self.hash != plan.search().map(|s| (s.hash, Value::FormatKey(self.slot)))
             || !matches!(pattern, Value::NewString(_))
             || !matches!(locale, Value::Instance(_))
             || self.arguments != Some([instance.receiver, pattern, Value::Int(0), locale])
             || self.zone.map(|(id, _)| id) != Some(link.zone)
-            || self.allocated != Some((link.key, Value::FormatKey))
+            || self.allocated != Some((link.key, Value::FormatKey(self.slot)))
             || self.array != [Some(pattern), Some(Value::DefaultTimeZone), Some(locale)]
-            || self.object != Some((link.object, Value::FormatKey))
-            || self.member != Some((link.keys_field, Value::FormatKeyArray))
+            || self.object != Some((link.object, Value::FormatKey(self.slot)))
+            || self.member != Some((link.keys_field, Value::FormatKeyArray(self.slot)))
             || self.returned != Some(link.keys()[2])
             || self.request
                 != Some((
                     link.get,
                     instance.map(instance.receiver, plan.cache.as_ref().ok_or(Bad)?.field)?,
-                    Value::FormatKey,
+                    Value::FormatKey(self.slot),
                 ))
         {
             return Err(Bad);
@@ -163,11 +238,11 @@ impl Formatting {
         if let Some(state) = &self.computed {
             state.validate(body)?
         }
-        if let Some(miss) = &self.miss {
-            miss.validate(body, instance.receiver, self.params)?
+        if let Some(miss) = &self.lookup {
+            miss.validate(body, instance.receiver, self.params, self.slot)?
         }
         if let Some(state) = &self.creation {
-            state.validate(body, self.params)?
+            state.validate(body, self.params, self.slot)?
         }
         if let Some(state) = &self.printer {
             state.validate(body, chain, self.params)?
@@ -194,7 +269,7 @@ impl Formatting {
         if let Some((_, _, created)) = returned {
             let cache = plan.cache.as_ref().ok_or(Bad)?;
             let map = instance.map(instance.receiver, cache.field)?;
-            if self.insert != Some((link.insert, [map, Value::FormatKey, created])) {
+            if self.insert != Some((link.insert, [map, Value::FormatKey(self.slot), created])) {
                 return Err(Bad);
             }
         }
@@ -239,7 +314,7 @@ impl Formatting {
         if let Some(state) = &self.computed {
             state.report(body, out)?
         }
-        if let Some(miss) = &self.miss {
+        if let Some(miss) = &self.lookup {
             miss.report(body, out)?
         }
         if let Some(state) = &self.creation {
@@ -297,13 +372,19 @@ impl Event<'_> {
         let config = &body.delivery.configure;
         let link = plan.dispatch.as_ref().ok_or(Bad)?;
         let runtime = self.early.as_mut().ok_or(Bad)?;
-        if runtime.generated_string(params[0])? != config.label(config.pattern)?
+        if runtime.generated_string(params[0])?
+            != config.label(if chain.call.is_some() {
+                config.file_pattern
+            } else {
+                config.pattern
+            })?
             || runtime.locale_us()? != params[1]
         {
             return Err(Bad);
         }
         let [factory, lookup, constructor] = link.keys();
         let mut run = Formatting {
+            slot: u8::from(chain.call.is_some()),
             calls: 0,
             steps: 0,
             entered: Vec::new(),
@@ -318,11 +399,12 @@ impl Event<'_> {
             request: None,
             hash: None,
             computed: None,
-            miss: None,
+            lookup: None,
             creation: None,
             insert: None,
             delegate: None,
             written: None,
+            cached: None,
             printer: None,
             parsed: None,
             initialized: None,
@@ -404,15 +486,15 @@ impl Event<'_> {
         {
             return Err(Bad);
         }
-        run.allocated = Some((kind, Value::FormatKey));
-        search.frame.put(0, Value::FormatKey);
+        run.allocated = Some((kind, Value::FormatKey(run.slot)));
+        search.frame.put(0, Value::FormatKey(run.slot));
         let Op::NewArray(dst, count) = run.step(self, &mut search)? else {
             return Err(Bad);
         };
         if search.frame.get(count)? != Value::Int(3) {
             return Err(Bad);
         }
-        search.frame.put(dst, Value::FormatKeyArray);
+        search.frame.put(dst, Value::FormatKeyArray(run.slot));
         // Keep the actual references in their signed array order. No
         // aliases to the caller's registers survive the stores.
         for expected in [params[0], zone, params[1]] {
@@ -425,7 +507,7 @@ impl Event<'_> {
                 return Err(Bad);
             };
             let slot = usize::try_from(index).map_err(|_| Bad)?;
-            if frame.get(array)? != Value::FormatKeyArray
+            if frame.get(array)? != Value::FormatKeyArray(run.slot)
                 || value != expected
                 || run.array.get_mut(slot).ok_or(Bad)?.replace(value).is_some()
             {
@@ -441,7 +523,9 @@ impl Event<'_> {
             return Err(Bad);
         };
         let args = [search.frame.get(args[0])?, search.frame.get(args[1])?];
-        if id != link.key_ctor || args != [Value::FormatKey, Value::FormatKeyArray] {
+        if id != link.key_ctor
+            || args != [Value::FormatKey(run.slot), Value::FormatKeyArray(run.slot)]
+        {
             return Err(Bad);
         }
         let mut key = self.enter_linked(body, app, constructor, &args)?;
@@ -501,7 +585,7 @@ impl Event<'_> {
             return Err(Bad);
         };
         let args = [search.frame.get(args[0])?, search.frame.get(args[1])?];
-        if id != link.get || args != [map, Value::FormatKey] {
+        if id != link.get || args != [map, Value::FormatKey(run.slot)] {
             return Err(Bad);
         }
         run.request = Some((id, args[0], args[1]));
@@ -520,12 +604,17 @@ impl Event<'_> {
             if plan.key_hash().is_some() {
                 run.computed = Some(run.hash_key(self, body, app, &mut get)?);
                 if plan.spread_key().is_some() {
-                    run.miss =
+                    run.lookup =
                         Some(run.finish_get(self, body, app, chain, &mut get, &mut search)?);
                 }
             }
         }
-        if plan.creation().is_some() {
+        if let Some(value) = run.lookup.as_ref().and_then(lookup::Lookup::hit) {
+            let selected = run.returned_value(self, &mut search, value)?;
+            run.deliver(self, &mut active, selected)?;
+            run.checked_cast(self, &mut active, value, plan.creation().ok_or(Bad)?.format)?;
+            run.cached = Some(run.returned_value(self, &mut active, value)?);
+        } else if plan.creation().is_some() {
             run.creation = Some(run.create_object(self, body, app, chain)?);
             if let Some((_, _, created)) = run.creation.as_ref().and_then(|state| state.returned) {
                 run.deliver(self, &mut search, created)?;
@@ -555,7 +644,7 @@ impl Event<'_> {
                     return Err(Bad);
                 };
                 let args = object::arguments::<3>(&search.frame, args)?;
-                if id != link.insert || args != [map, Value::FormatKey, created] {
+                if id != link.insert || args != [map, Value::FormatKey(run.slot), created] {
                     return Err(Bad);
                 }
                 run.insert = Some((id, args));
@@ -571,7 +660,9 @@ impl Event<'_> {
                         return Err(Bad);
                     };
                     let values = object::arguments::<4>(&concrete.frame, args)?;
-                    if target != put || values != [map, Value::FormatKey, created, Value::Int(1)] {
+                    if target != put
+                        || values != [map, Value::FormatKey(run.slot), created, Value::Int(1)]
+                    {
                         return Err(Bad);
                     }
                     run.delegate = Some((key, target, values));

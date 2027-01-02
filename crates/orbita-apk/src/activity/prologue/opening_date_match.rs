@@ -105,7 +105,7 @@ impl Formatting {
             .ok_or(Bad)?;
         let link = binding.tokenizer.as_ref().ok_or(Bad)?;
         let instance = parser.instance.as_ref().ok_or(Bad)?;
-        let compiled = parser.compiled.as_ref().ok_or(Bad)?;
+        let compiled = parser.class.compiled.as_ref().ok_or(Bad)?;
         let key = link.key(binding.file);
         let receiver = Value::DateParser;
         let calendar = Value::ParserCalendar;
@@ -146,7 +146,7 @@ impl Formatting {
             return Err(Bad);
         };
         if field != binding.pattern
-            || parser.fields.get(&field) != Some(&Cell::Reference(Value::ParserPattern))
+            || parser.class.fields.get(&field) != Some(&Cell::Reference(Value::ParserPattern))
         {
             return Err(Bad);
         }

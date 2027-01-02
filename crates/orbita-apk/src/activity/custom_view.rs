@@ -4,6 +4,9 @@
 use super::*;
 use crate::dex::ViewCall;
 
+mod motion;
+pub use motion::TouchAction;
+
 #[cfg(test)]
 mod tests;
 
@@ -11,6 +14,8 @@ mod tests;
 pub(super) struct Instance {
     object: usize,
     dirty: bool,
+    posted: bool,
+    pointer: Option<[u32; 2]>,
     size: [i32; 2],
     measured: Option<Viewport>,
     fill_height: Option<bool>,
@@ -39,6 +44,8 @@ impl State {
         self.custom_view = Some(Instance {
             object,
             dirty: true,
+            posted: false,
+            pointer: None,
             size: [0, 0],
             measured: None,
             fill_height: None,
@@ -66,6 +73,13 @@ impl State {
     ) -> Result<Option<Frame>> {
         use ViewCall::*;
         let plan = p.custom_view.as_ref().ok_or(Bad)?;
+        if let Motion(member) = op {
+            if plan.touch != Some(frame.method) {
+                return Err(Bad);
+            }
+            frame.result = Some(motion::read(member, args)?);
+            return Ok(None);
+        }
         let view = self.custom_view.as_mut().ok_or(Bad)?;
         let Some((Value::Object(id), rest)) = args.split_first() else {
             return Err(Bad);
@@ -91,6 +105,13 @@ impl State {
             {
                 self.graphics.ready(crate::dex::Graphic::Canvas, *slot)?;
             }
+            (ParentSize, [Value::Int(w), Value::Int(h), Value::Int(_), Value::Int(_)])
+                if plan.size == Some(frame.method) && view.size == [*w, *h] => {}
+            (ParentTouch, [Value::Motion(..)]) if plan.touch == Some(frame.method) => {
+                // A plain View with no platform click listener does not consume it.
+                frame.result = Some(Value::Int(0));
+            }
+            (Post, []) => view.posted = true,
             (Edit(method), [] | [Value::Int(_)]) if plan.edits.contains(&method) => {
                 return Ok(Some(Frame::new(p, method, args)?));
             }
@@ -166,8 +187,30 @@ impl State {
         if !instance.dirty && size == instance.size {
             return Ok(());
         }
-        view.dirty = false;
+        let plan = p.custom_view.as_ref().ok_or(Bad)?;
         view.size = size;
+        if size != instance.size {
+            // Geometry changes close the old input sequence before a new
+            // coordinate system becomes visible. The first old extent is 0.
+            view.pointer = None;
+            if let Some(method) = plan.size {
+                let args = [
+                    Value::Object(instance.object),
+                    Value::Int(size[0]),
+                    Value::Int(size[1]),
+                    Value::Int(instance.size[0]),
+                    Value::Int(instance.size[1]),
+                ];
+                let frame = Frame::new(p, method, &args)?;
+                if self.run_stack(p, frame, b, false)?.is_some() {
+                    return Err(Bad);
+                }
+            }
+        }
+        let view = self.custom_view.as_mut().ok_or(Bad)?;
+        view.dirty = false;
+        view.posted = false;
+        let object = &mut self.objects[instance.object];
         let (slot, canvas) = self.graphics.view_canvas(
             size,
             object.background.unwrap_or(0),

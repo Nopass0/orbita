@@ -81,15 +81,21 @@ impl Access<'_> {
         run: &mut Formatting,
         event: &mut Event<'_>,
         caller: &mut linked::Active<'_>,
-        table: &Payload,
+        table: &Table,
         index: usize,
-        swap: bool,
-    ) -> Result<()> {
+        insert: Option<Node>,
+    ) -> Result<Value> {
         let plan = self.body.delivery.activation.as_ref().ok_or(Bad)?;
         let binding = plan.write().ok_or(Bad)?;
         let get = plan.search().ok_or(Bad)?;
         let link = plan.map.init.as_ref().ok_or(Bad)?;
-        let args = [TABLE, Value::Int(index as i32), NULL, NODE];
+        let swap = insert.is_some();
+        let args = [
+            TABLE,
+            Value::Int(index as i32),
+            NULL,
+            insert.map_or(NULL, Node::reference),
+        ];
         let key = if swap {
             run.call_exact(event, caller, usize::from(binding.swap.id), args)?;
             binding.keys()[4]
@@ -108,18 +114,16 @@ impl Access<'_> {
         self.static_read(run, event, &mut active, link.local_access)?;
         self.static_read(run, event, &mut active, link.layout.shift_field)?;
         self.static_read(run, event, &mut active, link.layout.base_field)?;
-        let expected = if swap {
+        let expected = if let Some(node) = insert {
             let (reg, offset) = self.range(run, event, &mut active, binding.cas_object, TABLE)?;
-            if active.frame.get(reg)? != NULL
-                || active.frame.get(reg + 1)? != NODE
-                || !table.compare_at(index, offset, 0, 1)?
-            {
+            if active.frame.get(reg)? != NULL || active.frame.get(reg + 1)? != node.reference() {
                 return Err(Bad);
             }
+            table.publish(index, offset, node)?;
             run.deliver(event, &mut active, Value::Int(1))?;
             Value::Int(1)
         } else {
-            let offset = Payload::offset(index, table.count()?)?;
+            let offset = Payload::offset(index, table.capacity()?)?;
             let [low, high] = crate::activity::wide::words(offset);
             let args = run.call_wide(
                 event,
@@ -128,15 +132,14 @@ impl Access<'_> {
                 [Value::AtomicAccessor, TABLE, low, high],
                 4,
             )?;
-            if table.load_at(index, crate::activity::wide::value(&args[2..])?)? != 0 {
-                return Err(Bad);
-            }
-            run.deliver(event, &mut active, NULL)?;
-            run.checked_cast(event, &mut active, NULL, get.node)?;
-            NULL
+            let reference = table.head(index, crate::activity::wide::value(&args[2..])?)?;
+            run.deliver(event, &mut active, reference)?;
+            run.checked_cast(event, &mut active, reference, get.node)?;
+            reference
         };
         let result = run.returned_value(event, &mut active, expected)?;
-        run.deliver(event, caller, result)
+        run.deliver(event, caller, result)?;
+        Ok(result)
     }
 
     pub(super) fn construct(
@@ -145,7 +148,7 @@ impl Access<'_> {
         event: &mut Event<'_>,
         caller: &mut linked::Active<'_>,
         values: [Value; 4],
-    ) -> Result<[Value; 4]> {
+    ) -> Result<Node> {
         let plan = self.body.delivery.activation.as_ref().ok_or(Bad)?;
         let binding = plan.write().ok_or(Bad)?;
         let Op::Startup(StartupOp::Allocate { dst, kind }) = run.step(event, caller)? else {
@@ -154,22 +157,26 @@ impl Access<'_> {
         if kind != plan.search().ok_or(Bad)?.node {
             return Err(Bad);
         }
-        caller.frame.put(dst, NODE);
+        let identity = Value::MapNode(run.slot);
+        caller.frame.put(dst, identity);
         let [hash, key, value, next] = values;
-        let args = [NODE, hash, key, value, next];
+        let args = [identity, hash, key, value, next];
         run.call_exact(event, caller, usize::from(binding.node.id), args)?;
         let ctor = binding.keys()[3];
         let mut active = event.enter_linked(self.body, self.app, ctor, &args)?;
         run.entered.push(ctor);
-        run.call_exact(event, &mut active, binding.object, [NODE])?;
+        run.call_exact(event, &mut active, binding.object, [identity])?;
         let mut node = [NULL; 4];
         for (slot, id) in node.iter_mut().zip(binding.node_fields) {
-            *slot = run.store_member(event, &mut active, id, NODE)?;
+            *slot = run.store_member(event, &mut active, id, identity)?;
         }
         if node != values || !matches!(run.step(event, &mut active)?, Op::Return(None)) {
             return Err(Bad);
         }
-        Ok(node)
+        Ok(Node {
+            id: run.slot,
+            fields: node,
+        })
     }
 
     pub(super) fn increment(
@@ -177,6 +184,8 @@ impl Access<'_> {
         run: &mut Formatting,
         event: &mut Event<'_>,
         caller: &mut linked::Active<'_>,
+        table: &Table,
+        traversed: i32,
     ) -> Result<()> {
         let plan = self.body.delivery.activation.as_ref().ok_or(Bad)?;
         let binding = plan.write().ok_or(Bad)?;
@@ -189,7 +198,7 @@ impl Access<'_> {
             event,
             caller,
             usize::from(binding.count.id),
-            [receiver, low, high, Value::Int(0)],
+            [receiver, low, high, Value::Int(traversed)],
             2,
         )?;
         let mut active = event.enter_linked(self.body, self.app, key, &args)?;
@@ -208,14 +217,14 @@ impl Access<'_> {
         self.static_read(run, event, &mut active, link.local_access)?;
         self.static_read(run, event, &mut active, base.destination)?;
         let (dst, count) = self.member(run, event, &mut active, base.id, base.index)?;
-        if count != 0 {
+        if count.checked_add(1) != Some(table.len()? as u64) {
             return Err(Bad);
         }
         active.frame.put_long(dst, count as i64)?;
         let (reg, offset) = self.range(run, event, &mut active, binding.cas_long, receiver)?;
         let old = active.frame.long(reg)?;
         let new = active.frame.long(reg + 2)?;
-        if old != 0
+        if old != count as i64
             || new != old + 1
             || !self
                 .record

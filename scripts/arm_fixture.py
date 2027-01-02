@@ -62,13 +62,14 @@ def check_native(text, *, review_only=False, require_compute=True, application_e
         require(0 < code <= 4 << 20 and code % 4 == 0, "invalid AArch64 text span")
         # Ordinary events have one budget. A caller that independently
         # verified an installed APK can supply its exact native event and
-        # the number of steps spent before all its providers returned.
+        # the completed phases before an explicitly verified continuation.
         limit = 4096
         if application_event is not None and (code, calls, steps) == application_event[:3]:
-            prior = application_event[3]
-            require(0 < prior <= 4096 and 0 < steps - prior <= 4096,
-                    "invalid provider or Application step count")
-            limit += prior
+            completed = application_event[3:]
+            require(len(completed) in (1, 2) and all(0 < n <= 4096 for n in completed)
+                    and 0 < steps - sum(completed) <= 4096,
+                    "invalid provider, Application or continuation step count")
+            limit += sum(completed)
         require(0 < calls <= steps <= limit, "invalid EL0 call or step count")
         services += calls
         compute += steps - calls

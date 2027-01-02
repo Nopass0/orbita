@@ -98,6 +98,7 @@ pub(super) struct Runtime {
     monitor: Option<(usize, u8)>,
     paths: [Option<Value>; 2],
     strings: Vec<String>,
+    string_limit: usize,
     fields: Vec<Cell>,
     writes: Vec<usize>,
     properties: Vec<(String, bool)>,
@@ -113,6 +114,7 @@ impl Runtime {
             monitor: None,
             paths: [None; 2],
             strings: Vec::new(),
+            string_limit: 32,
             fields: early.fields.iter().map(|f| f.value).collect(),
             writes: Vec::new(),
             properties: Vec::new(),
@@ -317,7 +319,7 @@ impl Runtime {
         else {
             return Err(Bad);
         };
-        if *kind != owner || *base != Some(method) || format != Value::DateFormat {
+        if *kind != owner || *base != Some(method) || !matches!(format, Value::DateFormat(0..=1)) {
             return Err(Bad);
         }
         let cell = fields.get_mut(&field).ok_or(Bad)?;
@@ -351,8 +353,21 @@ impl Runtime {
             _ => return Err(Bad),
         })
     }
+    #[cfg(feature = "stream-launch")]
+    pub(super) fn next_formatter(&mut self) -> Result<()> {
+        if self.string_limit != 32
+            || self.strings.is_empty()
+            || self.strings.len() > self.string_limit
+        {
+            return Err(Bad);
+        }
+        // The first parser retains string identities. Reserve at most
+        // one additional bounded group without recycling a live handle.
+        self.string_limit = self.strings.len() + 32;
+        Ok(())
+    }
     fn save(&mut self, s: String) -> Result<Value> {
-        if s.len() > MAX_TEXT || self.strings.len() >= 32 {
+        if s.len() > MAX_TEXT || self.strings.len() >= self.string_limit {
             return Err(Error::Budget);
         }
         let index = self.strings.len() as u8;
@@ -988,10 +1003,10 @@ mod tests {
         assert!(r.local_flag(us, 8, 2, 37).is_err());
         assert!(r.generated_string(us).is_err());
         for (receiver, owner, field, method, value) in [
-            (other, 8, 1, 37, Value::DateFormat),
-            (object, 9, 1, 37, Value::DateFormat),
-            (object, 8, 2, 37, Value::DateFormat),
-            (object, 8, 1, 38, Value::DateFormat),
+            (other, 8, 1, 37, Value::DateFormat(0)),
+            (object, 9, 1, 37, Value::DateFormat(0)),
+            (object, 8, 2, 37, Value::DateFormat(0)),
+            (object, 8, 1, 38, Value::DateFormat(0)),
             (object, 8, 1, 37, Value::AtomicAccessor),
             (object, 8, 1, 37, Value::MapBuckets),
         ] {
@@ -1000,11 +1015,11 @@ mod tests {
                     .is_err()
             );
         }
-        r.store_formatter(object, 8, 1, 37, Value::DateFormat)
+        r.store_formatter(object, 8, 1, 37, Value::DateFormat(0))
             .unwrap();
         assert!(r.clear_reference(object, 8, 1, 37).is_err());
         assert!(
-            r.store_formatter(object, 8, 1, 37, Value::DateFormat)
+            r.store_formatter(object, 8, 1, 37, Value::DateFormat(0))
                 .is_err()
         );
         assert_eq!(r.local_flag(object, 8, 2, 37), Ok(Value::Int(0)));

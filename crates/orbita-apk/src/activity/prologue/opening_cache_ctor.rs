@@ -71,6 +71,7 @@ impl Instance {
         let state = chain.map.as_ref().ok_or(Bad)?;
         if let Some(call) = chain.call.as_ref().filter(|c| c.inserted()) {
             build.validate_constructor(body, state, record)?;
+            call.validate_pair(chain.file.as_deref())?;
             return call.validate_insert(body, record, build.control()?);
         }
         build.validate(body, state, record)

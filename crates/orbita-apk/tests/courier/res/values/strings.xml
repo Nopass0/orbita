@@ -1,0 +1,11 @@
+<resources>
+    <string name="title">APK delivery</string>
+    <string name="intro">Choose a signed package</string>
+    <string name="choose">Choose an APK</string>
+    <string name="review">Review in installer</string>
+    <string name="discard">Discard session</string>
+    <string name="discarded">Session discarded</string>
+    <string name="cancel">Selection cancelled</string>
+    <string name="ready">Ready for review</string>
+    <string name="invalid">Unable to stage package</string>
+</resources>

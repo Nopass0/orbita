@@ -10,6 +10,7 @@ mod list;
 mod meter;
 mod options;
 mod paragraphs;
+mod touch;
 use crate::ui::TextEdit;
 use orbita_apk::{View, Widget, WindowTheme};
 
@@ -46,6 +47,7 @@ pub(super) struct Editors {
     feedback: feedback::Feedback,
     captions: paragraphs::Cache,
     drawings: canvas::Cache,
+    gesture: touch::Gesture,
     frame: orbita_apk::FrameLayout,
     pub(super) display_pending: Option<(orbita_apk::Viewport, f64)>,
     fields: Vec<(usize, TextEdit)>,
@@ -65,6 +67,7 @@ impl Editors {
         self.tracking = None;
         self.previous = None;
         activity.reset_keys();
+        activity.release_touch();
         cx.ui.active = None;
         cx.ui.focus = None;
         cx.ui.hide_keyboard = true;
@@ -268,6 +271,7 @@ pub(super) fn draw(
     let l = cx.settings.language;
     let footer = Rect::new(r.x, r.bottom() - 34., r.w, 34.);
     editors.drawings.retain_views(app);
+    editors.gesture.begin();
     let rejected = editors.rejected_until > cx.ui.now;
     let note = if rejected {
         cx.ui.anims.mark_active();
@@ -399,6 +403,12 @@ pub(super) fn draw(
         Some(WindowTheme::White) => Color::rgb_hex(0xffffff),
         _ => s.sheet(t),
     };
+    let dimming = if cx.focused {
+        app.window_brightness().map_or(0., |level| 1. - level)
+    } else {
+        0.
+    };
+    let mut dim_cap = 0.78;
     let background = app.content_background();
     let paper = background.map_or(paper, |argb| over_argb(paper, argb));
     cx.ui.theme = t;
@@ -472,7 +482,19 @@ pub(super) fn draw(
                     // Keep the entire View visible while a resize is pending
                     // or its backing bitmap was downsampled to the pixel cap.
                     let image = editors.drawings.get(v.identity(), plot, key);
-                    camera::present(cx, row, key, image);
+                    let bounds = camera::present(cx, row, key, image);
+                    if app.is_custom_view(v.identity())
+                        && let Some(pointer) = editors.gesture.input(
+                            cx,
+                            app,
+                            (v.identity(), key),
+                            bounds,
+                            clipped,
+                            frame.is_none() || frame_hit == Some(index),
+                        )
+                    {
+                        event = Some(pointer);
+                    }
                     continue;
                 }
                 cx.ui.p.rect(row, s.radius, Paint::Solid(t.surface_raised));
@@ -582,6 +604,9 @@ pub(super) fn draw(
             } else {
                 guest_label(ink, v.color, label_paper, background.is_some())
             };
+            if dimming > 0. && !v.text.is_empty() {
+                dim_cap = crate::tokens::dim_limit(ink, label_paper, dim_cap, can_press);
+            }
             let line = line_height(v);
             let mut baseline = row.center().y - metrics.text_height(v) * 0.5;
             let align = if v.centered {
@@ -627,8 +652,8 @@ pub(super) fn draw(
     }
     // Scope the brightness request to this Activity. Shell chrome,
     // permission prompts and the user's persistent setting stay untouched.
-    if cx.focused && let Some(level) = app.window_brightness() && level < 1. {
-        let dim = Color::BLACK.with_alpha((1. - level) * 0.78);
+    if dimming > 0. && dim_cap > 0. {
+        let dim = Color::BLACK.with_alpha(dimming * dim_cap);
         cx.ui.p.rect(card, s.radius, Paint::Solid(dim));
     }
     cx.ui.pop_clip();
@@ -640,6 +665,9 @@ pub(super) fn draw(
         cx.ui.push_clip(area, 0.);
         editors.feedback.draw(cx, bounds, opacity);
         cx.ui.pop_clip();
+    }
+    if !editors.gesture.visible() {
+        app.release_touch();
     }
     editors.captions = captions;
     editors.frame = layers;

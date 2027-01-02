@@ -97,12 +97,12 @@ def actions(qmp, out, root, verifier, prefix):
     return key, command, capture, persisted
 
 
-def arguments(description):
+def arguments(description, *, require_output=True):
     parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--efi", type=Path, default=Path("target/x86_64-orbita-uefi/release/orbita-kernel.efi"))
     parser.add_argument("--pkg", type=Path, default=Path("target/orbita-pkg.img"))
     parser.add_argument("--verifier", type=Path, default=Path("target/release/examples/gui_workflow_disk"))
-    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--out", type=Path, required=require_output)
     parser.add_argument("--cpu-accelerator", choices=("tcg", "kvm"), default="tcg")
     parser.add_argument("--qemu", default=os.getenv("QEMU_BIN", "qemu-system-x86_64"))
     parser.add_argument("--code", type=Path, default=os.getenv("ORBITA_VM_OVMF_CODE", "/usr/share/OVMF/OVMF_CODE_4M.fd"))

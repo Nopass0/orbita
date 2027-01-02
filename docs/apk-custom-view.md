@@ -45,13 +45,55 @@
    поля Activity и прежнее изображение. Для повторного показа кадра
    композитор сохраняет ссылку на пиксели. Чтение кадра не вызывает DEX.
 
+## Рисование пальцем
+
+[Touch.apk](../crates/orbita-apk/tests/touch/Touch.apk) открывает поле
+с меткой в центре. Прижмите палец к полю и проведите ломаную.
+Удерживаемая метка зелёная. После отпускания метка станет янтарной,
+а линия останется на экране до следующего касания или нажатия **Clear**.
+Если вывести палец за пределы поля, линия исчезнет. Отпускание пальца
+над кнопкой в конце такого жеста не должно нажать кнопку.
+
+[InkView](../crates/orbita-apk/tests/touch/InkView.java) получает
+`onSizeChanged(int, int, int, int)` перед первым кадром и после
+изменения размеров. В первом вызове старые ширина и высота равны нулю.
+При изменении размера приложение сохраняет относительную позицию метки
+и сбрасывает линию. Измерения учитывают внутренние отступы карточки.
+Пока новая ширина не установилась, композитор показывает предыдущее
+изображение целиком.
+
+[Оболочка](../crates/orbita-ui/src/apps/packages/android/runner/touch.rs)
+выбирает активную видимую область и передаёт первичное касание в
+[обработчик Rust](../crates/orbita-apk/src/activity/custom_view/motion.rs).
+`onTouchEvent(MotionEvent)` получает события `ACTION_DOWN`, `ACTION_MOVE`,
+`ACTION_UP` и `ACTION_CANCEL`. Если приложение приняло нажатие, жест
+принадлежит ему до отпускания или отмены. При выходе за пределы поля
+приложению доступна только последняя позиция внутри поля. При потере
+фокуса, приостановке Activity или замене окна захват сбрасывается
+без запуска фонового кода.
+
+* Поддержаны `getAction`, `getActionMasked`, `getActionIndex`,
+  `getPointerCount`, `getPointerId(0)`, `getX` и `getY` с индексом 0
+  или без индекса. Координаты в пикселях отсчитываются от верхнего
+  левого угла View. Уменьшенный буфер не уменьшает эти значения.
+* `invalidate()` обновляет кадр в конце текущего события.
+  `postInvalidate()` и `postInvalidateOnAnimation()` планируют один
+  следующий кадр. **Touch** при отпускании запрашивает оба способа,
+  а обработчик `onDraw` выполняется один раз. Повторный запрос
+  из `onDraw` остаётся на следующий кадр. Отложенные кадры ограничены
+  60 вызовами в секунду на видимом экране активной установки.
+* Поддержан один указатель. Дополнительные пальцы, координаты других
+  окон, произвольные `MotionEvent` и программная отправка
+  событий не поддерживаются.
+
 ## Изменение размеров
 
 После смены ширины или плотности экрана Orbita дожидается устойчивого
 размера окна. Приоритет сохраняют штатное пересоздание Activity и
 `onConfigurationChanged`, если они нужны. Когда новой геометрии достаточно
-для перерисовки, система вызывает только `onDraw`. Показания и выбранная
-точка сохраняются. Вызовы измерения размеров не исполняют DEX. Повторный
+для перерисовки, система передаёт новые размеры в `onSizeChanged`,
+если приложение объявило метод, затем вызывает `onDraw`. График Sketch
+сохраняет показания. Вызовы измерения размеров не исполняют DEX. Повторный
 кадр с теми же размерами не вызывает перерисовку.
 
 Окно должно быть на переднем плане. Проверяются текущая установка и
@@ -80,15 +122,16 @@
   и текст масштабируются при растеризации. Общие ограничения
   [Canvas и Paint](apk-canvas.md) сохраняются.
 * Пока не поддержаны произвольные классы из XML, несколько экземпляров,
-  свои `onMeasure`, `onLayout`, `onTouchEvent`, аппаратные поверхности
+  свои `onMeasure`, `onLayout`, аппаратные поверхности
   и OpenGL.
 
 ## Воспроизведение
 
 ```sh
 cargo test --locked -p orbita-apk --features startup-probe --lib -- \
-  custom_view custom::tests
-cargo test --locked -p orbita-ui --features test-kit --lib -- android_drawable
+  custom_view custom::tests signed_touch_path
+cargo test --locked -p orbita-ui --features test-kit --lib -- \
+  android_drawable android_custom_view android_posted_frames
 ```
 
 Собрать пример заново можно командой
@@ -104,4 +147,18 @@ python3 -B scripts/qemu-apk-sketch.py --arm --ram 768 \
 python3 -B scripts/qemu-apk-sketch.py --efi "$PHONE_EFI" --pkg "$EMPTY_IMG" \
   --verifier "$VERIFIER" --out target/x86-sketch
 python3 -B scripts/qemu-apk-sketch.py --compare target/arm-sketch target/x86-sketch
+```
+
+Для Touch укажите `--touch` при сборке примера. [Сценарий с виртуальным
+планшетом](../scripts/qemu-apk-touch.py) отправляет нажатие, движение,
+отпускание и выход за границу через QMP. Проверяются пиксели, код
+подписанного пакета, последовательность защищённых вызовов и число
+отложенных кадров.
+
+```sh
+python3 -B scripts/qemu-apk-touch.py --arm --ram 768 \
+  --image "$ARM_IMAGE" --verifier "$VERIFIER" --out target/arm-touch
+python3 -B scripts/qemu-apk-touch.py --efi "$PHONE_EFI" --pkg "$EMPTY_IMG" \
+  --verifier "$VERIFIER" --out target/x86-touch
+python3 -B scripts/qemu-apk-touch.py --compare target/arm-touch target/x86-touch
 ```

@@ -1201,7 +1201,7 @@ impl<'a> Tables<'a> {
                 };
             if outs >= 6 && !record_initializer
                 && !ops.iter().any(|op| match op {
-                    Op::Query(_) => outs == 6,
+                    Op::Query(_) | Op::OpenWrite(_) => outs == 6,
                     Op::DrawRange(_, drawing) => drawing.range().map(usize::from) == Some(outs),
                     _ => false,
                 })

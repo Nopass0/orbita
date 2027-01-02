@@ -78,3 +78,58 @@ fn signed_custom_view_calls_and_callback_are_one_bounded_event() {
     assert_eq!(rollover, (805, 2111));
     assert!(rollover.1 < crate::activity::STEPS);
 }
+
+#[test]
+fn signed_touch_path_has_distinct_immediate_and_deferred_native_frames() {
+    let bytes = include_bytes!("../../../tests/touch/Touch.apk");
+    let package = crate::Package::inspect(bytes.to_vec()).unwrap();
+    package.installable().unwrap();
+    let program = package.program.as_ref().unwrap();
+    let sites = inherited_services(program);
+    let count = bounded_event_counter(program, &sites, crate::activity::STEPS);
+    let home = &program.screens[&program.entry];
+    let view = program.custom_view.as_ref().unwrap();
+    let pointer = |path: &[bool]| count(view.touch.unwrap(), path);
+    let paint = |stroke: bool, active: bool| {
+        count(
+            view.draw,
+            &[false, false, false, true, !stroke, !active, !active],
+        )
+    };
+    let sum = |(a, b): (usize, usize), (c, d): (usize, usize)| (a + c, b + d);
+    let create = sum(
+        count(home.create, &[]),
+        count(view.size.unwrap(), &[false; 2]),
+    );
+    let down = pointer(&[false, true, false]);
+    let drag = pointer(&[false, true, true, true, true, true]);
+    let up = pointer(&[false, true, true, false, false, true, false]);
+    let cancel = pointer(&[false, true, true, false, true, false]);
+    let clear = count(home.click.unwrap(), &[]);
+    // The two posts on UP coalesce. Neither UP nor Clear paint inline.
+    let events = [
+        count(home.init, &[]),
+        sum(create, paint(false, false)),
+        sum(down, paint(false, true)),
+        sum(drag, paint(true, true)),
+        up,
+        paint(true, false),
+        clear,
+        paint(false, false),
+        sum(cancel, paint(false, false)),
+    ];
+    assert_eq!(
+        events,
+        [
+            (2, 2),
+            (130, 234),
+            (79, 168),
+            (88, 186),
+            (27, 40),
+            (63, 147),
+            (13, 19),
+            (55, 136),
+            (73, 171)
+        ]
+    );
+}

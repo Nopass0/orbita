@@ -146,8 +146,8 @@ def check(args, folder, apk, *, name="release", runner=exercise, source=SOURCE, 
         print(f"X86_64_APK_{name.upper()}_PASS")
 
 
-def phone_arguments(description):
-    parser = gui_fixture.arguments(description)
+def phone_arguments(description, *, require_output=True):
+    parser = gui_fixture.arguments(description, require_output=require_output)
     parser.add_argument("--arm", action="store_true", help="use the ARM64 EL1 guest")
     parser.add_argument("--image", type=Path, default=Path("target/orbita-phone-arm64.Image"))
     parser.add_argument("--ram", type=int, choices=(384, 512, 768, 1024), default=384)
@@ -158,7 +158,7 @@ def phone_arguments(description):
 
 
 def arguments(description):
-    parser = phone_arguments(description)
+    parser = phone_arguments(description, require_output=False)
     parser.add_argument("--download", action="store_true", help="fetch only missing input files")
     parser.add_argument("--verify-only", action="store_true", help="verify inputs without booting")
     return parser
@@ -166,6 +166,8 @@ def arguments(description):
 
 def parse(parser):
     args = parser.parse_args()
+    if args.out is None and not getattr(args, "verify_only", False):
+        parser.error("--out is required when running the guest")
     if not args.arm and args.cpus is not None and not getattr(args, "stream_launch", False):
         parser.error("--cpus requires --arm or --stream-launch")
     if args.arm and args.cpus is None:

@@ -7,6 +7,7 @@ use super::*;
 #[derive(Default)]
 pub(in crate::activity::prologue) struct ApplicationBudget {
     prior: Option<usize>,
+    formatter: Option<usize>,
 }
 
 impl ApplicationBudget {
@@ -19,6 +20,7 @@ impl ApplicationBudget {
         fuel: usize,
     ) -> Result<()> {
         if self.prior.is_some()
+            || self.formatter.is_some()
             || *phase != Phase::ProvidersChecked
             || declared == 0
             || completed != declared
@@ -38,10 +40,32 @@ impl ApplicationBudget {
     ) -> Result<(usize, usize)> {
         let prior = self.prior.ok_or(Bad)?;
         let allowance = capacity.checked_sub(prior).ok_or(Bad)?;
-        if !(1..=STEPS).contains(&prior) || allowance > STEPS {
+        let active = allowance
+            .checked_sub(self.formatter.unwrap_or_default())
+            .ok_or(Bad)?;
+        if !(1..=STEPS).contains(&prior)
+            || self.formatter.is_some_and(|v| !(1..=STEPS).contains(&v))
+            || active > STEPS
+            || fuel > active
+        {
             return Err(Bad);
         }
         Ok((prior, allowance.checked_sub(fuel).ok_or(Bad)?))
+    }
+
+    // One verified continuation at a fully returned factory. No grant,
+    // no reset and no carryover of unused fuel above the per-entry cap.
+    pub(super) fn after_formatter(&mut self, capacity: usize, fuel: usize) -> Result<()> {
+        let (_, spent) = self.usage(capacity, fuel)?;
+        if self.formatter.is_some() || spent == 0 {
+            return Err(Bad);
+        }
+        self.formatter = Some(spent);
+        Ok(())
+    }
+
+    pub(in crate::activity::prologue) fn formatter(&self) -> Option<usize> {
+        self.formatter
     }
 
     fn grant(&self, capacity: &mut usize, fuel: &mut usize, ops: usize) -> Result<()> {
@@ -49,10 +73,14 @@ impl ApplicationBudget {
             return Err(Bad);
         }
         let (prior, spent) = self.usage(*capacity, *fuel)?;
-        if spent == STEPS {
+        let prior_work = self.formatter.unwrap_or_default();
+        if spent.checked_sub(prior_work).ok_or(Bad)? == STEPS {
             return Err(Error::Budget);
         }
-        let limit = prior.checked_add(STEPS).ok_or(Bad)?;
+        let limit = prior
+            .checked_add(prior_work)
+            .and_then(|v| v.checked_add(STEPS))
+            .ok_or(Bad)?;
         let next = capacity.checked_add(ops).ok_or(Bad)?.min(limit);
         let extra = next.checked_sub(*capacity).ok_or(Bad)?;
         let remaining = fuel.checked_add(extra).ok_or(Bad)?;
@@ -77,6 +105,27 @@ impl ApplicationBudget {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_returned_formatter_allows_exactly_one_bounded_continuation() {
+        let mut stage = ApplicationBudget::default();
+        assert!(stage.after_formatter(120, 8).is_err());
+        stage.begin(&Phase::ProvidersChecked, 1, 1, 120, 8).unwrap();
+        assert!(stage.after_formatter(120, 8).is_err());
+        let (mut capacity, mut fuel) = (120, 3);
+        stage.after_formatter(capacity, fuel).unwrap();
+        assert_eq!(stage.formatter(), Some(5));
+        assert!(stage.after_formatter(capacity, fuel).is_err());
+        assert!(stage.usage(capacity, fuel + 1).is_err());
+        stage.grant(&mut capacity, &mut fuel, STEPS).unwrap();
+        assert_eq!((capacity, fuel), (117 + STEPS, STEPS));
+        assert_eq!(stage.usage(capacity, fuel), Ok((112, 5)));
+        assert_eq!(stage.usage(capacity, 0), Ok((112, 5 + STEPS)));
+        assert!(stage.after_formatter(capacity, 0).is_err());
+        assert!(stage.usage(capacity + 1, 1).is_err());
+        fuel = 0;
+        assert_eq!(stage.grant(&mut capacity, &mut fuel, 1), Err(Error::Budget));
+    }
 
     #[test]
     fn application_budget_requires_all_provider_returns_and_one_transition() {

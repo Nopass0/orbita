@@ -68,7 +68,7 @@ impl Delivery {
             return false;
         }
         if let Some(plan) = &self.activation {
-            if plan.write().is_some_and(|w| w.keys().contains(&id)) {
+            if plan.write().is_some_and(|w| w.keys().contains(&id)) || plan.equality() == Some(id) {
                 return self.write_edges.allows(id, entry, site, cost, writes);
             }
             if plan
@@ -203,7 +203,7 @@ impl Inherited {
         }
     }
     #[cfg(all(test, any(unix, windows)))]
-    pub(crate) fn formatter_sizes(&self) -> [(usize, usize); 59] {
+    pub(crate) fn formatter_sizes(&self) -> [(usize, usize); 60] {
         core::array::from_fn(|i| Self::generated(self.methods[18 + i].as_ref().unwrap()))
     }
     #[cfg(all(test, any(unix, windows)))]

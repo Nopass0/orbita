@@ -3,9 +3,16 @@
 //! initialized map class while retaining an independent instance payload.
 use super::*;
 
-pub(super) struct Printer {
+use alloc::rc::Rc;
+
+struct Shared {
     state: Started,
     record: Requested,
+}
+
+pub(super) struct Printer {
+    class: Rc<Shared>,
+    initialized: bool,
     base: (usize, Value),
     fields: [(u16, Value); 3],
     pending: (usize, Value),
@@ -22,14 +29,21 @@ impl Printer {
         self.pending
     }
 
+    pub(super) fn same_class(&self, first: &Self) -> bool {
+        !self.initialized && first.initialized && Rc::ptr_eq(&self.class, &first.class)
+    }
     pub(super) fn repeated(&self) -> usize {
-        self.record
+        if !self.initialized {
+            return 0;
+        }
+        self.class
+            .record
             .build
             .as_ref()
             .map_or(0, constructor::Construction::completed)
     }
     pub(super) fn completed(&self) -> usize {
-        self.repeated() + usize::from(self.state.returned.is_some())
+        self.repeated() + usize::from(self.initialized && self.class.state.returned.is_some())
     }
     pub(super) fn validate(
         &self,
@@ -46,15 +60,15 @@ impl Printer {
         let second = cache.map(cache.receiver, plan.cache.as_ref().ok_or(Bad)?.field)?;
         let [pattern, locale] = params;
         if map.returned != Some(plan.map.definition.2)
-            || self.state.method != entry.definition
-            || self.state.request != entry.definition.1
-            || self.state.returned != Some(entry.definition.2)
-            || self.state.fields.len() != entry.defaults.len()
-            || self.record.capacity != entry.capacity().ok_or(Bad)?
-            || self.record.receiver != Value::ConcurrentMap(2)
-            || [other.receiver, second].contains(&self.record.receiver)
-            || self.record.payload.count()? != other.payload.count()?
-            || self.record.constructor != other.constructor
+            || self.class.state.method != entry.definition
+            || self.class.state.request != entry.definition.1
+            || self.class.state.returned != Some(entry.definition.2)
+            || self.class.state.fields.len() != entry.defaults.len()
+            || self.class.record.capacity != entry.capacity().ok_or(Bad)?
+            || self.class.record.receiver != Value::ConcurrentMap(2)
+            || [other.receiver, second].contains(&self.class.record.receiver)
+            || self.class.record.payload.count()? != other.payload.count()?
+            || self.class.record.constructor != other.constructor
             || self.base != (printing.object, Value::DatePrinter)
             || self.pending != (printing.parse, Value::DatePrinter)
             || self.fields
@@ -68,19 +82,20 @@ impl Printer {
         }
         for (&id, &value) in &entry.defaults {
             let expected = if id == entry.field {
-                Cell::Reference(self.record.receiver)
+                Cell::Reference(self.class.record.receiver)
             } else {
                 Cell::Initial(value)
             };
-            if self.state.fields.get(&id) != Some(&expected) {
+            if self.class.state.fields.get(&id) != Some(&expected) {
                 return Err(Bad);
             }
         }
-        self.record
+        self.class
+            .record
             .build
             .as_ref()
             .ok_or(Bad)?
-            .validate(body, map, &self.record)
+            .validate(body, map, &self.class.record)
     }
     pub(super) fn report(&self, body: &Inherited, out: &mut dyn core::fmt::Write) -> Result<()> {
         let printing = body
@@ -91,21 +106,21 @@ impl Printer {
             .ok_or(Bad)?;
         let entry = &printing.state;
         let file = entry.definition.0;
-        let control = self.record.build.as_ref().ok_or(Bad)?.control()?;
+        let control = self.class.record.build.as_ref().ok_or(Bad)?.control()?;
         writeln!(
             out,
             "APK prologue printer_cache returned={}/{} field={} map={}/{} capacity={} control={}",
             file,
-            self.state.returned.ok_or(Bad)?,
+            self.class.state.returned.ok_or(Bad)?,
             entry.field,
-            self.record.constructor.0,
-            self.record.constructor.2,
-            self.record.capacity,
+            self.class.record.constructor.0,
+            self.class.record.constructor.2,
+            self.class.record.capacity,
             control
         )
         .map_err(|_| Bad)?;
         writeln!(out,"APK prologue printer allocated={}/{} constructor={} base={} fields={},{},{} init={} {}={}/{}",
-            file,self.state.request,printing.constructor.id,self.base.0,self.fields[0].0,self.fields[1].0,self.fields[2].0,printing.init.id,if printing.pattern.is_some(){"invoking"}else{"waiting"},file,self.pending.0).map_err(|_|Bad)
+            file,self.class.state.request,printing.constructor.id,self.base.0,self.fields[0].0,self.fields[1].0,self.fields[2].0,printing.init.id,if printing.pattern.is_some(){"invoking"}else{"waiting"},file,self.pending.0).map_err(|_|Bad)
     }
 }
 
@@ -214,7 +229,19 @@ impl Formatting {
         let printing = plan.printing().ok_or(Bad)?;
         let [_, ctor, init] = printing.keys();
         let (dst, kind) = request;
-        let (state, record) = self.printer_state(event, body, app, chain, kind)?;
+        let class = if let Some(previous) = &chain.call {
+            let old = previous.printer.as_ref().ok_or(Bad)?;
+            if kind != old.class.state.request
+                || !old.initialized
+                || old.class.state.returned.is_none()
+            {
+                return Err(Bad);
+            }
+            Rc::clone(&old.class)
+        } else {
+            let (state, record) = self.printer_state(event, body, app, chain, kind)?;
+            Rc::new(Shared { state, record })
+        };
         let receiver = Value::DatePrinter;
         caller.frame.put(dst, receiver);
         let Op::Invoke {
@@ -294,8 +321,8 @@ impl Formatting {
         self.entered.push(init);
         let pending = (id, setup.frame.get(regs[0])?);
         let printer = Printer {
-            state,
-            record,
+            class,
+            initialized: chain.call.is_none(),
             base,
             fields,
             pending,

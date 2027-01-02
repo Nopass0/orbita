@@ -5,6 +5,8 @@ fn class() -> Definition {
         owner: 2,
         init: 1,
         draw: 2,
+        size: Some(6),
+        touch: Some(7),
         fields: alloc::vec![0, 3],
         finals: alloc::vec![3],
         edits: alloc::vec![5],
@@ -82,4 +84,45 @@ fn draw_has_no_external_callbacks_recursive_invalidations_or_foreign_state() {
     assert_eq!((mounted.init, mounted.draw), (21, 22));
     assert_eq!(mounted.edits, [25]);
     assert!(class.bind(0, usize::from(u16::MAX)).is_err());
+}
+
+#[test]
+fn motion_and_size_callbacks_are_owned_and_never_direct_call_targets() {
+    use ViewCall::*;
+    let cls = class();
+    let check = |id, owner, params, ops: &[Op]| cls.validate(id, owner, 7, params, ops, false);
+    let parent = |args| Op::Invoke {
+        target: Call::CustomView(ParentSize),
+        argc: 5,
+        args,
+    };
+    let start = parent([2, 3, 4, 5, 6]);
+    let end = Op::Return(None);
+    let result = Op::Return(Some(0));
+    assert!(check(6, 2, 5, &[start, end]).is_ok());
+    assert!(check(6, 2, 5, &[Op::Nop, start, end]).is_err());
+    assert!(check(6, 2, 5, &[parent([2, 3, 4, 6, 5]), end]).is_err());
+    assert!(check(6, 2, 5, &[start, result]).is_err());
+    assert!(check(7, 2, 2, &[end]).is_err());
+    let delegate = invoke(Call::CustomView(ParentTouch));
+    let read = invoke(Call::CustomView(Motion(MotionRead::IndexedX)));
+    assert!(check(7, 2, 2, &[read, delegate, result]).is_ok());
+    assert!(check(7, 2, 2, &[start, result]).is_err());
+    for op in [
+        start,
+        delegate,
+        read,
+        invoke(Call::CustomView(Touch)),
+        invoke(Call::CustomView(Size)),
+    ] {
+        assert!(check(5, 2, 2, &[op, end]).is_err());
+        assert!(check(2, 2, 2, &[op, end]).is_err());
+        assert!(check(7, 15, 2, &[op, result]).is_err());
+    }
+    assert!(check(2, 2, 2, &[invoke(Call::CustomView(Post)), end]).is_ok());
+    for code in 0x6e..=0x78 {
+        assert!(!Touch.accepts(code) && !Size.accepts(code));
+        assert_eq!(ParentTouch.accepts(code), matches!(code, 0x6f | 0x75));
+        assert_eq!(ParentSize.accepts(code), matches!(code, 0x6f | 0x75));
+    }
 }

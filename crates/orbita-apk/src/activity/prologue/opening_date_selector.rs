@@ -176,11 +176,12 @@ impl Formatting {
                     opcode: 0x62,
                 }) if selected.is_none() => {
                     let receiver = parser
+                        .class
                         .strategies
                         .as_ref()
                         .and_then(|s| s.member(field))
                         .ok_or(Bad)?;
-                    if parser.fields.get(&field) != Some(&Cell::Reference(receiver)) {
+                    if parser.class.fields.get(&field) != Some(&Cell::Reference(receiver)) {
                         return Err(Bad);
                     }
                     active.frame.put(dst, receiver);
@@ -288,7 +289,7 @@ impl Formatting {
             .and_then(|p| p.parsing())
             .ok_or(Bad)?;
         let link = binding.tokenizer.as_ref().ok_or(Bad)?;
-        let compiled = parser.compiled.as_ref().ok_or(Bad)?;
+        let compiled = parser.class.compiled.as_ref().ok_or(Bad)?;
         let first = self.select_token(event, body, app, parser, 0, state.strategy.1)?;
         self.deliver(event, active, first.receiver)?;
         let receiver = Value::ParserMatcher;

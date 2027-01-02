@@ -37,7 +37,7 @@ pub use activity::{
     APK_MIME, Activity, Battery, BatteryStatus, BrowserReply, BrowserRoute, CameraRequest,
     SensorChannels, SensorKind, SensorSample, SensorSource, Vibration, Vibrator,
     CameraThumbnail, Download, ExternalIntent, Foreground, FrameLayout, KeyCode, KeyEvent,
-    CanvasBitmap, MAX_DROP_BYTES, MAX_KEY_EVENTS, MediaBitmap, MediaRequest, Network, Preferences, ShareText,
+    CanvasBitmap, TouchAction, MAX_DROP_BYTES, MAX_KEY_EVENTS, MediaBitmap, MediaRequest, Network, Preferences, ShareText,
     NotificationAction, NotificationChange, NotificationKey, TextInput, Toast, View, Viewport, VisiblePackage, WebRequest, Widget,
 };
 #[cfg(any(unix, windows))]

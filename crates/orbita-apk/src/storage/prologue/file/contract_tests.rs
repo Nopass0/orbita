@@ -793,6 +793,7 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         let config=&d.configure;
         assert_eq!((config.flag,config.locale,config.pattern,config.factory),(964,221,14074,12856));
         assert_eq!((config.date_field,config.file_pattern,config.file_field),(958,14073,961));
+        assert_eq!((config.clock,config.format),(1235,12854));
         assert_eq!(config.label(config.file_pattern).unwrap(),"dd_MM_yyyy_HH_mm_ss");
         assert_eq!(config.label(config.pattern)?,"dd_MM_yyyy_HH_mm_ss.SSS");
         assert_eq!(config.bound,Some([(4,6146,32927),(4,6146,32910),(4,3863,22324)]));
@@ -1127,6 +1128,13 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert!(d.allows(count,0,3,4,0xf00));
         assert!(!d.allows(count,0,3,4,0x1000));
         assert!(!d.allows(count,0,3,3,0xf00));
+        let equals=chain.equality().expect("signed key equality");
+        assert_eq!(equals,(4<<16)|33084);
+        assert!(d.allows(equals,0,0,1,0));
+        assert!(d.allows(equals,1,2,2,2));
+        assert!(!d.allows(equals,1,2,1,2));
+        assert!(!d.allows(equals,1,2,2,4));
+        assert!(!d.allows((2<<16)|33084,0,0,1,0));
         let format_sizes=body.formatter_sizes();
         std::println!("formatter body sizes x86_64/aarch64 {format_sizes:?}");
         let cache_sizes=body.cache_constructor_sizes();

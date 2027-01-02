@@ -69,6 +69,69 @@ class PlantLightTrace(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 actions(path)
 
+    def test_actual_stop_label_contrast_ignores_isolated_white_pixels(self):
+        def contrast(ink, paper):
+            frame = bytearray(bytes.fromhex(paper) * (480 * 1040))
+            offset = 3 * (480 * (471 + 236) + 185)
+            frame[offset:offset + 60] = bytes.fromhex(ink) * 20
+            frame[offset:offset + 3] = b"\xff\xff\xff"
+            return guest["stop_contrast"](frame, 471)
+
+        self.assertAlmostEqual(contrast("8db8ff", "12212c"), 8.153, places=3)
+        self.assertAlmostEqual(contrast("202a3a", "04080a"), 1.392, places=3)
+
+    def test_close_needs_both_callbacks_and_cannot_reenter_after_destroy(self):
+        def validate(path):
+            guest["check_closed"]([(10_000, *step) for step in path], 11)
+
+        begin, stop, source, plant = guest["ACTIONS"]
+        pause, destroy = guest["CLOSE"]
+        prefix = [begin, (181, 211), stop, (128, 152), source, plant, (195, 229)]
+        validate(prefix + [pause, destroy])
+        for suffix in ([], [pause], [destroy], [destroy, pause],
+                       [pause, destroy, SENSOR], [pause, destroy, (195, 229)]):
+            with self.assertRaises(RuntimeError):
+                validate(prefix + suffix)
+        with self.assertRaises(RuntimeError):
+            validate(prefix[:-1] + [pause, destroy])
+
+    def test_renewed_requires_a_second_cold_start_and_one_new_measurement(self):
+        previous = START + (SENSOR, (166, 262)) + guest["CLOSE"]
+        good = START + (NO_DATA, SENSOR, (166, 262))
+
+        def validate(history):
+            return guest["check_renewed"]([(10_000, *step) for step in history], previous)
+
+        self.assertEqual(validate(previous + good), (1, 1))
+        for suffix in ((), (SENSOR, (166, 262)), BLOCKED, START, START + (SENSOR,),
+                       START + (NO_DATA,), good + (SENSOR,), good + ((195, 229),)):
+            with self.assertRaises(RuntimeError):
+                validate(previous + suffix)
+        with self.assertRaises(RuntimeError):
+            validate(previous[::-1] + good)
+
+    def test_choice_masks_follow_the_graph_and_keep_both_complete_captions(self):
+        def masks(anchor, source, plant, trim=0):
+            frame = bytearray(480 * 1040 * 3)
+
+            def fill(x, y, width, height, rgb):
+                for line in range(y, y + height):
+                    start = 3 * (480 * line + x)
+                    frame[start:start + 3 * width] = bytes.fromhex(rgb) * width
+
+            fill(44, 165, 392, 750, "101814")
+            fill(60, anchor - 150, 358, 150, "18241e")
+            fill(44, 200, 150, 20, "ffffff")
+            fill(44, 251, 200, 14, "ffca33")
+            fill(58, anchor + source, 114, 16, "dfdfdf")
+            fill(58, anchor + plant, 121, 17 - trim, "dfdfdf")
+            return guest["choices"](frame)
+
+        first = masks(459, 80, 167)
+        self.assertTrue(first)
+        self.assertEqual(first, masks(471, 86, 177))
+        self.assertNotEqual(first, masks(471, 86, 177, trim=1))
+
     def test_private_selections_are_distinct_and_bound_to_every_signed_byte(self):
         first = guest["selection"](0, 0)
         led = guest["selection"](1, 0)

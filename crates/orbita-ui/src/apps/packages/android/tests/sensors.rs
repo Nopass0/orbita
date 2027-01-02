@@ -135,6 +135,46 @@ fn sensors_unavailable_on_denial_missing_timestamp_or_expired_hardware() {
 }
 
 #[test]
+fn android_root_back_drops_sensor_grants_and_a_relaunch_requires_new_consent() {
+    for replaced in [false, true] {
+        let mut desktop = setup();
+        reading(&mut desktop, 1000, 430);
+        let mut requests = Vec::new();
+        let mut cx = context(&mut desktop, &mut requests);
+        let mut packages = open(&mut cx);
+        choose(&mut packages.android, &mut cx, true);
+        packages.android.event(&mut cx, Event::Click(1));
+        assert!(running(&mut packages).sensor_access());
+        assert_eq!(running(&mut packages).views()[0].text, "Listening");
+        let path = installed_path("dev.orbita.sensors").unwrap();
+        if replaced {
+            cx.sys.write_file(&path, APK).unwrap();
+        }
+        let app = &mut packages.android;
+        let generation = app.sequence;
+        cx.ui.active = Some(101);
+        cx.ui.focus = Some(105);
+        cx.ui.hide_keyboard = false;
+        app.event(&mut cx, Event::Back);
+        assert!(matches!(app.page, Page::Catalog(_)));
+        assert_ne!(app.sequence, generation);
+        assert!(app.receiver.is_none());
+        assert!(cx.ui.focus.is_none() && cx.ui.active.is_none() && cx.ui.hide_keyboard);
+        app.event(&mut cx, Event::Select(path));
+        app.poll(&mut cx);
+        cx.ui.now += 1.;
+        app.event(&mut cx, Event::Confirm);
+        choose(app, &mut cx, false);
+        let Page::Running { activity, .. } = &app.page else {
+            panic!()
+        };
+        assert!(!activity.sensor_access());
+        app.event(&mut cx, Event::Click(1));
+        assert_eq!(running(&mut packages).views()[0].text, "No sensor");
+    }
+}
+
+#[test]
 fn sensor_callbacks_revalidate_the_installed_apk_before_each_delivery() {
     let mut d = setup();
     reading(&mut d, 0, 430);

@@ -94,6 +94,7 @@ EXAMPLES = {
     "plot": ("Plot", "PlotActivity"),
     "dial": ("Dial", "DialActivity"),
     "sketch": ("Sketch", "SketchActivity"),
+    "touch": ("Touch", "TouchActivity"),
     "album": ("Album", "AlbumActivity"),
     "pad": ("Pad", "PadActivity"),
     "preview": ("Preview", "PreviewActivity"),
@@ -135,6 +136,7 @@ EXAMPLES = {
     "tint": ("Tint", "TintActivity"),
     "relay": ("Relay", "NoteActivity"),
     "shareout": ("ShareOut", "ShareOutActivity"),
+    "courier": ("Courier", "CourierActivity"),
     "archive": ("Archive", "ArchiveActivity"),
     "folders": ("Folders", "FoldersActivity"),
     "attach": ("Attachment", "AttachmentActivity"),
@@ -208,6 +210,8 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
         classes = [source / f"{name}.java"]
         if example == "sketch":
             classes.append(source / "TraceView.java")
+        if example == "touch":
+            classes.append(source / "InkView.java")
         if example == "sharedqueue":
             classes.append(source / "SharedQueueApplication.java")
         if example in {"capture", "leaf", "byline", "voyage"}:
@@ -314,6 +318,8 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
                        else [classes_dir / f"{name}.class"])
         if example == "sketch":
             dex_classes.append(classes_dir / "TraceView.class")
+        if example == "touch":
+            dex_classes.append(classes_dir / "InkView.class")
         if example in {"capture", "leaf", "byline", "voyage"}:
             dex_classes.append(root / "actions/Open.class")
         if example in {"fragment", "args", "caption", "fields", "toolbar", "folio", "leaf", "byline"}:
@@ -616,6 +622,8 @@ if __name__ == "__main__":
                          help="compile an Android Build identity probe")
     samples.add_argument("--pin", action="store_const", dest="example", const="pin",
                          help="compile anonymous and D8 desugared OnClickListener examples")
+    samples.add_argument("--courier", action="store_const", dest="example", const="courier",
+                         help="stage a selected APK through PackageInstaller.Session")
     samples.add_argument("--archive", action="store_const", dest="example", const="archive",
                          help="select one APK and request a separate native installer review")
     samples.add_argument("--folders", action="store_const", dest="example", const="folders",
@@ -646,6 +654,8 @@ if __name__ == "__main__":
                          help="compile a hardware button and KeyEvent callback example")
     samples.add_argument("--album", action="store_const", dest="example", const="album",
                          help="build the chooser example for photos, camera and a web link")
+    samples.add_argument("--touch", action="store_const", dest="example", const="touch",
+                         help="compile a custom View handling MotionEvent and deferred redraws")
     samples.add_argument("--sketch", action="store_const", dest="example", const="sketch",
                          help="compile a custom Android View with a scrolling Canvas chart")
     samples.add_argument("--dial", action="store_const", dest="example", const="dial",

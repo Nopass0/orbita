@@ -54,7 +54,7 @@ def capture(frame, limits, key, previous):
     return pixels
 
 
-def compare(arm, x86, *, name, digest, steps, visible):
+def compare(arm, x86, *, name, digest, steps, visible, compare_pair=(0, 1)):
     read_ppm = runpy.run_path(str(HERE / "gui-smoke.py"))["read_ppm"]
     samples = {}
     for folder, arch in [(arm, "arm64"), (x86, "x86_64")]:
@@ -71,16 +71,16 @@ def compare(arm, x86, *, name, digest, steps, visible):
             trace.require(found is not None,
                           f"unexpected state or missing canvas at {folder}/{frame_id}")
             samples.update(found)
-    first, second = (samples["bitmap", step[2]] for step in steps[:2])
+    first, second = (samples["bitmap", steps[i][2]] for i in compare_pair)
     trace.require(len(first) == len(second) and first != second, "missing visual update")
     changed = sum(first[i:i+3] != second[i:i+3] for i in range(0, len(first), 3))
     print(f"{name.upper()}_PIXEL_MATCH pixels={len(first)//3} changed={changed} residual=0")
 
 
-def main(doc, name, digest, steps, visible):
+def main(doc, name, digest, steps, visible, *, perform=None, compare_pair=(0, 1)):
     if len(sys.argv) == 4 and sys.argv[1] == "--compare":
         compare(Path(sys.argv[2]), Path(sys.argv[3]), name=name, digest=digest,
-                steps=steps, visible=visible)
+                steps=steps, visible=visible, compare_pair=compare_pair)
         return
     slug = name.lower()
     apk = HERE.parent / f"crates/orbita-apk/tests/{slug}/{name}.apk"
@@ -91,7 +91,7 @@ def main(doc, name, digest, steps, visible):
     def run(phone, read, wait, expected):
         trace.exercise(phone, read, wait, expected, arm=args.arm, source=source, saved=saved,
                        digest=digest, steps=steps, visible=visible,
-                       marker=f"{name.upper()}_NATIVE_PASS")
+                       marker=f"{name.upper()}_NATIVE_PASS", perform=perform)
 
     with TemporaryDirectory(prefix=f"orbita-{slug}-") as temp:
         trace.release["check"](args, Path(temp).resolve(), apk, name=f"android_{slug}",

@@ -3125,6 +3125,9 @@ fn original_plant_light_multidex_imports_and_sensor_routes_without_launch() {
     let screen = p.screens[&p.entry];
     assert_eq!((screen.init, screen.create), (119, 130));
     assert_eq!(screen.sensor_listener, Some(134));
+    assert_eq!(screen.phases[crate::dex::Phase::Pause as usize], Some(132));
+    assert_eq!(screen.phases[crate::dex::Phase::Stop as usize], None);
+    assert_eq!(screen.phases[crate::dex::Phase::Destroy as usize], Some(131));
     assert!(p.methods[118].is_none()); // Static initializer folded into checked literals.
     assert_eq!(p.doubles.len(), 3);
     let factors = [0.0185f64, 0.017, 0.0135, 0.013];
@@ -3139,6 +3142,10 @@ fn original_plant_light_multidex_imports_and_sensor_routes_without_launch() {
         count(90, &[true, false, true, true, false, false, false, true]),
     ];
     assert_eq!(paths, [(15, 17), (3, 4), (6, 8), (10, 15), (61, 71), (97, 112)]);
+    // Root Back after Stop day log with a live sensor field. The shell
+    // has already revoked delivery, but both unregister calls remain valid.
+    assert_eq!(count(132, &[false, false]), (6, 8));
+    assert_eq!(count(131, &[false]), (8, 9));
     let draw = |samples: usize| {
         // The APK first scans for a maximum and paints three guides.
         // Until the second sample it labels an empty plot instead.

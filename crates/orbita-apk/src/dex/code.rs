@@ -150,6 +150,10 @@ impl Compiler<'_> {
                 0x04 => long(Long::Move(x()?, y()?))?,
                 0x05 => long(Long::Move(a()?, self.reg(take()?)?))?,
                 0x06 if high == 0 => long(Long::Move(self.reg(take()?)?, self.reg(take()?)?))?,
+                0x0a | 0x0c if matches!(
+                    ops.last(), Some(Op::Invoke { target: Call::Install(op), .. })
+                    if op.object_result() != (code == 0x0c)
+                ) => return Err(Bad),
                 0x0c if matches!(
                     ops.last(),
                     Some(Op::Invoke { target: Call::SelectedPosition | Call::SpinnerCount, .. })
@@ -172,7 +176,8 @@ impl Compiler<'_> {
                 0x0c if matches!(
                     ops.last(), Some(Op::Invoke {
                         target: Call::Camera(CameraOp::Width | CameraOp::Height | CameraOp::Pixel)
-                            | Call::CustomView(ViewCall::Width | ViewCall::Height), ..
+                            | Call::CustomView(ViewCall::Width | ViewCall::Height
+                                | ViewCall::ParentTouch | ViewCall::Motion(_)), ..
                     })
                 ) => return Err(Bad),
                 0x0a | 0x0c if matches!(
@@ -216,7 +221,7 @@ impl Compiler<'_> {
                 0x0a if matches!(
                     ops.last(),
                     Some(
-                        Op::Query(_)
+                        Op::Query(_) | Op::OpenWrite(_)
                             | Op::Invoke {
                                 target: Call::GetClass
                                     | Call::Integer
@@ -594,6 +599,8 @@ impl Compiler<'_> {
                         Op::NewPrivate(a()?, Flavor::Output)
                     } else if ty == power::FILTER {
                         Op::NewFilter(a()?)
+                    } else if ty == installer::PARAMS {
+                        Op::NewSessionParams(a()?)
                     } else if ty == download::REQUEST {
                         Op::NewDownload(a()?)
                     } else if ty == java_uri::CLASS {
@@ -1221,6 +1228,7 @@ impl Compiler<'_> {
                         Call::Camera(CameraOp::Display | CameraOp::Width | CameraOp::Height | CameraOp::Pixel) => {
                             !matches!(code, 0x6e | 0x74)
                         }
+                        Call::Install(op) => !op.accepts(code),
                         Call::Drop(DropOp::Query) => code != 0x74 || argc != 6,
                         Call::Instance(_, _, InstanceResult::RecordInit) => {
                             code != 0x76 || argc != 7
@@ -1307,6 +1315,7 @@ impl Compiler<'_> {
                             && !matches!(
                                 info.call,
                                 Call::Drop(DropOp::Query)
+                                    | Call::Install(InstallOp::OpenWrite)
                                     | Call::Instance(_, _, InstanceResult::RecordInit)
                             )
                             && !matches!(info.call, Call::Drawing(op) if op.range() == Some(argc)))
@@ -1333,6 +1342,21 @@ impl Compiler<'_> {
                             return Err(Bad);
                         }
                         Op::DrawRange(first, op)
+                    } else if info.call == Call::Install(InstallOp::OpenWrite) {
+                        // Six contiguous words. Session, name, offset and length.
+                        // The two adjacent pairs must both be genuine longs.
+                        let first = self.reg(packed)?;
+                        self.reg(packed.checked_add(5).ok_or(Bad)?)?;
+                        let width = self.widths
+                            .get(self.methods[usize::from(method)].signature)
+                            .ok_or(Bad)?;
+                        if code != 0x74 || argc != 6 || !info.returns
+                            || width.result || width.pairs(false) != 0b010100
+                        {
+                            return Err(Bad);
+                        }
+                        has_result = Some(false);
+                        Op::OpenWrite(first)
                     } else if info.call == Call::Drop(DropOp::Query) {
                         let first = self.reg(packed)?;
                         self.reg(packed.checked_add(5).ok_or(Bad)?)?;

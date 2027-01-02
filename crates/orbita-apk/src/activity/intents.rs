@@ -97,6 +97,7 @@ pub(super) enum Action {
 // A mutable Android intent exists only inside the current callback.
 // startActivity freezes its values, not an index into this table.
 pub(super) enum Draft {
+    InstallStatus(bool),
     Local(Intent),
     Files(documents::Files),
     Capture,
@@ -412,6 +413,7 @@ impl State {
             screen,
             intent,
             pending: None,
+            tickets: Default::default(),
             fields: vec![Value::Int(0); p.fields.len()],
             contexts: running
                 .as_ref()
@@ -670,6 +672,20 @@ impl State {
                 b.copy_intent(args)?;
                 return Ok(None);
             }
+            (SetPackage, Value::Intent(i))
+                if matches!(
+                    b.intents.get(usize::from(i)),
+                    Some(Some(Draft::InstallStatus(false)))
+                ) =>
+            {
+                if arg(1)?.string_ref(p, self)? != p.package_name.as_str()
+                    || !b.install.may_address()
+                {
+                    return Err(Bad);
+                }
+                b.intents[usize::from(i)] = Some(Draft::InstallStatus(true));
+                receiver
+            }
             (BuildRoot | BuildDocument | Resolve | LaunchIntent | SetPackage | AddFlags, _)
             | (UriText, Value::Document(_)) => return self.document_call(p, op, args, b),
             (SetDataType, _) if matches!(args.get(1), Some(Value::Document(_))) => {
@@ -752,6 +768,25 @@ impl State {
                 return Ok(None);
             }
             (InitView | InitAction | InitEmpty, Value::Intent(i)) => {
+                if op == InitAction
+                    && p.install_declared
+                    && b.has_foreground_gesture()
+                    && b.install.may_address()
+                    && arg(1)?.string_ref(p, self)?
+                        .strip_prefix(p.package_name.as_str())
+                        .and_then(|x| x.strip_prefix('.'))
+                        .is_some_and(|x| {
+                            !x.is_empty() && x.len() <= 128
+                                && x.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.'))
+                        })
+                {
+                    let slot = b.intents.get_mut(usize::from(i)).ok_or(Bad)?;
+                    if slot.is_some() {
+                        return Err(Bad);
+                    }
+                    *slot = Some(Draft::InstallStatus(false));
+                    return Ok(None);
+                }
                 if op == InitAction && arg(1)?.string_ref(p, self)? == share::SEND {
                     let slot = b.intents.get_mut(usize::from(i)).ok_or(Bad)?;
                     if slot.is_some() {

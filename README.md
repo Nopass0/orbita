@@ -24,6 +24,13 @@
 
 [![Панель сети браузера Orbita](docs/media/orbita-dec30-bytes.webp)](docs/screenshots.md#dec30-v8)
 
+В [Orbita Phone](docs/screenshots.md#jan02-70-courier) подписанное Android-приложение
+готовит к установке второй APK через [PackageInstaller.Session](docs/apk-archive.md#session).
+Пользователь проверяет подпись и разрешения в системной карточке, подтверждает
+установку и запускает счётчик.
+
+<a href="docs/screenshots.md#jan02-70-courier"><img src="docs/media/orbita-jan02-70-courier-first-confirm.webp" width="200" alt="Передача копии APK"></a> <a href="docs/screenshots.md#jan02-70-courier"><img src="docs/media/orbita-jan02-70-courier-native-review.webp" width="200" alt="Подтверждение установки"></a> <a href="docs/screenshots.md#jan02-70-courier"><img src="docs/media/orbita-jan02-70-courier-counter-24.webp" width="200" alt="Counter после двух нажатий"></a>
+
 [Plant Light 1.0](docs/apk-sensors.md#plant-light) получает показания датчика освещённости
 через API Orbita и рисует график. По выбору лампы и растения приложение пересчитывает
 рекомендацию. [Снимки и результаты проверки на двух архитектурах](docs/screenshots.md#jan02-70-plant).

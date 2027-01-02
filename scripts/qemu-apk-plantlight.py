@@ -4,6 +4,7 @@
 The "latest" tag can move. A different APK, key or apksig JAR is rejected
 before the VM starts. Use --download explicitly, or supply both files.
 """
+from collections import Counter
 from functools import partial
 import json
 from pathlib import Path
@@ -174,6 +175,123 @@ def check_controls(events, ticks):
     return stage, turns
 
 
+# The checked Activity overrides onPause and onDestroy. There is no guest
+# onStop body. Final Pause unregisters the listener and Destroy also removes
+# the Handler callback, even though this sensor grant is already being revoked.
+CLOSE = ((6, 8), (8, 9))
+
+
+def check_closed(events, ticks):
+    require(tuple(row[1:] for row in events[-2:]) == CLOSE,
+            "missing or out-of-order onPause/onDestroy on root Back")
+    stage, turns = check_controls(events[:-2], ticks)
+    require(stage == 4 and turns > 0, "closed before the final Plant Light update")
+
+
+def choices(frame):
+    """Compare only caption ink. The previous day-log summary may change the paper origin."""
+    view = screen(frame)
+    if view is None:
+        return None
+    bounds = view[2][1]
+    captions = []
+    for dy in (89, 179):
+        center = bounds + dy
+        points = {(x, y) for y in range(center - 19, center + 19) for x in range(50, 371)
+                  if min(frame[3*(480*y + x):3*(480*y + x) + 3]) > 168}
+        if len(points) < 100:
+            return None
+        top = min(y for _, y in points)
+        captions.append(frozenset((x, y - top) for x, y in points))
+    return tuple(captions)
+
+
+def check_renewed(events, previous):
+    """A second grant starts a separate Activity. A continuation of the old timer cannot pass."""
+    require(tuple(e[1:] for e in events[:len(previous)]) == previous,
+            "native history changed on relaunch")
+    readings, ticks, refreshed, plotted = check_stream(events[len(previous):], True)
+    require(readings == refreshed == 1 and plotted and ticks, "no fresh reading on relaunch")
+    return ticks, plotted
+
+
+def close_root(phone, read, expected, arm, hub, installed, inspected, chosen):
+    boundary = next(m for m in inspected if m["frame"] == "graph")
+    start, ticks = boundary["events"], boundary["ticks"]
+    minimum = inspected[-1]["events"] + len(CLOSE)
+
+    def serial():
+        return phone.log.read_text(errors="replace")
+
+    tap(phone, 36, 90, 2)
+    closed = phone.frame("closed", lambda frame:
+                         len(trace.events(serial(), arm)) >= minimum and screen(frame) is None)
+    text = serial()
+    events = trace.events(text, arm)
+    check_closed(events[start:], ticks)
+    sequence = tuple(event[1:] for event in events)
+    trace.audit(text, arm, sequence)
+    require(hub.update("light 8500"), "post-close lux change rejected")
+    # Observe a live device and a full one-second Handler interval while
+    # the user remains in the catalog. No DEX may re-enter the closed APK.
+    due, baseline = monotonic() + 1.5, hub.count
+    phone.frame("idle", lambda f: monotonic() >= due and hub.count > baseline
+                and trace.fraction(f, closed, trace.SHEET, 35) < 0.015)
+    trace.audit(serial(), arm, sequence)
+    before = hub.count
+    require(hub.update("light 430"), "restoring the original illuminance was rejected")
+    tap(phone, 155, 194, 2)
+    phone.frame("reopen", lambda f: trace.same_review(f, installed))
+    tap(phone, 340, 944, 2)
+    phone.frame("renew", lambda f: hub.count > before + 1 and trace.fraction(f, installed, trace.SHEET) > 0.07
+                and sensors["visible"](f, "permission", "Read sensors", {}) is not None)
+    trace.audit(serial(), arm, sequence)
+    require(read(SAVED) == expected == read(SOURCE), "changed APK after Back")
+    require(read(STATE) == selection(1, 1), "lost or changed selections after Back")
+    inspected.append({"frame": "renew", "events": len(sequence),
+                      "lifecycle": ["onPause", "onDestroy"], "sensor_reapproval": True})
+    print("PLANTLIGHT_CLOSED", inspected[-1], flush=True)
+    tap(phone, 348, 940, 2)
+    captions, labels = chosen
+    restored = phone.frame("renewed-choices",
+                           lambda f: (view := screen(f)) is not None and view[:2] == labels
+                           and choices(f) is not None, timeout=50)
+    log = serial()
+    current = trace.events(log, arm)
+    ticks, plots = check_renewed(current, sequence)
+    trace.audit(log, arm, tuple(record[1:] for record in current))
+    displayed = choices(restored)
+    require(displayed == captions, "renewed Spinner labels did not restore the previous choices")
+    require(read(STATE) == selection(1, 1), "relaunch changed LED and Fern in preferences")
+    require(read(SAVED) == expected == read(SOURCE), "changed APK on relaunch")
+    inspected.append({"frame": "renewed-choices", "events": len(current),
+                      "new_events": len(current) - len(sequence), "ticks": ticks, "plots": plots,
+                      "led_width": span(displayed[0]), "fern_width": span(displayed[1]),
+                      "led_pixels": len(displayed[0]), "fern_pixels": len(displayed[1]),
+                      "source_index": 1, "plant_index": 1})
+    print("PLANTLIGHT_RENEWED", inspected[-1], flush=True)
+
+
+def stop_contrast(frame, anchor):
+    """Compare full-coverage Stop glyphs to the actual dimmed button face."""
+    def luminance(rgb):
+        def linear(channel):
+            value = channel / 255
+            return value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4
+
+        return sum(weight * linear(v) for weight, v in zip((0.2126, 0.7152, 0.0722), rgb))
+
+    samples = Counter(bytes(frame[pos:pos + 3])
+                      for y in range(anchor + 223, anchor + 249)
+                      for x in range(126, 354)
+                      for pos in [3 * (480 * y + x)])
+    require(samples and all(len(rgb) == 3 for rgb in samples), "missing Stop button")
+    paper = luminance(samples.most_common(1)[0][0])
+    ink = max((luminance(rgb) for rgb, count in samples.items() if count >= 10),
+              default=paper)
+    return (ink + 0.05) / (paper + 0.05)
+
+
 def controls(phone, read, expected, arm, base, inspected):
     start = inspected[-1]["events"]
     ticks = inspected[-1]["ticks"]
@@ -209,6 +327,9 @@ def controls(phone, read, expected, arm, base, inspected):
             "Activity brightness leaked outside its window")
     inspected[-1]["peak_before"] = peak(original)
     inspected[-1]["peak_during"] = peak(dim)
+    contrast = stop_contrast(dim, anchor)
+    require(contrast >= 4.5, "Stop day log has insufficient contrast")
+    inspected[-1]["stop_contrast"] = round(contrast, 3)
     tap(phone, 345, anchor + 236, 2)
     stopped = inspect("last-log", 2, lambda f: (v := screen(f)) is not None
                       and v[:2] == base[:2] and peak(f) == peak(original), sample=True)
@@ -234,16 +355,21 @@ def controls(phone, read, expected, arm, base, inspected):
                   for r, g, b in zip(pixels[::3], pixels[1::3], pixels[2::3]))
         return red > 240
 
-    inspect("fern", 4, verdict, sample=True)
+    fern = inspect("fern", 4, verdict, sample=True)
     verify_selection(read, selection(1, 1), selection(1, 0))
+    chosen = choices(fern)
+    previous = choices(original)
+    require(previous and chosen and all(a != b for a, b in zip(chosen, previous)),
+            "both Spinner labels must differ from the initial values")
+    return chosen, screen(fern)[:2]
 
 
-def exercise(phone, read, wait, expected, *, arm, hub, case, interact):
+def exercise(phone, read, wait, expected, *, arm, hub, case, interact, close):
     def serial():
         return phone.log.read_text(errors="replace")
 
     installed = trace.install(phone, read, wait, expected, arm=arm,
-                              source=SOURCE, saved=SAVED, digest=APK[2])
+                              source=SOURCE, saved=SAVED, digest=APK[2], reopens=close)
     require(read(STATE) is None, "review wrote preferences before Open")
     tap(phone, 340, 944, 2)
     if hub is not None:
@@ -319,7 +445,9 @@ def exercise(phone, read, wait, expected, *, arm, hub, case, interact):
                 and inspected[-1]["plots"] > high_water, "missing rising or falling edge")
         require(inspected[-1]["readings"] == 3, "unexpected sensor callback count")
         if interact:
-            controls(phone, read, expected, arm, base, inspected)
+            chosen = controls(phone, read, expected, arm, base, inspected)
+            if close:
+                close_root(phone, read, expected, arm, hub, installed, inspected, chosen)
     else:
         if hub is not None:
             require(hub.update("light 8500"), "lux step rejected by hub")
@@ -330,14 +458,15 @@ def exercise(phone, read, wait, expected, *, arm, hub, case, interact):
         require(blocked[3] == 0 and not inspected[-1]["readings"],
                 "graph received data without sensor access")
     report = {"target": "arm64" if arm else "x86_64", "apk_sha256": APK[2],
-              "case": case, "controls": interact, "measurements": inspected}
+              "case": case, "controls": interact, "close": close, "measurements": inspected}
     (phone.out / "result.json").write_text(json.dumps(report, indent=2) + "\n")
     print("PLANTLIGHT_PASS", report, flush=True)
 
 
 def boot(args, apk):
     hub = None if args.case == "absent" else sensors["Probe"]()
-    driver = partial(exercise, arm=args.arm, hub=hub, case=args.case, interact=args.controls)
+    driver = partial(exercise, arm=args.arm, hub=hub, case=args.case,
+                     interact=args.controls, close=args.close)
     with TemporaryDirectory(prefix="orbita-plant-guest-") as directory:
         release["check"](args, Path(directory).resolve(), apk,
                          name="android_plantlight_" + args.case,
@@ -351,6 +480,8 @@ def main():
     parser.add_argument("--case", choices=("allow", "deny", "absent"), default="allow")
     parser.add_argument("--controls", action="store_true",
                         help="also test day logging, per-window dimming and both Spinners")
+    parser.add_argument("--close", action="store_true",
+                        help="after --controls test root Back, idle sensors and a fresh consent prompt")
     parser.add_argument("--retry-stale", action="store_true",
                         help="retry one expired sensor grant on a fresh guest, preserving the first run")
     parser.add_argument("--apk", type=Path)
@@ -358,6 +489,8 @@ def main():
     args = release["parse"](parser)
     if args.controls and args.case != "allow":
         parser.error("--controls requires --case allow")
+    if args.close and not args.controls:
+        parser.error("--close requires --controls")
     if not args.download and (args.apk is None or args.apksig is None):
         parser.error("supply --apk and --apksig, or explicitly request --download")
     with TemporaryDirectory(prefix="orbita-plant-light-") as directory:

@@ -34,6 +34,7 @@ impl State {
     }
 
     pub(super) fn background(&mut self, p: &Program, destroy: bool) -> Result<()> {
+        self.release_pointer();
         if self.resumed {
             self.transition(p, Phase::Pause)?;
             self.resumed = false;
@@ -177,6 +178,7 @@ impl Activity {
             return Ok(());
         }
         self.revoke_sensors();
+        self.state.revoke_archive();
         self.state.vibration = None;
         self.reset_keys();
         self.closed = true;
@@ -193,6 +195,7 @@ impl Activity {
             return Ok(false);
         }
         self.revoke_sensors();
+        self.state.release_pointer();
         self.state.vibration = None;
         self.reset_keys();
         if !self.has_lifecycle_callbacks() {
@@ -204,6 +207,18 @@ impl Activity {
         state.background(&self.program, false)?;
         self.publish(state)?;
         Ok(true)
+    }
+
+    /// Dismiss the last screen after `back()` returns false. The shell
+    /// revalidates the installation before calling this method. A close is
+    /// final even if the guest exceeds its event budget or omits a super
+    /// call. Consuming the Activity drops its Handler queue, listeners,
+    /// grants and private state on every return path, without a clone.
+    pub fn close_root(mut self) -> Result<()> {
+        if self.depth() != 1 {
+            return Err(Bad);
+        }
+        self.dismiss()
     }
 
     /// The caller must validate the installation again before resuming.
@@ -312,6 +327,51 @@ mod tests {
             assert!(app.back().is_err());
             assert_eq!(app.depth(), 2);
             assert_eq!(app.views()[0].text, "Details");
+        }
+    }
+
+    #[test]
+    fn close_root_finishes_only_the_last_screen_and_never_pauses_twice() {
+        let mut app = launch();
+        assert_eq!(app.back(), Ok(false));
+        assert!(app.resumed());
+        assert_eq!(app.close_root(), Ok(()));
+
+        let mut app = launch();
+        app.click(1).unwrap();
+        assert_eq!(app.close_root(), Err(Bad));
+
+        for stopped in [false, true] {
+            let mut app = launch();
+            if stopped {
+                app.pause().unwrap();
+            }
+            let method = app.state.screen.phases[Phase::Stop as usize].unwrap();
+            let code = &mut app.program.methods[method].as_mut().unwrap().ops;
+            assert!(matches!(
+                code[0],
+                Op::Invoke { target: Call::BasePhase(Phase::Stop), .. }
+            ));
+            code[0] = Op::Nop;
+            let expected = if stopped { Ok(()) } else { Err(Error::Framework) };
+            assert_eq!(app.close_root(), expected);
+        }
+    }
+
+    #[test]
+    fn root_destroy_is_bounded_even_if_already_stopped() {
+        for stopped in [false, true] {
+            let mut app = launch();
+            // Exercise the checked destroy method from the signed Details
+            // screen as the only screen remaining in this test process.
+            app.click(1).unwrap();
+            app.history.clear();
+            if stopped {
+                app.pause().unwrap();
+            }
+            let method = app.state.screen.phases[Phase::Destroy as usize].unwrap();
+            app.program.methods[method].as_mut().unwrap().ops[0] = Op::Goto(0);
+            assert_eq!(app.close_root(), Err(Error::Budget));
         }
     }
 

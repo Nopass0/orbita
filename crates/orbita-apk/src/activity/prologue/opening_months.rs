@@ -3,17 +3,24 @@
 use super::*;
 
 #[derive(Clone, Copy)]
-pub(super) struct Month {
+pub(in super::super) struct Month {
     entered: [usize; 2],
     pub(super) receiver: Value,
     pub(super) kind: u16,
     field: u16,
     object: usize,
     first: usize,
+    inherited: bool,
 }
 impl Month {
+    pub(in super::super) fn inherited(self) -> Self {
+        Self {
+            inherited: true,
+            ..self
+        }
+    }
     pub(super) fn keys(&self, slot: usize) -> Option<[usize; 2]> {
-        (self.first == slot).then_some(self.entered)
+        (!self.inherited && self.first == slot).then_some(self.entered)
     }
     pub(super) fn validate(&self, body: &Inherited, field: u16, slot: usize) -> Result<()> {
         let link = body
@@ -26,7 +33,7 @@ impl Month {
         let class = &link.month_rules.as_ref().ok_or(Bad)?[index];
         if self.entered != class.keys(link.file)
             || self.receiver != Value::DateMonth(index as u8)
-            || self.first > slot
+            || (!self.inherited && self.first > slot)
             || self.field != field
             || self.kind != class.kind
             || self.object != class.object
@@ -60,7 +67,11 @@ impl Formatting {
         let index = link.months.iter().position(|m| *m == field).ok_or(Bad)?;
         let class = &link.month_rules.as_ref().ok_or(Bad)?[index];
         let first = parsed.selected.len();
-        if let Some(existing) = parsed.selected.iter().find_map(|s| s.month(field)) {
+        if let Some(existing) = parsed
+            .prior_months
+            .get(&field)
+            .or_else(|| parsed.selected.iter().find_map(|s| s.month(field)))
+        {
             existing.validate(body, field, first)?;
             return Ok(*existing);
         }
@@ -126,6 +137,7 @@ impl Formatting {
             field,
             object,
             first,
+            inherited: false,
         };
         value.validate(body, field, first)?;
         Ok(value)

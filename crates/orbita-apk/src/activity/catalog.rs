@@ -15,6 +15,10 @@ pub struct VisiblePackage {
 }
 
 impl VisiblePackage {
+    pub(super) fn identifier(&self) -> &str {
+        &self.id
+    }
+
     /// Extract only these fields, dropping all other manifest and DEX information.
     pub fn from_info(info: &Info) -> Result<Self> {
         Self::validated(

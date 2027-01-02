@@ -59,6 +59,7 @@ pub(super) struct Parsed {
     token: usize,
     input: Vec<u16>,
     selected: Vec<token::Selection>,
+    prior_months: BTreeMap<u16, token::Month>,
     returned: Option<Value>,
 }
 impl Parsed {
@@ -192,6 +193,7 @@ impl Formatting {
         event: &mut Event<'_>,
         body: &Inherited,
         app: usize,
+        previous: Option<&Parsed>,
     ) -> Result<Parsed> {
         let plan = body.delivery.activation.as_ref().ok_or(Bad)?;
         let link = plan.pattern().ok_or(Bad)?;
@@ -317,6 +319,18 @@ impl Formatting {
             return Err(Bad);
         };
         let arguments = object::arguments::<3>(&active.frame, args)?;
+        let mut prior_months = BTreeMap::new();
+        if let Some(old) = previous {
+            for &field in &link.months {
+                if let Some(existing) = old
+                    .prior_months
+                    .get(&field)
+                    .or_else(|| old.selected.iter().find_map(|t| t.month(field)))
+                {
+                    prior_months.insert(field, existing.inherited());
+                }
+            }
+        }
         let mut parsed = Parsed {
             symbols,
             list,
@@ -327,6 +341,7 @@ impl Formatting {
             token,
             input,
             selected: Vec::new(),
+            prior_months,
             returned: None,
         };
         if link.scanner.is_some() {

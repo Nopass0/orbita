@@ -12,7 +12,7 @@ pub(super) struct Creating {
 }
 
 impl Creating {
-    pub(super) fn validate(&self, body: &Inherited, params: [Value; 2]) -> Result<()> {
+    pub(super) fn validate(&self, body: &Inherited, params: [Value; 2], slot: u8) -> Result<()> {
         let creation = body
             .delivery
             .activation
@@ -22,7 +22,7 @@ impl Creating {
         if self.kind != creation.format
             || self.args
                 != [
-                    Value::DateFormat,
+                    Value::DateFormat(slot),
                     params[0],
                     Value::DefaultTimeZone,
                     params[1],
@@ -31,7 +31,11 @@ impl Creating {
             || self.base != (creation.parent, self.args[0])
             || self.pending != creation.printer.kind
             || self.returned.is_some_and(|item| {
-                item != (creation.parser.field, Value::DateParser, Value::DateFormat)
+                item != (
+                    creation.parser.field,
+                    Value::DateParser,
+                    Value::DateFormat(slot),
+                )
             })
         {
             return Err(Bad);
@@ -75,7 +79,7 @@ impl Formatting {
         let plan = body.delivery.activation.as_ref().ok_or(Bad)?;
         let c = plan.creation().ok_or(Bad)?;
         let [bridge, factory, first, second] = c.keys();
-        let args = self.miss.as_ref().ok_or(Bad)?.args;
+        let args = self.lookup.as_ref().ok_or(Bad)?.creation()?;
         let mut bridge_call = event.enter_linked(body, app, bridge, &args)?;
         let Op::Invoke {
             target: Call::Local(id),
@@ -102,7 +106,7 @@ impl Formatting {
         {
             return Err(Bad);
         }
-        let receiver = Value::DateFormat;
+        let receiver = Value::DateFormat(self.slot);
         make.frame.put(dst, receiver);
         let Op::Invoke {
             target: Call::Local(id),
@@ -159,13 +163,18 @@ impl Formatting {
             pending,
             returned: None,
         };
-        object.validate(body, self.params)?;
+        object.validate(body, self.params, self.slot)?;
         if plan.printing().is_some() {
             let (printer, mut ctor, mut setup) =
                 self.new_printer(event, body, app, chain, &mut extended, (dst, pending))?;
             self.printer = Some(printer);
             if let Some(pattern) = plan.pattern() {
-                let parsed = self.read_pattern(event, body, app)?;
+                let parsed = self.read_pattern(
+                    event,
+                    body,
+                    app,
+                    chain.call.as_ref().and_then(|c| c.parsed.as_ref()),
+                )?;
                 if parsed.returned().is_some() && pattern.estimates.is_some() {
                     self.initialized = Some(self.finish_printer(
                         event,
@@ -184,6 +193,7 @@ impl Formatting {
                         event,
                         body,
                         app,
+                        chain.call.as_ref().and_then(|c| c.parsing.as_ref()),
                         initialized.parser(),
                         &mut extended,
                     )?);
@@ -222,7 +232,7 @@ impl Formatting {
                 return Err(Bad);
             };
             object.returned = Some((field, parser, bridge_call.frame.get(reg)?));
-            object.validate(body, self.params)?;
+            object.validate(body, self.params, self.slot)?;
         }
         Ok(object)
     }

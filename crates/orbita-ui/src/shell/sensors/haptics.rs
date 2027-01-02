@@ -25,6 +25,19 @@ impl Queue {
         self.live.as_ref().is_some_and(|pulse| pulse.owner == owner)
     }
 
+    /// A closing surface must not submit a tap that is still pending in
+    /// this frame. Let finish() deliver or retry the stop to the live motor.
+    pub(crate) fn revoke(&mut self, owner: Owner) {
+        if self.next.is_some_and(|(id, _, _)| id == owner) {
+            self.next = None;
+        }
+        if let Some(pulse) = &mut self.live
+            && pulse.owner == owner
+        {
+            pulse.stopping = true;
+        }
+    }
+
     pub(crate) fn offer(&mut self, owner: Owner, device: Device, action: Option<Action>) {
         self.next = Some((owner, device, action));
     }

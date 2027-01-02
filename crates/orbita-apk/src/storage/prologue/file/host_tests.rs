@@ -13,7 +13,7 @@ fn checked(plan: &Bootstrap, ordinary: bool, zone: crate::TimeZone) -> Result<(u
     }
     let code = plan.native_image()?.code().len();
     assert!(text.contains(&alloc::format!(
-        "entered=225 completed=219 calls=3467 steps=5411 stores=13 code={code}"
+        "entered=344 completed=338 calls=4575 steps=7582 stores=13 code={code}"
     )));
     assert!(text.contains("defer_resume=3/18884 calls=12 steps=12 component=24718 calls=3 steps=3 query=24715 calls=7 steps=8"));
     assert!(text.contains(
@@ -50,7 +50,7 @@ fn checked(plan: &Bootstrap, ordinary: bool, zone: crate::TimeZone) -> Result<(u
     assert!(text.contains("logger returned=1/9897 units=7 ops=5 calls=3 steps=5 fields=9 literals=2 writes=2 flag=957 instance=955 target=1/9902 Lorg/telegram/messenger/FileLog;->d(Ljava/lang/String;)V"));
     assert!(text.contains("message entered=1/9902 delegate=1/9910 calls=3 steps=4 flag=802 task=4/23110 post=4/22336 target=1/9913"));
     assert!(text.contains("singleton entered=1/9913 field=955 reads=2 ctor=1/9898 base=1125 stores=9 flag=802 calls=18 steps=23 target=1/9916"));
-    assert!(text.contains("log_init entered=1/9916 flag=964 ready=false locale=221 pattern=14074 calls=11 steps=12 waiting=1/12856 factory=4/32927 format=4/32910 queue=4/22324"));
+    assert!(text.contains("log_init entered=1/9916 flag=964 ready=false locale=221 pattern=14074 calls=16 steps=17 waiting=1/12854 factory=4/32927 format=4/32910 queue=4/22324"));
     assert!(text.contains("format_init entered=4/32905 fields=6 request=6145 parent=4/33086 fields=2 request=969 calls=8 steps=9 target=2/4126"));
     let available = std::thread::available_parallelism().unwrap().get();
     assert!(text.contains(&alloc::format!("map_init entered=2/4126 runtime=9360 processors=9359 cpus={available} field=951 ints=5 array=967 records=3 calls=70 steps=82")));
@@ -108,7 +108,10 @@ fn checked(plan: &Bootstrap, ordinary: bool, zone: crate::TimeZone) -> Result<(u
     assert!(text.contains("map_insert entered=2/4165 only_if_absent=true invoking=2/4166"));
     assert!(text.contains("map_written returned=2/4166 init=4156 read=4180 ctor=4059 swap=4133 count=4132 capacity=16 threshold=12 hash=1249607414 index=6 size=1 old=null"));
     assert!(text.contains("format_complete put=2/4165 lookup=4/33093 factory=4/32927 result=formatter"));
-    assert!(text.contains("log_date stored=958 pattern=14074 next_pattern=14073 next_field=961 waiting=1/12856"));
+    assert!(text.contains("log_date stored=958 pattern=14074 next_pattern=14073 next_field=961 invoking=1/12856"));
+    assert!(text.contains("format_repeat factory=4/32927 lookup=4/33093 get=2/4152 pattern=14073 calls=1103 steps=2166 hit=false returned=true"));
+    assert!(text.contains("map_reused hash=1462546228 index=4 size=2 traversed=0 threshold=12 old=null"));
+    assert!(text.contains("log_file_date stored=961 clock=1/1235 wide=true waiting=1/12854"));
     assert!(text.contains("parser_strategies fields=42949:1,42961:2,42956:1,42964:3,42963:4,42952:6,42950:5,42951:8,42953:11,42959:11,42960:10,42954:10,42958:12,42962:13,42957:14"));
     assert_eq!(
         text.matches("APK prologue pattern_token returned=4/33079")
@@ -178,9 +181,24 @@ fn pinned_provider_native_execution() {
             assert_eq!(status, 2);
             assert!(text.contains("time_zone id=GMT+05:45 fallback=345 allocated=4/6174"));
             assert!(!text.contains("time_zone id=GMT fallback=0"));
-        assert!(text.contains("map_miss spread=2/4178 result=1879670419 field=970 loaded=0 returned=2/4152 value=null invoking=4/33088"));
-        assert!(text.contains("key_hash returned=4/33085 field=43011 invoke=5622 elements=-1552315004,90078329,3117319 result=1879641754 invoking=2/4178"));
+            assert!(text.contains("map_miss spread=2/4178 result=1879670419 field=970 loaded=0 returned=2/4152 value=null invoking=4/33088"));
+            assert!(text.contains("key_hash returned=4/33085 field=43011 invoke=5622 elements=-1552315004,90078329,3117319 result=1879641754 invoking=2/4178"));
             assert!(text.contains("hash=1879670419 index=3 size=1 old=null"));
+            assert!(text.contains("map_reused hash=2092609183 index=15 size=2 traversed=0 threshold=12 old=null"));
+            Ok((status, text))
+        })
+        .unwrap();
+    // Distinct keys with different hashes can share a bucket. Exercise the actual
+    // monitor, linked-list append and counted insert in the same signed program.
+    let collision = crate::TimeZone::fixed(-630).unwrap();
+    session
+        .dispatch(&mut fs, 1000, "/", command, |plan| {
+            let (status, text) = test_pinned_event(plan, false, collision)?;
+            assert_eq!(status, 2);
+            assert!(text.contains("time_zone id=GMT-10:30 fallback=-630 allocated=4/6174"));
+            assert!(text.contains("hash=138357221 index=5 size=1 old=null"));
+            assert!(text.contains("map_reused hash=351334805 index=5 size=2 traversed=1 threshold=12 old=null"));
+            assert!(text.contains("log_file_date stored=961 clock=1/1235 wide=true waiting=1/12854"));
             Ok((status, text))
         })
         .unwrap();

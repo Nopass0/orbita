@@ -38,6 +38,10 @@ pub(super) struct Grant {
 }
 
 impl Grant {
+    pub(super) fn archive_bytes(&self) -> Option<&[u8]> {
+        (self.action == DROP && self.mime == APK_MIME).then_some(self.bytes.as_slice())
+    }
+
     pub(super) fn selection(mime: &'static str, bytes: Vec<u8>) -> Result<Self> {
         let mut grant = Self::new(mime, bytes)?;
         grant.action = DROP;
@@ -271,7 +275,7 @@ impl State {
             _ => {}
         }
         if let (ReadBlock, [Obj(Ref::Stream(id)), tail @ ..]) = (op, args) {
-            let (array, range) = b.block(tail)?;
+            let (array, range) = b.input_block(tail)?;
             let grant = b
                 .transfer
                 .as_mut()

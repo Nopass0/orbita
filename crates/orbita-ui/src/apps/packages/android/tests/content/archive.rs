@@ -1,11 +1,17 @@
 use super::*;
 
 const ARCHIVE: &[u8] = include_bytes!("../../../../../../../orbita-apk/tests/archive/Archive.apk");
+const COURIER: &[u8] = include_bytes!("../../../../../../../orbita-apk/tests/courier/Courier.apk");
+const COURIER_OWNER: &str = "/home/user/Android/dev.orbita.courier.apk";
 const PLAYER: &str = "/home/user/Загрузки/ZZ.apk";
 const OWNER: &str = "/home/user/Android/dev.orbita.archive.apk";
 
 fn select(cx: &mut AppCx) -> Packages {
-    cx.sys.write_file(PLAYER, ARCHIVE).unwrap();
+    select_with(cx, ARCHIVE)
+}
+
+fn select_with(cx: &mut AppCx, apk: &[u8]) -> Packages {
+    cx.sys.write_file(PLAYER, apk).unwrap();
     let mut p = Packages::new(Some(PLAYER), cx.sys);
     let app = &mut p.android;
     app.poll(cx);
@@ -145,4 +151,73 @@ fn only_one_literal_download_is_eligible_even_if_a_file_is_renamed() {
         assert!(!super::super::super::content::download(path), "{path}");
     }
     assert!(!Packages::can_offer_path(SOURCE));
+}
+
+#[test]
+fn session_commit_requires_the_system_review_of_the_original_file() {
+    let path = installed_path(ID).unwrap();
+    for mode in 0..7 {
+        let mut d = setup();
+        d.enable_phone();
+        let mut requests = Vec::new();
+        let mut cx = context(&mut d, &mut requests);
+        let mut p = select_with(&mut cx, COURIER);
+        let app = &mut p.android;
+        app.resolve_drop(&mut cx, true);
+        assert!(running(app).retains_archive());
+        assert!(app.archive.is_some());
+        assert_eq!(running(app).views()[0].text, ID);
+        assert!(cx.sys.read_file(&path).is_err());
+        cx.ui.now += 1.;
+        match mode {
+            1 => cx.sys.write_file(SOURCE, COUNTER).unwrap(),
+            2 => cx.sys.write_file(COURIER_OWNER, COURIER).unwrap(),
+            3 => {
+                cx.focused = false;
+                frame(app, &mut cx, false);
+                cx.focused = true;
+            }
+            4 => {
+                app.event(&mut cx, Event::Click(4));
+                frame(app, &mut cx, false);
+                assert!(!running(app).retains_archive());
+                cx.ui.now += 1.;
+            }
+            _ => {}
+        }
+        app.event(&mut cx, Event::Click(3));
+        assert!(cx.sys.read_file(&path).is_err());
+        if (1..=4).contains(&mode) {
+            assert!(app.archive.is_none(), "{mode}");
+            assert!(!matches!(app.page, Page::Review { .. }), "{mode}");
+            continue;
+        }
+        assert!(matches!(
+            &app.page,
+            Page::Review { package, source, installed: false, .. }
+                if package.info().id == ID && source == SOURCE
+        ));
+        app.event(&mut cx, Event::Confirm);
+        assert!(cx.sys.read_file(&path).is_err());
+        cx.ui.now += 1.;
+        match mode {
+            5 => cx.sys.write_file(SOURCE, COUNTER).unwrap(),
+            6 => cx.sys.write_file(COURIER_OWNER, COURIER).unwrap(),
+            _ => {}
+        }
+        app.event(&mut cx, Event::Confirm);
+        assert!(app.archive.is_none());
+        if mode == 0 {
+            assert_eq!(cx.sys.read_file(&path).unwrap(), COUNTER);
+            assert!(matches!(
+                app.page,
+                Page::Review {
+                    installed: true,
+                    ..
+                }
+            ));
+        } else {
+            assert!(cx.sys.read_file(&path).is_err(), "{mode}");
+        }
+    }
 }

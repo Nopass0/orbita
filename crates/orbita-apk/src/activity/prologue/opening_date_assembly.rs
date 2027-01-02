@@ -157,7 +157,7 @@ impl Formatting {
             .and_then(|p| p.parsing())
             .ok_or(Bad)?;
         let link = binding.tokenizer.as_ref().ok_or(Bad)?;
-        let compiled = parser.compiled.as_ref().ok_or(Bad)?;
+        let compiled = parser.class.compiled.as_ref().ok_or(Bad)?;
         let mut builder = Builder {
             body,
             app,
@@ -299,7 +299,13 @@ impl Formatting {
                 return Err(Bad);
             };
             let field = binding.stores.get(usize::from(index)).ok_or(Bad)?.0;
-            if parser.strategies.as_ref().and_then(|s| s.member(field)) != Some(item) {
+            if parser
+                .class
+                .strategies
+                .as_ref()
+                .and_then(|s| s.member(field))
+                != Some(item)
+            {
                 return Err(Bad);
             }
             array.push(item);

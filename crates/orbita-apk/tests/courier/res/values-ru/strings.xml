@@ -1,0 +1,11 @@
+<resources>
+    <string name="title">Установка APK</string>
+    <string name="intro">Выберите подписанный пакет</string>
+    <string name="choose">Выбрать APK</string>
+    <string name="review">Проверить и установить</string>
+    <string name="discard">Отменить подготовку</string>
+    <string name="discarded">Подготовка отменена</string>
+    <string name="cancel">Выбор отменён</string>
+    <string name="ready">Пакет готов к проверке</string>
+    <string name="invalid">Пакет не подготовлен</string>
+</resources>

@@ -60,7 +60,10 @@ impl Formatting {
         let map = plan.search().ok_or(Bad)?;
         let hash = plan.key_hash().ok_or(Bad)?;
         let (id, receiver) = self.hash.ok_or(Bad)?;
-        if id != map.hash || receiver != Value::FormatKey || self.returned != Some(link.keys()[2]) {
+        if id != map.hash
+            || receiver != Value::FormatKey(self.slot)
+            || self.returned != Some(link.keys()[2])
+        {
             return Err(Bad);
         }
         let mut active = event.enter_linked(body, app, hash.key(), &[receiver])?;
@@ -83,17 +86,21 @@ impl Formatting {
                         Value::Int(stored.unwrap_or_default())
                     } else {
                         let (member, value) = self.member.ok_or(Bad)?;
-                        if field != member || value != Value::FormatKeyArray {
+                        if field != member || value != Value::FormatKeyArray(self.slot) {
                             return Err(Bad);
                         }
                         value
                     };
                     frame.put(dst, value);
                 }
-                Op::ArrayLength(dst, src) if frame.get(src)? == Value::FormatKeyArray => {
+                Op::ArrayLength(dst, src)
+                    if frame.get(src)? == Value::FormatKeyArray(self.slot) =>
+                {
                     frame.put(dst, Value::Int(self.array.len() as i32));
                 }
-                Op::GetObject(dst, src, idx) if frame.get(src)? == Value::FormatKeyArray => {
+                Op::GetObject(dst, src, idx)
+                    if frame.get(src)? == Value::FormatKeyArray(self.slot) =>
+                {
                     let Value::Int(index) = frame.get(idx)? else {
                         return Err(Bad);
                     };

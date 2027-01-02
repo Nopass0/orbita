@@ -782,6 +782,34 @@ fn verified_foss_initializer_bodies_reject_wrong_cross_file_calls() {
     assert!(assembly(&copied).is_some());
     let hash = call.hash.as_ref().expect("key hash method");
     assert_eq!((hash.file, hash.method.id, hash.element), (4, 33085, 5622));
+    let equal = hash.equal.as_ref().expect("key equality method");
+    assert_eq!(
+        (equal.owner, equal.method.id, equal.arrays),
+        (6174, 33084, 6200)
+    );
+    for offset in (16..40).chain([0, 2, 4, 6, 12]) {
+        let pos = 0x3e3978 + offset;
+        copied[pos] ^= 1;
+        assert!(
+            check(&copied)
+                .ok()
+                .and_then(|p| p.dispatch)
+                .and_then(|d| d.hash)
+                .is_none_or(|h| h.equal.is_none()),
+            "accepted equality byte {offset}"
+        );
+        copied[pos] ^= 1;
+    }
+    assert!(
+        check(&copied)
+            .unwrap()
+            .dispatch
+            .unwrap()
+            .hash
+            .unwrap()
+            .equal
+            .is_some()
+    );
     for pos in (0..31)
         .map(|i| 16 + 2 * i)
         .chain([0, 2, 4, 6, 12])

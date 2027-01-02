@@ -47,6 +47,40 @@ fn ready() -> (Hub, Device) {
 }
 
 #[test]
+fn android_root_back_revokes_pending_and_live_motors_in_the_same_frame() {
+    for started in [false, true] {
+        let mut desktop = setup();
+        let mut requests = Vec::new();
+        let (_, device) = ready();
+        let mut app = start(&mut desktop, &mut requests, Some(device));
+        let mut cx = context(&mut desktop, &mut requests);
+        let owner = (cx.wid, app.sequence);
+        app.event(&mut cx, Event::Click(1));
+        app.haptics_ui(&mut cx);
+        if started {
+            cx.ui.sensors.haptics.finish(1, Some(cx.wid), Some(device), |_, action| {
+                matches!(action, Action::Pulse { .. })
+            });
+            assert!(cx.ui.sensors.haptics.owns(owner));
+            app.haptics_ui(&mut cx);
+        }
+        app.event(&mut cx, Event::Back);
+        let mut commands = Vec::new();
+        cx.ui.sensors.haptics.finish(2, Some(cx.wid), Some(device), |_, action| {
+            commands.push(action);
+            true
+        });
+        if started {
+            assert_eq!(commands, [Action::Cancel]);
+        } else {
+            assert!(commands.is_empty());
+        }
+        assert!(!cx.ui.sensors.haptics.owns(owner));
+        assert!(matches!(app.page, Page::Catalog(_)));
+    }
+}
+
+#[test]
 fn signed_haptics_reach_the_native_channel_once_then_stop_on_cancel() {
     let mut desktop = setup();
     let mut requests = Vec::new();

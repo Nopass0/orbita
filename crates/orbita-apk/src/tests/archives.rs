@@ -104,3 +104,64 @@ fn only_a_verified_compatible_package_is_delivered() {
     assert_eq!(app.archive_result(&pkg), Err(Error::Framework));
     assert!(!app.retains_archive());
 }
+
+const COURIER: &[u8] = include_bytes!("../../tests/courier/Courier.apk");
+
+fn courier() -> Activity {
+    let package = Package::inspect(COURIER.to_vec()).unwrap();
+    package.installable().unwrap();
+    let mut app = package.launch().unwrap();
+    assert_eq!(app.click_for_handoff(3), Ok(None));
+    assert_eq!(app.click_for_handoff(4), Ok(None));
+    assert_eq!(app.click_for_handoff(2), Ok(None));
+    assert_eq!(app.media_request().unwrap().mime(), APK_MIME);
+    app
+}
+
+#[test]
+fn signed_courier_stages_exact_selected_bytes_for_one_native_review() {
+    let mut app = courier();
+    let file = Package::inspect(COUNTER.to_vec()).unwrap();
+    assert!(COUNTER.len() > 4096 && COUNTER.len() % 4096 != 0);
+    app.archive_result(&file).unwrap();
+    assert!(app.retains_archive());
+    assert_eq!(app.views()[0].text, "dev.orbita.counter");
+    assert_eq!(app.views()[1].text, "Ready for review");
+    assert_eq!(app.archive_result(&file), Err(Error::State));
+    assert_eq!(app.click_for_link(3), Err(Error::State));
+    assert_eq!(app.click(3), Err(Error::State));
+    assert!(app.retains_archive());
+    assert_eq!(
+        app.click_for_handoff(3),
+        Ok(Some(ExternalIntent::ReviewArchive))
+    );
+    assert!(!app.retains_archive());
+    assert_eq!(app.click_for_handoff(3), Ok(None));
+}
+
+#[test]
+fn signed_courier_discard_cancel_and_revoke_expire_the_ticket() {
+    let mut app = courier();
+    let file = Package::inspect(COUNTER.to_vec()).unwrap();
+    app.media_result(None).unwrap();
+    assert_eq!(app.views()[0].text, "Selection cancelled");
+    assert!(!app.retains_archive());
+    app.click(2).unwrap();
+    app.archive_result(&file).unwrap();
+    assert_eq!(app.click_for_handoff(4), Ok(None));
+    assert_eq!(app.views()[0].text, "Session discarded");
+    assert!(!app.retains_archive());
+    assert_eq!(app.click_for_handoff(3), Ok(None));
+    app.click(2).unwrap();
+    app.archive_result(&file).unwrap();
+    assert!(app.retains_archive());
+    app.click(2).unwrap();
+    assert!(!app.retains_archive());
+    app.media_result(None).unwrap();
+    assert_eq!(app.click_for_handoff(3), Ok(None));
+    app.click(2).unwrap();
+    app.archive_result(&file).unwrap();
+    app.revoke_media();
+    assert!(!app.retains_archive());
+    assert!(app.click_for_handoff(3).is_err());
+}

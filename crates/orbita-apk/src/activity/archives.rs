@@ -38,6 +38,7 @@ impl Budget {
 
 impl State {
     pub(super) fn revoke_archive(&mut self) {
+        self.tickets.staged = None;
         for value in &mut self.fields {
             if *value == Value::ArchiveUri {
                 *value = Value::Int(0);
@@ -57,12 +58,14 @@ impl Activity {
     /// The host must revoke this single-use request when ownership or focus
     /// changes. A URI string alone cannot grant permission to review a file.
     pub fn retains_archive(&self) -> bool {
-        !self.closed && self.state.fields.contains(&Value::ArchiveUri)
+        !self.closed
+            && (self.state.tickets.staged.is_some()
+                || self.state.fields.contains(&Value::ArchiveUri))
     }
 
     /// Return only the APK approved by the user in this exact picker. Its
     /// stream and public PackageInfo are available during onActivityResult.
-    /// Only the opaque URI may be retained to request a later manual review.
+    /// Only the opaque URI or an exact staged session may request later manual review.
     pub fn archive_result(&mut self, package: &Package) -> Result<()> {
         let request = self.state.media.take().ok_or(Bad)?;
         if request.mime() != APK_MIME || package.info().id == self.program.package_name {

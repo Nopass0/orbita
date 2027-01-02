@@ -536,6 +536,7 @@ fn main() {
         | "seed-android-ballot" | "seed-android-stock" | "seed-android-haptics" | "seed-android-notices"
         | "seed-android-sensors"
         | "seed-android-rotation"
+        | "seed-android-courier"
         | "seed-android-switchboard"
         | "seed-android-adaptive"
         | "seed-android-conditions"
@@ -545,6 +546,7 @@ fn main() {
         | "seed-android-plot"
         | "seed-android-dial"
         | "seed-android-sketch"
+        | "seed-android-touch"
         | "seed-android-pocket" | "seed-android-selfapk"
         | "seed-android-notebook" | "seed-android-readingmode" | "seed-android-mainqueue" | "seed-android-sharedqueue"
         | "seed-android-factory" | "seed-android-classlinks" | "seed-android-classpath" | "seed-android-members" | "seed-android-defaults" | "seed-android-panels" | "seed-android-voyage" | "seed-android-margin" | "seed-android-timepiece" | "seed-android-meridian" | "seed-android-epoch" | "seed-android-origin"
@@ -572,6 +574,8 @@ fn main() {
                 ("/home/user/Загрузки/Compass.apk", include_bytes!("../../orbita-apk/tests/compass/Compass.apk"))
             } else if action == "seed-android-altitude" {
                 ("/home/user/Загрузки/Altitude.apk", include_bytes!("../../orbita-apk/tests/altitude/Altitude.apk"))
+            } else if action == "seed-android-courier" {
+                ("/home/user/Загрузки/Courier.apk", include_bytes!("../../orbita-apk/tests/courier/Courier.apk"))
             } else if action == "seed-android-switchboard" {
                 ("/home/user/Загрузки/Switchboard.apk", include_bytes!("../../orbita-apk/tests/switchboard/Switchboard.apk"))
             } else if action == "seed-android-adaptive" {
@@ -590,6 +594,8 @@ fn main() {
                 ("/home/user/Загрузки/Plot.apk", include_bytes!("../../orbita-apk/tests/plot/Plot.apk"))
             } else if action == "seed-android-dial" {
                 ("/home/user/Загрузки/Dial.apk", include_bytes!("../../orbita-apk/tests/dial/Dial.apk"))
+            } else if action == "seed-android-touch" {
+                ("/home/user/Загрузки/Touch.apk", include_bytes!("../../orbita-apk/tests/touch/Touch.apk"))
             } else if action == "seed-android-sketch" {
                 ("/home/user/Загрузки/Sketch.apk", include_bytes!("../../orbita-apk/tests/sketch/Sketch.apk"))
             } else if action == "seed-android-notices" {
@@ -728,6 +734,12 @@ fn main() {
             };
             assert!(fs.write_file(&mut image, source, apk));
             assert_eq!(fs.read_file(&mut image, source).as_deref(), Some(apk));
+            if action == "seed-android-courier" {
+                let target = "/home/user/Загрузки/Sample.apk";
+                let candidate = &include_bytes!("../../orbita-apk/tests/counter/Counter.apk")[..];
+                assert!(fs.write_file(&mut image, target, candidate));
+                assert_eq!(fs.read_file(&mut image, target).as_deref(), Some(candidate));
+            }
             image.0.sync_all().unwrap();
         }
         "seed-apk-media" | "seed-media" | "seed-audio" | "seed-large-media" | "seed-modern-video" => {

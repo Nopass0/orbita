@@ -6,6 +6,7 @@ use super::*;
 mod literals;
 #[path = "opening_months.rs"]
 mod months;
+pub(super) use months::Month;
 #[path = "opening_numbers.rs"]
 mod numbers;
 
@@ -55,7 +56,7 @@ impl Selection {
             _ => None,
         }
     }
-    fn month(&self, which: u16) -> Option<&months::Month> {
+    pub(super) fn month(&self, which: u16) -> Option<&months::Month> {
         match &self.branch {
             Branch::Month { field, instance } if *field == which => instance.as_ref(),
             _ => None,
@@ -163,9 +164,10 @@ impl Selection {
                 }
                 if let Some(value) = instance {
                     value.validate(body, *field, slot)?;
-                    let first = parsed.selected[..slot]
-                        .iter()
-                        .all(|s| s.month(*field).is_none());
+                    let first = !parsed.prior_months.contains_key(field)
+                        && parsed.selected[..slot]
+                            .iter()
+                            .all(|s| s.month(*field).is_none());
                     if value.keys(slot).is_some() != first {
                         return Err(Bad);
                     }

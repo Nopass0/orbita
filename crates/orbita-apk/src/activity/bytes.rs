@@ -21,7 +21,7 @@ impl Frame {
 }
 
 const SLOTS: usize = 16;
-const MAX_LEN: usize = 16 * 1024;
+pub(super) const MAX_LEN: usize = 16 * 1024;
 
 fn index(value: Value) -> Result<usize> {
     usize::try_from(value.int()?).map_err(|_| Bad)
@@ -141,12 +141,18 @@ impl Budget {
     /// Validate the whole region and reserve the work before advancing a
     /// cursor or modifying a stream. The same limit applies to repeated I/O.
     pub(super) fn block(&mut self, args: &[Value]) -> Result<(usize, Range<usize>)> {
+        let block = self.checked_block(args)?;
+        self.charge(block.1.len())?;
+        Ok(block)
+    }
+
+    // The package installer separately bounds the sequential I/O to a
+    // single source. Both paths must validate identical signed ranges.
+    pub(super) fn checked_block(&self, args: &[Value]) -> Result<(usize, Range<usize>)> {
         let &[Value::Bytes(id), ref tail @ ..] = args else {
             return Err(Bad);
         };
-        let r = range(self.bytes(id)?.len(), tail)?;
-        self.charge(r.len())?;
-        Ok((usize::from(id), r))
+        Ok((usize::from(id), range(self.bytes(id)?.len(), tail)?))
     }
 }
 

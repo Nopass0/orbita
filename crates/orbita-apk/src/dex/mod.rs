@@ -10,7 +10,7 @@ pub(crate) use bytes::{ByteOp, Encoding};
 mod chars;
 pub(crate) use chars::CharOp;
 mod custom_view;
-pub(crate) use custom_view::{CustomView, ViewCall};
+pub(crate) use custom_view::{CustomView, MotionRead, ViewCall};
 mod decimal;
 pub(crate) use decimal::{DecimalCall, DecimalOp};
 mod catalog;
@@ -42,6 +42,8 @@ pub(crate) use wide::Long;
 use wide::Widths;
 mod display;
 pub(crate) use display::{Attribute, DisplayOp};
+mod installer;
+pub(crate) use installer::InstallOp;
 mod download;
 pub(crate) use download::DownloadOp;
 mod graphics;
@@ -428,6 +430,7 @@ pub(super) enum Call {
     Character(CharOp),
     Decimal(DecimalCall),
     Group(GroupOp),
+    Install(InstallOp),
     Download(DownloadOp),
     Notification(NotificationOp),
     Regex(RegexOp),
@@ -733,6 +736,8 @@ pub(super) enum Op {
     NewStringArray(u8, u8),
     // ContentResolver.query is an exact six-word invoke-virtual/range.
     Query(u8),
+    OpenWrite(u8),
+    NewSessionParams(u8),
     // Event-local arrays are disjoint from private instance storage.
     NewIntArray(u8, u8),
     PutArrayInt(u8, u8, u8),
@@ -1125,6 +1130,9 @@ impl Target {
             return Ok(target);
         }
         if let Some(target) = notifications::resolve(owner, name, p) {
+            return Ok(target);
+        }
+        if let Some(target) = installer::resolve(owner, name, p) {
             return Ok(target);
         }
         if let Some(target) = download::resolve(owner, name, p) {

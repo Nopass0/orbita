@@ -13,6 +13,8 @@ pub(crate) struct Link {
     pub date_field: u16,
     pub file_pattern: u16,
     pub file_field: u16,
+    pub clock: usize,
+    pub format: usize,
     pub factory: usize,
     pub bound: Option<[Definition; 3]>,
     pub(super) imports: [Import; 3],
@@ -237,7 +239,7 @@ impl Cursor<'_, '_> {
         if factory != other || locale != second || precise == short {
             return Err(Bad);
         }
-        c.platform(SYSTEM, "currentTimeMillis", &[], "()J")?;
+        let clock = c.platform(SYSTEM, "currentTimeMillis", &[], "()J")?;
         let dst = c.take(0x0b)?;
         c.ops.push(Op::WideResult(dst));
         let low = c.write(dst)?;
@@ -336,6 +338,8 @@ impl Cursor<'_, '_> {
                 date_field: precise,
                 file_pattern,
                 file_field: short,
+                clock: usize::from(clock.method),
+                format: usize::from(format.method),
                 factory: usize::from(factory.method),
                 bound: None,
                 imports,

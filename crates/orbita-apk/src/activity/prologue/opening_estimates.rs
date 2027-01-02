@@ -330,7 +330,7 @@ impl Formatting {
             return Err(Bad);
         };
         let printer = (field, caller.frame.get(register)?);
-        if caller.frame.get(actor)? != Value::DateFormat
+        if caller.frame.get(actor)? != Value::DateFormat(self.slot)
             || printer != (creation.printer.field, Value::DatePrinter)
         {
             return Err(Bad);

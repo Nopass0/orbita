@@ -262,6 +262,33 @@ pub(crate) fn on_small_control(ink: Color, background: Color) -> Color {
     legible(ink, luminance(background), 6.1)
 }
 
+/// Bound a software dimmer by the final contrast on this surface.
+/// Physical backlight changes preserve contrast, black overlays do not.
+/// Leave enough range for navigation and a way to turn dimming off.
+pub(crate) fn dim_limit(ink: Color, paper: Color, cap: f32, interactive: bool) -> f32 {
+    let target = if interactive { 4.6 } else { 3.1 };
+    let readable = |alpha| {
+        let a = luminance(ink.mix(Color::BLACK, alpha));
+        let b = luminance(paper.mix(Color::BLACK, alpha));
+        a.max(b) + 0.05 >= target * (a.min(b) + 0.05)
+    };
+    if cap <= 0. || readable(cap) {
+        return cap;
+    }
+    // Keep the lowest limit reached over all visible labels. The
+    // caller scales that common maximum by the window's brightness.
+    let (mut lo, mut hi) = (0., cap);
+    for _ in 0..7 {
+        let mid = (lo + hi) * 0.5;
+        if readable(mid) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    lo
+}
+
 impl AccentChoice {
     /// Color controls retain the hue even while the saturation is zero.
     pub fn coordinates(self, theme: &Theme) -> (u16, u8) {
@@ -757,6 +784,30 @@ mod tests {
         assert!(label.b > label.g && label.g > label.r && label.r > ink.r);
         assert_eq!(on_small_control(Color::WHITE, paper), Color::WHITE);
         assert!(ratio(label, paper) >= 6.1);
+    }
+
+    #[test]
+    fn dimmer_preserves_control_and_caption_contrast_at_both_polarities() {
+        for (ink, paper, interactive) in [
+            (0x86bbff, 0x11222f, true),
+            (0x888888, 0x101814, false),
+            (0xffffff, 0x000000, true),
+            (0x000000, 0xffffff, false),
+            (0x11222f, 0x86bbff, true),
+        ] {
+            let (ink, paper) = (Color::rgb_hex(ink), Color::rgb_hex(paper));
+            let limit = dim_limit(ink, paper, 0.78, interactive);
+            assert!(limit > 0.1 && limit < 0.78);
+            assert_eq!(dim_limit(ink, paper, limit, interactive), limit);
+            for brightness in [0., 0.01, 0.25, 0.5, 1.] {
+                let alpha = limit * (1. - brightness);
+                let a = luminance(ink.mix(Color::BLACK, alpha));
+                let b = luminance(paper.mix(Color::BLACK, alpha));
+                let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+                assert!(ratio >= if interactive { 4.5 } else { 3. });
+            }
+        }
+        assert_eq!(dim_limit(Color::WHITE, Color::WHITE, 0.78, true), 0.);
     }
 
     #[test]

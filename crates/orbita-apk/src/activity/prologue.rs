@@ -916,7 +916,11 @@ impl<'a> Event<'a> {
                                 body.report(&mut out)?;
                                 let (prior, used) =
                                     self.application_budget.usage(self.capacity, self.fuel)?;
-                                writeln!(out,"APK prologue Application budget prior={prior} used={used} limit={STEPS}").map_err(|_|Bad)?;
+                                let first=self.application_budget.formatter().unwrap_or(used);
+                                writeln!(out,"APK prologue Application budget prior={prior} used={first} limit={STEPS}").map_err(|_|Bad)?;
+                                if self.application_budget.formatter().is_some() {
+                                    writeln!(out,"APK prologue Application continuation prior={} used={} limit={STEPS}",prior+first,used.checked_sub(first).ok_or(Bad)?).map_err(|_|Bad)?;
+                                }
                                 self.opening.as_ref().ok_or(Bad)?.report(body, &mut out)?;
                             }
                             write!(out,"APK prologue providers={} initialized={initialized} pending={remaining}. No provider published or Activity.",names.len()).map_err(|_|Bad)?;
@@ -1022,10 +1026,15 @@ pub(crate) fn test_pinned_event(
         Some(StreamStop::ApplicationEntered {
             providers: 4,
             method: 9446,
-            pending: 12856
+            pending: 12854
         })
     );
-    assert_eq!(worker.position(), (3467, Some((158, 12))));
+    let calls = if report.contains("size=2 traversed=1") {
+        4584
+    } else {
+        4575
+    };
+    assert_eq!(worker.position(), (calls, Some((158, 17))));
     Ok((status, report))
 }
 

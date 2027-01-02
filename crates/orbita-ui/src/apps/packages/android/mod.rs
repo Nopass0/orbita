@@ -156,6 +156,7 @@ enum Event {
     SelectOption(u32),
     LongClick(usize),
     Seek(usize, u16, bool),
+    Touch(usize, orbita_apk::TouchAction, [f32; 2]),
     Input(usize, String),
     Keys(Vec<orbita_apk::KeyEvent>),
 }
@@ -751,14 +752,30 @@ impl Android {
                 }
             }
             Event::Seek(i, value, dragging) => activity.seek(i, value, dragging)?,
+            Event::Touch(id, phase, point) => {
+                if self.receiver.as_ref().and_then(|r| r.current_id(cx.sys)).is_none() {
+                    return Err(Error::Changed);
+                }
+                editors.touch(cx, activity, id, phase, point)?;
+            }
             Event::LongClick(i) => {
                 if activity.long_click(i)? {
                     cx.ui.active = None;
                 }
             }
             Event::Back => {
-                if !activity.back()? {
-                    self.visibility_changed(cx.sys, false, true)?;
+                let verified = cx.focused
+                    && self.receiver.as_ref().and_then(|r| r.current_id(cx.sys)).is_some();
+                if !verified || !activity.back()? {
+                    cx.ui.sensors.haptics.revoke((cx.wid, self.sequence));
+                    if verified
+                        && let Page::Running { activity, .. } = core::mem::take(&mut self.page)
+                    {
+                        // A failed cleanup callback cannot veto Back or leave
+                        // the guest alive. Never invoke a replaced package.
+                        let _ = activity.close_root();
+                    }
+                    cx.ui.active = None;
                     self.catalog(cx.sys);
                     return Ok(());
                 }
@@ -1003,6 +1020,7 @@ impl Android {
             Event::LongClick(_)
             | Event::Click(_)
             | Event::Seek(..)
+            | Event::Touch(..)
             | Event::Keys(_)
             | Event::ToggleOptions
             | Event::SelectOption(_)
@@ -1065,6 +1083,7 @@ impl Android {
             && let Page::Running { activity, .. } = &mut self.page
         {
             activity.reset_keys();
+            activity.release_touch();
             if !cx.focused {
                 activity.revoke_sensors();
             }
@@ -1274,8 +1293,15 @@ impl Android {
         {
             event = keys::collect(cx, activity);
         }
-        if let Some(action) = event {
-            self.event(cx, action)
+        if let Err(error) = self.paint_posted(cx) {
+            self.set(Page::Failed(error));
+        } else if let Some(action) = event {
+            self.event(cx, action);
+            if let Page::Running { activity, .. } = &self.page
+                && activity.posted_view().is_some()
+            {
+                cx.ui.anims.mark_active();
+            }
         }
         self.haptics_ui(cx);
         self.collect_notices(cx);

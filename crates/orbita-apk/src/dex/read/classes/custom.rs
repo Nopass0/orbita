@@ -7,11 +7,16 @@ mod tests;
 
 const CTOR: &str = "(Landroid/content/Context;)V";
 const DRAW: &str = "(Landroid/graphics/Canvas;)V";
+const SIZE: &str = "(IIII)V";
+const TOUCH: &str = "(Landroid/view/MotionEvent;)Z";
+const MOTION: &str = "Landroid/view/MotionEvent;";
 
 pub(crate) struct Definition {
     pub owner: usize,
     init: usize,
     draw: usize,
+    size: Option<usize>,
+    touch: Option<usize>,
     fields: Vec<u16>,
     finals: Vec<u16>,
     edits: Vec<usize>,
@@ -22,6 +27,8 @@ impl Definition {
         Ok(CustomView {
             init: methods + self.init,
             draw: methods + self.draw,
+            size: self.size.map(|id| methods + id),
+            touch: self.touch.map(|id| methods + id),
             fields: self
                 .fields
                 .iter()
@@ -45,6 +52,9 @@ impl Definition {
             match (name, proto.descriptor.as_str()) {
                 ("<init>", CTOR) if i == self.init => Init(base + i),
                 ("onDraw", DRAW) if i == self.draw => Draw,
+                ("onSizeChanged", SIZE) if Some(i) == self.size => Size,
+                ("onTouchEvent", TOUCH) if Some(i) == self.touch => Touch,
+                ("postInvalidate" | "postInvalidateOnAnimation", "()V") => Post,
                 ("getWidth", "()I") => Width,
                 ("getHeight", "()I") => Height,
                 ("invalidate", "()V") => Invalidate,
@@ -56,6 +66,23 @@ impl Definition {
             match (owner, name, proto.descriptor.as_str()) {
                 (VIEW, "<init>", CTOR) => ParentInit,
                 (VIEW, "onDraw", DRAW) => ParentDraw,
+                (VIEW, "onSizeChanged", SIZE) if self.size.is_some() => ParentSize,
+                (VIEW, "onTouchEvent", TOUCH) if self.touch.is_some() => ParentTouch,
+                (VIEW, "postInvalidate" | "postInvalidateOnAnimation", "()V") => Post,
+                (VIEW, "invalidate", "()V") => Invalidate,
+                (MOTION, method, descriptor) if self.touch.is_some() => {
+                    Motion(match (method, descriptor) {
+                        ("getAction" | "getActionMasked", "()I") => MotionRead::Action,
+                        ("getActionIndex", "()I") => MotionRead::Index,
+                        ("getPointerCount", "()I") => MotionRead::PointerCount,
+                        ("getPointerId", "(I)I") => MotionRead::Id,
+                        ("getX", "()F") => MotionRead::X,
+                        ("getY", "()F") => MotionRead::Y,
+                        ("getX", "(I)F") => MotionRead::IndexedX,
+                        ("getY", "(I)F") => MotionRead::IndexedY,
+                        _ => return Err(Error::Framework),
+                    })
+                }
                 _ => return Ok(None),
             }
         };
@@ -63,13 +90,14 @@ impl Definition {
             call: Call::CustomView(call),
             argc: proto.count + 1,
             is_static: false,
-            returns: matches!(call, Width | Height),
+            returns: matches!(call, Width | Height | Motion(_) | ParentTouch | Touch),
         }))
     }
 
-    /// Distinguish references to a parent onDraw/constructor from calls made
-    /// by user code. Only the hook itself may call super on its own pair of
-    /// parameters, at entry. No callback may recurse into a local method.
+    /// The corresponding hook alone may invoke super. Constructors, draw,
+    /// and resize hooks pass unchanged parameters at entry. A touch handler
+    /// may delegate an unconsumed MotionEvent after inspecting its action.
+    /// No callback may recurse into a local method.
     pub(in crate::dex::read) fn validate(
         &self,
         i: usize,
@@ -85,7 +113,16 @@ impl Definition {
                 matches!(
                     op,
                     Op::Invoke {
-                        target: Call::CustomView(ParentInit | ParentDraw | Draw),
+                        target: Call::CustomView(
+                            ParentInit
+                                | ParentDraw
+                                | ParentSize
+                                | ParentTouch
+                                | Motion(_)
+                                | Draw
+                                | Size
+                                | Touch
+                        ),
                         ..
                     }
                 )
@@ -115,7 +152,6 @@ impl Definition {
                 | Op::Move(..)
                 | Op::Const(..)
                 | Op::Label(..)
-                | Op::Return(None)
                 | Op::Result(..)
                 | Op::If { .. }
                 | Op::Goto(..)
@@ -141,6 +177,23 @@ impl Definition {
                 | Op::DrawingConstant(..)
                 | Op::GraphicAccess { .. }
                 | Op::DrawRange(..) => {}
+                Op::Return(result) if result.is_some() == (self.touch == Some(i)) => {}
+                Op::Invoke {
+                    target: Call::CustomView(ParentSize),
+                    argc: 5,
+                    args,
+                } if pc == 0
+                    && params == 5
+                    && self.size == Some(i)
+                    && args == [first, first + 1, first + 2, first + 3, first + 4] => {}
+                Op::Invoke {
+                    target: Call::CustomView(ParentTouch | Motion(_)),
+                    ..
+                } if self.touch == Some(i) => {}
+                Op::Invoke {
+                    target: Call::CustomView(Post),
+                    ..
+                } => {}
                 // Field ownership is validated again on the live receiver.
                 Op::Field { field, store, .. }
                     if self.fields.binary_search(&field).is_ok()
@@ -213,7 +266,7 @@ pub(super) fn read(
         let instances = d.leb(&mut at)?;
         let direct = d.leb(&mut at)?;
         let virtuals = d.leb(&mut at)?;
-        if statics > 8 || instances > 24 || direct != 1 || !(1..=9).contains(&virtuals) {
+        if statics > 8 || instances > 24 || direct != 1 || !(1..=11).contains(&virtuals) {
             return Err(Error::Framework);
         }
         let mut values = d.word(def + 28)?;
@@ -271,6 +324,8 @@ pub(super) fn read(
         }
         let mut init = None;
         let mut draw = None;
+        let mut size = None;
+        let mut touch = None;
         let mut edits = Vec::new();
         for (ctor, count) in [(true, direct), (false, virtuals)] {
             let mut key = 0usize;
@@ -288,14 +343,24 @@ pub(super) fn read(
                 match (ctor, method, proto, access) {
                     (true, "<init>", CTOR, 0x10001 | 0x10000) => init = Some(key),
                     (false, "onDraw", DRAW, 4 | 1) if draw.is_none() => draw = Some(key),
+                    (false, "onSizeChanged", SIZE, 4 | 1) if size.is_none() => size = Some(key),
+                    (false, "onTouchEvent", TOUCH, 1) if touch.is_none() => touch = Some(key),
                     (
                         false,
-                        "invalidate" | "getWidth" | "getHeight" | "setBackgroundColor" | "onDraw",
+                        "invalidate"
+                        | "getWidth"
+                        | "getHeight"
+                        | "setBackgroundColor"
+                        | "onDraw"
+                        | "onSizeChanged"
+                        | "onTouchEvent"
+                        | "postInvalidate"
+                        | "postInvalidateOnAnimation",
                         _,
                         _,
                     ) => return Err(Error::Framework),
                     (false, m, "()V" | "(I)V" | "(F)V" | "(Z)V", 0 | 1 | 0x10 | 0x11)
-                        if !m.starts_with('<') =>
+                        if edits.len() < 8 && !m.starts_with('<') =>
                     {
                         edits.push(key)
                     }
@@ -320,6 +385,8 @@ pub(super) fn read(
             owner,
             init: init.ok_or(Error::Framework)?,
             draw: draw.ok_or(Error::Framework)?,
+            size,
+            touch,
             fields: slots,
             finals,
             edits,

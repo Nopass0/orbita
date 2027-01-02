@@ -210,6 +210,10 @@ impl Plan {
         self.insertion()?;
         self.map.init.as_ref()?.write.as_deref()
     }
+    pub(crate) fn equality(&self) -> Option<usize> {
+        self.write()?;
+        self.key_hash()?.equality_key()
+    }
     pub(super) fn append_write(
         &self,
         methods: &mut Vec<Option<Method>>,
@@ -225,6 +229,11 @@ impl Plan {
                     ops: body.ops.clone(),
                     guard: None,
                 }));
+            }
+            if let Some(hash) = self.key_hash()
+                && let Some(equal) = &hash.equal
+            {
+                equal.method.append(hash.file, methods, edges)?;
             }
         }
         Ok(())
@@ -274,6 +283,7 @@ impl Plan {
             .chain(self.parsing().into_iter().flat_map(|p| p.keys()))
             .chain(self.insertion().map(|(key, _)| key))
             .chain(self.write().into_iter().flat_map(|w| w.keys()))
+            .chain(self.equality())
     }
     pub(super) fn append(
         &self,
@@ -335,7 +345,17 @@ impl Plan {
             }
         }
         if let Some(dispatch) = &self.dispatch {
-            dispatch.validate(self, loader)?
+            dispatch.validate(self, loader)?;
+            if self.equality().is_some()
+                && (!loader.external_definition("Ljava/util/Arrays;")
+                    || dispatch
+                        .hash
+                        .as_ref()
+                        .and_then(|h| h.equal.as_ref())
+                        .is_none_or(|e| e.owner != dispatch.key))
+            {
+                return Err(Bad);
+            }
         }
         let mut distinct = BTreeSet::new();
         if self.keys().any(|key| !distinct.insert(key)) {

@@ -94,7 +94,7 @@ impl Formatting {
         let c = binding.instance.as_ref().ok_or(Bad)?;
         let key = c.key(binding.file);
         let receiver = Value::DateParser;
-        if parser.strategies.is_none() || parser.instance.is_some() {
+        if parser.class.strategies.is_none() || parser.instance.is_some() {
             return Err(Bad);
         }
         caller.frame.put(parser.request.0, receiver);
@@ -128,14 +128,14 @@ impl Formatting {
             return Err(Bad);
         };
         if field != binding.imperial
-            || parser.fields.get(&field) != Some(&Cell::Reference(Value::ParserLocale))
+            || parser.class.fields.get(&field) != Some(&Cell::Reference(Value::ParserLocale))
             || event.early.as_mut().ok_or(Bad)?.locale_us()? != locale
         {
             return Err(Bad);
         }
         active.frame.put(dst, Value::ParserLocale);
         self.call_exact(event, &mut active, c.equals, [locale, Value::ParserLocale])?;
-        let equal = parser.locale == Locale::new("en", "US", "")?;
+        let equal = parser.class.locale == Locale::new("en", "US", "")?;
         self.deliver(event, &mut active, Value::Int(i32::from(equal)))?;
         if equal {
             return Err(Error::Framework);

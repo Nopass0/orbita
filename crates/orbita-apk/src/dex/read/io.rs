@@ -439,6 +439,24 @@ impl Pending {
             {
                 2
             }
+            // A void callback can recover from an IOException by showing a
+            // status on one of its own TextViews. Only a normal goto over
+            // this exact sequence may share the final return. A discarded
+            // exception is never an object usable by application code.
+            (
+                Some(Op::Field { store: false, register, actor, .. }),
+                Some(Op::Invoke { target: Call::TextResource, argc: 2, args }),
+            ) if self.kind == Fault::Io
+                && id == usize::from(limit) + 1
+                && !ops.iter().any(|op| matches!(op, Op::Return(Some(_))))
+                && actor != dst
+                && args[0] == *register
+                && args[1] != *register && args[1] != *dst
+                && matches!(ops.get(id + 3), Some(Op::Return(None)))
+                && matches!(ops[id - 1], Op::Goto(pc) if usize::from(pc) == id + 3) =>
+            {
+                4
+            }
             (Some(Op::Return(Some(reg))), _) if reg != dst => 2,
             (Some(Op::Const(reg, 0)), Some(Op::Return(Some(value)))) if reg == value => 3,
             _ => return Err(Error::Version),
@@ -457,6 +475,7 @@ impl Pending {
             if let Some(to) = op.branch_target()
                 && (id..id + width).contains(&usize::from(to))
                 && !(shared_return && from < usize::from(first) && usize::from(to) == id + 1)
+                && !(width == 4 && from == id - 1 && usize::from(to) == id + 3)
             {
                 return Err(Bad);
             }
@@ -805,6 +824,47 @@ mod tests {
             let mut bad = starts;
             bad[word] = u16::MAX;
             assert!(pending.resolve(&bad, &valid).is_err());
+        }
+    }
+
+    #[test]
+    fn terminal_stream_handler_can_only_set_a_status_resource_then_return() {
+        let starts = [0, 1, 2, 3, 4, 5, 6, 7];
+        let handler = Pending {
+            first: 1,
+            limit: 2,
+            handler: 3,
+            kind: Fault::Io,
+        };
+        let ops = [
+            Op::Nop,
+            invoke(),
+            Op::Goto(6),
+            Op::DiscardException(2),
+            Op::Field { store: false, register: 2, actor: 3, field: 0 },
+            service(Call::TextResource, &[2, 1]),
+            Op::Return(None),
+        ];
+        let checked = handler.resolve(&starts, &ops).unwrap();
+        assert!(checked.catches(1, Fault::Io));
+        assert!(!checked.catches(5, Fault::Io));
+        for (at, replacement) in [
+            (0, Op::Goto(3)),
+            (0, Op::Goto(4)),
+            (0, Op::Goto(5)),
+            (0, Op::Goto(6)),
+            (1, Op::Nop),
+            (2, Op::Goto(4)),
+            (4, Op::Field { store: true, register: 2, actor: 3, field: 0 }),
+            (4, Op::Field { store: false, register: 3, actor: 2, field: 0 }),
+            (5, service(Call::TextResource, &[1, 2])),
+            (5, service(Call::SetText, &[2, 1])),
+            (5, service(Call::Install(InstallOp::Commit), &[2, 1])),
+            (6, Op::Return(Some(1))),
+        ] {
+            let mut changed = ops;
+            changed[at] = replacement;
+            assert!(handler.resolve(&starts, &changed).is_err(), "{at} {replacement:?}");
         }
     }
 

@@ -151,7 +151,7 @@ def install(phone, read, wait, expected, *, arm, source, saved, digest,
 
 
 def exercise(phone, read, wait, expected, *, arm, source, saved, digest, steps, visible, marker,
-             snapshot=None):
+             snapshot=None, perform=None):
     def serial():
         return phone.log.read_text(errors="replace")
 
@@ -170,7 +170,10 @@ def exercise(phone, read, wait, expected, *, arm, source, saved, digest, steps, 
             audit(serial(), arm, sequence)
         previous_count = len(sequence)
         sequence += group
-        tap(phone, x, y, 2)
+        if perform is None:
+            tap(phone, x, y, 2)
+        else:
+            perform(phone, name, x, y)
 
         def ready(frame):
             # A tap can leave the screen unchanged. Require its own

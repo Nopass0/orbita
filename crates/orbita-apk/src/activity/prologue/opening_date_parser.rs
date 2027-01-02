@@ -52,8 +52,9 @@ struct Compiled {
     request: (u8, u16),
 }
 
-pub(super) struct Parsing {
-    request: (u8, u16),
+use alloc::rc::Rc;
+
+struct Shared {
     key: usize,
     fields: BTreeMap<u16, Cell>,
     locale: Locale,
@@ -61,23 +62,43 @@ pub(super) struct Parsing {
     compile: (usize, u16),
     compiled: Option<Compiled>,
     strategies: Option<strategies::Table>,
+}
+pub(super) struct Parsing {
+    request: (u8, u16),
+    class: Rc<Shared>,
+    initialized: bool,
     instance: Option<calendar::Instance>,
     tokenizer: Option<tokenizer::Tokenization>,
 }
 impl Parsing {
+    pub(super) fn same_class(&self, first: &Self) -> bool {
+        !self.initialized && first.initialized && Rc::ptr_eq(&self.class, &first.class)
+    }
     pub(super) fn returned(&self) -> bool {
         self.tokenizer
             .as_ref()
             .is_some_and(tokenizer::Tokenization::returned)
     }
     pub(super) fn keys(&self) -> impl Iterator<Item = usize> + '_ {
-        core::iter::once(self.key)
-            .chain(self.strategies.iter().flat_map(|s| s.keys()))
+        self.initialized
+            .then_some(self.class.key)
+            .into_iter()
+            .chain(
+                self.class
+                    .strategies
+                    .iter()
+                    .filter(|_| self.initialized)
+                    .flat_map(|s| s.keys()),
+            )
             .chain(self.instance.iter().map(|i| i.key))
             .chain(self.tokenizer.iter().flat_map(|t| t.keys()))
     }
     pub(super) fn completed(&self) -> usize {
-        self.strategies.as_ref().map_or(0, |s| s.keys().count() + 1)
+        self.class
+            .strategies
+            .as_ref()
+            .filter(|_| self.initialized)
+            .map_or(0, |s| s.keys().count() + 1)
             + self.tokenizer.as_ref().map_or(0, |t| t.completed())
             + 2 * usize::from(self.returned())
     }
@@ -95,22 +116,23 @@ impl Parsing {
             Value::String(a),
             Value::String(b),
             Value::String(c),
-        ] = self.arguments
+        ] = self.class.arguments
         else {
             return Err(Bad);
         };
         let label = |key| link.labels.get(&key).map(String::as_str).ok_or(Bad);
         if self.request != request
             || request.1 != part.kind
-            || self.key != link.key()
-            || self.fields.len() != link.defaults.len()
-            || self.locale != Locale::new(label(a)?, label(b)?, label(c)?)?
-            || self.compile != (link.compile, link.expression)
-            || self.strategies.is_some() != (self.compiled.is_some() && link.constructors.is_some())
+            || self.class.key != link.key()
+            || self.class.fields.len() != link.defaults.len()
+            || self.class.locale != Locale::new(label(a)?, label(b)?, label(c)?)?
+            || self.class.compile != (link.compile, link.expression)
+            || self.class.strategies.is_some()
+                != (self.class.compiled.is_some() && link.constructors.is_some())
         {
             return Err(Bad);
         }
-        if let Some(state) = &self.compiled
+        if let Some(state) = &self.class.compiled
             && (state.caches.len() != 17
                 || state.caches.iter().any(Option::is_some)
                 || state.program.count() == 0
@@ -122,7 +144,7 @@ impl Parsing {
         {
             return Err(Bad);
         }
-        if self.instance.is_some() != (self.strategies.is_some() && link.instance.is_some()) {
+        if self.instance.is_some() != (self.class.strategies.is_some() && link.instance.is_some()) {
             return Err(Bad);
         }
         if let Some(state) = &self.instance {
@@ -134,22 +156,23 @@ impl Parsing {
         if let Some(state) = &self.tokenizer {
             state.validate(body)?;
         }
-        if let Some(table) = &self.strategies {
-            table.validate(body, &self.fields)?;
+        if let Some(table) = &self.class.strategies {
+            table.validate(body, &self.class.fields)?;
         }
         for (&field, &value) in &link.defaults {
             let expected = if field == link.imperial {
                 Cell::Reference(Value::ParserLocale)
-            } else if field == link.pattern && self.compiled.is_some() {
+            } else if field == link.pattern && self.class.compiled.is_some() {
                 Cell::Reference(Value::ParserPattern)
-            } else if field == link.caches && self.compiled.is_some() {
+            } else if field == link.caches && self.class.compiled.is_some() {
                 Cell::Reference(Value::ParserCaches)
-            } else if let Some(value) = self.strategies.as_ref().and_then(|s| s.member(field)) {
+            } else if let Some(value) = self.class.strategies.as_ref().and_then(|s| s.member(field))
+            {
                 Cell::Reference(value)
             } else {
                 Cell::Initial(value)
             };
-            if self.fields.get(&field) != Some(&expected) {
+            if self.class.fields.get(&field) != Some(&expected) {
                 return Err(Bad);
             }
         }
@@ -158,18 +181,18 @@ impl Parsing {
     pub(super) fn report(&self, body: &Inherited, out: &mut dyn core::fmt::Write) -> Result<()> {
         let plan = body.delivery.activation.as_ref().ok_or(Bad)?;
         let link = plan.parsing().ok_or(Bad)?;
-        let expression = link.labels.get(&self.compile.1).ok_or(Bad)?;
+        let expression = link.labels.get(&self.class.compile.1).ok_or(Bad)?;
         writeln!(out,"APK prologue parser entered={}/{} class={} ops={} fields={} locale={} ctor={} parts={},{},{} calendar={} stored={}",
-            self.key>>16,self.key&65535,self.request.1,link.ops(),self.fields.len(),link.locale,link.constructor,
-            self.locale.language,self.locale.country,self.locale.variant,self.locale.calendar.unwrap_or("default"),link.imperial).map_err(|_|Bad)?;
+            self.class.key>>16,self.class.key&65535,self.request.1,link.ops(),self.class.fields.len(),link.locale,link.constructor,
+            self.class.locale.language,self.class.locale.country,self.class.locale.variant,self.class.locale.calendar.unwrap_or("default"),link.imperial).map_err(|_|Bad)?;
         writeln!(out,"APK prologue parser_regex label={} length={} requested={}/{} pattern_field={} caches_field={} strategies={}",
-            self.compile.1,expression.encode_utf16().count(),link.file,self.compile.0,link.pattern,link.caches,link.stores.len()).map_err(|_|Bad)?;
-        if let Some(state) = &self.compiled {
+            self.class.compile.1,expression.encode_utf16().count(),link.file,self.class.compile.0,link.pattern,link.caches,link.stores.len()).map_err(|_|Bad)?;
+        if let Some(state) = &self.class.compiled {
             writeln!(out,"APK prologue parser_pattern returned={}/{} alternatives={} groups={} atoms={} stored={} caches={} size={} requested={}/{}",
-                link.file,self.compile.0,state.program.count(), state.program.groups,state.program.atoms,
+                link.file,self.class.compile.0,state.program.count(), state.program.groups,state.program.atoms,
                 link.pattern,link.caches,state.caches.len(),link.file,state.request.1).map_err(|_|Bad)?;
         }
-        if let Some(state) = &self.strategies {
+        if let Some(state) = &self.class.strategies {
             state.report(body, out)?;
         }
         if let Some(state) = &self.instance {
@@ -207,19 +230,18 @@ impl Formatting {
         }
         Ok(())
     }
-    pub(super) fn begin_parser(
+    fn initialize_parser(
         &mut self,
         event: &mut Event<'_>,
         body: &Inherited,
         app: usize,
-        request: (u8, u16),
-        caller: &mut linked::Active<'_>,
-    ) -> Result<Parsing> {
-        let plan = body.delivery.activation.as_ref().ok_or(Bad)?;
-        let link = plan.parsing().ok_or(Bad)?;
-        if request.1 != plan.creation().ok_or(Bad)?.parser.kind || self.parsing.is_some() {
-            return Err(Bad);
-        }
+    ) -> Result<Shared> {
+        let link = body
+            .delivery
+            .activation
+            .as_ref()
+            .and_then(|p| p.parsing())
+            .ok_or(Bad)?;
         let key = link.key();
         let mut fields: BTreeMap<_, _> = link
             .defaults
@@ -341,19 +363,46 @@ impl Formatting {
             )?),
             _ => None,
         };
-        let mut state = Parsing {
-            instance: None,
-            tokenizer: None,
-            strategies,
-            compiled,
-            request,
+        Ok(Shared {
             key,
             fields,
             locale,
             arguments,
             compile: (id, source),
+            compiled,
+            strategies,
+        })
+    }
+    pub(super) fn begin_parser(
+        &mut self,
+        event: &mut Event<'_>,
+        body: &Inherited,
+        app: usize,
+        prior: Option<&Parsing>,
+        request: (u8, u16),
+        caller: &mut linked::Active<'_>,
+    ) -> Result<Parsing> {
+        let plan = body.delivery.activation.as_ref().ok_or(Bad)?;
+        let link = plan.parsing().ok_or(Bad)?;
+        if request.1 != plan.creation().ok_or(Bad)?.parser.kind || self.parsing.is_some() {
+            return Err(Bad);
+        }
+        let class = if let Some(previous) = prior {
+            if !previous.initialized || !previous.returned() || previous.class.key != link.key() {
+                return Err(Bad);
+            }
+            Rc::clone(&previous.class)
+        } else {
+            Rc::new(self.initialize_parser(event, body, app)?)
         };
-        if state.strategies.is_some() && link.instance.is_some() {
+        let mut state = Parsing {
+            request,
+            class,
+            initialized: prior.is_none(),
+            instance: None,
+            tokenizer: None,
+        };
+        if state.class.strategies.is_some() && link.instance.is_some() {
             let (instance, mut ctor) = self.construct_parser(event, body, app, caller, &state)?;
             state.instance = Some(instance);
             if link.tokenizer.is_some() {

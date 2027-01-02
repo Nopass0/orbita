@@ -7,11 +7,12 @@ pub(in crate::apps::packages::android) fn present(
     area: Rect,
     key: u64,
     image: &Thumbnail,
-) {
+) -> Rect {
     let (w, h) = image.1.dimensions();
     let scale = (area.w / w as f32).min(area.h / h as f32);
     let rect = area.center_box(w as f32 * scale, h as f32 * scale);
     cx.ui.p.media_frame(key, rect, image.0, &image.1);
+    rect
 }
 
 impl Dialog {

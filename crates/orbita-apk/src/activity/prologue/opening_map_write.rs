@@ -1,4 +1,4 @@
-//! Follow the concrete putIfAbsent on an unshared, newly constructed map.
+//! Follow concrete putIfAbsent calls on the same event-private map.
 //! DEX owns the hash, capacity, bucket displacement, count and threshold.
 //! Validate each displacement against the addressed object before a CAS.
 use super::*;
@@ -10,37 +10,30 @@ mod slots;
 
 const NULL: Value = Value::Int(0);
 const TABLE: Value = Value::MapBuckets;
-const NODE: Value = Value::MapNode;
+use alloc::rc::Rc;
+#[path = "opening_map_nodes.rs"]
+mod nodes;
+use nodes::{Node, Table};
+#[path = "opening_map_read.rs"]
+mod read;
 
 struct Access<'a> {
     body: &'a Inherited,
     app: usize,
     state: &'a map_init::State,
     record: &'a Requested,
+    prior: Option<&'a Formatting>,
 }
 
 pub(super) struct Written {
-    entered: [usize; 8],
+    entered: Vec<usize>,
     receiver: Value,
-    table: Payload,
+    table: Rc<Table>,
     index: usize,
-    node: [Value; 4],
+    node: Node,
+    traversed: i32,
+    compared: bool,
     pub(super) result: Value,
-}
-
-fn order(body: &Inherited) -> Result<[usize; 8]> {
-    let plan = body.delivery.activation.as_ref().ok_or(Bad)?;
-    let [put, init, read, node, swap, count] = plan.write().ok_or(Bad)?.keys();
-    Ok([
-        put,
-        plan.key_hash().ok_or(Bad)?.key(),
-        plan.spread_key().ok_or(Bad)?,
-        init,
-        read,
-        node,
-        swap,
-        count,
-    ])
 }
 
 impl Written {
@@ -48,8 +41,26 @@ impl Written {
         // Nested calls plus putIfAbsent, the cache lookup and its factory.
         self.entered.len() + 3
     }
-    pub(super) fn keys(&self) -> [usize; 8] {
-        self.entered
+    pub(super) fn keys(&self) -> impl Iterator<Item = usize> + '_ {
+        self.entered.iter().copied()
+    }
+    pub(super) fn same_table(&self, other: &Self) -> bool {
+        self.receiver == other.receiver && Rc::ptr_eq(&self.table, &other.table)
+    }
+    pub(super) fn total_nodes(&self) -> Result<usize> {
+        self.table.len()
+    }
+    pub(super) fn summary(&self, out: &mut dyn core::fmt::Write) -> Result<()> {
+        writeln!(
+            out,
+            "APK prologue map_reused hash={} index={} size={} traversed={} threshold={} old=null",
+            self.node.hash()?,
+            self.index,
+            self.table.len()?,
+            self.traversed,
+            self.table.capacity()? * 3 / 4
+        )
+        .map_err(|_| Bad)
     }
     pub(super) fn validate(
         &self,
@@ -63,27 +74,49 @@ impl Written {
         let table = plan.search().ok_or(Bad)?;
         let control = link.layout.targets.first().ok_or(Bad)?;
         let count = link.layout.targets.get(2).ok_or(Bad)?;
-        let n = self.table.count()?;
-        if self.entered != order(body)?
+        let n = self.table.capacity()?;
+        let entries = self.table.validate()?;
+        let [put, init, read, node, swap, add] = plan.write().ok_or(Bad)?.keys();
+        let slot = self.node.id;
+        let expected = [
+            put,
+            plan.key_hash().ok_or(Bad)?.key(),
+            plan.spread_key().ok_or(Bad)?,
+        ]
+        .into_iter()
+        .chain((slot == 0).then_some(init))
+        .chain([read])
+        .chain((self.traversed > 0).then_some(read))
+        .chain(plan.equality().filter(|_| self.compared))
+        .chain([node])
+        .chain((self.traversed == 0).then_some(swap))
+        .chain([add]);
+        let stored = self.table.get(self.node.reference())?;
+        if !self.keys().eq(expected)
             || self.receiver != record.receiver
-            || !n.is_power_of_two()
             || n != usize::try_from(capacity).map_err(|_| Bad)?
-            || self.index != (usize::try_from(spread).map_err(|_| Bad)? & (n - 1))
-            || self.node
+            || entries == 0
+            || entries > 2
+            || self.index != self.table.index(spread)?
+            || !(0..=i32::from(slot)).contains(&self.traversed)
+            || self.node.fields
                 != [
                     Value::Int(spread),
-                    Value::FormatKey,
-                    Value::DateFormat,
+                    Value::FormatKey(slot),
+                    Value::DateFormat(slot),
                     NULL,
                 ]
-            || self.result != self.node[2]
+            || self.result != self.node.fields[2]
+            || stored.fields[..3] != self.node.fields[..3]
             || record.payload.count()? != link.layout.map_fields
         {
             return Err(Bad);
         }
         for index in 0..record.payload.count()? {
-            let expected = if index == table.index || index == count.index {
+            let expected = if index == table.index {
                 1
+            } else if index == count.index {
+                entries as u64
             } else if index == control.index {
                 (n - (n >> 2)) as u64
             } else {
@@ -93,19 +126,14 @@ impl Written {
                 return Err(Bad);
             }
         }
-        for index in 0..n {
-            if self.table.word(index)? != u64::from(index == self.index) {
-                return Err(Bad);
-            }
-        }
         Ok(())
     }
     pub(super) fn report(&self, body: &Inherited, out: &mut dyn core::fmt::Write) -> Result<()> {
         let plan = body.delivery.activation.as_ref().ok_or(Bad)?;
         let map = plan.write().ok_or(Bad)?;
         let [factory, lookup, _] = plan.dispatch.as_ref().ok_or(Bad)?.keys();
-        let capacity = self.table.count()?;
-        let Value::Int(hash) = self.node[0] else {
+        let capacity = self.table.capacity()?;
+        let Value::Int(hash) = self.node.fields[0] else {
             return Err(Bad);
         };
         writeln!(out,"APK prologue map_written returned={}/{} init={} read={} ctor={} swap={} count={} capacity={} threshold={} hash={} index={} size=1 old=null",
@@ -126,7 +154,27 @@ impl Written {
 }
 
 impl Formatting {
-    fn returned_value(
+    pub(super) fn read_map(
+        &mut self,
+        event: &mut Event<'_>,
+        body: &Inherited,
+        app: usize,
+        chain: &Chain,
+        get: &mut linked::Active<'_>,
+        hash: i32,
+    ) -> Result<Value> {
+        let map = self.request.ok_or(Bad)?.1;
+        Access {
+            body,
+            app,
+            state: chain.map.as_ref().ok_or(Bad)?,
+            record: chain.instance.as_ref().ok_or(Bad)?.request(map)?,
+            prior: chain.call.as_ref(),
+        }
+        .lookup(self, event, get, hash)
+    }
+
+    pub(super) fn returned_value(
         &mut self,
         event: &mut Event<'_>,
         active: &mut linked::Active<'_>,
@@ -141,7 +189,7 @@ impl Formatting {
         }
         Ok(value)
     }
-    fn checked_cast(
+    pub(super) fn checked_cast(
         &mut self,
         event: &mut Event<'_>,
         active: &mut linked::Active<'_>,
@@ -175,7 +223,7 @@ impl Formatting {
         let [map, key, value, flag] = args;
         if target != usize::from(handler.put.id)
             || self.request != Some((link.get, map, key))
-            || value != Value::DateFormat
+            || value != Value::DateFormat(self.slot)
             || flag != Value::Int(1)
         {
             return Err(Bad);
@@ -185,6 +233,7 @@ impl Formatting {
             app,
             state: chain.map.as_ref().ok_or(Bad)?,
             record: chain.instance.as_ref().ok_or(Bad)?.request(map)?,
+            prior: chain.call.as_ref(),
         };
         let start = self.entered.len();
         let put = handler.keys()[0];
@@ -196,30 +245,35 @@ impl Formatting {
             return Err(Bad);
         }
         let hash = self.spread(event, body, app, &mut active)?;
-        if self.miss.as_ref().ok_or(Bad)?.spread != hash {
+        if self.lookup.as_ref().ok_or(Bad)?.spread != hash {
             return Err(Bad);
         }
 
-        access.empty_table(self, event, &mut active)?;
-        let table = access.initialize(self, event, &mut active)?;
-        let Op::ArrayLength(dst, src) = self.step(event, &mut active)? else {
-            return Err(Bad);
+        let table = if let Some(first) = &chain.call {
+            let original = first.written.as_ref().ok_or(Bad)?;
+            let (dst, reference) =
+                access.member(self, event, &mut active, search.table, search.index)?;
+            if original.receiver != map || reference != 1 {
+                return Err(Bad);
+            }
+            active.frame.put(dst, TABLE);
+            Rc::clone(&original.table)
+        } else {
+            access.empty_table(self, event, &mut active)?;
+            Rc::new(Table::new(access.initialize(self, event, &mut active)?)?)
         };
-        if active.frame.get(src)? != TABLE {
-            return Err(Bad);
-        }
-        let n = table.count()?;
-        active.frame.put(dst, Value::Int(n as i32));
-        let index = usize::try_from(hash).map_err(|_| Bad)? & (n - 1);
-        access.bucket(self, event, &mut active, &table, index, false)?;
-        let node = access.construct(
-            self,
-            event,
-            &mut active,
-            [Value::Int(hash), key, value, NULL],
-        )?;
-        access.bucket(self, event, &mut active, &table, index, true)?;
-        access.increment(self, event, &mut active)?;
+        let index = access.index(self, event, &mut active, &table, hash)?;
+        let current = access.bucket(self, event, &mut active, &table, index, None)?;
+        let compared = current != NULL && table.get(current)?.hash()? == hash;
+        let values = [Value::Int(hash), key, value, NULL];
+        let (node, traversed) = if current == NULL {
+            let node = access.construct(self, event, &mut active, values)?;
+            access.bucket(self, event, &mut active, &table, index, Some(node))?;
+            (node, 0)
+        } else {
+            access.collide(self, event, &mut active, &table, current, values)?
+        };
+        access.increment(self, event, &mut active, &table, traversed)?;
 
         let old = self.returned_value(event, &mut active, NULL)?;
         self.deliver(event, delegate, old)?;
@@ -230,18 +284,15 @@ impl Formatting {
         self.deliver(event, factory, selected)?;
         self.checked_cast(event, factory, selected, plan.creation().ok_or(Bad)?.format)?;
         let result = self.returned_value(event, factory, selected)?;
-        let entered = self
-            .entered
-            .get(start..)
-            .ok_or(Bad)?
-            .try_into()
-            .map_err(|_| Bad)?;
+        let entered = self.entered.get(start..).ok_or(Bad)?.to_vec();
         Ok(Written {
             entered,
             receiver: map,
             table,
             index,
             node,
+            traversed,
+            compared,
             result,
         })
     }

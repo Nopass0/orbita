@@ -330,6 +330,26 @@ mod tests {
     }
 
     #[test]
+    fn close_root_releases_posted_work_even_when_on_pause_times_out() {
+        for timeout in [false, true] {
+            let package =
+                crate::Package::inspect(include_bytes!("../../tests/sunset/Sunset.apk").to_vec())
+                    .unwrap();
+            let mut app = package.launch().unwrap();
+            tap_view(&mut app, 1);
+            let task = Arc::downgrade(&app.state.main_queue.messages[0].task);
+            assert_eq!(app.main_deadline_ms(), Some(NOW));
+            if timeout {
+                let method = app.state.screen.phases[crate::dex::Phase::Pause as usize].unwrap();
+                app.program.methods[method].as_mut().unwrap().ops[0] = Op::Goto(0);
+            }
+            let expected = if timeout { Err(Error::Budget) } else { Ok(()) };
+            assert_eq!(app.close_root(), expected);
+            assert!(task.upgrade().is_none());
+        }
+    }
+
+    #[test]
     fn signed_sunset_preserves_runnable_identity_across_turns_and_scopes_the_dimmer() {
         let package =
             crate::Package::inspect(include_bytes!("../../tests/sunset/Sunset.apk").to_vec())

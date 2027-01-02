@@ -1,6 +1,7 @@
 //! Real tap routing through the same phone shell and keyboard as QEMU.
 use super::*;
 use crate::input::MouseButtons;
+mod touch;
 
 struct Guest(Desktop);
 

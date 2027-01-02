@@ -38,8 +38,19 @@ pub(super) struct Chain {
     requested: Option<Requested>,
     instance: Option<cache::Instance>,
     call: Option<formatter::Formatting>,
+    file: Option<alloc::boxed::Box<formatter::Formatting>>,
 }
 impl Chain {
+    pub(super) fn file_result(&self) -> Option<Value> {
+        self.file.as_ref().and_then(|call| call.result())
+    }
+    pub(super) fn file_report(
+        &self,
+        body: &Inherited,
+        out: &mut dyn core::fmt::Write,
+    ) -> Result<()> {
+        self.file.as_ref().ok_or(Bad)?.repeated_report(body, out)
+    }
     pub(super) fn format_result(&self) -> Option<Value> {
         self.call.as_ref().and_then(formatter::Formatting::result)
     }
@@ -47,7 +58,8 @@ impl Chain {
         self.requested.as_ref().and_then(|r| r.build.as_ref())
     }
     pub(super) fn completed(&self) -> usize {
-        self.map.as_ref().map_or(0, map_init::State::completed)
+        self.file.as_ref().map_or(0, |f| f.completed())
+            + self.map.as_ref().map_or(0, map_init::State::completed)
             + self
                 .call
                 .as_ref()
@@ -60,6 +72,7 @@ impl Chain {
     }
     pub(super) fn entered(&self) -> usize {
         self.started.len()
+            + self.file.as_ref().map_or(0, |f| f.entered())
             + self.call.as_ref().map_or(0, formatter::Formatting::entered)
             + self.instance.as_ref().map_or(0, cache::Instance::completed)
             + self.map.as_ref().map_or(0, map_init::State::entered)
@@ -70,6 +83,7 @@ impl Chain {
     pub(super) fn total_calls(&self) -> usize {
         self.calls
             + self.call.as_ref().map_or(0, |f| f.calls)
+            + self.file.as_ref().map_or(0, |f| f.calls)
             + self.map.as_ref().map_or(0, map_init::State::total_calls)
             + self.constructor().map_or(0, |s| s.calls)
             + self
@@ -123,6 +137,12 @@ impl Chain {
         }
         if let Some(call) = &self.call {
             call.validate(body, self)?
+        }
+        if let Some(file) = &self.file {
+            if self.format_result().is_none() || file.result().is_none() {
+                return Err(Bad);
+            }
+            file.validate(body, self)?;
         }
         if self.instance.is_some() != plan.cache.is_some() {
             return Err(Bad);
@@ -346,5 +366,25 @@ impl Event<'_> {
         }
         run.validate(body)?;
         Ok(run)
+    }
+}
+
+impl Event<'_> {
+    pub(super) fn file_formatter(
+        &mut self,
+        body: &Inherited,
+        app: usize,
+        chain: &mut Chain,
+        params: [Value; 2],
+    ) -> Result<Value> {
+        if chain.file.is_some() || chain.format_result().is_none() {
+            return Err(Bad);
+        }
+        chain.validate(body)?;
+        let next = self.call_formatter(body, app, chain, params)?;
+        let value = next.result().ok_or(Bad)?;
+        chain.file = Some(alloc::boxed::Box::new(next));
+        chain.validate(body)?;
+        Ok(value)
     }
 }
