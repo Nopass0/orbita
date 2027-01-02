@@ -43,11 +43,11 @@ on:
         default: standard
         options: [standard, eager, demand, pair]
       reader:
-        description: Test memory layout for the built-in user-mode reader
+        description: Compare memory layouts for the built-in reader (pair alternates baseline and both)
         type: choice
         default: baseline
         required: true
-        options: [baseline, root, high, both]
+        options: [baseline, root, high, both, pair]
 
 permissions:
   contents: read
@@ -55,11 +55,12 @@ permissions:
 jobs:
   console:
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ (inputs.command_buffers == 'pair' || inputs.reader_leaves == 'pair' || inputs.command_stack == 'pair') && 80 || 55 }}
+    timeout-minutes: ${{ (inputs.reader == 'pair' || inputs.command_buffers == 'pair' || inputs.reader_leaves == 'pair' || inputs.command_stack == 'pair') && 80 || 55 }}
     env:
       COLD_PROFILE: ${{ inputs.cold_profile }}
       COMMAND_BUFFERS: ${{ inputs.command_buffers }}
       READER_LEAVES: ${{ inputs.reader_leaves }}
+      LAYOUT_PAIR: ${{ inputs.reader == 'pair' }}
       READER: ${{ inputs.reader }}
       FIRST_COMMAND: ${{ inputs.first_command }}
       TERMINAL_RETURN: ${{ inputs.terminal_return }}
@@ -108,19 +109,27 @@ jobs:
               fi ;;
             *) exit 2 ;;
           esac
+          reader=both
+          if [[ "$LAYOUT_PAIR" = true ]]; then
+            if [[ "$COMMAND_BUFFERS" != standard || "$READER_LEAVES" != standard || "$STACK_PAIR" = true ]]; then
+              echo "The layout pair requires standard buffers and leaves without a stack pair" >&2
+              exit 2
+            fi
+            reader=baseline
+          fi
           case "$COLD_PROFILE" in
-            standard) exit 0 ;;
+            standard) if [[ "$LAYOUT_PAIR" != true ]]; then exit 0; fi ;;
             eager|demand) ;;
             *) exit 2 ;;
           esac
-          printf '%s\n' READER=both FIRST_COMMAND=true TERMINAL_RETURN=true \
+          printf '%s\n' "READER=$reader" FIRST_COMMAND=true TERMINAL_RETURN=true \
             COMMAND_STACK=demand COMMAND_ROOT=true COMMAND_FIXED=true COMMAND_IMAGE=true >> "$GITHUB_ENV"
       - name: Build the tested kernel and the home disk tool
         run: |
           cargo build --release --locked -p orbita-build --example gui_workflow_disk
           features=v8-browser,test-kit,test-source-embedded
           case "$COLD_PROFILE" in
-            standard) ;;
+            standard) if [[ "$LAYOUT_PAIR" = true ]]; then features+=,test-source-input; fi ;;
             eager) features+=,test-source-input,test-v2-files-profile,test-v2-commit-profile,test-v2-brk-profile ;;
             demand) features+=,test-source-input,test-v2-files,test-v2-commit,test-v2-brk ;;
             *) exit 2 ;;
@@ -152,12 +161,15 @@ jobs:
               crates/orbita-kernel/src/abi/foreign/v2_stack/pages.rs -o target/test-command-stack
             target/test-command-stack --test-threads=1
             policies=(stack32 stack52)
+          elif [[ "$LAYOUT_PAIR" = true ]]; then
+            policies=(baseline both)
           fi
           kernels=()
           for policy in "${policies[@]}"; do
             selected=$features
             case "$policy" in
-              standard) ;;
+              standard|baseline) ;;
+              both) selected+=,test-source-direct-root,test-source-high-page ;;
               heap) selected+=,test-v2-buffers-profile ;;
               inline|stack32) selected+=,test-v2-buffers ;;
               stack52) selected+=,test-v2-buffers,test-v2-stack-extent ;;
@@ -168,7 +180,7 @@ jobs:
             RUSTFLAGS="-D warnings" cargo kernel --locked --no-default-features \
               --features "$selected"
             efi=target/x86_64-orbita-uefi/release/orbita-kernel.efi
-            if [[ "$COMMAND_BUFFERS" = pair || "$READER_LEAVES" = pair || "$STACK_PAIR" = true ]]; then
+            if [[ "$COMMAND_BUFFERS" = pair || "$READER_LEAVES" = pair || "$STACK_PAIR" = true || "$LAYOUT_PAIR" = true ]]; then
               cp "$efi" "target/buffers-$policy.efi"
               efi="target/buffers-$policy.efi"
             fi
@@ -178,7 +190,7 @@ jobs:
           python3 -B scripts/build-source-plan.py --fixture --embedded target/reader.img
           sha256sum target/reader.img "${kernels[@]}" >target/source-proof/inputs.txt
       - name: Compare the same command on four new home volumes
-        if: inputs.command_buffers != 'pair' && inputs.reader_leaves != 'pair' && inputs.command_stack != 'pair'
+        if: inputs.reader != 'pair' && inputs.command_buffers != 'pair' && inputs.reader_leaves != 'pair' && inputs.command_stack != 'pair'
         run: |
           dest=target/source-proof
           cold=()
@@ -221,12 +233,14 @@ jobs:
           curl -fSsL --retry 2 --proto '=https' --max-filesize 1048576 \
             "https://deb.debian.org/debian/pool/main/k/klibc/$pkg" -o "$dir/$pkg"
           python3 -B scripts/test_source_sbase.py --archives "$dir"
-          if [[ "$COMMAND_BUFFERS" = pair || "$READER_LEAVES" = pair || "$STACK_PAIR" = true ]]; then
+          if [[ "$COMMAND_BUFFERS" = pair || "$READER_LEAVES" = pair || "$STACK_PAIR" = true || "$LAYOUT_PAIR" = true ]]; then
             pair=(--efi target/buffers-heap.efi --inline-efi target/buffers-inline.efi)
             if [[ "$READER_LEAVES" = pair ]]; then
               pair=(--efi target/buffers-split.efi --joined-efi target/buffers-joined.efi)
             elif [[ "$STACK_PAIR" = true ]]; then
               pair=(--efi target/buffers-stack32.efi --stack-efi target/buffers-stack52.efi)
+            elif [[ "$LAYOUT_PAIR" = true ]]; then
+              pair=(--efi target/buffers-baseline.efi --layout-efi target/buffers-both.efi)
             fi
             sha256sum -c target/source-proof/inputs.txt
             python3 -B scripts/source_buffer_pair.py --archives "$dir" --command-files "$COLD_PROFILE" \
@@ -255,10 +269,11 @@ jobs:
       - name: Convert screenshots
         if: always()
         run: |
-          if [[ "$READER_LEAVES" = pair || "$STACK_PAIR" = true ]]; then
+          if [[ "$READER_LEAVES" = pair || "$STACK_PAIR" = true || "$LAYOUT_PAIR" = true ]]; then
             # Six bounded terminal captures. Keep timings and digests separate.
             policies=(split joined)
             if [[ "$STACK_PAIR" = true ]]; then policies=(stack32 stack52); fi
+            if [[ "$LAYOUT_PAIR" = true ]]; then policies=(baseline both); fi
             for tool in cat cksum wc; do
               for policy in "${policies[@]}"; do
                 f=target/source-proof/first-$tool-1-$policy/source-sbase-$tool.ppm
@@ -285,9 +300,10 @@ jobs:
             target/source-proof/buffer-pairs.json
             target/source-proof/reader-pairs.json
             target/source-proof/stack-pairs.json
+            target/source-proof/layout-pairs.json
             target/source-proof/*/results.json
       - name: Keep comparison frames
-        if: always() && inputs.command_buffers != 'pair' && inputs.reader_leaves != 'pair' && inputs.command_stack != 'pair'
+        if: always() && inputs.reader != 'pair' && inputs.command_buffers != 'pair' && inputs.reader_leaves != 'pair' && inputs.command_stack != 'pair'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: source-command-comparison

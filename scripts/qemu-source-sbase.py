@@ -79,8 +79,11 @@ def image_pages(raw):
 
 
 def first_metrics(log, case, command_image, command_files=None, command_buffers=None,
-                  reader_leaves=None, stack_trial=None):
+                  reader_leaves=None, stack_trial=None, reader_profile="both"):
     """Admit one boot, one typed command and one matching presentation."""
+    if reader_profile not in ("baseline", "both") or (reader_profile == "baseline" and
+            any(v is not None for v in (command_buffers, reader_leaves, stack_trial))):
+        raise ValueError("invalid first-use reader profile")
     if log.count("UEFI entry reached") != 1 or case.data != FIRST_DATA:
         raise ValueError("missing clean boot or wrong terminal input")
     tool = case.name.removeprefix("sbase-")
@@ -88,7 +91,7 @@ def first_metrics(log, case, command_image, command_files=None, command_buffers=
     if (case.output, case.calls) != (output, EXPECTED[tool][1]):
         raise ValueError("inconsistent sbase expectation")
     result = DRIVER["metrics"](log, source=True, file_command=case, require_compact_stack=True,
-                               embedded=True, reader_profile="both")
+                               embedded=True, reader_profile=reader_profile)
     lines = log.splitlines()
 
     def marker(prefix, pattern):
@@ -166,7 +169,7 @@ def first_metrics(log, case, command_image, command_files=None, command_buffers=
 
 
 def first(qmp, out, root, verifier, *, case, command_image, command_files, command_buffers,
-          reader_leaves=None, stack_trial=None):
+          reader_leaves=None, stack_trial=None, reader_profile="both"):
     """No chmod, helper or output redirection precedes the first command."""
     command, capture, persisted, serial, before = DRIVER["authorize"](
         qmp, out, root, verifier, check_renamed=False, first_command=True)
@@ -175,7 +178,8 @@ def first(qmp, out, root, verifier, *, case, command_image, command_files, comma
     log = serial.read_text(errors="replace")
     if not log.startswith(before):
         raise ValueError("terminal boot changed")
-    result = first_metrics(log, case, command_image, command_files, command_buffers, reader_leaves, stack_trial)
+    result = first_metrics(log, case, command_image, command_files, command_buffers,
+                           reader_leaves, stack_trial, reader_profile)
     persisted("sample", case.data)
     persisted("old", case.program)
     with (out / "results.json").open("x") as report:

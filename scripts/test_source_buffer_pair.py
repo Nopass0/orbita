@@ -37,6 +37,68 @@ class Pair(unittest.TestCase):
         self.args.efi.write_bytes(b"heap")
         self.args.inline_efi.write_bytes(b"inline")
 
+    def test_layout_pair_verifies_both_observations_and_the_payload(self):
+        case = fixtures.SbaseFirst.case()
+        out = self.args.out
+        out.mkdir()
+        for profile in (None, "eager", "demand"):
+            complete = fixtures.SbaseFirst.log(True) if profile is None else trace("heap", profile)
+            log = "".join(line for line in complete.splitlines(True) if not line.startswith("v2-buffers:"))
+            ordinary = "".join(line for line in log.splitlines(True)
+                               if not line.startswith(("source-root:", "source-code:")))
+            observations = []
+            for policy, text, other in (("baseline", ordinary, log), ("both", log, ordinary)):
+                result = pair.SBASE["first_metrics"](text, case, True, profile, reader_profile=policy)
+                serial = out / "serial.log"
+                serial.write_text(text)
+                (out / "results.json").write_text(json.dumps(result, indent=2) + "\n")
+                fixed, sample = pair.verify(out, case, profile, policy)
+                observations.append(fixed)
+                self.assertIn("output_sha256", fixed)
+                for field in ("reader_prepare_us", "reader_run_us", "dispatch_to_entry_us",
+                              "dispatch_to_terminal_us", "enter_to_present_us"):
+                    self.assertEqual(sample[field], result[field])
+                for bad in (other, text + "source-code: pid=2 sparse_rx_bytes=4096\n",
+                            text.replace("ready_us=18400", "ready_us=18401")):
+                    serial.write_text(bad)
+                    with self.assertRaises(ValueError):
+                        pair.verify(out, case, profile, policy)
+            self.assertEqual(observations[0], observations[1])
+
+    def test_layout_boot_order_and_standard_file_policy(self):
+        self.args.layout_efi = self.args.inline_efi
+        self.args.command_files = "standard"
+        with self.assertRaises(ValueError):
+            pair.compare(self.args)
+        self.args.inline_efi = None
+        boots = []
+
+        def boot(args, exercise, *, seed, cpus):
+            args.out.mkdir(parents=True)
+            kw = exercise.keywords
+            self.assertIsNone(kw["command_buffers"])
+            self.assertIsNone(kw["command_files"])
+            layout = kw["reader_profile"]
+            self.assertEqual(args.efi, self.args.efi if layout == "baseline" else self.args.layout_efi)
+            boots.append((kw["case"], layout))
+
+        def verified(out, case, profile, policy):
+            self.assertIsNone(profile)
+            self.assertEqual(boots[-1], (case, policy))
+            return {"command": case}, dict.fromkeys(pair.intervals(pair.LAYOUTS), len(boots))
+
+        with patch.dict(pair.SBASE["DRIVER"], inspect=lambda pkg, embedded: None), \
+                patch.dict(pair.SBASE, fixture=lambda archives, tool, root, first_command: tool), \
+                patch.object(pair.gui_fixture, "run", boot), patch.object(pair, "verify", verified), \
+                patch("subprocess.run"), patch("builtins.print"):
+            pair.compare(self.args)
+        self.assertEqual(boots, [(tool, layout) for _, tool, layout in pair.schedule(pair.LAYOUTS)])
+        report = json.loads((self.args.out / "layout-pairs.json").read_text())
+        self.assertEqual(len(boots), 18)
+        for command in report["commands"].values():
+            self.assertEqual([p["both_minus_baseline"]["dispatch_to_terminal_us"]
+                              for p in command["pairs"]], [1, -1, 1])
+
     def test_live_and_complete_log_must_agree(self):
         case = fixtures.SbaseFirst.case()
         out = self.args.out
