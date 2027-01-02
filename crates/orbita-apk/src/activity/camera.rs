@@ -230,7 +230,7 @@ impl State {
                 }
             }
             (Uri, [Value::Object(i), Value::Transfer(drops::Ref::Uri)])
-                if b.selected && self.object(*i)?.kind == Node::Image =>
+                if b.selected && !self.custom_is(*i) && self.object(*i)?.kind == Node::Image =>
             {
                 self.objects[*i].drawing = None;
                 self.media_view = b.picture.as_ref().map(|_| *i);
@@ -266,7 +266,7 @@ impl State {
             (Pixel, [Value::CameraBitmap, Value::Int(x), Value::Int(y)]) => {
                 Value::Int(self.camera.photo.as_ref().ok_or(Bad)?.pixel(*x, *y)?)
             }
-            (Display, [Value::Object(i), photo]) if self.object(*i)?.kind == Node::Image => {
+            (Display, [Value::Object(i), photo]) if !self.custom_is(*i) && self.object(*i)?.kind == Node::Image => {
                 if self.media_view == Some(*i) {
                     self.media_view = None;
                 }

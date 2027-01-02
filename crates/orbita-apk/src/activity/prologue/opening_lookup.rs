@@ -3,7 +3,7 @@
 use super::*;
 
 pub(super) struct Miss {
-    spread: i32,
+    pub(super) spread: i32,
     table: u16,
     loaded: u64,
     result: Value,
@@ -42,18 +42,14 @@ impl Miss {
 }
 
 impl Formatting {
-    pub(super) fn finish_get(
+    pub(super) fn spread(
         &mut self,
         event: &mut Event<'_>,
         body: &Inherited,
         app: usize,
-        chain: &Chain,
         get: &mut linked::Active<'_>,
-        caller: &mut linked::Active<'_>,
-    ) -> Result<Miss> {
+    ) -> Result<i32> {
         let plan = body.delivery.activation.as_ref().ok_or(Bad)?;
-        let map = plan.search().ok_or(Bad)?;
-        let link = plan.dispatch.as_ref().ok_or(Bad)?;
         let key = plan.spread_key().ok_or(Bad)?;
         let input = self.computed.as_ref().ok_or(Bad)?.value;
         let mut helper = event.enter_linked(body, app, key, &[Value::Int(input)])?;
@@ -73,6 +69,22 @@ impl Formatting {
         };
         let value = get.frame.result.take().ok_or(Bad)?;
         get.frame.put(dst, value);
+        Ok(spread)
+    }
+
+    pub(super) fn finish_get(
+        &mut self,
+        event: &mut Event<'_>,
+        body: &Inherited,
+        app: usize,
+        chain: &Chain,
+        get: &mut linked::Active<'_>,
+        caller: &mut linked::Active<'_>,
+    ) -> Result<Miss> {
+        let plan = body.delivery.activation.as_ref().ok_or(Bad)?;
+        let map = plan.search().ok_or(Bad)?;
+        let link = plan.dispatch.as_ref().ok_or(Bad)?;
+        let spread = self.spread(event, body, app, get)?;
         let Op::Startup(StartupOp::ReadMember {
             dst,
             receiver,

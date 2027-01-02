@@ -53,6 +53,7 @@ pub struct Viewport {
     dp: [i32; 2],
     density: f32,
     dark: bool,
+    drawing_inset: i32,
 }
 
 impl Viewport {
@@ -68,6 +69,30 @@ impl Viewport {
             return Err(Error::Framework);
         }
         Ok(units as u16)
+    }
+
+    /// Exclude shell-owned padding from custom View coordinates without
+    /// changing Resources, orientation or the application's window metrics.
+    pub fn with_drawing_inset(mut self, inset: f32) -> Self {
+        if (0.0..=32768.).contains(&inset) {
+            self.drawing_inset = round(2. * inset);
+        }
+        self
+    }
+
+    pub(super) fn drawing_height(self) -> u16 {
+        (self.dp[1] - self.drawing_inset).clamp(1, 2048) as u16
+    }
+
+    // Custom Views observe Android pixel coordinates even if the backing
+    // store is reduced to fit the bounded native drawing surface.
+    pub(super) fn drawing_size(self, inset: i32, height: u16) -> Result<[i32; 2]> {
+        let width = (self.dp[0] - self.drawing_inset).saturating_sub(inset).max(1);
+        let size = [width, i32::from(height)].map(|n| round(n as f32 * self.density).max(1));
+        if size.iter().any(|v| *v > 16384) {
+            return Err(Error::Budget);
+        }
+        Ok(size)
     }
 
     fn action_bar_height(self) -> f32 {
@@ -96,6 +121,7 @@ impl Viewport {
             dp: dp.map(round),
             density,
             dark,
+            drawing_inset: 0,
         })
     }
 
@@ -201,17 +227,20 @@ impl Activity {
         }
     }
 
-    /// Stable size awaiting a declared callback or saved-state replacement.
+    fn handles_geometry(&self, target: Viewport) -> bool {
+        self.state.screen.configuration.is_some() && self.state.configured.is_some_and(|before| {
+            let changes = target.changes(before);
+            changes != 0 && changes & !self.state.screen.changes == 0
+        })
+    }
+
+    /// Stable size awaiting a declared callback, replacement or drawable resize.
     /// Measurement and layout alone never execute DEX.
     pub fn configuration_target(&self) -> Option<Viewport> {
         let current = self.program.viewport?;
-        let changes = current.changes(self.state.configured?);
         (!self.closed
             && self.state.resumed
-            && changes != 0
-            && (self.needs_replacement()
-                || (self.state.screen.configuration.is_some()
-                    && changes & !self.state.screen.changes == 0))
+            && (self.needs_replacement() || self.handles_geometry(current) || self.drawing_pending())
             && self.notification_request().is_none()
             && self.state.pending.is_none()
             && self.camera_request().is_none()
@@ -231,6 +260,16 @@ impl Activity {
             return Ok(true);
         }
         let mut state = self.state.clone();
+        if !self.handles_geometry(target) {
+            // No Activity callback was declared. Only dispatch the checked
+            // View.onDraw on a draft. All grant and foreground guards above,
+            // including the host's installation check, remain mandatory.
+            let mut budget = Budget::new(&state)?;
+            state.flush_view(&self.program, &mut budget)?;
+            state.configured = Some(target);
+            self.publish(state)?;
+            return Ok(true);
+        }
         let callback = state.screen.configuration.ok_or(Bad)?;
         let frame = Frame::new(
             &self.program,

@@ -32,11 +32,14 @@ impl Instance {
         Ok(record.receiver)
     }
     pub(super) fn word(&self, receiver: Value, index: usize) -> Result<u64> {
+        self.request(receiver)?.payload.word(index)
+    }
+    pub(super) fn request(&self, receiver: Value) -> Result<&Requested> {
         let record = self.record.as_ref().ok_or(Bad)?;
         if receiver != record.receiver || record.build.is_none() {
             return Err(Bad);
         }
-        record.payload.word(index)
+        Ok(record)
     }
     pub(super) fn total_calls(&self) -> usize {
         self.calls + self.build().map_or(0, |s| s.calls)
@@ -64,9 +67,13 @@ impl Instance {
         {
             return Err(Bad);
         }
-        self.build()
-            .ok_or(Bad)?
-            .validate(body, chain.map.as_ref().ok_or(Bad)?, record)
+        let build = self.build().ok_or(Bad)?;
+        let state = chain.map.as_ref().ok_or(Bad)?;
+        if let Some(call) = chain.call.as_ref().filter(|c| c.inserted()) {
+            build.validate_constructor(body, state, record)?;
+            return call.validate_insert(body, record, build.control()?);
+        }
+        build.validate(body, state, record)
     }
     pub(super) fn report(&self, body: &Inherited, out: &mut dyn core::fmt::Write) -> Result<()> {
         let plan = body.delivery.activation.as_ref().ok_or(Bad)?;

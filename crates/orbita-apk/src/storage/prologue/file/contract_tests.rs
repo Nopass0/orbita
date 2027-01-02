@@ -792,6 +792,8 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert!(!d.allows(12856,0,0,1,0));
         let config=&d.configure;
         assert_eq!((config.flag,config.locale,config.pattern,config.factory),(964,221,14074,12856));
+        assert_eq!((config.date_field,config.file_pattern,config.file_field),(958,14073,961));
+        assert_eq!(config.label(config.file_pattern).unwrap(),"dd_MM_yyyy_HH_mm_ss");
         assert_eq!(config.label(config.pattern)?,"dd_MM_yyyy_HH_mm_ss.SSS");
         assert_eq!(config.bound,Some([(4,6146,32927),(4,6146,32910),(4,3863,22324)]));
         let single=&d.singleton;
@@ -1113,6 +1115,18 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert!(!d.allows(insert,0,1,2,2));
         assert!(!d.allows((4<<16)|4165,0,1,2,1));
         assert!(!d.allows((2<<16)|4166,0,1,2,1));
+        let write=chain.write().expect("checked map writer");
+        let [put,initialize,read,node,swap,count]=write.keys();
+        assert_eq!([put,initialize,read,node,swap,count],[4166,4156,4180,4059,4133,4132].map(|id|(2<<16)|id));
+        assert!(d.allows(put,0,2,3,0));
+        assert!(!d.allows(put,0,2,3,1));
+        assert!(d.allows(initialize,0,0,1,0));
+        assert!(d.allows(node,0,0,1,0));
+        assert!(d.allows(read,0,0,1,0));
+        assert!(d.allows(swap,0,0,1,0));
+        assert!(d.allows(count,0,3,4,0xf00));
+        assert!(!d.allows(count,0,3,4,0x1000));
+        assert!(!d.allows(count,0,3,3,0xf00));
         let format_sizes=body.formatter_sizes();
         std::println!("formatter body sizes x86_64/aarch64 {format_sizes:?}");
         let cache_sizes=body.cache_constructor_sizes();

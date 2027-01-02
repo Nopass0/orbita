@@ -53,6 +53,7 @@ pub(crate) struct Delivery {
     // A parser method cannot borrow a printer transition at the same PC.
     pattern_edges: early::Edges,
     parser_edges: early::Edges,
+    write_edges: early::Edges,
 }
 impl Delivery {
     pub(crate) fn allows(
@@ -67,6 +68,9 @@ impl Delivery {
             return false;
         }
         if let Some(plan) = &self.activation {
+            if plan.write().is_some_and(|w| w.keys().contains(&id)) {
+                return self.write_edges.allows(id, entry, site, cost, writes);
+            }
             if plan
                 .parsing()
                 .is_some_and(|p| p.keys().any(|key| key == id))
@@ -117,6 +121,7 @@ impl Inherited {
                     &mut delivery.parser_edges,
                 )?;
                 chain.append_insert(&mut self.methods, &mut delivery.edges)?;
+                chain.append_write(&mut self.methods, &mut delivery.write_edges)?;
                 delivery.activation = Some(chain);
             }
         }
@@ -198,7 +203,7 @@ impl Inherited {
         }
     }
     #[cfg(all(test, any(unix, windows)))]
-    pub(crate) fn formatter_sizes(&self) -> [(usize, usize); 53] {
+    pub(crate) fn formatter_sizes(&self) -> [(usize, usize); 59] {
         core::array::from_fn(|i| Self::generated(self.methods[18 + i].as_ref().unwrap()))
     }
     #[cfg(all(test, any(unix, windows)))]
@@ -505,6 +510,7 @@ impl<'a, 'b> Cursor<'a, 'b> {
             edges,
             pattern_edges: early::Edges::default(),
             parser_edges: early::Edges::default(),
+            write_edges: early::Edges::default(),
         })
     }
 }

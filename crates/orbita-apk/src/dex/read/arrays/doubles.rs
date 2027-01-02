@@ -112,7 +112,7 @@ mod tests {
     fn sample(words: &[u16], field: Field, pool: &mut Vec<Vec<i64>>) -> Result<Field> {
         let data: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
         let mut fields = [field];
-        decode(&data, 1, &[TYPE], &[], &mut fields, pool)?;
+        decode(&data, 1, 0, &[TYPE], &[], &mut fields, pool)?;
         Ok(fields[0])
     }
 
@@ -181,6 +181,7 @@ mod tests {
             decode(
                 &bytes,
                 1,
+                0,
                 &[TYPE],
                 &[],
                 &mut [Field::Doubles(None); 2],

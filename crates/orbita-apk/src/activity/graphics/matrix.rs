@@ -8,6 +8,7 @@ const SAVES: usize = 16;
 #[derive(Clone)]
 pub(super) struct Context {
     pub(super) target: u8,
+    pub(super) view: Option<[i32; 2]>,
     pub(super) transform: Transform,
     saved: Vec<Transform>,
 }
@@ -16,6 +17,7 @@ impl Context {
     pub(super) fn new(target: u8) -> Self {
         Self {
             target,
+            view: None,
             transform: Transform::identity(),
             saved: Vec::new(),
         }

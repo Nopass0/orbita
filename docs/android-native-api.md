@@ -41,6 +41,8 @@ flowchart TD
 |---|---|---|
 | `Activity.onStart`, `onResume`, `onPause`, `onStop`, `onRestart`, `onDestroy` | Следит за видимостью экрана, снимает доступ к датчикам при уходе | [Visits и LightMeter](apk-window.md#focus-events) |
 | `onSaveInstanceState`, `onRestoreInstanceState`, `setRequestedOrientation` | Сохраняет скалярные поля, выбирает XML по размеру окна и ориентации, заменяет Activity при успехе | [Rotation, Adaptive](apk-viewport.md#recreation), [Orbit Counter](apk-orbit-counter.md). Без восстановления процесса после выгрузки |
+| `View.onDraw`, `invalidate` | Передаёт размер холста и выполняет отрисовку из DEX в родном буфере | [Sketch](apk-custom-view.md) и график [Plant Light](apk-sensors.md#plant-light) |
+| `AdapterView.OnItemSelectedListener` | Вызывает обработчик конкретного списка с его строкой, позицией и идентификатором | [Switchboard и Plant Light](apk-controls.md#spinner-listener) |
 | `Canvas`, `Paint`, `Path`, `Bitmap` | Рисует в принадлежащем приложению буфере и обновляет ImageView | [Plot и Dial](apk-canvas.md). Поддержаны ограниченные двумерные операции |
 | `getRotationMatrix`, `getOrientation`, `getInclination` | Проверяет размеры входов и возвращает направление, наклон или отказ при неустойчивом поле | [Compass](apk-sensors.md). Виртуальные акселерометр и магнитометр |
 | `Window.addFlags`, `setFlags`, `clearFlags` | Временно отменяет пассивное затемнение экрана | Только `FLAG_KEEP_SCREEN_ON` активного окна |

@@ -110,7 +110,8 @@ impl<'a> Metrics<'a> {
                         h.max(text_height(view) + 8.)
                     }
                 };
-                base + f32::from(view.padding[1] + view.padding[3])
+                base + f32::from(view.margin_top)
+                    + f32::from(view.padding[1] + view.padding[3])
                     + self.extra_per_weight * view.weight
             })
             .fold(0., f32::max)
@@ -207,6 +208,27 @@ mod tests {
             }
             if pass == 0 {
                 app.click(5).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn android_drawable_has_a_margin_outside_the_graph_and_touch_rows() {
+        let design = Design::parse(HTML, CSS).unwrap();
+        let sample = include_bytes!("../../../../../../orbita-apk/tests/sketch/Sketch.apk");
+        for width in [192., 320., 780.] {
+            let mut apk = Package::inspect(sample.to_vec()).unwrap();
+            apk.set_viewport(orbita_apk::Viewport::from_window(width, 640., 2., true));
+            apk.set_drawing_font(crate::gfx::text::ONEST_TTF);
+            let app = apk.launch().unwrap();
+            let views = app.views();
+            assert!(app.is_custom_view(views[2].identity()));
+            for height in [120., 320., 580., 1040.] {
+                let (metrics, total) = Metrics::measure(design, &app, height, None);
+                assert_eq!(metrics.row(&views[2..3]), 162.);
+                assert_eq!(views[2].margin_top, 12);
+                assert!(metrics.row(&views[3..4]) >= design.compact_height);
+                assert!(total >= 162. + 3. * design.compact_height);
             }
         }
     }

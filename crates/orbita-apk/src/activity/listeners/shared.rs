@@ -45,19 +45,7 @@ impl State {
             return Err(Bad);
         }
         if let Some(task) = self.shared_tasks.iter().find(|t| t.init == init) {
-            task.runnable(p, self)?;
-            // Within one event, a repeated read must compare equal even
-            // when the receiver was supplied by the queue's dispatcher.
-            let slot = if let Some(index) = budget.handlers.iter().position(|h| {
-                h.bound
-                    .as_ref()
-                    .is_some_and(|bound| Arc::ptr_eq(bound, task))
-            }) {
-                Value::Listener(u8::try_from(index).map_err(|_| Bad)?)
-            } else {
-                budget.listener_slot(init, Some(Arc::clone(task)))?
-            };
-            frame.put(register, slot);
+            frame.put(register, budget.task_receiver(p, self, task)?);
             return Ok(None);
         }
         if self.shared_tasks.len() >= MAX_HANDLERS {

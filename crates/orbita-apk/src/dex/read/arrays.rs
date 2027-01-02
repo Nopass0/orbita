@@ -14,6 +14,7 @@ enum Constant {
 pub(super) fn decode(
     words: &[u8],
     registers: usize,
+    outs: usize,
     types: &[&str],
     strings: &[String],
     fields: &mut [Field],
@@ -86,6 +87,42 @@ pub(super) fn decode(
                 pending.resize(size, None);
                 regs[reg(dst & 15)?] = Some(Constant::Array);
             }
+            0x24 | 0x25 if pending.is_empty() => {
+                // D8 can construct short String[] constants in a single
+                // filled-new-array instruction. Read operands before
+                // move-result-object, which may overwrite an input.
+                let ranged = op & 255 == 0x25;
+                let count = if ranged { dst } else { dst >> 4 };
+                let ty = next(&mut at)?;
+                let encoded = next(&mut at)?;
+                if !(1..=5).contains(&count)
+                    || count > outs
+                    || types.get(ty).copied() != Some(STRING_ARRAY)
+                    || arrays.len() >= 4
+                {
+                    return Err(Bad);
+                }
+                let packed = encoded | ((dst & 15) << 16);
+                if !ranged && packed >> (4 * count) != 0 {
+                    return Err(Bad);
+                }
+                for i in 0..count {
+                    let register = if ranged {
+                        encoded + i
+                    } else {
+                        (packed >> (4 * i)) & 15
+                    };
+                    let Some(Constant::Label(label)) = regs[reg(register)?] else {
+                        return Err(Bad);
+                    };
+                    pending.push(Some(label));
+                }
+                let result = next(&mut at)?;
+                if result & 255 != 0x0c {
+                    return Err(Bad);
+                }
+                regs[reg(result >> 8)?] = Some(Constant::Array);
+            }
             0x4d => {
                 let pair = next(&mut at)?;
                 let (
@@ -131,6 +168,7 @@ mod tests {
         decode(
             &data,
             3,
+            0,
             &[STRING_ARRAY],
             &[String::from("Harbour")],
             &mut [field],
@@ -162,6 +200,47 @@ mod tests {
             let mut changed = DATA.to_vec();
             changed[pos] = value;
             assert!(sample(&changed, pending).is_err());
+        }
+    }
+
+    #[test]
+    fn filled_literal_requires_exact_registers_string_type_and_single_publication() {
+        let check = |words: &[u16], outs, ty| {
+            let data: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+            decode(
+                &data,
+                3,
+                outs,
+                &[ty],
+                &["A".into(), "B".into(), "C".into()],
+                &mut [Field::Strings(None)],
+                &mut Vec::new(),
+            )
+        };
+        let words = [
+            0x001a, 0, 0x011a, 1, 0x021a, 2, 0x3024, 0, 0x0102, 0x000c, 0x0069, 0, 0x000e,
+        ];
+        assert_eq!(check(&words, 3, STRING_ARRAY).unwrap(), [[2, 0, 1]]);
+        let mut ranged = words;
+        ranged[6] = 0x0325;
+        ranged[8] = 0;
+        assert_eq!(check(&ranged, 3, STRING_ARRAY).unwrap(), [[0, 1, 2]]);
+        ranged[8] = 1;
+        assert!(check(&ranged, 3, STRING_ARRAY).is_err());
+        assert!(check(&words, 2, STRING_ARRAY).is_err());
+        assert!(check(&words, 3, "[D").is_err());
+        for (at, value) in [
+            (6, 0x6024),
+            (6, 0x3124),
+            (8, 0x0302),
+            (9, 0x000a),
+            (9, 0x030c),
+            (10, 0x0169),
+            (11, 1),
+        ] {
+            let mut bad = words;
+            bad[at] = value;
+            assert!(check(&bad, 3, STRING_ARRAY).is_err());
         }
     }
 

@@ -368,6 +368,7 @@ impl State {
             clocks: Default::default(),
             groups: Default::default(),
             regex: Default::default(),
+            custom_view: None,
             graphics: Default::default(),
             provider: p.provider.as_ref().map(|provider| {
                 if running.is_some() {
@@ -441,6 +442,7 @@ impl State {
             created: false,
             resumed: false,
             keep_screen_on: false,
+            brightness: Default::default(),
         })
     }
 

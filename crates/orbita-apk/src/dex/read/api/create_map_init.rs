@@ -13,6 +13,9 @@ mod layout;
 #[path = "create_map_lookup.rs"]
 mod search;
 pub(crate) use search::Lookup;
+#[path = "create_map_write.rs"]
+mod write;
+pub(crate) use write::Write;
 const RUNTIME: &str = "Ljava/lang/Runtime;";
 const STREAM: &str = "Ljava/io/ObjectStreamField;";
 const SERIES: &str = "[Ljava/io/ObjectStreamField;";
@@ -45,6 +48,7 @@ pub(crate) struct Link {
     pub layout: layout::Layout,
     pub build: Option<ctor::Plan>,
     pub search: Option<Lookup>,
+    pub write: Option<alloc::boxed::Box<Write>>,
     pub labels: BTreeMap<u16, String>,
     pub initial: BTreeMap<u16, StaticValue>,
     owners: BTreeMap<u16, String>,
@@ -74,6 +78,9 @@ impl Link {
         self.layout.validate(self)?;
         if let Some(search) = &self.search {
             search.validate(self, definition.0)?;
+        }
+        if let Some(write) = &self.write {
+            write.validate(loader, self)?;
         }
         if let Some(plan) = &self.build {
             plan.validate(loader, definition.0, self)?
@@ -146,17 +153,27 @@ impl<'a, 'b: 'a, 'c> Decoder<'a, 'b, 'c> {
         method: &DexMethod,
         shape: (usize, usize, usize, usize),
     ) -> Result<Self> {
+        Self::stream(symbols, class, method, shape, 0, 0)
+    }
+    fn stream(
+        symbols: &'a mut Symbols<'b, 'c>,
+        class: &DexClass,
+        method: &DexMethod,
+        shape: (usize, usize, usize, usize),
+        handlers: usize,
+        trailer: usize,
+    ) -> Result<Self> {
         let (registers, params, outs, units) = shape;
         let d = symbols.d;
         let at = method.code_offset.ok_or(Bad)?;
-        let end = at + 16 + 2 * units;
+        let end = at + 16 + 2 * units + trailer;
         if at % 4 != 0
             || method.code_units != units
             || d.word(at + 12)? != units
             || d.u16(at)? != registers
             || d.u16(at + 2)? != params
             || d.u16(at + 4)? != outs
-            || d.u16(at + 6)? != 0
+            || d.u16(at + 6)? != handlers
             || class.methods.iter().any(|m| {
                 m.id != method.id
                     && m.code_offset
@@ -638,8 +655,9 @@ pub(super) fn link(
     } else {
         None
     };
-    let link = Link {
+    let mut link = Link {
         search,
+        write: None,
         build,
         runtime,
         processors,
@@ -672,5 +690,9 @@ pub(super) fn link(
             .collect(),
     };
     link.layout.validate(&link)?;
+    if let Ok(write) = write::link(c.symbols, class, &map_record, &link) {
+        link.owners.insert(write.tree.0, write.tree.1.clone());
+        link.write = Some(alloc::boxed::Box::new(write));
+    }
     Ok(link)
 }

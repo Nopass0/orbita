@@ -1076,7 +1076,8 @@ fn panels_screen_inflates_the_private_store_and_enforces_page_handles() {
     drop(b);
     let spinner = rows[5].object;
     let second = s.object(spinner).unwrap().children[1];
-    assert!(s.list_click(&p, second).is_err());
+    let mut budget = Budget::new(&s).unwrap();
+    assert!(s.list_click(&p, second, &mut budget).is_err());
     s.objects[spinner].expanded = true;
     let opened = s.visible(&p).unwrap().0;
     assert_eq!(opened[7].text, "Large");
@@ -1084,7 +1085,7 @@ fn panels_screen_inflates_the_private_store_and_enforces_page_handles() {
     let mut b = Budget::new(&s).unwrap();
     b.gesture = true;
     assert!(s.save_setting(&p, second, &mut b).is_err());
-    assert!(s.list_click(&p, second).unwrap().is_none());
+    assert!(s.list_click(&p, second, &mut b).unwrap().is_none());
     s.save_setting(&p, second, &mut b).unwrap();
     let closed = s.visible(&p).unwrap().0;
     assert_eq!(closed.len(), 6);

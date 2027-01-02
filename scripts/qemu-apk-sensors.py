@@ -399,11 +399,11 @@ COMPASS_OPEN = ((8, 10), (42, 49), (11, 18), (56, 67))
 COMPASS_STEPS = (((55, 65), (55, 66), (23, 30)), ((54, 65), (54, 66), (22, 30)))
 COMPASS_STOP = (9, 9)
 COMPASS_PLAN = (
-    ("north", "0 400 0", 0, 0, 154, 97),
-    ("west", "250 0 -250", 270, -45, 171, 114),
-    ("east", "-250 0 250", 90, 45, 164, 106),
-    ("pole", "0 0 500", None, None, 103, 0),
-    ("returned", "0 400 0", 0, 0, 154, 97),
+    ("north", "0 400 0", 0, 0, 152, 95),
+    ("west", "250 0 -250", 270, -45, 169, 112),
+    ("east", "-250 0 250", 90, 45, 162, 105),
+    ("pole", "0 0 500", None, None, 101, 0),
+    ("returned", "0 400 0", 0, 0, 152, 95),
 )
 
 
@@ -423,11 +423,11 @@ def compass_rows(frame, first, second):
     if len(frame) != 480 * 1040 * 3:
         return None
     masks = []
-    for y, expected in ((470, first), (516, second), (570, 36)):
+    for y, expected in ((470, first), (516, second), (570, 38)):
         sample = trace.glyphs(frame, y, text_view=y != 570)
         if expected == 0 and sample is None:
             masks.append(None)
-        elif sample is None or abs(sample[0] - expected) > 8:
+        elif sample is None or abs(sample[0] - expected) > 2:
             return None
         else:
             masks.append(sample[1])
@@ -464,7 +464,7 @@ def compass(phone, read, wait, expected, *, arm, hub):
         def ready(frame):
             records = trace.events(serial(), arm)
             # Wait through another acceleration and magnetic pair before
-            # accepting a change, even if one width overlaps a neighbour.
+            # accepting a change, independently of what the screen shows.
             if hub.count <= before or len(records) < 4 + previous + 2:
                 return False
             rows = compass_rows(frame, first, second)
@@ -481,7 +481,7 @@ def compass(phone, read, wait, expected, *, arm, hub):
         measurements.append({"frame": name, "degrees": angle, "inclination": dip,
                              "callbacks": previous + 2})
     trace.tap(phone, 405, 570, 2)
-    stopped = phone.frame("stop", lambda f: compass_rows(f, 64, 0) is not None)
+    stopped = phone.frame("stop", lambda f: compass_rows(f, 62, 0) is not None)
     events = inspect(stopped=True)
     before = hub.count
     trace.require(hub.update("magnetic 0 -400 0"), "stopped sensor update rejected")

@@ -12,6 +12,7 @@ pub(super) struct Definition {
     pub relocated: bool,
     pub kind: ListenerKind,
     pub init: Option<usize>,
+    pub parent: Option<usize>,
     shared: Option<shared::Static>,
     pub click: Option<usize>,
     pub fields: usize,
@@ -46,6 +47,7 @@ impl Definition {
             relocated,
             kind,
             init: None,
+            parent: None,
             shared: None,
             click: None,
             fields: 0,
@@ -66,6 +68,14 @@ impl Definition {
                     && self.init.replace(id).is_none() =>
             {
                 Ok(Call::ListenerInit(id))
+            }
+            "onItemSelected"
+                if self.kind == ListenerKind::Selection
+                    && proto.descriptor == ITEM_HANDLER
+                    && matches!(access, 1 | 0x11)
+                    && self.click.replace(id).is_none() =>
+            {
+                Ok(Call::Initializer)
             }
             "onPreferenceClick"
                 if self.kind == ListenerKind::Preference
@@ -98,22 +108,40 @@ impl Definition {
 
     pub fn constructor(&self, ops: &[Op], registers: usize, params: usize) -> Result<Listener> {
         let receiver = u8::try_from(registers.checked_sub(params).ok_or(Bad)?).map_err(|_| Bad)?;
+        let bridge = self.kind == ListenerKind::Selection
+            && self.parent.is_some()
+            && ops.len() == self.fields + 3;
         if params != self.fields + 1
             || self.fields > 4
-            || ops.len() != self.fields + 2
+            || ops.len() != self.fields + 2 + usize::from(bridge)
             || !matches!(ops.last(), Some(Op::Return(None)))
         {
             return Err(Bad);
         }
         let mut captures = Vec::with_capacity(self.fields);
         let mut base = false;
+        let mut marker = None;
         for op in &ops[..ops.len() - 1] {
             match *op {
+                // D8 passes a null marker to the checked, empty forwarding
+                // constructor. A capture cannot be read after overwriting it.
+                Op::Const(r, 0) if bridge && !base && marker.is_none()
+                    && r != receiver && captures.len() == self.fields =>
+                {
+                    marker = Some(r);
+                }
+                Op::Invoke {
+                    target: Call::ObjectInit,
+                    argc: 2,
+                    args,
+                } if bridge && !base && args[0] == receiver && Some(args[1]) == marker => {
+                    base = true;
+                }
                 Op::Invoke {
                     target: Call::ObjectInit,
                     argc: 1,
                     args,
-                } if args[0] == receiver && !base => base = true,
+                } if args[0] == receiver && !bridge && !base => base = true,
                 Op::Field {
                     store: true,
                     actor,
@@ -151,12 +179,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn selection_bridge_requires_the_exact_null_marker_after_capture() {
+        let mut def = Definition::new(1, false, ListenerKind::Selection);
+        def.init = Some(1);
+        def.parent = Some(2);
+        def.fields = 1;
+        def.click = Some(4);
+        let mut ops = [
+            Op::Field { store: true, actor: 0, field: 2, register: 1 },
+            Op::Const(1, 0),
+            Op::Invoke { target: Call::ObjectInit, argc: 2, args: [0, 1, 0, 0, 0] },
+            Op::Return(None),
+        ];
+        let pass = def.constructor(&ops, 2, 2).unwrap();
+        assert_eq!(pass.captures, [(2, 1)]);
+        for wrong in [Op::Const(1, 7), Op::Const(0, 0)] {
+            ops[1] = wrong;
+            assert!(def.constructor(&ops, 2, 2).is_err());
+        }
+        ops[1] = Op::Const(1, 0);
+        ops.swap(0, 1);
+        assert!(def.constructor(&ops, 2, 2).is_err());
+        ops.swap(0, 1);
+        def.parent = None;
+        assert!(def.constructor(&ops, 2, 2).is_err());
+    }
+
+    #[test]
     fn only_matching_immutable_capture_projections_are_accepted() {
         let def = Definition {
             owner: 1,
             relocated: false,
             kind: ListenerKind::Activity,
             init: Some(3),
+            parent: None,
             shared: None,
             click: Some(4),
             fields: 2,

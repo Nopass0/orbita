@@ -19,6 +19,13 @@
 использует изменяемый `RectF`, рисует дугу по часовой стрелке и передаёт
 в `drawText` только диапазон символов с процентами.
 
+[Sketch.apk](../crates/orbita-apk/tests/sketch/Sketch.apk) создаёт
+[собственный подкласс View](../crates/orbita-apk/tests/sketch/TraceView.java).
+Его метод `onDraw(Canvas)` получает холст от системы, а `invalidate()`
+запрашивает новый кадр. [Описание профиля View](apk-custom-view.md)
+показывает, как проверяются получатель, вызов родительского метода,
+поддерживаемые операции и границы перерисовки.
+
 ```mermaid
 flowchart TD
     A["Код DEX из подписанного APK"] --> B["Проверить тип, метод, сигнатуру и регистры"]
@@ -139,6 +146,22 @@ python3 -B scripts/qemu-apk-plot.py --compare target/arm-plot target/x86-plot
 
 Для собственной сборки выполните
 `python3 scripts/build-android-example.py --plot --tools /путь/к/инструментам`
-или замените `--plot` на `--dial`. По умолчанию создаётся `target/Plot.apk`
-или `target/Dial.apk` с новым тестовым сертификатом.
+или замените `--plot` на `--dial` или `--sketch`. По умолчанию в каталоге
+`target` создаётся пакет с именем примера и новым тестовым сертификатом.
 Сценарий QEMU сверяет хеш именно подписанного пакета из репозитория.
+Для Dial используйте [проверку шкал](../scripts/qemu-apk-dial.py)
+с теми же аргументами и отдельными каталогами для результатов. Эта проверка
+сопоставляет положение дуги и заполнение полосы в каждом кадре.
+
+```sh
+python3 -B scripts/qemu-apk-dial.py --arm --ram 768 \
+  --image "$ARM_IMAGE" --verifier "$VERIFIER" --out target/arm-dial
+python3 -B scripts/qemu-apk-dial.py --efi "$PHONE_EFI" --pkg "$EMPTY_IMG" \
+  --verifier "$VERIFIER" --out target/x86-dial
+python3 -B scripts/qemu-apk-dial.py --compare target/arm-dial target/x86-dial
+```
+
+В проверке Dial на экране 480×1040 переключение с 25% на 75% изменило
+4421 пиксель из 53 550. Оба гостя выполнили одинаковые четыре события.
+После второго нажатия все пиксели в границах изображения вернулись
+к исходным значениям. Кадры обеих архитектур в этих границах совпали.

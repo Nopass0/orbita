@@ -33,6 +33,7 @@ EXAMPLES = {
     "rotation": ("Rotation", "RotationActivity"),
     "visits": ("Visits", "VisitsActivity"),
     "mainqueue": ("MainQueue", "MainQueueActivity"),
+    "sunset": ("Sunset", "SunsetActivity"),
     "sharedqueue": ("SharedQueue", "SharedQueueActivity"),
     "measure": ("Measure", "MeasureActivity"),
     "detached": ("Detached", "DetachedActivity"),
@@ -75,6 +76,7 @@ EXAMPLES = {
     "words": ("Words", "WordsActivity"),
     "basket": ("Basket", "BasketActivity"),
     "jot": ("Jot", "JotActivity"),
+    "switchboard": ("Switchboard", "SwitchboardActivity"),
     "picker": ("Picker", "PickerActivity"),
     "levels": ("Levels", "LevelsActivity"),
     "survey": ("Survey", "SurveyActivity"),
@@ -91,6 +93,7 @@ EXAMPLES = {
     "gauge": ("Gauge", "GaugeActivity"),
     "plot": ("Plot", "PlotActivity"),
     "dial": ("Dial", "DialActivity"),
+    "sketch": ("Sketch", "SketchActivity"),
     "album": ("Album", "AlbumActivity"),
     "pad": ("Pad", "PadActivity"),
     "preview": ("Preview", "PreviewActivity"),
@@ -203,6 +206,8 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
         if non_final_ids or constant_ids:
             link.append("--non-final-ids")
         classes = [source / f"{name}.java"]
+        if example == "sketch":
+            classes.append(source / "TraceView.java")
         if example == "sharedqueue":
             classes.append(source / "SharedQueueApplication.java")
         if example in {"capture", "leaf", "byline", "voyage"}:
@@ -301,12 +306,14 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
         compiler = (shutil.which("javac"),) if shutil.which("javac") else (
             "java", "-m", "jdk.compiler/com.sun.tools.javac.Main")
         # Java 17 preserves private lambda bodies behind D8's static bridges.
-        level = "17" if example == "pulse" else "8"
+        level = "17" if example in {"pulse", "switchboard"} else "8"
         run(*compiler, "-proc:none", "-source", level, "-target", level, "-Xlint:-options", "-g:none",
             "-classpath", android_classpath(tools, example), "-d", root, *classes)
         classes_dir = root / "dev/orbita" / source.name
-        dex_classes = (sorted(classes_dir.glob("*.class")) if example in {"mainqueue", "tally", "epoch", "origin", "intervals", "blocks", "pnginfo", "basket", "jot", "fares", "web", "visits", "pending", "pin", "relay", "viewport", "charge", "envelope", "application", "launchcount", "apkpaths", "bootslots", "sessionowner", "typenames", "classpath", "classlinks", "inherited", "defaults", "logbook", "notesize"}
+        dex_classes = (sorted(classes_dir.glob("*.class")) if example in {"switchboard", "mainqueue", "sunset", "tally", "epoch", "origin", "intervals", "blocks", "pnginfo", "basket", "jot", "fares", "web", "visits", "pending", "pin", "relay", "viewport", "charge", "envelope", "application", "launchcount", "apkpaths", "bootslots", "sessionowner", "typenames", "classpath", "classlinks", "inherited", "defaults", "logbook", "notesize"}
                        else [classes_dir / f"{name}.class"])
+        if example == "sketch":
+            dex_classes.append(classes_dir / "TraceView.class")
         if example in {"capture", "leaf", "byline", "voyage"}:
             dex_classes.append(root / "actions/Open.class")
         if example in {"fragment", "args", "caption", "fields", "toolbar", "folio", "leaf", "byline"}:
@@ -439,6 +446,8 @@ if __name__ == "__main__":
                          help="sample system clocks in a private provider class initializer")
     samples.add_argument("--origin", action="store_const", dest="example", const="origin",
                          help="validate a private authority before attaching the provider")
+    samples.add_argument("--sunset", action="store_const", dest="example", const="sunset",
+                         help="cancel a persistent Runnable and restore this window's brightness")
     samples.add_argument("--main-queue", action="store_const", dest="example", const="mainqueue",
                          help="verify main-thread Handler ordering, cancellation and delayed delivery")
     samples.add_argument("--shared-queue", action="store_const", dest="example", const="sharedqueue",
@@ -573,6 +582,8 @@ if __name__ == "__main__":
                          help="compile Survey with RadioGroup and a two-state button")
     samples.add_argument("--levels", action="store_const", dest="example", const="levels",
                          help="compile Levels with SeekBar callbacks and a progress bar")
+    samples.add_argument("--switchboard", action="store_const", dest="example", const="switchboard",
+                         help="compile two independently bound Spinner callbacks")
     samples.add_argument("--picker", action="store_const", dest="example", const="picker",
                          help="compile Places with auto-completion, a spinner and a grid")
     samples.add_argument("--fares", action="store_const", dest="example", const="fares",
@@ -635,6 +646,8 @@ if __name__ == "__main__":
                          help="compile a hardware button and KeyEvent callback example")
     samples.add_argument("--album", action="store_const", dest="example", const="album",
                          help="build the chooser example for photos, camera and a web link")
+    samples.add_argument("--sketch", action="store_const", dest="example", const="sketch",
+                         help="compile a custom Android View with a scrolling Canvas chart")
     samples.add_argument("--dial", action="store_const", dest="example", const="dial",
                          help="compile a Canvas progress dial with RectF, arcs and text ranges")
     samples.add_argument("--plot", action="store_const", dest="example", const="plot",

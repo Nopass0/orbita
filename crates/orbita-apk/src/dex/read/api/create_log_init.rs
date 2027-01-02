@@ -10,6 +10,9 @@ pub(crate) struct Link {
     pub flag: u16,
     pub locale: u16,
     pub pattern: u16,
+    pub date_field: u16,
+    pub file_pattern: u16,
+    pub file_field: u16,
     pub factory: usize,
     pub bound: Option<[Definition; 3]>,
     pub(super) imports: [Import; 3],
@@ -230,7 +233,7 @@ impl Cursor<'_, '_> {
         c.end_void()?;
         c.target(unset)?;
         let (_, locale, pattern, precise, factory) = c.formatter(logging)?;
-        let (formatter, second, _, short, other) = c.formatter(logging)?;
+        let (formatter, second, file_pattern, short, other) = c.formatter(logging)?;
         if factory != other || locale != second || precise == short {
             return Err(Bad);
         }
@@ -330,6 +333,9 @@ impl Cursor<'_, '_> {
                 flag,
                 locale,
                 pattern,
+                date_field: precise,
+                file_pattern,
+                file_field: short,
                 factory: usize::from(factory.method),
                 bound: None,
                 imports,

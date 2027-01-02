@@ -31,6 +31,14 @@ pub(super) struct Compiler<'a> {
     pub widths: &'a [Widths],
 }
 impl Compiler<'_> {
+    // A checked constructor target exists only in the DEX that declared
+    // this class. A similarly named external type has no such target.
+    fn is_custom_view(&self, owner: usize) -> bool {
+        self.methods.iter().zip(self.targets).any(|(method, target)| {
+            method.class == owner && matches!(target.call, Call::CustomView(ViewCall::Init(_)))
+        })
+    }
+
     fn reg(&self, n: u16) -> Result<u8> {
         if n >= u16::from(self.registers) {
             return Err(Bad);
@@ -142,9 +150,16 @@ impl Compiler<'_> {
                 0x04 => long(Long::Move(x()?, y()?))?,
                 0x05 => long(Long::Move(a()?, self.reg(take()?)?))?,
                 0x06 if high == 0 => long(Long::Move(self.reg(take()?)?, self.reg(take()?)?))?,
+                0x0c if matches!(
+                    ops.last(),
+                    Some(Op::Invoke { target: Call::SelectedPosition | Call::SpinnerCount, .. })
+                ) => return Err(Bad),
                 0x0a | 0x0c if matches!(
                     ops.last(), Some(Op::Invoke { target: Call::Window(op), .. })
                     if (*op == WindowOp::Get) != (code == 0x0c)
+                ) => return Err(Bad),
+                0x0a if matches!(
+                    ops.last(), Some(Op::Invoke { target: Call::GetWindowAttributes, .. })
                 ) => return Err(Bad),
                 0x0a | 0x0c if matches!(
                     ops.last(), Some(Op::Invoke { target: Call::Regex(op), .. })
@@ -156,7 +171,8 @@ impl Compiler<'_> {
                 ) => return Err(Bad),
                 0x0c if matches!(
                     ops.last(), Some(Op::Invoke {
-                        target: Call::Camera(CameraOp::Width | CameraOp::Height | CameraOp::Pixel), ..
+                        target: Call::Camera(CameraOp::Width | CameraOp::Height | CameraOp::Pixel)
+                            | Call::CustomView(ViewCall::Width | ViewCall::Height), ..
                     })
                 ) => return Err(Bad),
                 0x0a | 0x0c if matches!(
@@ -452,6 +468,8 @@ impl Compiler<'_> {
                         Op::PackageCast(a()?)
                     } else if target == camera::BITMAP {
                         Op::BitmapCast(a()?)
+                    } else if !_startup && self.is_custom_view(usize::from(index)) {
+                        Op::CustomCast(a()?)
                     } else if let Some(kind) = Graphic::class(target) {
                         Op::GraphicCast(a()?, kind)
                     } else if let Some(kind) = Component::from_class(target) {
@@ -580,6 +598,8 @@ impl Compiler<'_> {
                         Op::NewDownload(a()?)
                     } else if ty == java_uri::CLASS {
                         Op::NewJavaUri(a()?)
+                    } else if !_startup && self.is_custom_view(index) {
+                        Op::NewCustomView(a()?)
                     } else if let Some(kind) = Graphic::class(ty) {
                         if kind == Graphic::Bitmap {
                             return Err(Bad);
@@ -616,7 +636,6 @@ impl Compiler<'_> {
                                 | Node::List
                                 | Node::Grid
                                 | Node::Auto
-                                | Node::Spinner
                                 | Node::Progress
                                 | Node::Radio
                                 | Node::RadioGroup
@@ -782,6 +801,11 @@ impl Compiler<'_> {
                             }
                         }
                         (0x60, Field::Static(n)) => Op::Const(a()?, *n),
+                        (0x61, Field::StaticLong(bits))
+                            if self.field_owners.get(usize::from(index)) == Some(&self.owner) =>
+                        {
+                            long(Long::Const(a()?, *bits))?
+                        }
                         (0x63, Field::StaticBoolean(n)) => Op::Const(a()?, i32::from(*n)),
                         (0x62, Field::Strings(Some(slot))) => Op::StaticArray(a()?, *slot),
                         (0x62, Field::Doubles(Some(slot)))
@@ -879,7 +903,22 @@ impl Compiler<'_> {
                         return Err(Error::Framework);
                     }
                     let ty = self.fields.get(usize::from(field)).ok_or(Bad)?;
-                    if let Field::GraphicMember(member) = *ty {
+                    if *ty == Field::LayoutTopMargin {
+                        if !matches!(code, 0x52 | 0x59) {
+                            return Err(Bad);
+                        }
+                        Op::LayoutTopMargin { reg: x()?, actor: y()?, write: code == 0x59 }
+                    } else if *ty == Field::WindowBrightness {
+                        if !matches!(code, 0x52 | 0x59) {
+                            return Err(Bad);
+                        }
+                        Op::Field {
+                            store: code == 0x59,
+                            register: x()?,
+                            actor: y()?,
+                            field,
+                        }
+                    } else if let Field::GraphicMember(member) = *ty {
                         if !matches!(code, 0x52 | 0x59) {
                             return Err(Bad);
                         }
@@ -946,6 +985,7 @@ impl Compiler<'_> {
                             || matches!(
                                 ty,
                                 Field::Static(_)
+                                    | Field::StaticLong(_)
                                     | Field::MemberLong(..)
                                     | Field::ProviderRecord(_)
                                     | Field::ProviderFlag
@@ -1031,6 +1071,16 @@ impl Compiler<'_> {
                     } else {
                         let m = self.methods.get(usize::from(method)).ok_or(Bad)?;
                         let target = *lookup_target(method)?;
+                        if target.call == Call::ObjectInit {
+                            let base = self.listeners.get(&self.owner).and_then(|h| h.parent);
+                            if let Some(class) = base {
+                                if m.class != class || self.listeners[&self.owner].init != Some(self.method) {
+                                    return Err(Error::Framework);
+                                }
+                            } else if self.types.get(m.class) != Some(&"Ljava/lang/Object;") {
+                                return Err(Error::Framework);
+                            }
+                        }
                         // Only public framework UI operations in the callback.
                         // Object.<init> belongs exclusively to the constructor.
                         if let Some(handler) = relocated
@@ -1148,7 +1198,11 @@ impl Compiler<'_> {
                             | FileOp::IsDirectory,
                         ) => !matches!(code, 0x6e | 0x74),
                         Call::Fragment(op) => !op.accepts(code),
-                        Call::Window(_) | Call::Sensor(_) | Call::IntegerValue => !matches!(code, 0x6e | 0x74),
+                        Call::SelectPosition | Call::SelectedPosition | Call::SpinnerCount
+                        | Call::OnSelected | Call::Window(_) | Call::Sensor(_) | Call::IntegerValue
+                        | Call::SetAllCaps | Call::GetWindowAttributes | Call::SetWindowAttributes => {
+                            !matches!(code, 0x6e | 0x74)
+                        }
                         Call::ProviderContext => !matches!(code, 0x6e | 0x74),
                         Call::BasePhase(_) | Call::FactorySuper(_) | Call::ProviderAttach => {
                             !matches!(code, 0x6f | 0x75)
@@ -1162,6 +1216,7 @@ impl Compiler<'_> {
                                 !matches!(code, 0x6e | 0x74)
                             }
                         }
+                        Call::CustomView(op) => !op.accepts(code),
                         Call::Drawing(op) => !op.accepts(code),
                         Call::Camera(CameraOp::Display | CameraOp::Width | CameraOp::Height | CameraOp::Pixel) => {
                             !matches!(code, 0x6e | 0x74)
@@ -3214,6 +3269,12 @@ mod tests {
         }
         for opcode in [0x3052, 0x3054, 0x3055, 0x3059, 0x305b, 0x305c, 0x0062] {
             assert!(field(opcode, Field::Wide, 0).is_err());
+        }
+        let constant = Field::StaticLong(i64::MIN);
+        assert!(matches!(field(0x61, constant, 0).unwrap()[0], Op::Long(Long::Const(0, i64::MIN))));
+        assert!(field(0x61, constant, 1).is_err());
+        for bad in [0x0361, 0x60, 0x62, 0x68, 0x52, 0x54, 0x53, 0x5a, 0x5b] {
+            assert!(field(bad, constant, 0).is_err());
         }
         let literal = Field::Doubles(Some(1));
         assert!(matches!(field(0x0062, literal, 0).unwrap()[0], Op::StaticDoubles(0, 1)));

@@ -27,7 +27,7 @@ impl Payload {
         }
         Ok(count)
     }
-    fn offset(index: usize, count: usize) -> Result<i64> {
+    pub(crate) fn offset(index: usize, count: usize) -> Result<i64> {
         if index >= count || count > 64 {
             return Err(Bad);
         }
@@ -46,6 +46,37 @@ impl Payload {
     pub(crate) fn word(&self, index: usize) -> Result<u64> {
         let offset = Self::offset(index, self.count()?)?;
         Ok(self.slot(offset)?.load(Ordering::Acquire))
+    }
+    // An offset supplied by the DEX is a byte displacement in this
+    // payload. Resolve it again from the independently verified field or
+    // array index. Even a valid adjacent displacement is not sufficient.
+    pub(crate) fn load_at(&self, index: usize, offset: i64) -> Result<u64> {
+        if offset != Self::offset(index, self.count()?)? {
+            return Err(Bad);
+        }
+        Ok(self.slot(offset)?.load(Ordering::Acquire))
+    }
+    pub(crate) fn compare_at(
+        &self,
+        index: usize,
+        offset: i64,
+        before: u64,
+        after: u64,
+    ) -> Result<bool> {
+        if offset != Self::offset(index, self.count()?)? {
+            return Err(Bad);
+        }
+        Ok(self
+            .slot(offset)?
+            .compare_exchange(before, after, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok())
+    }
+    pub(crate) fn replace_word(&self, index: usize, before: u64, after: u64) -> Result<()> {
+        let offset = Self::offset(index, self.count()?)?;
+        if !self.compare_at(index, offset, before, after)? {
+            return Err(Bad);
+        }
+        Ok(())
     }
     pub(crate) fn initialize_int(&self, offset: i64, value: i32) -> Result<()> {
         self.slot(offset)?
@@ -281,6 +312,31 @@ mod tests {
         assert_eq!(b.word(7), Ok(0));
         assert!(a.word(10).is_err());
         assert!(a.word(usize::MAX).is_err());
+    }
+    #[test]
+    fn atomic_slot_is_bound_to_both_instance_and_field() {
+        let a = Payload::new(4).unwrap();
+        let b = Payload::new(4).unwrap();
+        assert!(a.compare_at(1, 16, 0, 99).unwrap());
+        assert_eq!(a.load_at(1, 16), Ok(99));
+        assert!(!a.compare_at(1, 16, 0, 77).unwrap());
+        assert!(a.replace_word(1, 77, 0).is_err());
+        for (index, offset) in [
+            (0, 16),
+            (2, 16),
+            (1, 15),
+            (1, 17),
+            (1, -1),
+            (4, 40),
+            (usize::MAX, i64::MAX),
+        ] {
+            assert!(a.compare_at(index, offset, 99, 77).is_err());
+            assert!(a.load_at(index, offset).is_err());
+        }
+        assert_eq!(a.word(1), Ok(99));
+        assert!(b.empty().unwrap());
+        a.replace_word(1, 99, u64::MAX).unwrap();
+        assert_eq!(a.load_at(1, 16), Ok(u64::MAX));
     }
     #[test]
     fn offsets_resolve_only_complete_current_payload_slots() {

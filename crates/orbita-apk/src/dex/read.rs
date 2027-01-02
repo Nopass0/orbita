@@ -300,6 +300,7 @@ impl Program {
             zone: Default::default(),
             zone_lookup: None,
             viewport: None,
+            custom_view: None,
             drawing_font: None,
             battery: None,
             vibration_declared: false,
@@ -588,6 +589,7 @@ impl<'a> Tables<'a> {
         let string = |i: usize| strings.get(i).map(String::as_str).ok_or(Bad);
         let class = |i: usize| types.get(i).copied().ok_or(Bad);
         let classes::Symbols {
+            custom,
             lineage,
             factory,
             provider,
@@ -595,6 +597,7 @@ impl<'a> Tables<'a> {
             owner,
             client,
             listeners,
+            selections,
             fields,
             base_fields: _,
             public_contexts: _,
@@ -617,6 +620,12 @@ impl<'a> Tables<'a> {
             out.entry = screen_ids[&owner];
         }
         let method_base = out.methods.len();
+        if let Some(definition) = &custom {
+            if owner == usize::MAX || links.screens.len() != 1 || out.custom_view.is_some() {
+                return Err(Error::Framework);
+            }
+            out.custom_view = Some(definition.bind(method_base, out.fields.len())?);
+        }
         if let Some(definition) = &fragment {
             if owner == usize::MAX || links.screens.len() != 1 || out.fragment.is_some() {
                 return Err(Error::Framework);
@@ -682,6 +691,16 @@ impl<'a> Tables<'a> {
                 && graphics::resolve(owner_name, name, proto).is_none()
             {
                 return Err(Error::Version);
+            }
+            if let Some(base) = selections.get(&m.class) {
+                targets.push(base.target(i)?);
+                continue;
+            }
+            if let Some(definition) = &custom
+                && let Some(target) = definition.target(i, m, owner_name, name, proto, method_base)?
+            {
+                targets.push(target);
+                continue;
             }
             if let Some(definition) = &fragment
                 && m.class == definition.owner
@@ -1126,12 +1145,12 @@ impl<'a> Tables<'a> {
             };
             if clinit == Some(i) {
                 if fields.iter().zip(&field_owners).any(|(field, &owner)| {
-                    matches!(field, Field::Doubles(_)) && owner != methods[i].class
+                    matches!(field, Field::Doubles(_) | Field::Strings(_)) && owner != methods[i].class
                 }) {
                     return Err(Error::Framework);
                 }
                 arrays = arrays::decode(
-                    code, registers, &types, strings, &mut fields, &mut out.doubles,
+                    code, registers, outs, &types, strings, &mut fields, &mut out.doubles,
                 )?;
                 continue;
             }
@@ -1203,6 +1222,9 @@ impl<'a> Tables<'a> {
                 && listener.class_init() == Some(method_base + i)
             {
                 listener.validate_initializer(&ops, guard.is_some())?;
+            }
+            if let Some(definition) = &custom {
+                definition.validate(i, methods[i].class, registers, params, &ops, guard.is_some())?;
             }
             provider::validate(provider.as_ref(), i, registers, code, &ops, guard.is_some())?;
             // Each supported provider startup method has a separate,

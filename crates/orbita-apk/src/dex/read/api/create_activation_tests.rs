@@ -73,6 +73,46 @@ fn verified_foss_initializer_bodies_reject_wrong_cross_file_calls() {
     }
     let mut map = review.map;
     let plan = check_map(&map).unwrap();
+    let write = plan.write.as_deref().expect("checked map writer");
+    assert_eq!(
+        write.keys(),
+        [4166, 4156, 4180, 4059, 4133, 4132].map(|id| (2 << 16) | id)
+    );
+    assert_eq!(write.node_fields, [890, 891, 893, 892]);
+    assert_eq!(
+        (
+            write.cas_int,
+            write.cas_long,
+            write.cas_object,
+            write.volatile
+        ),
+        (10087, 10088, 10089, 10092)
+    );
+    assert_eq!(
+        (write.object, write.array, write.counters.0, write.tree.0),
+        (9352, 1379, 963, 364)
+    );
+    // Include both protected ranges, padding, range arguments, and the
+    // encoded catch-all. A mutated method must disable the whole write path.
+    for (at, units, tail) in [
+        (0x787f0, 173, 22),
+        (0x77af0, 63, 13),
+        (0x779d4, 16, 0),
+        (0x761b4, 12, 0),
+        (0x775fc, 18, 0),
+        (0x7905c, 188, 0),
+    ] {
+        for offset in (16..16 + units * 2 + tail).chain([0, 2, 4, 6, 12]) {
+            let pos = at + offset;
+            map[pos] ^= 1;
+            assert!(
+                check_map(&map).ok().is_none_or(|p| p.write.is_none()),
+                "accepted map write byte {pos:#x}"
+            );
+            map[pos] ^= 1;
+        }
+    }
+    assert!(check_map(&map).unwrap().write.is_some());
     let search = plan.search.as_ref().expect("concurrent lookup");
     assert_eq!(search.helper.as_ref().unwrap().id, 4178);
     let insert = search.insertion.as_ref().expect("putIfAbsent delegate");

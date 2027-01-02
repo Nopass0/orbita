@@ -1107,7 +1107,8 @@ fn count_paths<'a>(
                     pending.push((id, usize::from(target)));
                 }
                 Op::Invoke {
-                    target: Call::Local(next),
+                    target: Call::Local(next)
+                        | Call::CustomView(crate::dex::ViewCall::Init(next) | crate::dex::ViewCall::Edit(next)),
                     ..
                 } => {
                     pending.push((id, pc + 1));
@@ -3067,6 +3068,113 @@ fn original_orbit_counter_signed_imports_and_admission_without_launch() {
     for (constructor, callback) in [(34, 47), (36, 48), (38, 49)] {
         assert_eq!(p.listeners[&constructor].direct, Some(callback));
     }
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+#[ignore = "requires original ORBITA_PLANT_LIGHT_APK (ab56a4e6, 18,618 bytes)"]
+fn original_plant_light_multidex_imports_and_sensor_routes_without_launch() {
+    extern crate std;
+    use crate::dex::{Call, ViewCall};
+    use sha2::{Digest, Sha256};
+    let hex = |bytes: &[u8]| -> std::string::String {
+        bytes.iter().map(|b| std::format!("{b:02x}")).collect()
+    };
+    let apk = std::fs::read(std::env::var_os("ORBITA_PLANT_LIGHT_APK").unwrap()).unwrap();
+    assert_eq!(
+        hex(&Sha256::digest(&apk)),
+        "ab56a4e686e68fea059515fd817a99ab44dc936f74a3b27020df9da3f8eba1e0"
+    );
+    let android = crate::AndroidApi::inspect(&apk).unwrap();
+    assert_eq!((android.files, android.methods.len()), (2, 72));
+    // These two super calls only resolve in the checked subclass. They
+    // cannot be exposed as unrestricted View invocations in a generic APK.
+    let inherits = [
+        "Landroid/view/View;-><init>(Landroid/content/Context;)V",
+        "Landroid/view/View;->onDraw(Landroid/graphics/Canvas;)V",
+    ];
+    for (name, matched) in &android.methods {
+        assert!(*matched || inherits.contains(&name.as_str()), "{name}");
+    }
+    let package = crate::Package::inspect(apk).unwrap();
+    assert_eq!(
+        hex(&package.signer().unwrap()),
+        "f3738a545e0f0115b0d3b93c2e7a5d9596a9598bf1dfda3ce7619d94a2c5b83e"
+    );
+    package.installable().unwrap();
+    assert!(package.requests_sensors() && package.uses_preferences());
+    let p = package.program.as_ref().unwrap();
+    let view = p.custom_view.as_ref().unwrap();
+    assert_eq!((view.init, view.draw), (76, 81));
+    assert_eq!(view.edits, [77]);
+    let tables = inherited_services(p);
+    for (method, expected) in [
+        (view.init, ViewCall::ParentInit),
+        (view.draw, ViewCall::ParentDraw),
+        (90, ViewCall::Edit(77)),
+    ] {
+        let ops = &p.methods[method].as_ref().unwrap().ops;
+        assert!(ops.iter().enumerate().any(|(pc, op)| tables[method][pc]
+            && matches!(
+                op, Op::Invoke { target: Call::CustomView(call), .. } if *call == expected
+            )));
+    }
+    // No execution on the host. Four method IDs belong to classes.dex.
+    // Verify both onResume routes and the guarded TYPE_LIGHT callback
+    // against the native service gates on both architectures.
+    let screen = p.screens[&p.entry];
+    assert_eq!((screen.init, screen.create), (119, 130));
+    assert_eq!(screen.sensor_listener, Some(134));
+    assert!(p.methods[118].is_none()); // Static initializer folded into checked literals.
+    assert_eq!(p.doubles.len(), 3);
+    let factors = [0.0185f64, 0.017, 0.0135, 0.013];
+    assert_eq!(p.doubles[0], factors.map(|v| v.to_bits() as i64));
+    let count = count_paths(p, &tables, crate::activity::STEPS, true);
+    let paths = [
+        count(screen.init, &[]),
+        count(133, &[true]),
+        count(133, &[false]),
+        count(134, &[false, false]),
+        count(90, &[true, true, true, true, false, true]),
+        count(90, &[true, false, true, true, false, false, false, true]),
+    ];
+    assert_eq!(paths, [(15, 17), (3, 4), (6, 8), (10, 15), (61, 71), (97, 112)]);
+    let draw = |samples: usize| {
+        // The APK first scans for a maximum and paints three guides.
+        // Until the second sample it labels an empty plot instead.
+        let mut branches = vec![false; samples];
+        branches.extend([true, false, false, false, true, samples >= 2]);
+        if samples >= 2 {
+            for point in 0..samples {
+                branches.extend([false, point != 0]);
+            }
+            branches.push(true);
+        }
+        count(view.draw, &branches)
+    };
+    let create = |present| {
+        // getSystemService, then ten calls to MainActivity.text (the
+        // branch skips setTypeface on regular labels), then lightSensor.
+        let branches = [
+            false, false, false, true, true, true, false, false, true, false, true, present,
+        ];
+        let (submit, cost) = count(screen.create, &branches);
+        let (paint, drawing) = draw(0);
+        (submit + paint, cost + drawing)
+    };
+    assert_eq!(create(false), (482, 668));
+    assert_eq!(create(true), (494, 679));
+    for selection in [86, 88] {
+        assert_eq!(count(selection, &[true, true, false, true]), (37, 44));
+    }
+    assert_eq!(draw(0), (47, 120));
+    assert_eq!(draw(1), (52, 128));
+    assert_eq!(draw(2), (81, 203));
+    let full = draw(120);
+    assert_eq!(full, (1261, 3389));
+    let tick = count(90, &[true, false, false, false, true, false, false, false, true]);
+    assert_eq!(tick, (114, 134));
+    assert!(full.1 + tick.1 < crate::activity::STEPS);
 }
 
 #[test]

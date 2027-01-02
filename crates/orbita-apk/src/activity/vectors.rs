@@ -10,7 +10,7 @@ mod geometry;
 mod tests;
 
 const SLOTS: usize = 24;
-const MAX_LEN: usize = 64;
+const MAX_LEN: usize = 128;
 
 #[derive(Default, Clone)]
 pub(super) struct Store {

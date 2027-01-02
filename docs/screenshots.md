@@ -1,5 +1,38 @@
 # Галерея Orbita OS
 
+<a id="jan02-70-plant"></a>
+
+## 2 января · От показаний датчика до рекомендации для растения
+
+В Orbita Phone запущен [оригинальный Plant Light 1.0](apk-sensors.md#plant-light).
+Виртуальный датчик света в QEMU передаёт 430, затем 8 500 и снова 430 лк.
+График строит само приложение. Пик остаётся на графике после
+снижения яркости. В выпадающих списках выбраны светодиодная лампа и
+папоротник. На последнем кадре виден результат для этой пары настроек.
+
+<a href="media/orbita-jan02-70-plant-bright.webp"><img src="media/orbita-jan02-70-plant-bright.webp" width="200" alt="Показания при 8 500 лк"></a> <a href="media/orbita-jan02-70-plant-graph.webp"><img src="media/orbita-jan02-70-plant-graph.webp" width="200" alt="След максимума после уменьшения яркости"></a>
+
+<a href="media/orbita-jan02-70-plant-list.webp"><img src="media/orbita-jan02-70-plant-list.webp" width="200" alt="Выбор вида растения"></a> <a href="media/orbita-jan02-70-plant-fern.webp"><img src="media/orbita-jan02-70-plant-fern.webp" width="200" alt="Рекомендация для папоротника"></a>
+
+[Switchboard](apk-controls.md#spinner-listener) отдельно проверяет,
+что при выборе города обработчик времени не вызывается.
+У каждого списка свой объект, созданный приложением.
+
+<a href="media/orbita-jan02-70-switch-city.webp"><img src="media/orbita-jan02-70-switch-city.webp" width="200" alt="Открыт список городов"></a> <a href="media/orbita-jan02-70-switch-noon.webp"><img src="media/orbita-jan02-70-switch-noon.webp" width="200" alt="Выбрано новое время"></a>
+
+<a id="jan02-70-sketch"></a>
+
+## 2 января · Приложение рисует свой график
+
+[Sketch](apk-custom-view.md) хранит ряд значений в объекте View.
+По нажатию **Sample** появляется новый отсчёт. После очистки добавлена одна точка.
+На ARM64 и x86-64 пять снимков области графика совпали попиксельно, включая
+повторный показ без изменений. Все кадры этого раздела сняты на ARM64.
+
+<a href="media/orbita-jan02-70-sketch-start.webp"><img src="media/orbita-jan02-70-sketch-start.webp" width="200" alt="Исходная кривая"></a> <a href="media/orbita-jan02-70-sketch-next.webp"><img src="media/orbita-jan02-70-sketch-next.webp" width="200" alt="Добавлен новый отсчёт"></a>
+
+<a href="media/orbita-jan02-70-sketch-empty.webp"><img src="media/orbita-jan02-70-sketch-empty.webp" width="200" alt="Точки графика удалены"></a> <a href="media/orbita-jan02-70-sketch-single.webp"><img src="media/orbita-jan02-70-sketch-single.webp" width="200" alt="Новая серия с одной точкой"></a>
+
 <a id="jan02-70-rotation"></a>
 
 ## 2 января · Поворот экрана в приложениях Android

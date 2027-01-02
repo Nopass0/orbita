@@ -40,6 +40,9 @@ pub(super) struct Chain {
     call: Option<formatter::Formatting>,
 }
 impl Chain {
+    pub(super) fn format_result(&self) -> Option<Value> {
+        self.call.as_ref().and_then(formatter::Formatting::result)
+    }
     fn constructor(&self) -> Option<&constructor::Construction> {
         self.requested.as_ref().and_then(|r| r.build.as_ref())
     }

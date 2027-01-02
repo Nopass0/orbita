@@ -8,6 +8,7 @@ fn text_hash(text: &str, initial: i32) -> i32 {
     })
 }
 
+#[derive(PartialEq, Eq)]
 pub(super) struct Hashed {
     parts: [i32; 3],
     pub(super) value: i32,
@@ -64,9 +65,11 @@ impl Formatting {
         }
         let mut active = event.enter_linked(body, app, hash.key(), &[receiver])?;
         self.entered.push(hash.key());
-        let mut parts = [0; 3];
+        let mut parts = self.computed.as_ref().map_or([0; 3], |h| h.parts);
         let mut count = 0;
-        let mut stored = None;
+        // A repeated call reads the same key's cached field. The original
+        // branch decides whether its array needs to be traversed again.
+        let mut stored = self.computed.as_ref().map(|h| h.value).filter(|&v| v != 0);
         let value = loop {
             let op = self.step(event, &mut active)?;
             let frame = &mut active.frame;

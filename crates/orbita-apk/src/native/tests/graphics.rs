@@ -37,3 +37,44 @@ fn signed_dial_ranges_have_identical_native_service_boundaries() {
     assert_eq!(count(click, &advanced), (89, 138));
     assert_eq!(count(click, &quarter), (89, 134));
 }
+
+#[test]
+fn signed_custom_view_calls_and_callback_are_one_bounded_event() {
+    let bytes = include_bytes!("../../../tests/sketch/Sketch.apk");
+    let package = crate::Package::inspect(bytes.to_vec()).unwrap();
+    package.installable().unwrap();
+    let program = package.program.as_ref().unwrap();
+    let sites = inherited_services(program);
+    let count = bounded_event_counter(program, &sites, crate::activity::STEPS);
+    let home = &program.screens[&program.entry];
+    let click = home.click.unwrap();
+    let draw = |samples: usize| {
+        // Five grid lines, a nonempty check and a visit to every sample.
+        let mut branches = vec![false, false, false, false, false, true, samples != 0];
+        if samples != 0 {
+            branches.resize(branches.len() + samples - 1, false);
+            branches.extend([true, samples == 1]);
+        }
+        count(program.custom_view.as_ref().unwrap().draw, &branches)
+    };
+    let paint = |method, path: &[bool], samples| {
+        let (calls, steps) = count(method, path);
+        let (draw_calls, draw_steps) = draw(samples);
+        (calls + draw_calls, steps + draw_steps)
+    };
+    let init = count(home.init, &[]);
+    let create = paint(home.create, &[false; 5], 5);
+    let sample = paint(click, &[false, false], 6);
+    let hold = count(click, &[true, true]);
+    let reset = paint(click, &[true, false], 0);
+    let single = paint(click, &[false, false], 1);
+    let rollover = paint(click, &[false, true], 120);
+    assert_eq!(init, (2, 2));
+    assert_eq!(create, (256, 455));
+    assert_eq!(sample, (121, 287));
+    assert_eq!(hold, (6, 10));
+    assert_eq!(reset, (40, 122));
+    assert_eq!(single, (86, 202));
+    assert_eq!(rollover, (805, 2111));
+    assert!(rollover.1 < crate::activity::STEPS);
+}

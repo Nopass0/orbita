@@ -44,6 +44,8 @@ impl Message {
 pub(super) struct Queue {
     handlers: u32,
     messages: Vec<Message>,
+    // Fields reference verified captures, never transient listener slots.
+    fields: Vec<(u16, Arc<Bound>)>,
 }
 
 impl Queue {
@@ -51,6 +53,7 @@ impl Queue {
         Self {
             handlers,
             messages: Vec::new(),
+            fields: Vec::new(),
         }
     }
 
@@ -64,7 +67,10 @@ impl Queue {
     }
 
     pub(super) fn values(&self) -> impl Iterator<Item = Value> + '_ {
-        self.messages.iter().flat_map(Message::values)
+        self.messages
+            .iter()
+            .flat_map(Message::values)
+            .chain(self.fields.iter().flat_map(|(_, task)| task.values()))
     }
 
     fn post(&mut self, message: Message, front: bool) -> bool {
@@ -82,6 +88,41 @@ impl Queue {
 }
 
 impl State {
+    pub(super) fn save_task(
+        &mut self,
+        p: &Program,
+        b: &Budget,
+        field: u16,
+        receiver: Value,
+    ) -> Result<()> {
+        // Dropping a field does not cancel previously posted messages.
+        let bound = match receiver {
+            Value::Int(0) => None,
+            _ => Some(b.task(p, self, receiver)?),
+        };
+        let saved = &mut self.main_queue.fields;
+        if let Some(i) = saved.iter().position(|(id, _)| *id == field) {
+            if let Some(task) = bound {
+                saved[i].1 = task;
+            } else {
+                saved.swap_remove(i);
+            }
+        } else if let Some(task) = bound {
+            if saved.len() >= MAX_HANDLERS || saved.try_reserve(1).is_err() {
+                return Err(Error::Budget);
+            }
+            saved.push((field, task));
+        }
+        Ok(())
+    }
+
+    pub(super) fn load_task(&self, p: &Program, b: &mut Budget, field: u16) -> Result<Value> {
+        match self.main_queue.fields.iter().find(|(id, _)| *id == field) {
+            Some((_, task)) => b.task_receiver(p, self, task),
+            None => Ok(Value::Int(0)),
+        }
+    }
+
     fn message_token(&self, p: &Program, budget: &Budget, value: Value) -> Result<Option<Token>> {
         let token = match value {
             Value::Int(0) => return Ok(None),
@@ -218,7 +259,11 @@ impl Activity {
         }
         // Capture roots before dequeue so input slots used by this task stay
         // live for the entire event, even when there are no other references.
-        let mut budget = Budget::new(&self.state)?;
+        let budget = Budget::new(&self.state)?;
+        self.dispatch_ready(budget)
+    }
+
+    fn dispatch_ready(&mut self, mut budget: Budget) -> Result<bool> {
         let message = self.state.main_queue.messages.remove(0);
         let mut state = self.state.clone();
         let frame = message
@@ -267,7 +312,11 @@ mod tests {
     }
 
     fn tap(app: &mut Activity) {
-        let target = app.views[0].object;
+        tap_view(app, 0);
+    }
+
+    fn tap_view(app: &mut Activity, index: usize) {
+        let target = app.views[index].object;
         let mut state = app.state.clone();
         let mut b = Budget::new(&state).unwrap();
         b.gesture = true;
@@ -278,6 +327,103 @@ mod tests {
             .unwrap();
         assert_eq!(state.run(&app.program, frame, &mut b).unwrap(), None);
         app.publish(state).unwrap();
+    }
+
+    #[test]
+    fn signed_sunset_preserves_runnable_identity_across_turns_and_scopes_the_dimmer() {
+        let package =
+            crate::Package::inspect(include_bytes!("../../tests/sunset/Sunset.apk").to_vec())
+                .unwrap();
+        package.installable().unwrap();
+        let mut app = package.launch().unwrap();
+        assert_eq!(app.content_background(), Some(0xff16243d));
+        assert_eq!(app.views()[0].text, "Ready");
+        assert_eq!(app.views()[1].text, "START");
+        assert_eq!(app.window_brightness(), None);
+        let [(_, tick)] = &app.state.main_queue.fields[..] else {
+            panic!()
+        };
+        let original = Arc::clone(tick);
+        let deliver = |app: &mut Activity| {
+            let [next] = &app.state.main_queue.messages[..] else {
+                panic!()
+            };
+            assert!(Arc::ptr_eq(&next.task, &original));
+            let mut budget = Budget::new(&app.state).unwrap();
+            budget.executor = Some(Box::new(Awake));
+            assert!(app.dispatch_ready(budget).unwrap());
+        };
+        for _ in 0..2 {
+            tap_view(&mut app, 1);
+            assert_eq!(app.main_deadline_ms(), Some(NOW));
+            assert_eq!(app.views()[1].text, "Cancel");
+            deliver(&mut app);
+            assert_eq!(app.views()[0].text, "Evening");
+            assert_eq!(app.window_brightness(), Some(0.5));
+            assert_eq!(app.main_deadline_ms(), Some(NOW + 1600));
+            assert!(!app.dispatch_main(NOW + 1599).unwrap());
+            tap_view(&mut app, 1);
+            assert_eq!(app.views()[0].text, "Ready");
+            assert_eq!(app.window_brightness(), None);
+            assert_eq!(app.main_deadline_ms(), None);
+        }
+        tap_view(&mut app, 1);
+        deliver(&mut app);
+        deliver(&mut app);
+        assert_eq!(app.views()[0].text, "Night");
+        assert_eq!(app.window_brightness(), Some(0.25));
+        deliver(&mut app);
+        assert_eq!(app.views()[1].text, "START");
+        assert_eq!(app.main_deadline_ms(), None);
+        assert_eq!(app.window_brightness(), None);
+
+        tap_view(&mut app, 1);
+        deliver(&mut app);
+        assert!(app.pause().unwrap());
+        assert_eq!(app.window_brightness(), None);
+        assert_eq!(app.main_deadline_ms(), None);
+        assert!(app.resume_foreground().unwrap());
+        assert_eq!(app.views()[1].text, "START");
+        assert_eq!(app.window_brightness(), None);
+    }
+
+    #[test]
+    fn task_fields_reject_unbound_slots_and_other_activity_owners() {
+        let launch = || {
+            crate::Package::inspect(include_bytes!("../../tests/sunset/Sunset.apk").to_vec())
+                .unwrap()
+                .launch()
+                .unwrap()
+        };
+        let mut app = launch();
+        let other = launch();
+        let program = &app.program;
+        let state = &mut app.state;
+        let field = state.main_queue.fields[0].0;
+        let mut b = Budget::new(state).unwrap();
+        let receiver = state.load_task(program, &mut b, field).unwrap();
+        for _ in 0..128 {
+            assert_eq!(state.load_task(program, &mut b, field).unwrap(), receiver);
+        }
+        assert_eq!(b.handlers.len(), 1);
+        let unbound = b.listener_slot(0, None).unwrap();
+        for wrong in [unbound, Value::Object(0), Value::This, Value::Int(1)] {
+            assert!(state.save_task(program, &b, field, wrong).is_err());
+        }
+        assert_eq!(state.load_task(program, &mut b, field).unwrap(), receiver);
+        assert!(b.task(program, &other.state, receiver).is_err());
+        state.save_task(program, &b, field, Value::Int(0)).unwrap();
+        assert_eq!(
+            state.load_task(program, &mut b, field).unwrap(),
+            Value::Int(0)
+        );
+        for i in 0..MAX_HANDLERS {
+            state.save_task(program, &b, i as u16, receiver).unwrap();
+        }
+        assert_eq!(
+            state.save_task(program, &b, MAX_HANDLERS as u16, receiver),
+            Err(Error::Budget)
+        );
     }
 
     #[test]

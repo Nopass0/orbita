@@ -60,29 +60,6 @@ fn instant(event: &Event<'_>) -> Result<i64> {
 }
 
 impl Formatting {
-    pub(super) fn call_exact<const N: usize>(
-        &mut self,
-        event: &mut Event<'_>,
-        active: &mut linked::Active<'_>,
-        method: usize,
-        values: [Value; N],
-    ) -> Result<()> {
-        let Op::Invoke {
-            target: Call::Local(id),
-            args,
-            argc,
-        } = self.step(event, active)?
-        else {
-            return Err(Bad);
-        };
-        if id != method
-            || usize::from(argc) != N
-            || object::arguments::<N>(&active.frame, args)? != values
-        {
-            return Err(Bad);
-        }
-        Ok(())
-    }
     pub(super) fn store_date_field(
         &mut self,
         event: &mut Event<'_>,

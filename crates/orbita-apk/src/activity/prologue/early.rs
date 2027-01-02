@@ -56,6 +56,13 @@ impl Tokens {
     }
 }
 
+#[cfg(feature = "stream-launch")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LocalField {
+    Initial(StaticValue),
+    Reference(Value),
+}
+
 enum Object {
     New(ObjectKind),
     Path(Member),
@@ -71,7 +78,7 @@ enum Object {
     #[cfg(feature = "stream-launch")]
     Local {
         owner: u16,
-        fields: alloc::collections::BTreeMap<u16, StaticValue>,
+        fields: alloc::collections::BTreeMap<u16, LocalField>,
         base: Option<usize>,
     },
 }
@@ -185,7 +192,7 @@ impl Runtime {
             return Err(Bad);
         }
         match fields.get(&field) {
-            Some(StaticValue::Boolean(v)) => Ok(Value::Int(i32::from(*v))),
+            Some(LocalField::Initial(StaticValue::Boolean(v))) => Ok(Value::Int(i32::from(*v))),
             _ => Err(Bad),
         }
     }
@@ -240,7 +247,10 @@ impl Runtime {
         let id = self.objects.len() as u8;
         self.objects.push(Object::Local {
             owner,
-            fields: defaults.clone(),
+            fields: defaults
+                .iter()
+                .map(|(&k, &v)| (k, LocalField::Initial(v)))
+                .collect(),
             base: None,
         });
         Ok(Value::Instance(id))
@@ -284,10 +294,37 @@ impl Runtime {
             return Err(Bad);
         }
         let cell = fields.get_mut(&field).ok_or(Bad)?;
-        if *cell != StaticValue::Null {
+        if *cell != LocalField::Initial(StaticValue::Null) {
             return Err(Bad);
         }
-        *cell = StaticValue::Null;
+        *cell = LocalField::Initial(StaticValue::Null);
+        Ok(())
+    }
+    #[cfg(feature = "stream-launch")]
+    pub(super) fn store_formatter(
+        &mut self,
+        receiver: Value,
+        owner: u16,
+        field: u16,
+        method: usize,
+        format: Value,
+    ) -> Result<()> {
+        let Object::Local {
+            owner: kind,
+            fields,
+            base,
+        } = self.object(receiver)?
+        else {
+            return Err(Bad);
+        };
+        if *kind != owner || *base != Some(method) || format != Value::DateFormat {
+            return Err(Bad);
+        }
+        let cell = fields.get_mut(&field).ok_or(Bad)?;
+        if *cell != LocalField::Initial(StaticValue::Null) {
+            return Err(Bad);
+        }
+        *cell = LocalField::Reference(format);
         Ok(())
     }
     fn allocate(&mut self, kind: ObjectKind) -> Result<Value> {
@@ -950,6 +987,27 @@ mod tests {
         assert_eq!(r.locale_us().unwrap(), us);
         assert!(r.local_flag(us, 8, 2, 37).is_err());
         assert!(r.generated_string(us).is_err());
+        for (receiver, owner, field, method, value) in [
+            (other, 8, 1, 37, Value::DateFormat),
+            (object, 9, 1, 37, Value::DateFormat),
+            (object, 8, 2, 37, Value::DateFormat),
+            (object, 8, 1, 38, Value::DateFormat),
+            (object, 8, 1, 37, Value::AtomicAccessor),
+            (object, 8, 1, 37, Value::MapBuckets),
+        ] {
+            assert!(
+                r.store_formatter(receiver, owner, field, method, value)
+                    .is_err()
+            );
+        }
+        r.store_formatter(object, 8, 1, 37, Value::DateFormat)
+            .unwrap();
+        assert!(r.clear_reference(object, 8, 1, 37).is_err());
+        assert!(
+            r.store_formatter(object, 8, 1, 37, Value::DateFormat)
+                .is_err()
+        );
+        assert_eq!(r.local_flag(object, 8, 2, 37), Ok(Value::Int(0)));
     }
     #[test]
     fn native_properties_have_no_vm_identity_or_host_environment() {

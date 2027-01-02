@@ -10,7 +10,7 @@
 рассчитывает магнитный азимут и наклонение по двум датчикам.
 Примеры используют публичные классы Android. Можно изучить
 [слушатель движения и света](../crates/orbita-apk/tests/sensors/SensorsActivity.java),
-[переключение шести датчиков](../crates/orbita-apk/tests/conditions/ConditionsActivity.java)
+[переключение шести датчиков](../crates/orbita-apk/tests/conditions/ConditionsActivity.java),
 [расчёт высоты](../crates/orbita-apk/tests/altitude/AltitudeActivity.java)
 и [обработчик компаса](../crates/orbita-apk/tests/compass/CompassActivity.java).
 Orbita компилирует проверенный DEX для гостевого
@@ -156,9 +156,12 @@ python3 -B scripts/build-android-example.py --tools "$ANDROID_TOOLS" --altitude 
   --out crates/orbita-apk/tests/altitude/Altitude.apk --verify-only
 python3 -B scripts/build-android-example.py --tools "$ANDROID_TOOLS" --compass \
   --out crates/orbita-apk/tests/compass/Compass.apk --verify-only
+python3 -B scripts/build-android-example.py --tools "$ANDROID_TOOLS" --sunset \
+  --out crates/orbita-apk/tests/sunset/Sunset.apk --verify-only
 python3 -B scripts/test_qemu_apk_sensors.py
+python3 -B scripts/test_qemu_apk_plantlight.py
 cargo test --locked -p orbita-mobile --lib sensor
-cargo test --locked -p orbita-apk --features startup-probe --lib -- sensor decimal altitude compass vector
+cargo test --locked -p orbita-apk --features startup-probe --lib -- sensor decimal altitude compass vector signed_sunset window_
 cargo test --locked -p orbita-ui --features test-kit --lib sensor
 ```
 
@@ -222,7 +225,10 @@ ORBITA_LIGHT_METER_APK="$PWD/LightMeter.apk" \
 Java в двух DEX. Для запуска отдельно проверяются подпись, разметка,
 жизненный цикл и обработчики событий.
 
-[PlantLight 1.0](https://github.com/axel3762/plantlightapp/releases/tag/latest)
+<a id="plant-light"></a>
+### Подписанный Plant Light
+
+[Plant Light 1.0](https://github.com/axel3762/plantlightapp/releases/tag/latest)
 содержит два DEX. Для воспроизведения проверки загрузите `PlantLight.apk`
 из сборки `143dd03`. Ссылка `latest` может меняться. Сверьте SHA-256
 `ab56a4e686e68fea059515fd817a99ab44dc936f74a3b27020df9da3f8eba1e0`.
@@ -230,8 +236,64 @@ Java в двух DEX. Для запуска отдельно проверяют�
 ```sh
 ORBITA_PLANT_LIGHT_APK="$PWD/PlantLight.apk" \
   cargo test --locked -p orbita-apk --features startup-probe --lib \
-  original_plant_light_java_and_sensor_imports -- --ignored
+  original_plant_light_ -- --ignored
+python3 -B scripts/qemu-apk-plantlight.py --verify-only \
+  --apk PlantLight.apk --apksig "$ANDROID_TOOLS/apksig.jar"
 ```
 
-Этот тест проверяет пять обращений к датчикам и 12 методов Java.
-Создание графика на Canvas и запуск приложения проверяются отдельно.
+На хосте проверяются пять обращений к датчикам, 12 методов Java,
+72 сигнатуры Android, подпись, связи двух DEX и точки вызова служб
+на обеих архитектурах. Конструктор `View` и родительский `onDraw`
+связываются только внутри проверенного наследника `GraphView`.
+Само стороннее приложение запускается в отдельной виртуальной машине.
+Стенд закрепляет размер, SHA-256 и отпечаток ключа подписанта V2.
+Исходный APK в репозиторий не входит.
+
+Режим `allow` проверяет изменение освещённости 430 → 8 500 → 430 лк.
+Стенд удерживает максимум, пока приложение не добавит точку на график.
+Проверяются обе стороны пика, смена чисел на экране и число вызовов
+из `onSensorChanged`, `Handler` и `onDraw`. В режимах `deny` и `absent`
+кнопка **Start day log** должна быть недоступна. После касания на графике
+не должно появиться замеров.
+
+```sh
+for mode in allow deny absent
+do
+  python3 -B scripts/qemu-apk-plantlight.py --case "$mode" \
+    --apk PlantLight.apk --apksig "$ANDROID_TOOLS/apksig.jar" \
+    --arm --ram 768 --image "$HANDSET_IMAGE" --verifier "$GUI_WORKFLOW_DISK" \
+    --out "target/arm-plantlight-$mode"
+  python3 -B scripts/qemu-apk-plantlight.py --case "$mode" \
+    --apk PlantLight.apk --apksig "$ANDROID_TOOLS/apksig.jar" \
+    --efi "$PHONE_EFI" --pkg "$PACKAGES" --verifier "$GUI_WORKFLOW_DISK" \
+    --out "target/x86-plantlight-$mode"
+done
+```
+
+Добавьте `--controls` при `--case allow`, чтобы нажать **Start day log**,
+проверить затемнение внутри приложения и восстановить уровень при
+**Stop day log**. Затем стенд выбирает **LED grow light** и
+**Fern / low-light**. При тех же 430 лк результат меняется с примерно
+8 до 7 мкмоль/(м²·с), а на экране появляется вывод о недостатке света.
+Стенд также сверяет содержимое приватного хранилища `plantlight`,
+оба индекса в `SharedPreferences` и отпечаток установленного APK.
+Короткий журнал служит проверкой интерфейса. Для оценки дневной дозы
+света приложению нужны реальные показания в течение дня.
+
+Параметр `--download` разрешает загрузить недостающие входные файлы.
+Если издатель переместил тег и заменил APK, проверка остановится до
+запуска гостя. Используйте сохранённую копию сборки с указанной суммой.
+
+### Яркость и сообщения главного потока
+
+[Sunset.apk](../crates/orbita-apk/tests/sunset/Sunset.apk) и его
+[исходный код](../crates/orbita-apk/tests/sunset/SunsetActivity.java)
+показывают, как менять яркость одного окна через
+`Window.getAttributes()`, `LayoutParams.screenBrightness` и
+`Window.setAttributes()`. Нажмите **Start**. Надписи **Evening** и
+**Night** последовательно сменятся на **Ready**. Нажатие **Cancel**
+или уход из активного окна отменяет запланированный вызов через
+`Handler.removeCallbacks`. Параметры `-1` и `0…1` означают системный
+режим и относительную яркость. На экран накладывается затемнение
+внутри активной карточки. Системные запросы, настройки яркости
+устройства и остальные окна сохраняют свои уровни.

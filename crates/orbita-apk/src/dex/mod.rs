@@ -9,6 +9,8 @@ mod bytes;
 pub(crate) use bytes::{ByteOp, Encoding};
 mod chars;
 pub(crate) use chars::CharOp;
+mod custom_view;
+pub(crate) use custom_view::{CustomView, ViewCall};
 mod decimal;
 pub(crate) use decimal::{DecimalCall, DecimalOp};
 mod catalog;
@@ -321,6 +323,7 @@ pub(super) enum Field {
     Configuration(Attribute),
     ArchiveUri,
     Static(i32),
+    StaticLong(i64),
     StaticBoolean(bool),
     AppContext,
     ApplicationSlot(SlotType),
@@ -340,6 +343,7 @@ pub(super) enum Field {
     Sensor,
     SensorEvent(SensorField),
     FloatArray,
+    WindowBrightness,
     Haptic(HapticKind),
     VibrationEffect,
     Time(TimeKind),
@@ -348,7 +352,10 @@ pub(super) enum Field {
     ClientOwner,
     ListenerOwner,
     Handler,
+    Runnable,
     WebCallback,
+    CustomView,
+    LayoutTopMargin,
     View,
     String,
 }
@@ -395,6 +402,7 @@ impl ProviderFailure {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Call {
     Local(usize),
+    CustomView(ViewCall),
     Instance(u8, u16, InstanceResult),
     ListenerInit(usize),
     Looper(LooperOp),
@@ -457,6 +465,9 @@ pub(super) enum Call {
     SetDropDown,
     WatchText,
     OnSelected,
+    SelectPosition,
+    SelectedPosition,
+    SpinnerCount,
     OnItem,
     Format,
     Integer,
@@ -485,6 +496,8 @@ pub(super) enum Call {
     BaseConfiguration,
     BasePhase(Phase),
     Window(WindowOp),
+    GetWindowAttributes,
+    SetWindowAttributes,
     SetContent,
     RequestWindowFeature,
     SetTheme,
@@ -534,6 +547,7 @@ pub(super) enum Call {
     SetSize,
     SetTextColor,
     SetBackground,
+    SetAllCaps,
     SetPadding,
     LayoutInit,
     SetLayout,
@@ -749,6 +763,9 @@ pub(super) enum Op {
     NotificationClass(u8),
     NotificationCast(u8),
     NewJavaUri(u8),
+    NewCustomView(u8),
+    CustomCast(u8),
+    LayoutTopMargin { reg: u8, actor: u8, write: bool },
     NewGraphic(u8, Graphic),
     GraphicCast(u8, Graphic),
     DrawingConstant(u8, DrawingConstant),
@@ -905,6 +922,7 @@ pub(crate) fn callback_name(name: &str) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ListenerKind {
     Activity,
+    Selection,
     Runnable,
     Document,
     Preference,
@@ -912,7 +930,7 @@ pub(crate) enum ListenerKind {
 
 impl ListenerKind {
     pub(crate) fn screen(self) -> bool {
-        matches!(self, Self::Activity | Self::Runnable)
+        matches!(self, Self::Activity | Self::Selection | Self::Runnable)
     }
 }
 
@@ -937,6 +955,7 @@ pub(super) struct Program {
     pub zone: crate::TimeZone,
     pub zone_lookup: Option<fn(&str) -> Option<crate::TimeZone>>,
     pub viewport: Option<crate::Viewport>,
+    pub custom_view: Option<CustomView>,
     pub drawing_font: Option<crate::activity::CanvasFonts>,
     pub battery: Option<crate::Battery>,
     pub vibration_declared: bool,
@@ -1191,6 +1210,9 @@ impl Target {
                 (AdapterInit, false)
             }
             (ADAPTER, "setDropDownViewResource", "(I)V") => (SetDropDown, false),
+            (SPINNER, "setSelection", "(I)V" | "(IZ)V") => (SelectPosition, false),
+            (SPINNER, "getSelectedItemPosition", "()I") => (SelectedPosition, true),
+            (SPINNER, "getCount", "()I") => (SpinnerCount, true),
             (AUTO | GRID | LIST_VIEW, "setAdapter", "(Landroid/widget/ListAdapter;)V")
             | (SPINNER, "setAdapter", "(Landroid/widget/SpinnerAdapter;)V") => {
                 (BindAdapter(Node::from_class(owner)?), false)
@@ -1318,7 +1340,7 @@ impl Target {
                 (BaseConfiguration, false)
             }
             (
-                TEXT | BUTTON | EDIT | CHECKBOX | SWITCH | SEEK | LAYOUT,
+                TEXT | BUTTON | EDIT | CHECKBOX | SWITCH | SEEK | SPINNER | LAYOUT | SCROLL,
                 "<init>",
                 "(Landroid/content/Context;)V",
             ) => (Construct(Node::from_class(owner)?), false),
@@ -1398,14 +1420,21 @@ impl Target {
             ("Ljava/lang/Character;", "isWhitespace", "(C)Z") => (IsSpace, true),
             (LAYOUT, "setOrientation", "(I)V") => (SetOrientation, false),
             (LAYOUT, "setGravity", "(I)V") => (SetGravity, false),
-            (LAYOUT, "setBackgroundColor", "(I)V") => (SetBackground, false),
+            (LAYOUT | SCROLL, "setBackgroundColor", "(I)V") => (SetBackground, false),
+            (TEXT | BUTTON, "setAllCaps", "(Z)V") => (SetAllCaps, false),
+            ("Landroid/view/Window;", "getAttributes", "()Landroid/view/WindowManager$LayoutParams;") => {
+                (GetWindowAttributes, false)
+            }
+            ("Landroid/view/Window;", "setAttributes", "(Landroid/view/WindowManager$LayoutParams;)V") => {
+                (SetWindowAttributes, false)
+            }
             (TEXT | BUTTON, "setTextColor", "(I)V") => (SetTextColor, false),
             (
                 LAYOUT | "Landroid/view/ViewGroup;",
                 "addView",
                 "(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V",
             ) => (AddView, false),
-            (LAYOUT | "Landroid/view/ViewGroup;", "addView", ONE_VIEW) => (AddView, false),
+            (LAYOUT | SCROLL | "Landroid/view/ViewGroup;", "addView", ONE_VIEW) => (AddView, false),
             (
                 TEXT | BUTTON | EDIT | AUTO | COMPOUND | CHECKBOX | SWITCH | RADIO | TOGGLE_BUTTON,
                 "setText",
@@ -1503,6 +1532,7 @@ impl Target {
                     | DebugLog
                     | LongString
                     | GetRuntime
+                    | GetWindowAttributes
                     | AvailableProcessors
                     | Millis(_)
                     | Nanos(_)

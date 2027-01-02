@@ -441,6 +441,7 @@ pub(super) fn draw(
             let width = if v.ems() != 0 { fixed(v) } else { width };
             let index = first + column;
             let [left, top, right, bottom] = v.padding.map(f32::from);
+            let top = top + f32::from(v.margin_top);
             let row = if let Some(frame) = &frame {
                 let Some([x, y, w, h]) = frame.bounds(index, offset) else {
                     continue;
@@ -467,12 +468,16 @@ pub(super) fn draw(
             }
             let key = id2(id2(cx.id("android-widget"), sequence), v.identity() as u64);
             if v.kind == Widget::ImageView {
-                cx.ui.p.rect(row, s.radius, Paint::Solid(t.surface_raised));
-                cx.ui.push_clip(row, s.radius);
                 if let Some(plot) = app.drawing_image(v.identity()) {
+                    // Keep the entire View visible while a resize is pending
+                    // or its backing bitmap was downsampled to the pixel cap.
                     let image = editors.drawings.get(v.identity(), plot, key);
                     camera::present(cx, row, key, image);
-                } else if let Some(image) = images
+                    continue;
+                }
+                cx.ui.p.rect(row, s.radius, Paint::Solid(t.surface_raised));
+                cx.ui.push_clip(row, s.radius);
+                if let Some(image) = images
                     .attachment
                     .filter(|_| app.media_view() == Some(v.identity()))
                     .or_else(|| {
@@ -546,9 +551,7 @@ pub(super) fn draw(
                 let radius = if keypad { s.key_radius } else { s.radius };
                 let keycap = row.inset(press * 1.8);
                 let color = if numeric { t.ink } else { t.accent };
-                if background.is_some() || v.color.is_some() {
-                    label_paper = paper.mix(color, color.a * strength);
-                }
+                label_paper = paper.mix(color, color.a * strength);
                 if frame.is_some() {
                     // The normal keycap uses a translucent tint. Cover the
                     // previous label so stacked buttons remain legible.
@@ -574,7 +577,11 @@ pub(super) fn draw(
                 t.ink
             };
             let style = label_style(v);
-            let ink = guest_label(ink, v.color, label_paper, background.is_some());
+            let ink = if v.kind == Widget::Button && v.color.is_none() && style.size <= 18. {
+                crate::tokens::on_small_control(ink, label_paper)
+            } else {
+                guest_label(ink, v.color, label_paper, background.is_some())
+            };
             let line = line_height(v);
             let mut baseline = row.center().y - metrics.text_height(v) * 0.5;
             let align = if v.centered {
@@ -617,6 +624,12 @@ pub(super) fn draw(
     }
     if header > 0. {
         cx.ui.pop_clip();
+    }
+    // Scope the brightness request to this Activity. Shell chrome,
+    // permission prompts and the user's persistent setting stay untouched.
+    if cx.focused && let Some(level) = app.window_brightness() && level < 1. {
+        let dim = Color::BLACK.with_alpha((1. - level) * 0.78);
+        cx.ui.p.rect(card, s.radius, Paint::Solid(dim));
     }
     cx.ui.pop_clip();
     cx.ui.theme = shell;

@@ -113,7 +113,7 @@ fn vector_copy_obeys_type_capacity_and_overlap_before_writing() {
     assert_eq!(store.get(4).unwrap(), &[0., 1., 2., 0.]);
     assert!(store.put(3, Int(4), Int(0)).is_err());
     assert!(store.allocate(Int(-1), &mut b).is_err());
-    assert!(store.allocate(Int(65), &mut b).is_err());
+    assert!(store.allocate(Int(MAX_LEN as i32 + 1), &mut b).is_err());
     assert!(store.mark(&[Floats(u8::MAX)]).is_err());
     for _ in 5..SLOTS {
         store.allocate(Int(3), &mut b).unwrap();

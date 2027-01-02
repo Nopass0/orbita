@@ -794,6 +794,42 @@ impl Edges {
         ops: &[Op],
         handlers: &[usize],
     ) -> Result<()> {
+        self.record(id, ops, handlers, scalar)
+    }
+    #[cfg(feature = "stream-launch")]
+    pub(in crate::dex::read::api::directory::bootstrap) fn trace_map(
+        &mut self,
+        id: usize,
+        ops: &[Op],
+        handler: Option<usize>,
+    ) -> Result<()> {
+        self.record(id, ops, handler.as_slice(), |op| {
+            scalar(op)
+                || matches!(
+                    op,
+                    Op::Long(
+                        crate::dex::Long::Math(0 | 8, ..)
+                            | crate::dex::Long::Move(..)
+                            | crate::dex::Long::Const(_, 1)
+                            | crate::dex::Long::Compare(..)
+                    ) | Op::Math {
+                        operation: 8 | 10,
+                        ..
+                    } | Op::Literal {
+                        operation: 0,
+                        right: 2,
+                        ..
+                    }
+                )
+        })
+    }
+    fn record(
+        &mut self,
+        id: usize,
+        ops: &[Op],
+        handlers: &[usize],
+        scalar: fn(Op) -> bool,
+    ) -> Result<()> {
         let mut entries = vec![0usize];
         entries.extend_from_slice(handlers);
         for (i, op) in ops.iter().enumerate() {
@@ -830,8 +866,17 @@ impl Edges {
                         }
                         writes |= 1u64 << dst;
                     }
+                    if let Op::Long(crate::dex::Long::Compare(dst, _, _)) = op {
+                        if usize::from(dst) >= MAX_REGISTERS {
+                            return Err(Bad);
+                        }
+                        writes |= 1u64 << dst;
+                    }
                     if let Op::Long(
-                        crate::dex::Long::Math(1, dst, _, _) | crate::dex::Long::FromInt(dst, _),
+                        crate::dex::Long::Math(0 | 1 | 8, dst, _, _)
+                        | crate::dex::Long::FromInt(dst, _)
+                        | crate::dex::Long::Const(dst, _)
+                        | crate::dex::Long::Move(dst, _),
                     ) = op
                     {
                         if usize::from(dst) + 1 >= MAX_REGISTERS {

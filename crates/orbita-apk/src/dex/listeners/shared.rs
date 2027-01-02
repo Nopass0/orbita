@@ -63,6 +63,7 @@ impl Definition {
                 } else {
                     match self.kind {
                         ListenerKind::Preference => "onPreferenceClick",
+                        ListenerKind::Selection => "onItemSelected",
                         ListenerKind::Runnable => "run",
                         _ => "onClick",
                     }

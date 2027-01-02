@@ -6,6 +6,8 @@ use crate::dex::StartupOp;
 
 #[path = "create_cache_ctor.rs"]
 mod cache;
+#[path = "create_control.rs"]
+mod control;
 #[path = "create_formatter.rs"]
 mod formatter;
 #[path = "create_map_init.rs"]
@@ -204,6 +206,29 @@ impl Plan {
         let delegate = search.insertion.as_ref()?;
         Some((delegate.method.key(search.file), delegate.target))
     }
+    pub(crate) fn write(&self) -> Option<&map_init::Write> {
+        self.insertion()?;
+        self.map.init.as_ref()?.write.as_deref()
+    }
+    pub(super) fn append_write(
+        &self,
+        methods: &mut Vec<Option<Method>>,
+        edges: &mut early::Edges,
+    ) -> Result<()> {
+        if let Some(plan) = self.write() {
+            for body in plan.bodies() {
+                edges.trace_map(body.key(plan.file), &body.ops, body.handler)?;
+                methods.push(Some(Method {
+                    registers: body.registers,
+                    params: body.params,
+                    pairs: if body.id == plan.count.id { 2 } else { 0 },
+                    ops: body.ops.clone(),
+                    guard: None,
+                }));
+            }
+        }
+        Ok(())
+    }
     pub(super) fn append_insert(
         &self,
         methods: &mut Vec<Option<Method>>,
@@ -248,6 +273,7 @@ impl Plan {
             .chain(self.pattern().into_iter().flat_map(|p| p.keys()))
             .chain(self.parsing().into_iter().flat_map(|p| p.keys()))
             .chain(self.insertion().map(|(key, _)| key))
+            .chain(self.write().into_iter().flat_map(|w| w.keys()))
     }
     pub(super) fn append(
         &self,

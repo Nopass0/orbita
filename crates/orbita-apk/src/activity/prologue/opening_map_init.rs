@@ -37,6 +37,12 @@ pub(super) struct State {
 }
 
 impl State {
+    pub(super) fn static_value(&self, field: u16) -> Result<Cell> {
+        if self.returned.is_none() || !self.written.contains(&field) {
+            return Err(Bad);
+        }
+        self.fields.get(&field).copied().ok_or(Bad)
+    }
     pub(super) fn offset_for(&self, body: &Inherited, field: u16) -> Result<i64> {
         let link = body
             .delivery

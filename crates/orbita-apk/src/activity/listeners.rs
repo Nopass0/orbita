@@ -44,6 +44,21 @@ impl Bound {
         Ok(spec.click)
     }
 
+    pub(super) fn selection(
+        self: &Arc<Self>,
+        p: &Program,
+        state: &State,
+        budget: &mut Budget,
+    ) -> Result<(usize, Value)> {
+        self.current(state)?;
+        let spec = p.listeners.get(&self.init).ok_or(Bad)?;
+        if self.kind != ListenerKind::Selection || spec.kind != self.kind || self.page.is_some() {
+            return Err(Bad);
+        }
+        let receiver = budget.listener_slot(self.init, Some(Arc::clone(self)))?;
+        Ok((spec.click, receiver))
+    }
+
     pub(super) fn task_frame(
         self: &Arc<Self>,
         p: &Program,
@@ -276,6 +291,23 @@ impl Budget {
         Frame::new(p, method, args)
     }
 
+    /// Keep reference identity for repeated reads and for a Runnable
+    /// reading itself from its owner's field during run().
+    pub(super) fn task_receiver(
+        &mut self,
+        p: &Program,
+        state: &State,
+        task: &Arc<Bound>,
+    ) -> Result<Value> {
+        task.runnable(p, state)?;
+        if let Some(index) = self.handlers.iter().position(|slot| {
+            slot.bound.as_ref().is_some_and(|bound| Arc::ptr_eq(bound, task))
+        }) {
+            return Ok(Value::Listener(index as u8));
+        }
+        self.listener_slot(task.init, Some(Arc::clone(task)))
+    }
+
     pub(super) fn task(&self, p: &Program, state: &State, receiver: Value) -> Result<Arc<Bound>> {
         let Value::Listener(id) = receiver else {
             return Err(Bad);
@@ -310,6 +342,32 @@ impl Budget {
 }
 
 impl State {
+    pub(super) fn set_selection_listener(&mut self, args: &[Value], b: &Budget) -> Result<()> {
+        let [Value::Object(id), listener] = args else {
+            return Err(Bad);
+        };
+        if self.object(*id)?.kind != Node::Spinner {
+            return Err(Bad);
+        }
+        let (active, handler) = match *listener {
+            Value::This if self.screen.selected.is_some() => (true, None),
+            Value::Int(0) => (false, None),
+            Value::Listener(slot) => {
+                let callback = b.bound(slot)?;
+                callback.current(self)?;
+                if callback.kind != ListenerKind::Selection || callback.page.is_some() {
+                    return Err(Bad);
+                }
+                (true, Some(Arc::clone(callback)))
+            }
+            _ => return Err(Bad),
+        };
+        let spinner = self.objects.get_mut(*id).ok_or(Bad)?;
+        spinner.item_listener = active;
+        spinner.selection = handler;
+        Ok(())
+    }
+
     pub(super) fn set_click(&mut self, args: &[Value], b: &Budget) -> Result<()> {
         let [Value::Object(i), handler] = args else {
             return Err(Bad);
@@ -323,7 +381,7 @@ impl State {
             Value::Listener(id) => {
                 let callback = b.bound(id)?;
                 callback.current(self)?;
-                if callback.kind == ListenerKind::Runnable {
+                if matches!(callback.kind, ListenerKind::Runnable | ListenerKind::Selection) {
                     return Err(Bad);
                 }
                 if let Some(root) = callback.page

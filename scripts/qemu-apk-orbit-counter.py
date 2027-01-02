@@ -55,15 +55,16 @@ def screen(frame):
         i = 3 * (480 * y + x)
         return frame[i:i+3]
 
-    def green(rgb):
+    # DEX invoke-static reads v2, v0, v1 for Color.rgb(22, 36, 61).
+    def navy(rgb):
         r, g, b = rgb
-        return abs(r - 36) + abs(g - 61) + abs(b - 22) < 16
+        return abs(r - 22) + abs(g - 36) + abs(b - 61) < 16
 
     # Keep the full-width host chrome and review controls out of this test.
-    paper = [y for y in range(163, 939) if green(pixel(46, y)) and green(pixel(434, y))]
+    paper = [y for y in range(163, 939) if navy(pixel(46, y)) and navy(pixel(434, y))]
     if len(paper) < 360:
         return None
-    bars = runs(y for y in paper if all(not green(pixel(x, y)) for x in (105, 375)))
+    bars = runs(y for y in paper if all(not navy(pixel(x, y)) for x in (105, 375)))
     keys = [(a, b) for a, b in bars if 35 <= b - a <= 90]
     if len(keys) != 3:
         return None
@@ -88,6 +89,20 @@ def screen(frame):
     return centers, counter[1], tuple(data[1] for data in captions)
 
 
+def caption_contrast(frame, y):
+    """Measure ink against the actual key tint, excluding antialiased edges."""
+    def luminance(x, row):
+        i = 3 * (row * 480 + x)
+        srgb = [byte / 255 for byte in frame[i:i+3]]
+        rgb = [v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4 for v in srgb]
+        return 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]
+
+    paper = luminance(120, y)
+    samples = [luminance(x, row) for row in range(y - 13, y + 14) for x in range(194, 286)]
+    # Eight fully inked points prevent a single bright pixel from passing.
+    return (sorted(samples)[-8] + 0.05) / (paper + 0.05)
+
+
 def exercise(phone, read, wait, expected, *, arm, hub):
     def serial():
         return phone.log.read_text(errors="replace")
@@ -107,7 +122,10 @@ def exercise(phone, read, wait, expected, *, arm, hub):
         require(by_number.setdefault(value, number) == number, f"value {value} was not restored")
         require(all(k == value or glyph != number for k, glyph in by_number.items()),
                 "different values have identical pixels")
+        contrast = tuple(round(caption_contrast(frame, y), 3) for y in keys)
+        require(min(contrast) >= 6.0, f"low key contrast in {name}: {contrast}")
         inspected.append({"frame": name, "value": value, "events": len(records),
+                          "label_contrast": contrast,
                           "counter_pixels": len(number), "keys": keys})
         return keys, labels
 
@@ -131,10 +149,10 @@ def exercise(phone, read, wait, expected, *, arm, hub):
             def rotated(image):
                 if len(trace.events(serial(), arm)) < len(history):
                     return False
-                # A green cell inside the clipped card marks the new
+                # A navy cell inside the clipped card marks the new
                 # guest surface. The following portrait check compares
                 # the actual counter text before and after both turns.
-                return any(image.getpixel((520, y)) == (36, 61, 22) for y in range(165, 335))
+                return any(image.getpixel((520, y)) == (22, 36, 61) for y in range(165, 335))
 
             history += RECREATE
             tilt.turn(phone, hub, "right", 90, ready=rotated)

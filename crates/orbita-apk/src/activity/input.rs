@@ -101,6 +101,12 @@ impl State {
                     .filter_map(|o| o.listener.as_ref())
                     .flat_map(super::listeners::Click::values),
             )
+            .chain(
+                self.objects
+                    .iter()
+                    .filter_map(|o| o.selection.as_deref())
+                    .flat_map(super::listeners::Bound::values),
+            )
         {
             if let Value::Input(slot) = value {
                 *used.get_mut(usize::from(slot)).ok_or(Bad)? = true;

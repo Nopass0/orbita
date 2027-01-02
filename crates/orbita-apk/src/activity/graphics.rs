@@ -160,6 +160,52 @@ impl Store {
         Ok(Value::Graphic(kind, slot as u8))
     }
 
+    /// Allocate a bounded offscreen frame without exporting its Bitmap to the
+    /// APK. Repaint replaces the old pixels rather than detaching and copying
+    /// a surface that would be cleared immediately.
+    pub(super) fn view_canvas(
+        &mut self,
+        size: [i32; 2],
+        background: u32,
+        previous: Option<u8>,
+        event: &mut Event,
+    ) -> Result<(u8, Value)> {
+        if size.iter().any(|v| !(1..=16384).contains(v)) {
+            return Err(Error::Budget);
+        }
+        let [w, h] = size.map(|n| n as f32);
+        let scale = (CanvasBitmap::MAX_EDGE as f32 / w.max(h))
+            .min(libm::sqrtf(CanvasBitmap::MAX_PIXELS as f32 / (w * h)))
+            .min(1.);
+        let [x, y] = [w, h].map(|n| ((n * scale) as i32).max(1));
+        let mut surface = CanvasBitmap::new(x, y, event)?;
+        if background != 0 {
+            surface.erase(background, event)?;
+        }
+        let slot = if let Some(slot) = previous {
+            if !event.alive(slot) {
+                return Err(Bad);
+            }
+            *self.destination(slot)? = surface;
+            slot
+        } else {
+            if event.bitmaps >= BITMAPS {
+                return Err(Error::Budget);
+            }
+            let Value::Graphic(Kind::Bitmap, slot) =
+                self.insert(Kind::Bitmap, Item::Image(surface), event)? else {
+                    return Err(Bad);
+                };
+            event.bitmaps += 1;
+            slot
+        };
+        let mut context = matrix::Context::new(slot);
+        context.view = Some(size);
+        context.transform = tiny_skia::Transform::from_scale(x as f32 / w, y as f32 / h);
+        let canvas = self.insert(Kind::Canvas, Item::Canvas(context), event)?;
+        Ok((slot, canvas))
+    }
+
     pub(super) fn reserve(&mut self, kind: Kind, event: &mut Event) -> Result<Value> {
         if kind == Kind::Bitmap {
             return Err(Bad);
@@ -411,6 +457,10 @@ impl Store {
                         | Skew
                 ) {
                     return canvas.command(op, rest);
+                }
+                if let Some(size) = canvas.view
+                    && matches!(op, Width | Height) && rest.is_empty() {
+                    return Ok(Some(Int(size[usize::from(op == Height)])));
                 }
                 let (target, ts) = (canvas.target, canvas.transform);
                 match (op, rest) {

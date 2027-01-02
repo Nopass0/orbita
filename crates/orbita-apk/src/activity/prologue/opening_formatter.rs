@@ -16,6 +16,8 @@ mod parser;
 mod pattern;
 #[path = "opening_printer.rs"]
 mod printer;
+#[path = "opening_map_write.rs"]
+mod writes;
 
 pub(super) struct Formatting {
     pub(super) calls: usize,
@@ -36,6 +38,7 @@ pub(super) struct Formatting {
     creation: Option<object::Creating>,
     insert: Option<(usize, [Value; 3])>,
     delegate: Option<(usize, usize, [Value; 4])>,
+    written: Option<writes::Written>,
     printer: Option<printer::Printer>,
     parsed: Option<pattern::Parsed>,
     initialized: Option<estimates::Initialized>,
@@ -47,6 +50,29 @@ impl Formatting {
         self.calls += 1;
         self.steps += cost;
         Ok(op)
+    }
+    pub(super) fn call_exact<const N: usize>(
+        &mut self,
+        event: &mut Event<'_>,
+        active: &mut linked::Active<'_>,
+        method: usize,
+        values: [Value; N],
+    ) -> Result<()> {
+        let Op::Invoke {
+            target: Call::Local(id),
+            args,
+            argc,
+        } = self.step(event, active)?
+        else {
+            return Err(Bad);
+        };
+        if id != method
+            || usize::from(argc) != N
+            || object::arguments::<N>(&active.frame, args)? != values
+        {
+            return Err(Bad);
+        }
+        Ok(())
     }
     pub(super) fn entered(&self) -> usize {
         self.entered.len() + self.printer.as_ref().map_or(0, printer::Printer::repeated)
@@ -63,6 +89,25 @@ impl Formatting {
                 .map_or(0, estimates::Initialized::completed)
             + self.parsing.as_ref().map_or(0, parser::Parsing::completed)
             + 4 * usize::from(self.insert.is_some())
+            + self.written.as_ref().map_or(0, writes::Written::completed)
+    }
+    pub(super) fn inserted(&self) -> bool {
+        self.written.is_some()
+    }
+    pub(super) fn result(&self) -> Option<Value> {
+        self.written.as_ref().map(|w| w.result)
+    }
+    pub(super) fn validate_insert(
+        &self,
+        body: &Inherited,
+        record: &Requested,
+        capacity: i32,
+    ) -> Result<()> {
+        let spread = self.miss.as_ref().ok_or(Bad)?.spread;
+        self.written
+            .as_ref()
+            .ok_or(Bad)?
+            .validate(body, record, capacity, spread)
     }
 
     pub(super) fn validate(&self, body: &Inherited, chain: &Chain) -> Result<()> {
@@ -84,7 +129,9 @@ impl Formatting {
                 .chain(self.parsed.iter().flat_map(|p| p.keys()))
                 .chain(self.initialized.iter().flat_map(|p| p.keys()))
                 .chain(self.parsing.iter().flat_map(|p| p.keys()))
-                .chain(self.delegate.map(|v| v.0)))
+                .chain(self.delegate.map(|v| v.0))
+                .chain(self.written.iter().flat_map(|w| w.keys())))
+            || self.written.is_some() != (self.delegate.is_some() && plan.write().is_some())
             || self.parsing.is_some() != (self.initialized.is_some() && plan.parsing().is_some())
             || self.initialized.is_some()
                 != (self.parsed.as_ref().and_then(|p| p.returned()).is_some()
@@ -158,6 +205,10 @@ impl Formatting {
         if self.delegate != expected {
             return Err(Bad);
         }
+        if self.inserted() {
+            let record = instance.request(self.request.ok_or(Bad)?.1)?;
+            self.validate_insert(body, record, record.build.as_ref().ok_or(Bad)?.control()?)?;
+        }
         Ok(())
     }
     pub(super) fn report(&self, body: &Inherited, out: &mut dyn core::fmt::Write) -> Result<()> {
@@ -214,13 +265,21 @@ impl Formatting {
         if let Some((key, target, _)) = self.delegate {
             writeln!(
                 out,
-                "APK prologue map_insert entered={}/{} only_if_absent=true requested={}/{}",
+                "APK prologue map_insert entered={}/{} only_if_absent=true {}={}/{}",
                 key >> 16,
                 key & 65535,
+                if self.inserted() {
+                    "invoking"
+                } else {
+                    "requested"
+                },
                 key >> 16,
                 target
             )
             .map_err(|_| Bad)?;
+        }
+        if let Some(written) = &self.written {
+            written.report(body, out)?;
         }
         writeln!(out,"APK prologue format_bindings dex={} locale={} key={} ctor={} get={} create={} bridge={} put={}",
             link.file,link.locale,link.key,link.key_ctor,link.get,link.create,link.bridge,link.insert).map_err(|_|Bad)
@@ -263,6 +322,7 @@ impl Event<'_> {
             creation: None,
             insert: None,
             delegate: None,
+            written: None,
             printer: None,
             parsed: None,
             initialized: None,
@@ -499,7 +559,7 @@ impl Event<'_> {
                     return Err(Bad);
                 }
                 run.insert = Some((id, args));
-                if let Some((key, _)) = plan.insertion() {
+                if let Some((key, put)) = plan.insertion() {
                     let mut concrete = self.enter_linked(body, app, key, &args)?;
                     run.entered.push(key);
                     let Op::Invoke {
@@ -510,8 +570,23 @@ impl Event<'_> {
                     else {
                         return Err(Bad);
                     };
-                    run.delegate =
-                        Some((key, target, object::arguments::<4>(&concrete.frame, args)?));
+                    let values = object::arguments::<4>(&concrete.frame, args)?;
+                    if target != put || values != [map, Value::FormatKey, created, Value::Int(1)] {
+                        return Err(Bad);
+                    }
+                    run.delegate = Some((key, target, values));
+                    if plan.write().is_some() {
+                        let written = run.write_map(
+                            self,
+                            body,
+                            app,
+                            chain,
+                            &mut concrete,
+                            &mut search,
+                            &mut active,
+                        )?;
+                        run.written = Some(written);
+                    }
                 }
             }
         }

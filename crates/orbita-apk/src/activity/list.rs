@@ -221,26 +221,127 @@ impl State {
         }
     }
 
-    pub(super) fn select_initial(&mut self, p: &Program) -> Result<()> {
-        // Bind callbacks after onCreate, when the rest of the view hierarchy
-        // and the listener fields have been initialized. No recursive tasks.
-        let mut budget = Budget::new(self)?;
-        let n = self.objects.len();
-        for list in 0..n {
-            let parent = self.object(list)?;
-            if parent.kind != Node::Spinner || !parent.item_listener {
-                continue;
+    pub(super) fn spinner_value(&self, target: Call, args: &[Value]) -> Result<Value> {
+        let [Value::Object(list)] = args else {
+            return Err(Bad);
+        };
+        let parent = self.object(*list)?;
+        if parent.kind != Node::Spinner {
+            return Err(Bad);
+        }
+        let result = match target {
+            Call::SelectedPosition => parent
+                .children
+                .iter()
+                .position(|&index| self.objects.get(index).is_some_and(|o| o.checked))
+                .map_or(-1, |p| p as i32),
+            Call::SpinnerCount => parent.children.len() as i32,
+            _ => return Err(Bad),
+        };
+        Ok(Value::Int(result))
+    }
+
+    pub(super) fn spinner_position(&mut self, args: &[Value], budget: &mut Budget) -> Result<()> {
+        let (list, position) = match args {
+            [Value::Object(list), Value::Int(pos)]
+            | [Value::Object(list), Value::Int(pos), Value::Int(0 | 1)] => (*list, *pos),
+            _ => return Err(Bad),
+        };
+        let parent = self.object(list)?;
+        if parent.kind != Node::Spinner {
+            return Err(Bad);
+        }
+        let index = usize::try_from(position).map_err(|_| Bad)?;
+        let target = *parent.children.get(index).ok_or(Bad)?;
+        let row = self.object(target)?;
+        if row.list_item != Some((list, u8::try_from(index).map_err(|_| Bad)?)) {
+            return Err(Bad);
+        }
+        if row.checked {
+            return Ok(());
+        }
+        // A selection before first layout is delivered once by select_initial.
+        // Later changes share the current event budget and are coalesced by
+        // widget until the outermost DEX frame returns.
+        if self.resumed && parent.item_listener && !budget.spinner_updates.contains(&list) {
+            if budget.spinner_updates.len() >= NODES {
+                return Err(Error::Budget);
             }
-            let Some(&item) = parent.children.first() else {
-                continue;
-            };
-            let first = self.item_frame(p, self.screen.selected.ok_or(Bad)?, list, item, 0)?;
-            self.run(p, first, &mut budget)?;
+            budget.spinner_updates.push(list);
+        }
+        self.objects[list].text = row.text;
+        for i in 0..self.objects[list].children.len() {
+            let child = self.objects[list].children[i];
+            self.objects.get_mut(child).ok_or(Bad)?.checked = child == target;
         }
         Ok(())
     }
 
-    pub(super) fn list_click(&mut self, p: &Program, item: usize) -> Result<Option<Frame>> {
+    pub(super) fn dispatch_selections(&mut self, p: &Program, budget: &mut Budget) -> Result<()> {
+        // Do not inherit the gesture of the click which set a selection.
+        // A callback may schedule another update, but never recurse into
+        // itself or gain another instruction budget.
+        let gesture = core::mem::take(&mut budget.gesture);
+        let result = (|| {
+            for _ in 0..NODES {
+                if budget.spinner_updates.is_empty() {
+                    return Ok(());
+                }
+                let id = budget.spinner_updates.remove(0);
+                if let Some(frame) = self.selected_frame(p, id, budget)?
+                    && self.run_stack(p, frame, budget, false)?.is_some()
+                {
+                    return Err(Bad);
+                }
+            }
+            if budget.spinner_updates.is_empty() { Ok(()) } else { Err(Error::Budget) }
+        })();
+        budget.gesture = gesture;
+        result
+    }
+
+    fn selected_frame(
+        &self,
+        p: &Program,
+        list: usize,
+        budget: &mut Budget,
+    ) -> Result<Option<Frame>> {
+        let parent = self.object(list)?;
+        if parent.kind != Node::Spinner || !parent.item_listener || parent.children.is_empty() {
+            return Ok(None);
+        }
+        let &item = parent.children.iter()
+            .find(|&&index| self.objects.get(index).is_some_and(|o| o.checked))
+            .ok_or(Bad)?;
+        let (owner, position) = self.object(item)?.list_item.ok_or(Bad)?;
+        if owner != list || parent.children.get(usize::from(position)) != Some(&item) {
+            return Err(Bad);
+        }
+        let callback = match &parent.selection {
+            Some(handler) => handler.selection(p, self, budget)?,
+            None => (self.screen.selected.ok_or(Bad)?, Value::This),
+        };
+        Self::item_frame(p, callback, list, item, position).map(Some)
+    }
+
+    pub(super) fn select_initial(&mut self, p: &Program) -> Result<()> {
+        let mut budget = Budget::new(self)?;
+        for list in 0..self.objects.len() {
+            if let Some(first) = self.selected_frame(p, list, &mut budget)?
+                && self.run(p, first, &mut budget)?.is_some()
+            {
+                return Err(Bad);
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn list_click(
+        &mut self,
+        p: &Program,
+        item: usize,
+        budget: &mut Budget,
+    ) -> Result<Option<Frame>> {
         let Some((list, position)) = self.object(item)?.list_item else {
             return Ok(None);
         };
@@ -252,7 +353,6 @@ impl State {
         let multiple = parent.picker.choice == Choice::Multiple;
         let checked = self.object(item)?.checked;
         let method = match parent.kind {
-            Node::Spinner if parent.item_listener && !checked => self.screen.selected,
             Node::Spinner => None,
             Node::List | Node::Grid if parent.item_listener => self.screen.item_click,
             Node::List => self.screen.list_click,
@@ -269,16 +369,18 @@ impl State {
         if spinner {
             self.objects[list].text = self.objects[item].text;
             self.close_pickers();
+            if !checked {
+                return self.selected_frame(p, list, budget);
+            }
         }
         method
-            .map(|id| self.item_frame(p, id, list, item, position))
+            .map(|id| Self::item_frame(p, (id, Value::This), list, item, position))
             .transpose()
     }
 
     fn item_frame(
-        &self,
         p: &Program,
-        method: usize,
+        (method, receiver): (usize, Value),
         list: usize,
         item: usize,
         position: u8,
@@ -289,7 +391,7 @@ impl State {
             p,
             method,
             &[
-                Value::This,
+                receiver,
                 Value::Object(list),
                 Value::Object(item),
                 Value::Int(i32::from(position)),
@@ -368,6 +470,84 @@ impl Activity {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn signed_switchboard_dispatches_both_inherited_listeners_to_their_own_fields() {
+        let apk = include_bytes!("../../tests/switchboard/Switchboard.apk");
+        let pkg = crate::Package::inspect(apk.to_vec()).unwrap();
+        pkg.installable().unwrap();
+        let mut app = pkg.launch().unwrap();
+        let check = |app: &Activity, city: &str, time: &str| {
+            assert_eq!(app.views().len(), 4);
+            assert_eq!(app.views()[0].text, city);
+            assert_eq!(app.views()[1].text, city);
+            assert_eq!(app.views()[2].text, time);
+            assert_eq!(app.views()[3].text, time);
+        };
+        check(&app, "Prague", "Dusk");
+        for (index, choice, city, shift) in [
+            (1, "Seoul", "Seoul", "Dusk"),
+            (3, "Noon", "Seoul", "Noon"),
+            (1, "Lima", "Lima", "Noon"),
+            (3, "Dawn", "Lima", "Dawn"),
+        ] {
+            app.click(index).unwrap();
+            let row = app.views().iter().position(|v| v.text == choice).unwrap();
+            app.click(row).unwrap();
+            check(&app, city, shift);
+        }
+    }
+
+    #[test]
+    fn signed_switchboard_coalesces_changes_and_rejects_foreign_callbacks() {
+        let launch = || {
+            crate::Package::inspect(include_bytes!("../../tests/switchboard/Switchboard.apk").to_vec())
+                .unwrap()
+                .launch()
+                .unwrap()
+        };
+        let app = launch();
+        let other = launch();
+        let mut state = app.state.clone();
+        let id = app.views()[1].object;
+        let spinner = Value::Object(id);
+        let mut budget = Budget::new(&state).unwrap();
+        budget.gesture = true;
+        let handler = state.object(id).unwrap().selection.clone().unwrap();
+        assert!(handler.selection(&other.program, &other.state, &mut budget).is_err());
+        assert!(handler.task_frame(&app.program, &state, &mut budget).is_err());
+        assert!(budget.handlers.is_empty());
+        let value = |state: &State, call| {
+            state.spinner_value(call, &[spinner]).unwrap().int().unwrap()
+        };
+        assert_eq!(value(&state, Call::SpinnerCount), 3);
+        assert_eq!(value(&state, Call::SelectedPosition), 1);
+        for pos in [-2, 3, i32::MAX] {
+            assert!(state.spinner_position(&[spinner, Value::Int(pos)], &mut budget).is_err());
+        }
+        assert!(state.spinner_value(Call::SpinnerCount, &[Value::Object(app.views()[0].object)]).is_err());
+        assert!(state.spinner_position(&[spinner, Value::Int(0), Value::Int(2)], &mut budget).is_err());
+        state.spinner_position(&[spinner, Value::Int(1)], &mut budget).unwrap();
+        assert!(budget.spinner_updates.is_empty());
+        for pos in [0, 2, 2] {
+            state.spinner_position(&[spinner, Value::Int(pos), Value::Int(1)], &mut budget).unwrap();
+        }
+        assert_eq!(budget.spinner_updates, [id]);
+        assert_eq!(value(&state, Call::SelectedPosition), 2);
+        state.dispatch_selections(&app.program, &mut budget).unwrap();
+        assert!(budget.gesture && budget.spinner_updates.is_empty());
+        assert_eq!(budget.handlers.len(), 1);
+        let label = app.views()[0].object;
+        assert_eq!(state.objects[label].text, state.objects[id].text);
+        assert_ne!(state.objects[label].text, app.state.objects[label].text);
+
+        // Removing the listener before delivery suppresses the queued event.
+        state.spinner_position(&[spinner, Value::Int(0)], &mut budget).unwrap();
+        state.set_selection_listener(&[spinner, Value::Int(0)], &budget).unwrap();
+        state.dispatch_selections(&app.program, &mut budget).unwrap();
+        assert_eq!(budget.handlers.len(), 1);
+        assert_ne!(state.objects[label].text, state.objects[id].text);
+    }
 
     // Only the locally authored fixture is run in host tests.
     fn transit(tag: &str) -> Activity {

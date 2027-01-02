@@ -1,6 +1,7 @@
 //! Validate DEX branches at their original code-unit offsets. Resolve
 //! destinations only at verified instruction boundaries after decoding.
 use super::*;
+use super::map_init::Decoder;
 
 #[derive(Default)]
 pub(super) struct Control {
@@ -73,8 +74,8 @@ impl Control {
         let delta = i16::try_from(to as isize - c.pc as isize).map_err(|_| Bad)?;
         let [op, args] = word.to_le_bytes();
         let (condition, left, right) = match op {
-            0x33..=0x37 => (op - 0x32, args & 15, Some(args >> 4)),
-            0x38 | 0x39 => (op - 0x38, args, None),
+            0x32..=0x37 => (op - 0x32, args & 15, Some(args >> 4)),
+            0x38..=0x3d => (op - 0x38, args, None),
             _ => return Err(Bad),
         };
         self.jumps.push((c.ops.len(), to));

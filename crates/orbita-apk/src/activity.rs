@@ -39,6 +39,7 @@ pub use camera::{CameraRequest, CameraThumbnail};
 mod content;
 pub use content::MediaRequest;
 mod display;
+mod brightness;
 pub use display::Viewport;
 mod documents;
 mod download;
@@ -66,6 +67,7 @@ pub use intents::{BrowserReply, BrowserRoute, ShareText};
 mod keys;
 pub use keys::{KeyCode, KeyEvent, MAX_KEY_EVENTS};
 mod layout;
+mod custom_view;
 mod list;
 mod listeners;
 mod logging;
@@ -173,6 +175,8 @@ pub struct View {
     pub bold: Option<bool>,
     /// Bounded ImageView height in density-independent pixels.
     pub image_height: u16,
+    /// Logical space outside this widget, excluded from its input region.
+    pub margin_top: u16,
     /// Distance between consecutive baselines, in multiples of the line height.
     pub spacing: f32,
     /// Requested Android ARGB color. Renderers may adapt it for contrast.
@@ -380,7 +384,7 @@ impl Activity {
             state.change_text(p, parent, &text, false)?;
             return self.publish(state);
         }
-        if let Some(frame) = state.list_click(p, target)? {
+        if let Some(frame) = state.list_click(p, target, &mut budget)? {
             state.run(p, frame, &mut budget)?;
         }
         if state.object(target)?.kind.checkable()
@@ -532,6 +536,10 @@ enum Value {
     #[cfg(feature = "stream-launch")]
     ConcurrentMap(u8),
     #[cfg(feature = "stream-launch")]
+    MapBuckets,
+    #[cfg(feature = "stream-launch")]
+    MapNode,
+    #[cfg(feature = "stream-launch")]
     FormatCache,
     MainLooper,
     NewHandler(u32),
@@ -553,6 +561,7 @@ enum Value {
     Typed(u8),
     Configuration,
     Window,
+    WindowAttributes,
     Locale,
     PackageName,
     PackageManager,
@@ -696,7 +705,7 @@ impl Value {
                 | (Self::VibrationEffect(..), Field::VibrationEffect)
                 | (Self::Int(_), Field::Int | Field::Float)
                 | (Self::This, Field::ClientOwner)
-                | (Self::Object(_), Field::View)
+                | (Self::Object(_), Field::View | Field::CustomView)
                 | (Self::Store(_), Field::Preferences)
                 | (Self::Handler(_), Field::Handler)
                 | (
@@ -735,6 +744,7 @@ struct Object {
     ems: u8,
     watcher: bool,
     item_listener: bool,
+    selection: Option<Arc<listeners::Bound>>,
     expanded: bool,
     filtered: bool,
     listener: Option<listeners::Click>,
@@ -751,10 +761,12 @@ struct Object {
     size: Option<f32>,
     bold: Option<bool>,
     image_height: u16,
+    margin_top: u16,
     drawing: Option<u8>,
     spacing: f32,
     color: Option<u32>,
     background: Option<u32>,
+    all_caps: bool,
     gravity: Option<u8>,
 }
 impl Object {
@@ -777,6 +789,7 @@ impl Object {
             ems: 0,
             watcher: false,
             item_listener: false,
+            selection: None,
             expanded: false,
             filtered: false,
             listener: None,
@@ -793,10 +806,12 @@ impl Object {
             size: None,
             bold: None,
             image_height: 192,
+            margin_top: 0,
             drawing: None,
             spacing: 1.,
             color: None,
             background: None,
+            all_caps: false,
             gravity: None,
         }
     }
@@ -811,6 +826,7 @@ struct State {
     groups: collections::Groups,
     regex: regex::Patterns,
     graphics: graphics::Store,
+    custom_view: Option<custom_view::Instance>,
     instances: Vec<instances::Instance>,
     listener_owner: Option<Arc<()>>,
     shared_tasks: Vec<Arc<listeners::Bound>>,
@@ -853,6 +869,7 @@ struct State {
     created: bool,
     resumed: bool,
     keep_screen_on: bool,
+    brightness: brightness::Request,
 }
 
 struct Budget {
@@ -882,7 +899,7 @@ struct Budget {
     strings: u8,
     handlers: Vec<listeners::Pending>,
     starting_task: Option<listeners::Starting>,
-    layouts: Vec<Option<f32>>,
+    layouts: Vec<Option<layout::Params>>,
     adapters: Vec<Option<list::Adapter>>,
     watching: bool,
     gesture: bool,
@@ -909,6 +926,7 @@ struct Budget {
     builders: Vec<Option<Vec<u16>>>,
     transfer: Option<drops::Grant>,
     selected: bool,
+    spinner_updates: Vec<usize>,
     picture: Option<MediaBitmap>,
     archive: Option<Arc<VisiblePackage>>,
     clips: Vec<Value>,
@@ -969,6 +987,7 @@ impl Budget {
             builders: Vec::new(),
             transfer: None,
             selected: false,
+            spinner_updates: Vec::new(),
             picture: None,
             archive: None,
             clips: Vec::new(),
@@ -1157,7 +1176,13 @@ impl State {
                     Node::Button => Widget::Button,
                     _ => return Err(Bad),
                 };
-                let text = o.text.text(p, self)?;
+                let mut text = o.text.text(p, self)?;
+                if o.all_caps {
+                    text = text.to_uppercase();
+                    if text.len() > 1024 {
+                        return Err(Error::Limit);
+                    }
+                }
                 let max_lines = match kind {
                     Widget::Text => 16,
                     Widget::Button => 4,
@@ -1206,6 +1231,7 @@ impl State {
                     text_sp: o.size,
                     bold: o.bold,
                     image_height: o.image_height,
+                    margin_top: o.margin_top,
                     spacing: o.spacing,
                     color: o.color,
                     centered: o.centered,
@@ -1522,6 +1548,9 @@ impl State {
                 });
             }
             Construct(kind) if matches!(arg(1)?, Value::This | Value::Application) => {
+                if self.custom_is(this.object()?) {
+                    return Err(Bad);
+                }
                 let o = self.objects.get_mut(this.object()?).ok_or(Bad)?;
                 if o.kind != kind || o.ready {
                     return Err(Bad);
@@ -1542,10 +1571,18 @@ impl State {
                 }
                 if call == AddView {
                     let child = arg(1)?.object()?;
-                    if kind != Node::Column
+                    let child_kind = self.object(child)?.kind;
+                    let valid_parent = match kind {
+                        Node::Column => !child_kind.container(),
+                        Node::Scroll => {
+                            self.objects[receiver].children.is_empty()
+                                && (child_kind == Node::Column || !child_kind.container())
+                        }
+                        _ => false,
+                    };
+                    if !valid_parent
                         || self.objects[receiver].frame.is_some()
                         || self.object(child)?.frame.is_some()
-                        || self.object(child)?.kind.container()
                         || self.objects.iter().any(|o| o.children.contains(&child))
                     {
                         return Err(Bad);
@@ -1595,13 +1632,6 @@ impl State {
                             && self.screen.watcher.is_some() =>
                     {
                         o.watcher = true
-                    }
-                    OnSelected if kind == Node::Spinner => {
-                        o.item_listener = match arg(1)? {
-                            Value::This if self.screen.selected.is_some() => true,
-                            Value::Int(0) => false,
-                            _ => return Err(Bad),
-                        };
                     }
                     OnItem if matches!(kind, Node::List | Node::Grid) => {
                         o.item_listener = match arg(1)? {
@@ -1684,7 +1714,14 @@ impl State {
                     SetTextColor if matches!(kind, Node::Text | Node::Button) => {
                         o.color = Some(arg(1)?.int()? as u32);
                     }
-                    SetBackground if kind == Node::Column => {
+                    SetAllCaps if matches!(kind, Node::Text | Node::Button) => {
+                        o.all_caps = match arg(1)?.int()? {
+                            0 => false,
+                            1 => true,
+                            _ => return Err(Bad),
+                        };
+                    }
+                    SetBackground if matches!(kind, Node::Column | Node::Scroll) => {
                         o.background = Some(arg(1)?.int()? as u32);
                     }
                     SetGravity if kind == Node::Column => {
@@ -1731,7 +1768,15 @@ impl State {
         // A nested system callback shares its budget with a suspended
         // stack whose roots are unavailable here. Never recycle across it.
         let nested = core::mem::replace(&mut budget.dispatching, true);
-        let result = self.run_stack(p, first, budget, !nested);
+        let result = self.run_stack(p, first, budget, !nested).and_then(|value| {
+            if !nested && !budget.spinner_updates.is_empty() {
+                self.dispatch_selections(p, budget)?;
+            }
+            if !nested && self.custom_view.is_some() {
+                self.flush_view(p, budget)?;
+            }
+            Ok(value)
+        });
         budget.dispatching = nested;
         result
     }
@@ -1934,6 +1979,15 @@ impl State {
                     }
                 }
                 Op::NewJavaUri(dst) => frame.put(dst, budget.java_uris.allocate()?),
+                Op::NewCustomView(dst) => frame.put(dst, self.new_custom(p)?),
+                Op::CustomCast(reg) => self.check_custom(frame.get(reg)?)?,
+                Op::LayoutTopMargin { reg, actor, write } => {
+                    let value = if write { Some(frame.get(reg)?) } else { None };
+                    let margin = budget.layout_margin(frame.get(actor)?, value)?;
+                    if !write {
+                        frame.put(reg, margin);
+                    }
+                }
                 Op::NewGraphic(dst, kind) => {
                     frame.put(dst, self.graphics.reserve(kind, &mut budget.graphics)?);
                 }
@@ -2276,7 +2330,13 @@ impl State {
                 Op::Cast(r, ty) => {
                     let value = frame.get(r)?;
                     if value != Value::Int(0) {
-                        let kind = self.object(value.object()?)?.kind;
+                        let id = value.object()?;
+                        let kind = self.object(id)?.kind;
+                        if self.custom_is(id) && ty.is_some() {
+                            // Image is the native presentation slot. It does
+                            // not make an APK-defined View an ImageView.
+                            return Err(Bad);
+                        }
                         if !match ty {
                             None => true,
                             Some(Node::Text) => {
@@ -2310,6 +2370,10 @@ impl State {
                 } => {
                     let index = usize::from(field);
                     let kind = *p.fields.get(index).ok_or(Bad)?;
+                    if kind == Field::WindowBrightness {
+                        self.brightness_field(frame, actor, register, store)?;
+                        continue;
+                    }
                     if matches!(kind, Field::Fragment(_)) {
                         self.fragment_field(p, frame, index, (actor, register), store)?;
                         continue;
@@ -2326,13 +2390,23 @@ impl State {
                         self.instance_field(frame, kind, index, (actor, register), store)?;
                         continue;
                     }
-                    let expected = if p.fields[index] == Field::ClientOwner {
+                    let expected = if p.custom_view.as_ref().is_some_and(|v| v.owns(field)) {
+                        Value::Object(self.custom_view.ok_or(Bad)?.object())
+                    } else if p.fields[index] == Field::ClientOwner {
                         Value::WebClient
                     } else {
                         Value::This
                     };
                     if frame.get(actor)? != expected {
                         return Err(Bad);
+                    }
+                    if kind == Field::Runnable {
+                        if store {
+                            self.save_task(p, budget, field, frame.get(register)?)?;
+                        } else {
+                            frame.put(register, self.load_task(p, budget, field)?);
+                        }
+                        continue;
                     }
                     if kind == Field::Wide {
                         if store {
@@ -2349,6 +2423,9 @@ impl State {
                     }
                     if store {
                         let value = frame.get(register)?;
+                        if kind == Field::CustomView {
+                            self.check_custom(value)?;
+                        }
                         if !value.matches(p.fields[index]) {
                             return Err(Bad);
                         }
@@ -2597,7 +2674,7 @@ impl State {
                         return Err(Error::Framework);
                     }
                     if target == Call::AddView && params.len() == 3 {
-                        self.layout_call(Call::SetLayout, &params[1..], budget)?;
+                        self.layout_call(Call::SetLayout, &params[1..], budget, p.viewport)?;
                     }
                     let next = match target {
                         Call::Local(method)
@@ -2694,7 +2771,19 @@ impl State {
                             None
                         }
                         Call::LayoutInit | Call::SetLayout => {
-                            self.layout_call(target, params, budget)?;
+                            self.layout_call(target, params, budget, p.viewport)?;
+                            None
+                        }
+                        Call::OnSelected => {
+                            self.set_selection_listener(params, budget)?;
+                            None
+                        }
+                        Call::SelectedPosition | Call::SpinnerCount => {
+                            frame.result = Some(self.spinner_value(target, params)?);
+                            None
+                        }
+                        Call::SelectPosition => {
+                            self.spinner_position(params, budget)?;
                             None
                         }
                         Call::SetListener => {
@@ -2751,6 +2840,10 @@ impl State {
                             budget.super_phase(self.screen.phases[phase as usize], frame.method, phase, params)?;
                             None
                         }
+                        Call::GetWindowAttributes | Call::SetWindowAttributes => {
+                            frame.result = self.attributes(target, params)?;
+                            None
+                        }
                         Call::Window(op) => {
                             frame.result = self.window(op, params)?;
                             None
@@ -2768,6 +2861,7 @@ impl State {
                             frame.result = self.span_call(p, op, params, budget)?;
                             None
                         }
+                        Call::CustomView(op) => self.view_call(p, frame, op, params)?,
                         Call::Drawing(op) => {
                             frame.result = self.drawing_call(p, op, params, budget)?;
                             None

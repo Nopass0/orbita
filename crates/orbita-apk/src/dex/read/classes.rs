@@ -6,9 +6,12 @@ use super::*;
 use alloc::collections::BTreeSet;
 
 pub(super) mod capture;
+mod custom;
+mod selection;
 pub(super) const MAX_CLASSES: usize = 32;
 
 pub(super) struct Symbols {
+    pub custom: Option<custom::Definition>,
     pub factory: Option<factory::Definition>,
     pub provider: Option<provider::Definition>,
     pub fragment: Option<fragments::Definition>,
@@ -16,6 +19,7 @@ pub(super) struct Symbols {
     pub owner: usize,
     pub client: Option<usize>,
     pub listeners: BTreeMap<usize, listeners::Definition>,
+    pub selections: BTreeMap<usize, selection::Base>,
     pub instances: BTreeMap<usize, u8>,
     pub fields: Vec<Option<Field>>,
     pub base_fields: BTreeMap<usize, usize>,
@@ -135,6 +139,20 @@ fn integer(d: &File<'_>, at: &mut usize) -> Result<i32> {
     Ok(i32::from_le_bytes(bytes) << shift >> shift)
 }
 
+// VALUE_LONG is little endian with one to eight signed bytes.
+fn encoded_long(d: &File<'_>, at: &mut usize) -> Result<i64> {
+    let tag = d.at(*at, 1)?[0];
+    if tag & 31 != 0x06 {
+        return Err(Error::Version);
+    }
+    let n = usize::from(tag >> 5) + 1;
+    let mut bytes = [0; 8];
+    bytes[..n].copy_from_slice(d.at(*at + 1, n)?);
+    *at += n + 1;
+    let shift = (8 - n) * 8;
+    Ok(i64::from_le_bytes(bytes) << shift >> shift)
+}
+
 // A final String field can hold a DEX string pool index. No static
 // initializer, object construction or lookup in a host class is required.
 fn literal(d: &File<'_>, at: &mut usize, count: usize) -> Result<u16> {
@@ -160,6 +178,13 @@ struct Member<'a> {
 }
 
 fn builtin(owner: &str, name: &str, ty: &str) -> Option<Field> {
+    if matches!(owner, "Landroid/widget/LinearLayout$LayoutParams;" |
+        "Landroid/view/ViewGroup$MarginLayoutParams;") && name == "topMargin" && ty == "I" {
+        return Some(Field::LayoutTopMargin);
+    }
+    if (owner, name, ty) == ("Landroid/view/WindowManager$LayoutParams;", "screenBrightness", "F") {
+        return Some(Field::WindowBrightness);
+    }
     crate::device::field(owner, name, ty)
         .or_else(|| bytes::field(owner, name, ty))
         .or_else(|| chars::field(owner, name, ty))
@@ -211,6 +236,7 @@ pub(super) fn read(
     let package = activity.rsplit_once('/').map_or("", |(p, _)| p);
     let resources = format!("L{}/R", application_id.replace('.', "/"));
     let mut symbols = Symbols {
+        custom: None,
         factory: None,
         provider: None,
         fragment: None,
@@ -218,6 +244,7 @@ pub(super) fn read(
         owner: usize::MAX,
         client: None,
         listeners: BTreeMap::new(),
+        selections: selection::read(unit, hierarchy)?,
         instances: BTreeMap::new(),
         fields: Vec::new(),
         base_fields: BTreeMap::new(),
@@ -247,6 +274,7 @@ pub(super) fn read(
         });
     }
     drop(field_ids);
+    symbols.custom = custom::read(unit, package, &mut fields, &mut symbols.bodies)?;
     for def in d.section(96, 32, MAX_CLASSES)? {
         let owner = d.word(def)?;
         let name = class(owner)?;
@@ -258,6 +286,21 @@ pub(super) fn read(
         }
         let parent_id = d.word(def + 8)?;
         let parent = class(parent_id)?;
+        if symbols.custom.as_ref().is_some_and(|v| v.owner == owner) {
+            if name == activity || declared.contains(name) || hierarchy.application.contains(name)
+                || hierarchy.instances.contains_key(name) || hierarchy.bases.contains_key(name)
+                || Some(name) == hierarchy.provider || Some(name) == hierarchy.factory || parent != VIEW {
+                return Err(Error::Framework);
+            }
+            continue;
+        }
+        if symbols.selections.contains_key(&owner) {
+            if declared.contains(name) || name == activity || hierarchy.application.contains(name) {
+                return Err(Bad);
+            }
+            continue;
+        }
+        let selection = symbols.selections.get(&parent_id);
         if Some(name) == hierarchy.provider {
             let provider =
                 provider::Definition::read(unit, def, &mut symbols.bodies, &hierarchy.instances)?;
@@ -395,12 +438,26 @@ pub(super) fn read(
             if d.word(def + 12)? != 0 || d.word(def + 28)? != 0 {
                 return Err(Error::Framework);
             }
-        } else if !client && !base && parent != "Ljava/lang/Object;" {
+        } else if !client && !base && selection.is_none() && parent != "Ljava/lang/Object;" {
             return Err(Error::Framework);
         }
         let interfaces = d.word(def + 12)?;
-        let listener = interfaces != 0 && !screen && !client && !resource_only;
-        if listener {
+        let listener = selection.is_some()
+            || interfaces != 0 && !screen && !client && !resource_only;
+        if let Some(parent) = selection {
+            let outer = class(parent.host)?.strip_suffix(';').ok_or(Bad)?;
+            if interfaces != 0 || flags & !0x1011 != 0 || screen || base || client || relocated
+                || application || resource_only || d.word(def + 28)? != 0
+                || !name.strip_prefix(outer).is_some_and(|s| s.starts_with('$') && s.len() > 2)
+            {
+                return Err(Error::Framework);
+            }
+            let mut handler = listeners::Definition::new(parent.host, false, ListenerKind::Selection);
+            handler.parent = Some(parent_id);
+            if symbols.listeners.insert(owner, handler).is_some() {
+                return Err(Bad);
+            }
+        } else if listener {
             d.data(interfaces, 4)?;
             let (host, kind) = if let Some(link) = captured {
                 link
@@ -698,7 +755,11 @@ pub(super) fn read(
                     _ if client => return Err(Error::Framework),
                     (false, web::CALLBACK) if entry => Field::WebCallback,
                     (false, looper::HANDLER) if screen => Field::Handler,
+                    (false, looper::RUNNABLE) if screen => Field::Runnable,
                     (false, web::WEB | camera::IMAGE) if screen => Field::View,
+                    (false, ty) if screen && symbols.custom.as_ref().is_some_and(|v| types[v.owner] == ty) => {
+                        Field::CustomView
+                    }
                     (false, ty) if screen && Graphic::class(ty).is_some() => {
                         Field::Graphic(Graphic::class(ty).ok_or(Bad)?)
                     }
@@ -711,6 +772,9 @@ pub(super) fn read(
                             None
                         };
                         context_field(access, initial)?
+                    }
+                    (true, "J") if screen && access & 0x10 != 0 => {
+                        Field::StaticLong(if i < supplied { encoded_long(d, &mut values)? } else { 0 })
                     }
                     (true, "I") => Field::Static(if i < supplied {
                         integer(d, &mut values)?
@@ -1048,6 +1112,25 @@ mod tests {
         }
         assert!(integer(&File(&[132, 0, 0, 0, 0, 0]), &mut 0).is_err());
         assert!(integer(&File(&[23, 0]), &mut 0).is_err());
+    }
+
+    #[test]
+    fn immutable_long_constants_require_signed_width_and_the_long_tag() {
+        for (bytes, value) in [
+            (&[6, 0xff][..], -1),
+            (&[0x26, 0xe8, 3][..], 1000),
+            (&[0x46, 0, 0, 0x80][..], -8_388_608),
+            (&[0xe6, 0, 0, 0, 0, 0, 0, 0, 0x80][..], i64::MIN),
+            (&[0xe6, 255, 255, 255, 255, 255, 255, 255, 127][..], i64::MAX),
+        ] {
+            let mut offset = 0;
+            assert_eq!(encoded_long(&File(bytes), &mut offset).unwrap(), value);
+            assert_eq!(offset, bytes.len());
+            for n in 0..bytes.len() {
+                assert!(encoded_long(&File(&bytes[..n]), &mut 0).is_err());
+            }
+        }
+        assert!(encoded_long(&File(&[4, 0]), &mut 0).is_err());
     }
 
     #[test]

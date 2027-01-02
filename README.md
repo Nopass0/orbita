@@ -24,6 +24,12 @@
 
 [![Панель сети браузера Orbita](docs/media/orbita-dec30-bytes.webp)](docs/screenshots.md#dec30-v8)
 
+[Plant Light 1.0](docs/apk-sensors.md#plant-light) получает показания датчика освещённости
+через API Orbita и рисует график. По выбору лампы и растения приложение пересчитывает
+рекомендацию. [Снимки и результаты проверки на двух архитектурах](docs/screenshots.md#jan02-70-plant).
+
+<a href="docs/screenshots.md#jan02-70-plant"><img src="docs/media/orbita-jan02-70-plant-graph.webp" width="200" alt="График освещённости"></a> <a href="docs/screenshots.md#jan02-70-plant"><img src="docs/media/orbita-jan02-70-plant-list.webp" width="200" alt="Выбор растения"></a> <a href="docs/screenshots.md#jan02-70-plant"><img src="docs/media/orbita-jan02-70-plant-fern.webp" width="200" alt="Результат расчёта"></a>
+
 [Orbit Counter 1.0.1](docs/apk-orbit-counter.md) сохраняет значение при повороте телефона.
 В [Adaptive](docs/screenshots.md#jan02-70-rotation) приложение выбирает ориентацию, а Orbita загружает разметку
 из APK под размер и тему экрана. [Plot и Dial](docs/screenshots.md#jan02-70-canvas) рисуют через Canvas.

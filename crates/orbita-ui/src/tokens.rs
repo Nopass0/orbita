@@ -256,6 +256,12 @@ pub(crate) fn on_surface(ink: Color, background: Color) -> Color {
     legible(ink, luminance(background), 4.5)
 }
 
+/// Short captions and fine strokes lose contrast when rasterized.
+/// Allow a little headroom for quantization on 8-bit surfaces.
+pub(crate) fn on_small_control(ink: Color, background: Color) -> Color {
+    legible(ink, luminance(background), 6.1)
+}
+
 impl AccentChoice {
     /// Color controls retain the hue even while the saturation is zero.
     pub fn coordinates(self, theme: &Theme) -> (u16, u8) {
@@ -726,6 +732,31 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn small_control_labels_stay_legible_on_light_and_dark_tints() {
+        let ratio = |a: Color, b: Color| {
+            let (a, b) = (luminance(a), luminance(b));
+            (a.max(b) + 0.05) / (a.min(b) + 0.05)
+        };
+        for t in [DARK, LIGHT, DARK.with_accent(AccentChoice::Rose)] {
+            for base in [Color::rgb_hex(0x16243d), Color::WHITE, t.surface_base] {
+                for opacity in [0.115, 0.19, 0.28] {
+                    let tint = base.mix(t.accent, opacity);
+                    let label = on_small_control(t.accent_text, tint);
+                    let best = ratio(tint, Color::WHITE).max(ratio(tint, Color::BLACK));
+                    assert!(ratio(label, tint) >= best.min(6.1));
+                }
+            }
+        }
+        // The navy counter key needs a lighter blue with the same hue.
+        let paper = Color::rgb_hex(0x142b4d);
+        let ink = Color::rgb_hex(0x5c96dc);
+        let label = on_small_control(ink, paper);
+        assert!(label.b > label.g && label.g > label.r && label.r > ink.r);
+        assert_eq!(on_small_control(Color::WHITE, paper), Color::WHITE);
+        assert!(ratio(label, paper) >= 6.1);
     }
 
     #[test]

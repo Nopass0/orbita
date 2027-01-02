@@ -169,6 +169,7 @@ fn main() {
         _ if action.starts_with("seed-external-apk=") || action.starts_with("seed-commons-apk=")
             || action.starts_with("seed-telegram-x=") || action.starts_with("seed-toast-apk=")
             || action.starts_with("seed-orbitcounter-apk=")
+            || action.starts_with("seed-plantlight-apk=")
             || action.starts_with("seed-sview-apk=") || action.starts_with("seed-copytext-apk=")
             || action.starts_with("seed-linkcopier-apk=")
             || action.starts_with("seed-lightmeter-apk=")
@@ -177,7 +178,10 @@ fn main() {
             // disposable volume. No APK code runs on the host.
             let telegram = action.starts_with("seed-telegram-x=");
             let prologue = action.starts_with("seed-android-prologue=");
-            let receiver = if action.starts_with("seed-orbitcounter-apk=") {
+            let receiver = if action.starts_with("seed-plantlight-apk=") {
+                Some(("/home/user/Загрузки/PlantLight.apk", 18_618,
+                      "ab56a4e686e68fea059515fd817a99ab44dc936f74a3b27020df9da3f8eba1e0"))
+            } else if action.starts_with("seed-orbitcounter-apk=") {
                 Some(("/home/user/Загрузки/OrbitCounter.apk", 11_216,
                       "a9388c0827499efd99172efea9e12c2556885f02646001890010f01d70bb5d1a"))
             } else if action.starts_with("seed-sview-apk=") {
@@ -532,12 +536,15 @@ fn main() {
         | "seed-android-ballot" | "seed-android-stock" | "seed-android-haptics" | "seed-android-notices"
         | "seed-android-sensors"
         | "seed-android-rotation"
+        | "seed-android-switchboard"
         | "seed-android-adaptive"
         | "seed-android-conditions"
         | "seed-android-altitude"
         | "seed-android-compass"
         | "seed-android-pending"
         | "seed-android-plot"
+        | "seed-android-dial"
+        | "seed-android-sketch"
         | "seed-android-pocket" | "seed-android-selfapk"
         | "seed-android-notebook" | "seed-android-readingmode" | "seed-android-mainqueue" | "seed-android-sharedqueue"
         | "seed-android-factory" | "seed-android-classlinks" | "seed-android-classpath" | "seed-android-members" | "seed-android-defaults" | "seed-android-panels" | "seed-android-voyage" | "seed-android-margin" | "seed-android-timepiece" | "seed-android-meridian" | "seed-android-epoch" | "seed-android-origin"
@@ -565,6 +572,8 @@ fn main() {
                 ("/home/user/Загрузки/Compass.apk", include_bytes!("../../orbita-apk/tests/compass/Compass.apk"))
             } else if action == "seed-android-altitude" {
                 ("/home/user/Загрузки/Altitude.apk", include_bytes!("../../orbita-apk/tests/altitude/Altitude.apk"))
+            } else if action == "seed-android-switchboard" {
+                ("/home/user/Загрузки/Switchboard.apk", include_bytes!("../../orbita-apk/tests/switchboard/Switchboard.apk"))
             } else if action == "seed-android-adaptive" {
                 ("/home/user/Загрузки/Adaptive.apk", include_bytes!("../../orbita-apk/tests/adaptive/Adaptive.apk"))
             } else if action == "seed-android-rotation" {
@@ -579,6 +588,10 @@ fn main() {
                 ("/home/user/Загрузки/Pending.apk", include_bytes!("../../orbita-apk/tests/pending/Pending.apk"))
             } else if action == "seed-android-plot" {
                 ("/home/user/Загрузки/Plot.apk", include_bytes!("../../orbita-apk/tests/plot/Plot.apk"))
+            } else if action == "seed-android-dial" {
+                ("/home/user/Загрузки/Dial.apk", include_bytes!("../../orbita-apk/tests/dial/Dial.apk"))
+            } else if action == "seed-android-sketch" {
+                ("/home/user/Загрузки/Sketch.apk", include_bytes!("../../orbita-apk/tests/sketch/Sketch.apk"))
             } else if action == "seed-android-notices" {
                 ("/home/user/Загрузки/Notices.apk", include_bytes!("../../orbita-apk/tests/notices/Notices.apk"))
             } else if action == "seed-android-factory" {

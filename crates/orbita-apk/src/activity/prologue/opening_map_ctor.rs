@@ -42,6 +42,19 @@ impl Construction {
         state: &map_init::State,
         request: &Requested,
     ) -> Result<()> {
+        self.validate_constructor(body, state, request)?;
+        let (_, offset, value) = self.stored.ok_or(Bad)?;
+        if !request.payload.only_int(offset, value)? {
+            return Err(Bad);
+        }
+        Ok(())
+    }
+    pub(super) fn validate_constructor(
+        &self,
+        body: &Inherited,
+        state: &map_init::State,
+        request: &Requested,
+    ) -> Result<()> {
         let link = body
             .delivery
             .activation
@@ -59,7 +72,6 @@ impl Construction {
             || self.returned != Some(plan.keys()[0])
             || field != plan.field
             || state.offset_for(body, field)? != offset
-            || !request.payload.only_int(offset, value)?
         {
             return Err(Bad);
         }

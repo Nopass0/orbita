@@ -56,8 +56,8 @@ def counts(arm, providers=False):
         provider = 53676 if arm else 39120
         application = 3632 + 1116 if arm else 2573 + 850
         logger = 136 + 628 + 972 + 2528 if arm else 106 + 447 + 723 + 1748
-        formatter = 256 + 2588 + 1452 + 1324 + 228 + 31256 if arm else 184 + 1864 + 1062 + 1162 + 165 + 24828
-        return image + provider + application + logger + formatter, calls + 3308, steps + 5161
+        formatter = 256 + 2588 + 1452 + 1324 + 228 + 41184 if arm else 184 + 1864 + 1062 + 1162 + 165 + 33456
+        return image + provider + application + logger + formatter, calls + 3379, steps + 5298
     return image, calls, steps
 
 
@@ -203,7 +203,7 @@ def expected(arm, level, providers=False, *, sample=None, processors=None):
         "Log.i MultiDex install done",
         "field=141 installedApk=Set(size=1)",
         "field=133 IS_VM_MULTIDEX_CAPABLE=Boolean(false)",
-        f"factory returned={base['APP']} entered={217 if providers else 13} completed={208 if providers else 13} calls={calls} steps={steps} stores={13 if providers else 10} code={size}",
+        f"factory returned={base['APP']} entered={225 if providers else 13} completed={219 if providers else 13} calls={calls} steps={steps} stores={13 if providers else 10} code={size}",
         f"BaseContext bound uid=1000 bytes={APK[1]}",
         *(f"{'initialized' if providers else 'pending'} provider={dex}/{ty} {name}"
           for dex, ty, name in PROVIDERS),
@@ -371,7 +371,7 @@ def expected(arm, level, providers=False, *, sample=None, processors=None):
             "flag=957 instance=955 target=1/9902 Lorg/telegram/messenger/FileLog;->d(Ljava/lang/String;)V",
             "message entered=1/9902 delegate=1/9910 calls=3 steps=4 flag=802 task=4/23110 post=4/22336 target=1/9913",
             "singleton entered=1/9913 field=955 reads=2 ctor=1/9898 base=1125 stores=9 flag=802 calls=18 steps=23 target=1/9916",
-            "log_init entered=1/9916 flag=964 ready=false locale=221 pattern=14074 calls=6 steps=7 "
+            "log_init entered=1/9916 flag=964 ready=false locale=221 pattern=14074 calls=11 steps=12 "
             "waiting=1/12856 factory=4/32927 format=4/32910 queue=4/22324",
             "format_init entered=4/32905 fields=6 request=6145 parent=4/33086 fields=2 request=969 calls=8 steps=9 target=2/4126",
             f"map_init entered=2/4126 runtime=9360 processors=9359 cpus={processors} field=951 ints=5 array=967 "
@@ -384,7 +384,7 @@ def expected(arm, level, providers=False, *, sample=None, processors=None):
             "cache_object allocated=4/6145 parent=4/33087 returned=4/32902 base=5617 member=43015 "
             "map=2/4128 capacity=7 control=16 calls=13 steps=36",
             "format_class returned=4/32905 field=42934 next_call=4/32927",
-            "format_call entered=4/32927 cache=42934 virtual=4/33093 pattern=14074 locale=221 calls=1395 steps=2618 "
+            "format_call entered=4/32927 cache=42934 virtual=4/33093 pattern=14074 locale=221 calls=1461 steps=2750 "
             "returned=4/6455 Ljava/util/TimeZone;->getDefault()Ljava/util/TimeZone;",
             "time_zone id=GMT fallback=0 allocated=4/6174",
             "format_key returned=4/33083 base=5617 values=3 field=43012 cache_member=43015 invoking=4/6521 "
@@ -421,8 +421,11 @@ def expected(arm, level, providers=False, *, sample=None, processors=None):
             "parser_generated returned=4/6659 groups=7 atoms=20 stored=42971 init=4/32991",
             "format_return parser=4/32972 stored=42935 constructors=32907,32906 factory=32904 "
             "bridge=32903 requested=4/6522",
-            "map_insert entered=2/4165 only_if_absent=true requested=2/4166",
+            "map_insert entered=2/4165 only_if_absent=true invoking=2/4166",
+            "map_written returned=2/4166 init=4156 read=4180 ctor=4059 swap=4133 count=4132 capacity=16 threshold=12 hash=1249607414 index=6 size=1 old=null",
+            "format_complete put=2/4165 lookup=4/33093 factory=4/32927 result=formatter",
             "format_bindings dex=4 locale=6384 key=6174 ctor=33083 get=6521 create=33088 bridge=32903 put=6522",
+            "log_date stored=958 pattern=14074 next_pattern=14073 next_field=961 waiting=1/12856",
             ATTACHED,
         ]
     return rows + [
@@ -695,7 +698,7 @@ def validate(text, arm, level, providers=False, *, cpus=None):
                                   *strategy_methods(), [4, 32972], [4, 32991], [4, 32988], [4, 32988],
                                   [4, 32951], [4, 32960], [4, 32959],
                                   *parser_emission_methods(), [2, 4165]] if providers else [],
-            "formatter_bytes": (31256 if arm else 24828) if providers else None,
+            "formatter_bytes": (41184 if arm else 33456) if providers else None,
             "formatter_arguments": {"pattern": 14074, "locale": 221} if providers else None,
             "formatter_zone_returned": [4, 6455] if providers else None,
             "formatter_allocation": [4, 6174] if providers else None,
@@ -793,6 +796,18 @@ def validate(text, arm, level, providers=False, *, cpus=None):
             "map_insert_entered": [2, 4165] if providers else None,
             "map_only_if_absent": providers,
             "map_put_val_requested": [2, 4166] if providers else None,
+            "map_put_val_returned": [2, 4166] if providers else None,
+            "map_init_table": [2, 4156] if providers else None,
+            "map_bucket_read": [2, 4180] if providers else None,
+            "map_node_constructed": [2, 4059] if providers else None,
+            "map_bucket_swapped": [2, 4133] if providers else None,
+            "map_add_count": [2, 4132] if providers else None,
+            "map_bucket_index": 6 if providers else None,
+            "map_table_length": 16 if providers else None,
+            "formatter_lookup_returned": [4, 33093] if providers else None,
+            "formatter_factory_returned": [4, 32927] if providers else None,
+            "log_date_stored": [1, 958] if providers else None,
+            "log_file_pattern": [1, 14073] if providers else None,
             "pattern_literal_class": [4, 6157] if providers else None,
             "time_zone_id": "GMT" if providers else None,
             "time_zone_fallback": 0 if providers else None,

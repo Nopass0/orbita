@@ -11,11 +11,19 @@ pub(super) struct Progress {
     ready: Option<(u16, Value)>,
     locale: Option<(u16, Value)>,
     pattern: Option<u16>,
+    stored: Option<(u16, Value)>,
+    file_pattern: Option<u16>,
     pending: Option<usize>,
     chain: Option<activation::Chain>,
 }
 
 impl Progress {
+    fn step(&mut self, event: &mut Event<'_>, active: &mut linked::Active<'_>) -> Result<Op> {
+        let (op, cost) = active.step(event)?;
+        self.calls += 1;
+        self.steps += cost;
+        Ok(op)
+    }
     pub(super) fn completed(&self) -> usize {
         self.chain.as_ref().map_or(0, activation::Chain::completed)
     }
@@ -43,7 +51,14 @@ impl Progress {
         {
             return Err(Bad);
         }
-        if self.chain.is_some() != body.delivery.activation.is_some() {
+        let returned = self
+            .chain
+            .as_ref()
+            .and_then(activation::Chain::format_result);
+        if self.chain.is_some() != body.delivery.activation.is_some()
+            || self.stored != returned.map(|v| (plan.date_field, v))
+            || self.file_pattern != returned.map(|_| plan.file_pattern)
+        {
             return Err(Bad);
         }
         if let Some(chain) = &self.chain {
@@ -59,6 +74,10 @@ impl Progress {
             self.locale.ok_or(Bad)?.0,self.pattern.ok_or(Bad)?,self.calls,self.steps,self.validate(body)?,dex,factory,dex,format,worker,queue).map_err(|_|Bad)?;
         if let Some(chain) = &self.chain {
             chain.report(body, out)?
+        }
+        if let Some((field, _)) = self.stored {
+            writeln!(out,"APK prologue log_date stored={} pattern={} next_pattern={} next_field={} waiting=1/{}",
+                field,plan.pattern,self.file_pattern.ok_or(Bad)?,plan.file_field,self.pending.ok_or(Bad)?).map_err(|_|Bad)?;
         }
         Ok(())
     }
@@ -76,9 +95,7 @@ impl Event<'_> {
         let mut active = self.enter_linked(body, app, d.initialize, &[receiver])?;
         let mut run = Progress::default();
         let params = loop {
-            let (op, cost) = active.step(self)?;
-            run.calls += 1;
-            run.steps += cost;
+            let op = run.step(self, &mut active)?;
             let frame = &mut active.frame;
             let runtime = self.early.as_mut().ok_or(Bad)?;
             match op {
@@ -132,6 +149,82 @@ impl Event<'_> {
         };
         if d.activation.is_some() {
             run.chain = Some(self.activate_format(body, app, params)?);
+        }
+        if let Some(value) = run
+            .chain
+            .as_ref()
+            .and_then(activation::Chain::format_result)
+        {
+            // Resume the original DEX caller. The next invocation uses
+            // another pattern and must not reuse the first formatter.
+            run.pending = None;
+            active.frame.result = Some(value);
+            let Op::Result(dst) = run.step(self, &mut active)? else {
+                return Err(Bad);
+            };
+            let result = active.frame.result.take().ok_or(Bad)?;
+            active.frame.put(dst, result);
+            let Op::Field {
+                actor,
+                register,
+                field,
+                store: true,
+            } = run.step(self, &mut active)?
+            else {
+                return Err(Bad);
+            };
+            if active.frame.get(actor)? != receiver
+                || active.frame.get(register)? != value
+                || field != plan.date_field
+                || field == plan.file_field
+            {
+                return Err(Bad);
+            }
+            self.early.as_mut().ok_or(Bad)?.store_formatter(
+                receiver,
+                body.setup.log.owner,
+                field,
+                d.singleton.base,
+                result,
+            )?;
+            run.stored = Some((field, result));
+            let Op::Startup(StartupOp::ReadStatic {
+                dst,
+                field,
+                opcode: 0x62,
+            }) = run.step(self, &mut active)?
+            else {
+                return Err(Bad);
+            };
+            let us = self.early.as_mut().ok_or(Bad)?.locale_us()?;
+            if run.locale != Some((field, us)) {
+                return Err(Bad);
+            }
+            active.frame.put(dst, us);
+            let Op::Label(dst, key) = run.step(self, &mut active)? else {
+                return Err(Bad);
+            };
+            if key != plan.file_pattern {
+                return Err(Bad);
+            }
+            let pattern = self.early.as_mut().ok_or(Bad)?.literal(plan.label(key)?)?;
+            active.frame.put(dst, pattern);
+            let Op::Invoke {
+                target: Call::Local(id),
+                args,
+                argc: 2,
+            } = run.step(self, &mut active)?
+            else {
+                return Err(Bad);
+            };
+            if id != plan.factory
+                || active.frame.get(args[0])? != pattern
+                || active.frame.get(args[1])? != us
+            {
+                return Err(Bad);
+            }
+            run.pending = Some(id);
+            run.file_pattern = Some(key);
         }
         run.validate(body)?;
         Ok(run)

@@ -40,7 +40,8 @@ impl Android {
             height,
             cx.ui.p.scale,
             cx.ui.theme.mode == ThemeMode::Dark,
-        );
+        )
+        .map(|v| v.with_drawing_inset(cx.ui.views.packages.inset));
         let vibrator = cx.stats.devices.vibrator.map(|motor| orbita_apk::Vibrator {
             variable: motor.variable,
         });

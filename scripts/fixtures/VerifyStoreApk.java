@@ -12,6 +12,7 @@ public final class VerifyStoreApk {
             case "neostore" -> "c5860146138b7799bb9d0617c398c1e5241550f558252a3f97b2a51f15263ef7";
             case "updater" -> "908b37882581e821f01ae344f92847b122e12b4d17eef967cbd8e2ab18cbd75a";
             case "orbitcounter" -> "515c01e08ffb015a365642c73903bee21b63b672b338839b567d508583850e1b";
+            case "plantlight" -> "f3738a545e0f0115b0d3b93c2e7a5d9596a9598bf1dfda3ce7619d94a2c5b83e";
             case "gallery" -> "dd318cf1665d1bf8bbfb008309857eef02c02b4e115b4d254e2514ffab9c71d9";
             case "telegram-x" -> "eb801a303294ba02a84d030ebb1216c438ac985ad4b89208e32d7a7190dcdd33";
             case "lightmeter" -> "9d438b72708b8e2b26bf274387331afb5685f45c8f3e72654bd2324d0798b629";
@@ -35,6 +36,7 @@ public final class VerifyStoreApk {
         }
         System.out.println(switch (args[0]) {
             case "orbitcounter" -> "ORBITCOUNTER_SIGNATURE_V2_PASS";
+            case "plantlight" -> "PLANTLIGHT_SIGNATURE_V2_PASS";
             case "documents" -> "DOCUMENTS_SIGNATURE_V2_V3_PASS";
             case "linkcopier" -> "LINKCOPIER_SIGNATURE_V2_V3_PASS";
             case "lightmeter" -> "LIGHTMETER_SIGNATURE_V2_PASS";
