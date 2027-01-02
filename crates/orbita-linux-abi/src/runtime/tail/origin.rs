@@ -16,6 +16,7 @@ enum Request {
     ReadLink,
     CreateLink,
     Directory,
+    Reporter,
 }
 
 // Bit order shared with scripts/desktop_failure.py. The two enum options
@@ -98,7 +99,25 @@ impl Assets {
         self.selected = None;
     }
 
+    // One child execution after the owner opened its pinned package.
+    // This records a literal request only. It never authorizes a loader
+    // or grants access based on an alias, arguments or an environment.
+    pub(in crate::runtime) fn reporter(&mut self, request: &str, cwd: &str) {
+        if self.masks[1] & (1 << Asset::AppArchive as u8) != 0
+            && self.masks[5] & ((1 << 12) | (1 << 15)) == 0
+            && (request == "/opt/Discord/chrome_crashpad_handler"
+                || cwd == "/opt/Discord"
+                    && matches!(request, "chrome_crashpad_handler" | "./chrome_crashpad_handler"))
+        {
+            self.pending = Some(Request::Reporter);
+            self.selected = Some(Asset::CrashReporter);
+        }
+    }
+
     pub(in crate::runtime) fn resolved(&mut self, path: &str) {
+        if matches!(self.pending, Some(Request::Reporter)) {
+            return;
+        }
         if matches!(self.pending, Some(Request::Directory)) {
             self.selected = match path {
                 "/home/.config" => Some(Asset::Configuration),
@@ -118,6 +137,16 @@ impl Assets {
         let (Some(request), Some(resource)) = (self.pending.take(), self.selected.take()) else {
             return;
         };
+        if matches!(request, Request::Reporter) {
+            // Two reserved bits in the optional access word describe
+            // the first exec result, never a file probe or child exit.
+            self.masks[5] |= match error {
+                Some(2) => 1 << 12,
+                None => 1 << 15,
+                Some(_) => (1 << 12) | (1 << 15),
+            };
+            return;
+        }
         if matches!(request, Request::Directory) {
             // The first word tags this encoding. The other four report
             // completed private mkdir calls. EEXIST alone proves neither
@@ -154,7 +183,7 @@ impl Assets {
                 Request::Access => 5,
                 // Neither a symlink target nor an ordinary realpath
                 // component proves that the application opened a file.
-                Request::ReadLink | Request::CreateLink | Request::Directory => return,
+                Request::ReadLink | Request::CreateLink | Request::Directory | Request::Reporter => return,
             },
             Some(22) if matches!(request, Request::ReadLink) => return,
             Some(2) => 2,

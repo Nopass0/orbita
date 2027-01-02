@@ -143,3 +143,58 @@ fn ordinary_stats_cannot_be_mistaken_for_private_directory_creation() {
     assets.complete(None);
     assert_eq!(assets.masks, [4096, 0, 0, 4096, 0, 0]);
 }
+
+#[test]
+fn first_direct_child_reporter_exec_after_archive_open_is_scoped_and_final() {
+    let mut fs = Store::new();
+    fs.insert("/opt/Discord/resources/app.asar", vec![0x41; 32]);
+    let mut m = Machine::new(&mut fs, false);
+    let p = m.vm.allocate(4096, 4096, 3).unwrap();
+    m.vm.write(p, b"/opt/Discord/chrome_crashpad_handler\0").unwrap();
+    m.vm.write(p + 128, b"/opt/Discord/resources/app.asar\0").unwrap();
+    m.fs.pending.origin = Some(Rc::new(DesktopFile::open(Synthetic::new(1 << 20)).unwrap()));
+    let exec = |m: &mut Machine<'_>| {
+        m.dispatch(&mut Registers { rax: 59, ..Default::default() }, [p, 0, 0, 0, 0, 0])
+    };
+    assert_eq!(exec(&mut m), Some(Err(2)));
+    assert!(m.dispatch(&mut Registers { rax: 2, ..Default::default() },
+                       [p + 128, 0, 0, 0, 0, 0]).unwrap().is_ok());
+    assert_eq!(exec(&mut m), Some(Err(2)));
+    assert_eq!(m.tail.origin.masks, [0, 1, 0, 0, 0, 0]);
+    let mut regs = Registers::default();
+    regs.rax = m.fork_process(&regs, [17, 0, 0, 0, 0, 0]).unwrap();
+    m.rotate(&mut regs, false).unwrap();
+    assert_ne!(m.family.pid(), 1);
+    assert_eq!(exec(&mut m), Some(Err(2)));
+    assert_eq!(m.tail.origin.masks, [0, 1, 0, 0, 0, 4096]);
+    m.rotate(&mut regs, true).unwrap();
+    assert_eq!(m.family.pid(), 1);
+    let report = m.tail.outcome(m.family.current_lookups()).to_string();
+    assert!(report.ends_with(" assets=0/1/0/0/0/4096"), "{report}");
+    assert!(!report.contains("Discord") && !report.contains("crashpad"));
+}
+
+#[test]
+fn reporter_rejects_unrelated_paths_and_keeps_only_the_first_result() {
+    for (error, expected) in [(None, 32768), (Some(2), 4096), (Some(13), 36864)] {
+        let mut assets = Assets::default();
+        let root = "/opt/Discord";
+        let path = "./chrome_crashpad_handler";
+        assets.reporter(path, root);
+        assets.complete(None);
+        assert_eq!(assets.masks, [0; 6]);
+        assets.begin(2);
+        assets.resolved("/opt/Discord/resources/app.asar");
+        assets.complete(None);
+        for (request, cwd) in [(path, "/other"), ("./other", root), ("../chrome_crashpad_handler", root)] {
+            assets.reporter(request, cwd);
+            assets.complete(None);
+        }
+        assets.reporter(path, root);
+        assets.resolved("/opt/Discord/resources/build_info.json");
+        assets.complete(error);
+        assets.reporter(path, root);
+        assets.complete(Some(6));
+        assert_eq!(assets.masks, [0, 1, 0, 0, 0, expected]);
+    }
+}

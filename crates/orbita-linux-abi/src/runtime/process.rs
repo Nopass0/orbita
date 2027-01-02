@@ -951,6 +951,11 @@ impl Machine<'_> {
             return Err(13);
         }
         let requested = self.vm.string(path)?;
+        #[cfg(all(feature = "source-origin", feature = "source-outcome",
+                  not(any(feature = "tools", target_os = "orbita"))))]
+        if self.family.pid() != 1 && self.fs.pending.origin.is_some() {
+            self.tail.origin.reporter(&requested, &self.cwd);
+        }
         #[cfg(all(feature = "source-outcome", not(feature = "tools")))]
         self.family.active.request.record_exec(
             &requested, self.fs.links.get("/proc/self/exe").map(|name| name.as_str()),

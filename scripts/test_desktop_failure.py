@@ -55,6 +55,21 @@ class OriginAssets(unittest.TestCase):
         with self.assertRaises(ValueError):
             failure.origin_assets("32768/32768/32768/32768/0", 3)
 
+    def test_child_reporter_exec_is_separate_from_file_and_lock_results(self):
+        for bits, status in [(4096, "missing"), (32768, "accepted"), (36864, "error")]:
+            base = "0/1/0/0/0/"
+            observed = failure.origin_assets(base + str(bits), 2)
+            self.assertEqual(observed["reporter_exec"], [status])
+            self.assertEqual(observed["open"], ["app_archive"])
+            self.assertNotIn("singleton_lock", observed)
+            self.assertNotIn("access", observed)
+            both = failure.origin_assets(base + str(bits | 16), 3)
+            self.assertEqual(both["access"], ["crash_reporter"])
+            with self.assertRaises(ValueError):
+                failure.origin_assets(base + str(bits), 1)
+            with self.assertRaises(ValueError):
+                failure.origin_assets("1/0/0/0/0/" + str(bits), 5)
+
     def test_profile_mkdir_uses_a_tag_but_never_counts_it_as_another_call(self):
         fields = failure.origin_assets("4096/4096/4096/4096/4096", 4)
         self.assertEqual(fields["profile_mkdir"], ["configuration", "profile", "logs", "error"])
@@ -84,7 +99,11 @@ class OriginAssets(unittest.TestCase):
             self.assertEqual(fields, dict(stat=[], open=[], missing=["build_info", "updater_addon"],
                                           denied=[], other_error=[], access=["app_archive"]))
         self.assertEqual(failure.origin_assets("0/0/0/0/0/128", 1)["access"], ["updater_addon"])
-        for suffix in ("0", "01", "4096", "1/2", "private", "-1"):
+        # The access word can also contain a reporter result, but only
+        # after a confirmed archive open.
+        with self.assertRaises(ValueError):
+            failure.parse(row + " assets=1/0/0/0/0/4096", {"pid": 2})
+        for suffix in ("0", "01", "65536", "1/2", "private", "-1"):
             with self.subTest(value=suffix), self.assertRaises(ValueError):
                 failure.parse(row + " assets=1/1/0/0/0/" + suffix, {"pid": 2})
         with self.assertRaises(ValueError):

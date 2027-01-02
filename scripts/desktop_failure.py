@@ -419,7 +419,8 @@ def origin_assets(value, calls):
     masks = value.split("/")
     result = {}
     keys = ("stat", "open", "missing", "denied", "other_error")
-    # A sixth mask is present only after the first successful access probe.
+    # The optional sixth word holds successful access probes and the
+    # first direct child reporter exec after the owner's archive open.
     if len(masks) == 6:
         if masks[-1] == "0":
             raise ValueError("empty origin access mask")
@@ -427,8 +428,16 @@ def origin_assets(value, calls):
     directories = False
     for slot, (key, text) in enumerate(zip(keys, masks, strict=True)):
         bits = number(text, 0xffff)
-        if key == "access" and bits & ((1 << 12) | (1 << 15)):
-            raise ValueError("unknown origin observation")
+        if key == "access":
+            flags = bits & ((1 << 12) | (1 << 15))
+            if flags:
+                if "app_archive" not in result["open"]:
+                    raise ValueError("reporter without an admitted archive")
+                status = {4096: "missing", 32768: "accepted", 36864: "error"}[flags]
+                result["reporter_exec"] = [status]
+                bits &= ~flags
+                if not bits:
+                    continue
         result[key] = [name for i, name in enumerate(ASSETS) if bits & (1 << i)]
         result[key].extend(name for i, name in PROFILE_ASSETS.items() if bits & (1 << i))
         if bits & (1 << 15):

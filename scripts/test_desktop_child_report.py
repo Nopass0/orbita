@@ -23,6 +23,11 @@ class ChildReport(unittest.TestCase):
         self.assertEqual(main["origin_assets"]["missing"], ["updater_addon"])
         self.assertEqual(main["recent"][0], [2, 202, 0, 1])
         self.assertNotIn("access", main["origin_assets"])
+        reporter = dict(pid=2, mapping_ms=0)
+        report.startup(base + suffix + "/4096", reporter)
+        observed = reporter["startup"][0]["activity"]["primary"]["origin_assets"]
+        self.assertEqual(observed["reporter_exec"], ["missing"])
+        self.assertNotIn("access", observed)
         with_dirs = dict(pid=2, mapping_ms=0)
         report.startup(base + suffix.replace("assets=1/1/128/0/0", "assets=4097/36865/4224/4096/0"), with_dirs)
         obs = with_dirs["startup"][0]["activity"]["primary"]["origin_assets"]
