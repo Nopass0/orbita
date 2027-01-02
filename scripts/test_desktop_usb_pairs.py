@@ -65,7 +65,14 @@ class Pairs(unittest.TestCase):
         self.assertNotIn("desktop-usb-quad", closure(kernel[profile]))
         self.assertIn("desktop-tcp-quad", closure(["desktop-usb-apps"]))
         self.assertEqual(cases.fields(cases.FAST_SEQ_WORKER)[2:4], (cases.FAST, ",".join(kernel[reference][1:3])))
-        self.assertIn(profile, kernel["desktop-usb-apps"])
+        self.assertEqual(kernel["desktop-usb-apps"], [profile, "desktop-app-data", "desktop-sha-admission"])
+        original = closure([profile, "desktop-app-data"])
+        self.assertEqual(closure(kernel["desktop-usb-apps"]) - original,
+                         {"desktop-sha-admission", "orbita-arch-x86_64/sha256-admission"})
+        self.assertTrue({"desktop-usb-resource-table", "desktop-usb-resource-reuse",
+                         "desktop-usb-reuse"} <= original)
+        self.assertTrue(original.isdisjoint({"desktop-sha-admission", "desktop-verified-reads",
+                                             "orbita-arch-x86_64/sha256-admission"}))
         self.assertEqual(aliases["desktop-usb"].split()[:4],
                          ["kernel", "--locked", "--no-default-features", "--features"])
         self.assertEqual(aliases["desktop-usb"].split()[-1].split(","),

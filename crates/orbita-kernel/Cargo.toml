@@ -51,9 +51,10 @@ desktop-usb-combined = [
 ]
 # Standalone profile for applications that need private data and re-exec.
 # This adds neither embedded programs nor first-frame diagnostics.
-desktop-usb-apps = [
-    "desktop-usb-release", "desktop-usb-resource-table",
-    "desktop-usb-resource-reuse", "desktop-usb-reuse",
+desktop-usb-apps = ["desktop-usb-release", "desktop-app-data", "desktop-sha-admission"]
+# Keep data reads and re-exec fixed when comparing CPU dispatch or transfer widths.
+desktop-app-data = [
+    "desktop-usb-resource-table", "desktop-usb-resource-reuse", "desktop-usb-reuse",
 ]
 # Optional read-only, non-executable data next to each explicitly chosen program.
 desktop-usb-resources = ["desktop-usb-files", "orbita-linux-abi/source-resources"]

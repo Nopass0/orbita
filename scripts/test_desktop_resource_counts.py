@@ -32,7 +32,13 @@ class ResourceCounts(unittest.TestCase):
         self.assertIn("inputs.resources && inputs.resource_table && inputs.reexec && "
                       "!inputs.reuse_pair && !inputs.resource_pair", text)
         gate = 'if [[ "$RETAIN_RESOURCES" == true ]]; then '
-        self.assertIn(gate + 'features+=,desktop-usb-apps; fi', text)
+        profile = text.split(gate.rstrip() + "\n", 1)[1].split('if [[ "${{ inputs.resource_table }}"', 1)[0]
+        self.assertIn('if [[ "${{ inputs.verified_reads }}" == default ]]; then', profile)
+        normal, measured = profile.split("else")
+        self.assertIn('features+=,desktop-usb-apps', normal)
+        self.assertIn('features+=,desktop-app-data', measured)
+        self.assertNotIn('desktop-usb-apps', measured)
+        self.assertNotIn('desktop-sha-admission', measured)
         self.assertIn(gate + 'options+=(--retain-resources); fi', text)
 
     def test_no_second_body_read_only_on_a_retaining_loader(self):

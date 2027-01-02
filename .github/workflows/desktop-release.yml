@@ -248,7 +248,14 @@ jobs:
           export ORBITA_SOURCE_SYSTEM="$PWD/target/desktop.tar"
           features=v8-browser,v8-inline-url,desktop-screenshots,package-pipeline,desktop-usb-release,desktop-usb-outcome
           if [[ "${{ inputs.resources }}" == true ]]; then features+=,desktop-usb-resources,desktop-usb-resource-stats; fi
-          if [[ "$RETAIN_RESOURCES" == true ]]; then features+=,desktop-usb-apps; fi
+          if [[ "$RETAIN_RESOURCES" == true ]]; then
+            if [[ "${{ inputs.verified_reads }}" == default ]]; then
+              features+=,desktop-usb-apps
+            else
+              # Both measurement arms start with the original per-call CPU probe.
+              features+=,desktop-app-data
+            fi
+          fi
           if [[ "${{ inputs.resource_table }}" == true ]]; then features+=,desktop-usb-resource-table; fi
           if [[ "${{ inputs.reexec }}" == true ]]; then
             features+=,desktop-usb-reexec
