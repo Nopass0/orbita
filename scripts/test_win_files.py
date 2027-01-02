@@ -247,5 +247,54 @@ class StockWindowsInput(unittest.TestCase):
                 files["input_profile"](EVENT + self.record.replace(" " + before, " " + bad), 5)
 
 
+class StockWindowsRaster(unittest.TestCase):
+    base = ("Orbita OS: smp AP bring-up started_cpus=2 firmware_aps=1\n"
+            "Orbita OS: gui first frame (software) async AP\n" + EVENT +
+            StockWindowsInput.record.replace("submitted_us=9", "submitted_us=17"))
+    cost = ("win-raster: window=17 sequence=40 frame_us=5 recorded_us=9 queued_us=10 start_us=11 "
+            "prepared_us=12 painted_us=13 finished_us=14 copying_us=15 copied_us=16 submitted_us=17 "
+            "width=1920 height=1080 workers=1 items=260 regions=2 pixels=25601 copies=3 "
+            "copy_pixels=25701 area=160,100,320,80 area=0,0,1,1\n")
+
+    def check(self, log, cpus=2):
+        return files["raster_profile"](log, files["input_profile"](log, 5), cpus)
+
+    def test_cost_belongs_to_real_output_and_separates_the_cursor(self):
+        result = self.check(self.base + self.cost)
+        self.assertEqual(result["areas"], [[160, 100, 320, 80], [0, 0, 1, 1]])
+        self.assertEqual((result["cpus"], result["pid"], result["pixels"], result["copy_pixels"]),
+                         (2, 5, 25601, 25701))
+        self.assertEqual(len(result["durations"]), 9)
+        self.assertEqual(set(result["durations"].values()), {1})
+
+    def test_four_cpus_can_use_fewer_painters(self):
+        log = self.base.replace("cpus=2 firmware_aps=1", "cpus=4 firmware_aps=3")
+        for workers in (1, 2, 3):
+            report = self.check(log + self.cost.replace("workers=1", f"workers={workers}"), 4)
+            self.assertEqual(report["workers"], workers)
+        for cpus in (1, 2, 3, 8):
+            with self.subTest(cpus=cpus), self.assertRaises(RuntimeError):
+                self.check(log + self.cost, cpus)
+
+    def test_mismatched_time_identity_topology_or_surface_fails(self):
+        for bad in ("window=9", "sequence=41", "frame_us=4", "submitted_us=18", "start_us=9",
+                    "copied_us=18", "painted_us=11", "workers=0", "workers=2", "items=0",
+                    "items=18446744073709551616", "width=1919", "height=720", "copies=1", "copies=5",
+                    "copy_pixels=25600", "pixels=25600", "regions=1", "regions=13"):
+            part = next(w for w in self.cost.split() if w.startswith(bad.split("=")[0] + "="))
+            with self.subTest(record=bad), self.assertRaises(RuntimeError):
+                self.check(self.base + self.cost.replace(" " + part, " " + bad))
+        for log in (self.base, self.cost + self.base, self.base + self.cost * 2,
+                    self.base.replace("async AP", "fallback") + self.cost, self.base + self.cost + "win-raster:\n"):
+            with self.subTest(record=log), self.assertRaises(RuntimeError):
+                self.check(log)
+
+    def test_corrupt_partial_or_out_of_bounds_regions_fail(self):
+        for area in ("1920,0,1,1", "0,1080,1,1", "0,0,0,1", "0,0,1,0", "-1,0,1,1", "0,1,1",
+                     "0,0,1.0,1", "0,0,1,1,0", "0,0,1,2", "0,0,1,1 trailing"):
+            with self.subTest(area=area), self.assertRaises(RuntimeError):
+                self.check(self.base + self.cost.replace(" area=0,0,1,1", " area=" + area))
+
+
 if __name__ == "__main__":
     unittest.main()

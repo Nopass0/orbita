@@ -149,6 +149,52 @@ def input_profile(log, pid):
     return result
 
 
+def raster_profile(log, timing, cpus):
+    """Match damage and AP raster phases to one observed output, without interval averages."""
+    require(cpus in (2, 4), "expected a two- or four-CPU guest")
+    records = [line for line in log.splitlines()
+               if line.startswith(("win-input:", "win-raster:", "Orbita OS: smp AP bring-up ",
+                                   "Orbita OS: gui first frame "))]
+    require(len(records) == 4 and
+            records[0] == f"Orbita OS: smp AP bring-up started_cpus={cpus} firmware_aps={cpus - 1}" and
+            records[1] == "Orbita OS: gui first frame (software) async AP" and
+            records[2].startswith("win-input: "), "expected one firmware topology and one matching AP output")
+    keys = ("window", "sequence", "frame_us", "recorded_us", "queued_us", "start_us", "prepared_us",
+            "painted_us", "finished_us", "copying_us", "copied_us", "submitted_us", "width", "height",
+            "workers", "items", "regions", "pixels", "copies", "copy_pixels")
+    parts = records[3].split(" area=")
+    match = re.fullmatch("win-raster: " + " ".join(key + r"=([0-9]{1,20})" for key in keys), parts[0])
+    require(match, "incomplete AP raster record")
+    result = dict(zip(keys, map(int, match.groups())))
+    require(max(result.values()) < 1 << 64 and all(result[key] == timing[key]
+            for key in ("window", "sequence", "frame_us", "submitted_us")),
+            "wrong approval or output frame")
+    phases = ["drawn_us", *keys[3:12]]
+    stamps = [timing["drawn_us"], *(result[k] for k in phases[1:])]
+    require(stamps == sorted(stamps), "invalid AP raster times")
+    width, height = result["width"], result["height"]
+    require((width, height) == (1920, 1080) and 1 <= result["workers"] < cpus and result["items"] > 0,
+            "invalid AP surface or painters")
+    require(1 <= result["regions"] == len(parts) - 1 <= 12, "invalid AP region count")
+    areas = []
+    for region in parts[1:]:
+        require(re.fullmatch(r"[0-9]{1,10}(?:,[0-9]{1,10}){3}", region), "invalid AP region")
+        x, y, w, h = map(int, region.split(","))
+        require(w > 0 and h > 0 and x + w <= width and y + h <= height, "outside AP surface")
+        areas.append([x, y, w, h])
+    extra = result["copies"] - result["regions"]
+    pixels = sum(w * h for _, _, w, h in areas)
+    require(0 <= extra <= 2 and pixels == result["pixels"] and
+            pixels + extra <= result["copy_pixels"] <= pixels + extra * width * height,
+            "inconsistent raster or copy area")
+    names = ("finish_layout", "pending", "queue", "prepare", "paint", "cursor", "await_display",
+             "copy", "after_copy")
+    durations = {name + "_us": end - start for name, start, end in zip(names, stamps, stamps[1:])}
+    require(sum(durations.values()) == timing["submitted_us"] - timing["drawn_us"], "incomplete phases")
+    result.update(pid=timing["pid"], cpus=cpus, areas=areas, durations=durations)
+    return result
+
+
 def root_profile(log, pid, mode):
     """One private Win64 image uses three tables and no low overlay."""
     require(mode in ("sdk", "private"), "unknown page-table policy")
@@ -195,7 +241,7 @@ def page_profile(log, pid, mode):
 
 
 def exercise(qmp, out, root, verifier, *, profile, inputs, previous=None,
-             pages=None, root_mode=None, input_frame=False):
+             pages=None, root_mode=None, input_frame=False, raster_cpus=None):
     serial = root / "serial.log"
     key, _, capture, persisted = actions(qmp, out, root, verifier, "stock")
     name, code, data = inputs
@@ -209,8 +255,8 @@ def exercise(qmp, out, root, verifier, *, profile, inputs, previous=None,
 
     def check(complete=False):
         log = serial.read_text(errors="replace")
-        if (pages or root_mode or input_frame) and not complete:
-            require(not any(marker in log for marker in ("v2-stack:", "win32-bss:", "v2-root:", "win-input:")),
+        if (pages or root_mode or input_frame or raster_cpus) and not complete:
+            require(not any(marker in log for marker in ("v2-stack:", "win32-bss:", "v2-root:", "win-input:", "win-raster:")),
                     "unexpected page records before approval")
         return process(log, complete=complete, uuid_count=uuid_count)
 
@@ -281,8 +327,15 @@ def exercise(qmp, out, root, verifier, *, profile, inputs, previous=None,
     require(persisted(name) == code, "original executable changed")
     require(check(complete=True) == (pid, calls), "unexpected second process")
     WINDOW["verify_guest"](serial)
-    if input_frame:
-        timing = input_profile(serial.read_text(errors="replace"), pid)
+    if input_frame or raster_cpus:
+        log = serial.read_text(errors="replace")
+        timing = input_profile(log, pid)
+        if raster_cpus:
+            cost = raster_profile(log, timing, raster_cpus)
+            with (out / "win-raster.json").open("x", encoding="utf-8") as report:
+                json.dump(cost, report, indent=2)
+                report.write("\n")
+            print("FILES_WIN_RASTER_PASS", cost, flush=True)
         with (out / "win-input.json").open("x", encoding="utf-8") as report:
             json.dump(timing, report, indent=2)
             report.write("\n")
@@ -313,6 +366,8 @@ if __name__ == "__main__":
     target.add_argument("--uuidgen", type=Path, help="original W64DevKit uuidgen.exe")
     parser.add_argument("--input-frame", action="store_true",
                         help="require the test-win-input release-to-presentation timing")
+    parser.add_argument("--input-raster", type=int, choices=(2, 4), metavar="CPUS",
+                        help="require input timing and test-win-raster phases on 2 or 4 CPUs")
     parser.add_argument("--win-root", choices=("sdk", "private"),
                         help="require the baseline or private page-table profile on any Win64 command")
     parser.add_argument("--uuid-pages", choices=("eager", "demand"),
@@ -331,5 +386,6 @@ if __name__ == "__main__":
         inputs = prepare(work, args.nroff or args.xxd or args.uuidgen, profile, args.manual)
         run(args, lambda *a: exercise(*a, profile=profile, inputs=inputs,
                                       previous=previous, pages=args.uuid_pages,
-                                      root_mode=args.win_root, input_frame=args.input_frame),
-            cpus=2, seed=f"seed-files-{profile}={work}")
+                                      root_mode=args.win_root, input_frame=args.input_frame,
+                                      raster_cpus=args.input_raster),
+            cpus=args.input_raster or 2, seed=f"seed-files-{profile}={work}")
