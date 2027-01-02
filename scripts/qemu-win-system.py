@@ -24,7 +24,8 @@ BUTTONS = {"yes-retry": (6, 4), "no-cancel": (7, 2),
            "yes-cancel": (6, 2), "no-retry": (7, 4)}
 
 
-def build(work, *, short, cc="clang", linker="lld-link", questions=False):
+def build(work, *, short, cc="clang", linker="lld-link", questions=False, split=False):
+    require(not split or questions, "split memory requires both questions")
     source = HERE.parent / "crates/orbita-compat/tests/examples/system.c"
     machine = "x86" if short else "x64"
     target = ("i686" if short else "x86_64") + "-pc-windows-msvc"
@@ -49,7 +50,7 @@ def build(work, *, short, cc="clang", linker="lld-link", questions=False):
                            for n, size in symbols.items())
     invoke(cc, f"--target={target}", "-std=c11", "-ffreestanding", "-fno-stack-protector",
            "-Oz", "-Wall", "-Wextra", "-Werror", *(["-DREPORT_QUESTIONS"] if questions else []),
-           "-c", source, "-o", "system.obj")
+           *(["-DREPORT_SPLIT"] if split else []), "-c", source, "-o", "system.obj")
     invoke(linker, f"/machine:{machine}", "/nodefaultlib", "/subsystem:console",
            "/entry:mainCRTStartup", "/Brepro", f"/out:{name}", "system.obj", *libraries, *aliases)
     binary = (work / name).read_bytes()
@@ -58,11 +59,12 @@ def build(work, *, short, cc="clang", linker="lld-link", questions=False):
     return name, binary
 
 
-def check_dialog_events(events, *, short, stage):
+def check_dialog_events(events, *, short, stage, split=False):
     """One PID, two full snapshots and a matching return at each gate."""
     require(stage in (1, 2, 3), "wrong question stage")
-    expected = [("dialog parked", 6), ("dialog resumed", 6),
-                ("dialog parked", 7), ("dialog resumed", 7), ("ring3", 11)]
+    first, second, total = (10, 12, 25) if split else (6, 7, 11)
+    expected = [("dialog parked", first), ("dialog resumed", first),
+                ("dialog parked", second), ("dialog resumed", second), ("ring3", total)]
     wanted = expected[:2 * stage - 1]
     native = [s for s in events if s.startswith("native: Windows ")]
     expected_events = []
@@ -78,7 +80,8 @@ def check_dialog_events(events, *, short, stage):
         expected_events.append(line)
         if kind == "dialog parked":
             amount = re.fullmatch(r" saved_bytes=(\d+)", rest)
-            require(amount and int(amount[1]) >= 3 * 4096, "incomplete saved pages")
+            pages = 4 if split and calls == second else 3
+            require(amount and int(amount[1]) >= pages * 4096, "incomplete saved pages")
         elif kind == "dialog resumed":
             require(not rest, "unexpected resume")
         else:
@@ -88,7 +91,7 @@ def check_dialog_events(events, *, short, stage):
     return int(pid)
 
 
-def check_process(log, *, cpus, short, complete, stage=0):
+def check_process(log, *, cpus, short, complete, stage=0, split=False):
     WINDOW["check_document_boot"](log)
     # An initial desktop summary may be printed before AP startup. The
     # last summary must show the online count used by the kernel.
@@ -107,10 +110,11 @@ def check_process(log, *, cpus, short, complete, stage=0):
     require("compat offloaded" not in log, "unexpected interpreter")
     if stage:
         require(complete == (stage == 3), "mismatched completion flag")
-        return check_dialog_events(events, short=short, stage=stage)
+        return check_dialog_events(events, short=short, stage=stage, split=split)
     if not complete:
         require(not events, f"unexpected process before approval {events!r}")
         return
+    require(not split, "missing private memory checks")
     require(len(events) == 1 + int(short), f"unexpected native events {events!r}")
     match = re.fullmatch(r"native: Windows ring3 pid=([1-9]\d*) calls=9 exit=0 "
                          r"load_ms=\d+ run_ms=\d+ peak_threads=1 unknown=0", events[-1])
@@ -122,7 +126,8 @@ def check_process(log, *, cpus, short, complete, stage=0):
     return int(pid)
 
 
-def check_output(data, *, cpus, short, questions=None):
+def check_output(data, *, cpus, short, questions=None, split=False):
+    require(not split or questions, "split memory requires both questions")
     # The program reads the CPU signature directly in ring 3. Compute the
     # expected family and revision independently of the kernel response.
     line = re.search(rb"^CPUID 0x([0-9A-F]{1,8})  family ", data, re.M)
@@ -143,6 +148,8 @@ def check_output(data, *, cpus, short, questions=None):
     if questions:
         detail, retry = BUTTONS[questions]
         result = f"Answers {detail} / {retry}  checks {2 if retry == 4 else 1}\n"
+        if split:
+            result += "Reserved 5  reset 5\n"
         address = result + (address if detail == 6 else "")
     expected = (
         f"Windows x{86 if short else 64}  arch {0 if short else 9}  native 9\n"
@@ -154,7 +161,7 @@ def check_output(data, *, cpus, short, questions=None):
     require(data == expected, f"wrong system report {data!r}, expected {expected!r}")
 
 
-def exercise(qmp, out, root, verifier, *, inputs, cpus, short, questions=None):
+def exercise(qmp, out, root, verifier, *, inputs, cpus, short, questions=None, split=False):
     name, code = inputs
     serial = root / "serial.log"
     key, _, capture, persisted = actions(qmp, out, root, verifier, "system")
@@ -162,7 +169,7 @@ def exercise(qmp, out, root, verifier, *, inputs, cpus, short, questions=None):
 
     def check(complete=False, stage=0):
         return check_process(serial.read_text(errors="replace"),
-                             cpus=cpus, short=short, complete=complete, stage=stage)
+                             cpus=cpus, short=short, complete=complete, stage=stage, split=split)
 
     def select(filename, label):
         def send(*codes, hold):
@@ -213,7 +220,7 @@ def exercise(qmp, out, root, verifier, *, inputs, cpus, short, questions=None):
     gui["wait_for_disk_sync"](serial, synced, timeout=70)
     capture("saved")
     output = persisted(OUTPUT)
-    check_output(output, cpus=cpus, short=short, questions=questions)
+    check_output(output, cpus=cpus, short=short, questions=questions, split=split)
     require(persisted(name) == code, "original executable changed")
     require(check(complete=True, stage=final) == pid, "unexpected second process")
     WINDOW["verify_guest"](serial)
@@ -228,12 +235,16 @@ if __name__ == "__main__":
     parser.add_argument("--x86", action="store_true", help="test the 32-bit caller layout")
     parser.add_argument("--questions", choices=BUTTONS,
                         help="exercise Yes/No and Retry/Cancel on the same two pages")
+    parser.add_argument("--split-memory", action="store_true",
+                        help="reserve addresses and commit sparse pages across both questions")
     args = parser.parse_args()
+    if args.split_memory and not args.questions:
+        parser.error("--split-memory requires --questions")
     with TemporaryDirectory(prefix="orbita-system-") as temp:
         work = Path(temp).resolve()
         inputs = build(work, short=args.x86, cc=args.cc, linker=args.linker,
-                       questions=bool(args.questions))
+                       questions=bool(args.questions), split=args.split_memory)
         seed = "seed-system32=" if args.x86 else "seed-system="
         run(args, lambda *a: exercise(*a, inputs=inputs, cpus=args.cpus,
-                                      short=args.x86, questions=args.questions),
+                                      short=args.x86, questions=args.questions, split=args.split_memory),
             cpus=args.cpus, seed=seed + str(work))

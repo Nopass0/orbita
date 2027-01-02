@@ -22,6 +22,9 @@ API void *__stdcall GetStdHandle(Dword);
 API int __stdcall WriteFile(void *, const void *, Dword, Dword *, void *);
 API __declspec(noreturn) void __stdcall ExitProcess(Dword);
 void __cpuid(int registers[4], int function);
+#if defined(REPORT_SPLIT) && !defined(REPORT_QUESTIONS)
+#error REPORT_SPLIT needs both dialog callbacks
+#endif
 #ifdef REPORT_QUESTIONS
 API int __stdcall MessageBoxA(void *, const char *, const char *, Dword);
 API int __stdcall MessageBoxW(void *, const Short *, const Short *, Dword);
@@ -65,40 +68,82 @@ void mainCRTStartup(void) {
         ExitProcess(13);
     if (!current.page || !current.granularity) ExitProcess(14);
 
-    // Demand and touch both pages, then release by their original base.
+    // Touch both pages, then release by the original reservation base.
+#ifdef REPORT_SPLIT
+    // Quicktags starts by asking for a range larger than this arena.
+    // A normal refusal must allow the program to retry with a smaller size.
+    Word large = sizeof(Word) == 4 ? (Word)1 << 30 : (Word)(64ULL << 30);
+    if (VirtualAlloc(0, large, 0x2000, 4) || GetLastError() != 8) ExitProcess(25);
+    Word size = (Word)5 * current.page;
+#define SECOND_OFFSET ((Word)2 * current.page)
+    volatile unsigned char *p = VirtualAlloc(0, size, 0x2000, 4);
+    if (!p || VirtualAlloc((void *)(p + current.page - 1), 1, 0x1000, 4) != p ||
+        VirtualAlloc((void *)(p + SECOND_OFFSET + 17), 1, 0x1000, 4) != p + SECOND_OFFSET)
+        ExitProcess(26);
+#else
     Word size = (Word)current.page + 1;
+#define SECOND_OFFSET current.page
     volatile unsigned char *p = VirtualAlloc(0, size, 0x3000, 4);
+#endif
     if (!p || (Word)p % current.granularity || (Word)p < current.first ||
         (Word)p > current.last || current.last - (Word)p < size - 1)
         ExitProcess(15);
-    if (p[0] || p[current.page]) ExitProcess(16);
+    if (p[0] || p[SECOND_OFFSET]) ExitProcess(16);
     p[0] = 17;
-    p[current.page] = 19;
-    if (p[0] != 17 || p[current.page] != 19) ExitProcess(17);
+    p[SECOND_OFFSET] = 19;
+    if (p[0] != 17 || p[SECOND_OFFSET] != 19) ExitProcess(17);
 #ifdef REPORT_QUESTIONS
     // Two real USER32 calls. Leave both private pages and the report in
     // the original process's pages until the user answers each question.
     int detail = MessageBoxA(0, "Показать адреса памяти?", "Отчёт о системе", 0x24);
     if (detail != 6 && detail != 7) ExitProcess(20);
-    if (p[0] != 17 || p[current.page] != 19) ExitProcess(21);
+    if (p[0] != 17 || p[SECOND_OFFSET] != 19) ExitProcess(21);
+#ifdef REPORT_SPLIT
+    // Bridge two live pages. The middle one is fresh, both ends retain data.
+    if (VirtualAlloc((void *)(p + current.page - 1), current.page + 2, 0x1000, 4) != p ||
+        p[0] != 17 || p[current.page] || p[SECOND_OFFSET] != 19) ExitProcess(27);
+    p[current.page] = 43;
+#endif
     p[0] = (unsigned char)detail;
-    p[current.page] = (unsigned char)(detail + 42);
+    p[SECOND_OFFSET] = (unsigned char)(detail + 42);
     const Short *prompt = detail == 6
         ? L"Выбран полный отчёт.\nПовторить проверку памяти?"
         : L"Выбран краткий отчёт.\nПовторить проверку памяти?";
     int again = MessageBoxW(0, prompt, L"Отчёт о системе", 0x45);
     if (again != 4 && again != 2) ExitProcess(22);
-    if (p[0] != detail || p[current.page] != detail + 42) ExitProcess(23);
+    if (p[0] != detail || p[SECOND_OFFSET] != detail + 42) ExitProcess(23);
     Dword checks = 1;
     if (again == 4) {
         p[0] = 73;
-        p[current.page] = 79;
-        if (p[0] != 73 || p[current.page] != 79) ExitProcess(24);
+        p[SECOND_OFFSET] = 79;
+        if (p[0] != 73 || p[SECOND_OFFSET] != 79) ExitProcess(24);
         ++checks;
     }
 #endif
     Word base = (Word)p;
+#ifdef REPORT_SPLIT
+    // The new root must still know the whole reservation, including holes.
+    Word final_page = 2 * SECOND_OFFSET;
+    if (p[current.page] != 43 ||
+        VirtualAlloc((void *)(p + final_page + 37), 1, 0x1000, 4) != p + final_page ||
+        p[final_page]) ExitProcess(28);
+    p[final_page] = 83;
+    if (VirtualAlloc((void *)(p + size - 1), 2, 0x1000, 4) || GetLastError() != 487)
+        ExitProcess(29);
+    if (VirtualFree((void *)(p + final_page), 0, 0x8000) || GetLastError() != 487 ||
+        p[final_page] != 83 || p[current.page] != 43) ExitProcess(30);
+#endif
     if (!VirtualFree((void *)p, 0, 0x8000)) ExitProcess(18);
+#ifdef REPORT_SPLIT
+    if (VirtualAlloc((void *)base, 1, 0x1000, 4) || GetLastError() != 487)
+        ExitProcess(31);
+    p = VirtualAlloc(0, size, 0x1000, 4);
+    if ((Word)p != base) ExitProcess(32);
+    Word reset = 0;
+    for (Word i = 0; i < size; i += current.page)
+        if (!p[i]) ++reset;
+    if (reset != 5 || !VirtualFree((void *)p, 0, 0x8000)) ExitProcess(33);
+#endif
 
     field("Windows x", sizeof(Word) == 4 ? 86 : 64, 10);
     field("  arch ", current.arch, 10);
@@ -113,6 +158,10 @@ void mainCRTStartup(void) {
     field("\nAnswers ", (Dword)detail, 10);
     field(" / ", (Dword)again, 10);
     field("  checks ", checks, 10);
+#ifdef REPORT_SPLIT
+    field("\nReserved ", size / current.page, 10);
+    field("  reset ", reset, 10);
+#endif
     if (detail == 6)
 #endif
     {

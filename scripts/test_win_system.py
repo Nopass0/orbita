@@ -134,5 +134,50 @@ class MessageChoiceTests(unittest.TestCase):
                     check_process(SINGLE + bad, cpus=1, short=short, complete=True, stage=3)
 
 
+    def test_split_memory_requires_two_sparse_snapshots_and_all_checks(self):
+        for short in (False, True):
+            parts = self.dialogs(short)
+            split = [fragment.replace("calls=6", "calls=10").replace("calls=7", "calls=12")
+                     .replace("calls=11", "calls=25")
+                     .replace("calls=12 saved_bytes=12288", "calls=12 saved_bytes=16384")
+                     for fragment in parts]
+            good = "".join(split)
+            for stage in (1, 2, 3):
+                log = SINGLE + "".join(split[:stage])
+                self.assertEqual(check_process(log, cpus=1, short=short, stage=stage,
+                                               complete=stage == 3, split=True), 5)
+            for bad in ("".join(parts), good.replace("16384", "12288"), good.replace("12288", "8192"),
+                        good.replace("calls=25", "calls=24"), good.replace("exit=0", "exit=29"),
+                        good.replace("calls=12", "calls=11"), good.replace("pid=5", "pid=1", 1)):
+                with self.subTest(short=short, events=bad), self.assertRaises(RuntimeError):
+                    check_process(SINGLE + bad, cpus=1, short=short, stage=3, complete=True, split=True)
+            with self.assertRaises(RuntimeError):
+                check_process(SINGLE + good, cpus=1, short=short, stage=3, complete=True)
+            with self.assertRaises(RuntimeError):
+                check_process(SINGLE + (SHORT if short else "") + EXIT, cpus=1, short=short,
+                              complete=True, split=True)
+
+    def test_split_report_requires_every_reused_page_to_be_zero(self):
+        for short, template, cpus in ((False, WIN64, 4), (True, WIN32, 1)):
+            for label, answers, show in (("yes-retry", b"Answers 6 / 4  checks 2", True),
+                                         ("no-cancel", b"Answers 7 / 2  checks 1", False)):
+                lines = template.splitlines()
+                record = b"Reserved 5  reset 5"
+                lines[3:5] = [answers, record] + (lines[3:5] if show else [])
+                report = b"\n".join(lines)
+                check_output(report, cpus=cpus, short=short, questions=label, split=True)
+                for bad in [report.replace(b"Reserved 5", b"Reserved 4"),
+                            report.replace(b"reset 5", b"reset 4"), report.replace(record + b"\n", b"")]:
+                    with self.assertRaises(RuntimeError):
+                        check_output(bad, cpus=cpus, short=short, questions=label, split=True)
+                with self.assertRaises(RuntimeError):
+                    check_output(report, cpus=cpus, short=short, questions=label)
+
+    def test_split_cannot_run_without_dialogs(self):
+        with self.assertRaises(RuntimeError):
+            SYSTEM["build"](None, short=False, split=True)
+        with self.assertRaises(RuntimeError):
+            check_output(WIN32, cpus=1, short=True, split=True)
+
 if __name__ == "__main__":
     unittest.main()
