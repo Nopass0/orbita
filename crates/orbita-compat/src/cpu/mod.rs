@@ -535,7 +535,7 @@ pub(super) fn run(task: Task, budget: u32) -> Result<Output> {
                 if cpu.window.is_some() {
                     return Err(Error::Service);
                 }
-                cpu.finish_api(if choice == DialogAnswer::Ok { 1 } else { 2 })?;
+                cpu.finish_api(choice.message_result().ok_or(Error::Service)?)?;
             }
         }
         (cpu, used, budget.min(limit))

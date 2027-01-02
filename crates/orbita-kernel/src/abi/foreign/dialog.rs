@@ -133,8 +133,9 @@ pub(super) fn restore(
         .restore(&mut process.memory)
         .map_err(|_| "run: cannot restore dialog memory")?;
     match (answer, process.callbacks.as_mut()) {
-        (DialogAnswer::Ok, None) => frame.rax = 1,
-        (DialogAnswer::Cancel, None) => frame.rax = 2,
+        (button, None) => {
+            frame.rax = button.message_result().ok_or("run: invalid message answer")?;
+        }
         (DialogAnswer::Command { turn, id }, Some(callbacks)) => {
             let Ok(DialogStep::Invoke(caller, rip, rsp, args)) =
                 callbacks.command(&mut process.memory, frame, frame.rsp, turn, id)

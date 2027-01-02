@@ -8,7 +8,7 @@ extern crate alloc;
 #[cfg(not(any(target_os = "uefi", target_os = "none")))]
 mod cpu;
 mod dialog;
-pub use dialog::{DialogAnswer, DialogIcon, Message};
+pub use dialog::{DialogAnswer, DialogIcon, DialogPrimary, Message};
 mod image;
 mod memory;
 pub mod native;

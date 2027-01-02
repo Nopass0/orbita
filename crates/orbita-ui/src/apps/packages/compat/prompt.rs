@@ -2,7 +2,7 @@
 //! and the origin line. Resource-backed dialogs use a separate renderer.
 use super::{launch::Prompt, *};
 use alloc::vec::Vec;
-use orbita_compat::{DialogAnswer, DialogIcon};
+use orbita_compat::{DialogIcon, DialogPrimary};
 
 /// Cache wrapping across the entrance transition and repeated pointer
 /// moves. The strings remain immutable for this particular invocation.
@@ -12,6 +12,34 @@ pub(super) struct Flow {
     title: Vec<(usize, usize)>,
     body: Vec<(usize, usize)>,
     shown: Option<f64>,
+}
+
+fn button_label(
+    primary: DialogPrimary,
+    main: bool,
+    l: Language,
+) -> (&'static str, &'static str, ButtonKind) {
+    match (primary, main) {
+        (DialogPrimary::Yes, false) => {
+            ("compat-dialog-no", l.text("Нет", "No"), ButtonKind::Neutral)
+        }
+        (DialogPrimary::Yes, true) => (
+            "compat-dialog-yes",
+            l.text("Да", "Yes"),
+            ButtonKind::Primary,
+        ),
+        (DialogPrimary::Retry, true) => (
+            "compat-dialog-retry",
+            l.text("Повторить", "Retry"),
+            ButtonKind::Primary,
+        ),
+        (DialogPrimary::Ok, true) => ("compat-dialog-ok", "OK", ButtonKind::Primary),
+        (_, false) => (
+            "compat-dialog-cancel",
+            l.text("Отмена", "Cancel"),
+            ButtonKind::Neutral,
+        ),
+    }
 }
 
 impl Prompt {
@@ -129,25 +157,17 @@ impl Prompt {
         cx.ui.pop_clip();
 
         let mut x = controls.x;
-        let w = if self.message.can_cancel {
+        let w = if self.message.button(self.turn, false).is_some() {
             (controls.w - gap) * 0.5
         } else {
             controls.w
         };
         for action in s.compat_dialog.iter() {
-            if action == 0 && !self.message.can_cancel {
+            let Some(answer) = self.message.button(self.turn, action != 0) else {
                 continue;
-            }
-            let button = Rect { x, w, ..controls };
-            let (key, label, kind) = if action == 0 {
-                (
-                    "compat-dialog-cancel",
-                    l.text("Отмена", "Cancel"),
-                    ButtonKind::Neutral,
-                )
-            } else {
-                ("compat-dialog-ok", "OK", ButtonKind::Primary)
             };
+            let button = Rect { x, w, ..controls };
+            let (key, label, kind) = button_label(self.message.primary?, action != 0, l);
             let key = id2(cx.id(key), sequence);
             // A delayed click from the Run button cannot select an answer.
             if !armed {
@@ -161,10 +181,7 @@ impl Prompt {
                 .button(key, button, label, kind, ButtonSize::Md, None)
                 .clicked
             {
-                return Some(Action::Answer(DialogAnswer::Button {
-                    turn: self.turn,
-                    cancel: action == 0,
-                }));
+                return Some(Action::Answer(answer));
             }
             x += w + gap;
         }
@@ -177,6 +194,7 @@ mod tests {
     use super::*;
     use crate::{FrameInput, MouseButtons, shell::Desktop, system::DemoSystem};
     use core::task::Poll;
+    use orbita_compat::DialogAnswer;
 
     #[test]
     fn explicit_native_buttons_continue_one_snapshot_at_phone_and_desktop_widths() {
@@ -253,5 +271,32 @@ mod tests {
             assert_eq!(output.output.code, code);
             assert_eq!(cx.ui.clipboard.text(), "");
         }
+    }
+
+    #[test]
+    fn translated_message_actions_use_distinct_ids_and_do_not_turn_no_into_cancel() {
+        for (primary, local, english) in [
+            (DialogPrimary::Ok, ["Отмена", "OK"], ["Cancel", "OK"]),
+            (DialogPrimary::Yes, ["Нет", "Да"], ["No", "Yes"]),
+            (
+                DialogPrimary::Retry,
+                ["Отмена", "Повторить"],
+                ["Cancel", "Retry"],
+            ),
+        ] {
+            let mut ids = Vec::new();
+            for (i, main) in [false, true].into_iter().enumerate() {
+                let (id, ru, _) = button_label(primary, main, Language::Russian);
+                let (other, en, _) = button_label(primary, main, Language::English);
+                assert_eq!(id, other);
+                assert_eq!((ru, en), (local[i], english[i]));
+                assert!(!ids.contains(&id));
+                ids.push(id);
+            }
+        }
+        assert_ne!(
+            button_label(DialogPrimary::Yes, false, Language::Russian).0,
+            button_label(DialogPrimary::Retry, false, Language::Russian).0,
+        );
     }
 }

@@ -198,6 +198,48 @@ fn both_abis_read_a_utf8_message_across_pages_and_stop_at_the_guard() {
 }
 
 #[test]
+fn both_windows_abis_keep_the_choice_and_icon_from_narrow_and_wide_questions() {
+    for short in [true, false] {
+        for call in [WinCall::MessageA, WinCall::Message] {
+            for (flags, primary, cancel) in [
+                (0x24, crate::DialogPrimary::Yes, false),
+                (0x25, crate::DialogPrimary::Retry, true),
+            ] {
+                let imports = [call];
+                let stack = Stack::windows(b"window.exe\0", &imports).unwrap();
+                let exe = include_bytes!("../../../tests/examples/window.exe");
+                let task = Task::new("window.exe", exe.to_vec(), &[])
+                    .unwrap()
+                    .with_window()
+                    .unwrap();
+                let mut engine = Services::windows(&stack, Some(&task), &imports, None).unwrap();
+                let mut host = User::new();
+                let body = LOW + PAGE - 1;
+                let text = "Проверить?\0";
+                let encoded = if call == WinCall::MessageA {
+                    text.as_bytes().to_vec()
+                } else {
+                    text.encode_utf16().flat_map(u16::to_le_bytes).collect()
+                };
+                assert!(host.write(body, &encoded));
+                assert_eq!(
+                    invoke_abi(&mut engine, &mut host, short, call, &[0, body, 0, flags]),
+                    Action::Exit(126)
+                );
+                let prompt = engine.question().unwrap();
+                assert!(!engine.failed());
+                assert_eq!(prompt.text, "Проверить?");
+                assert_eq!(prompt.icon, crate::DialogIcon::Question);
+                assert_eq!(prompt.primary, Some(primary));
+                assert_eq!(prompt.can_cancel, cancel);
+                assert!(prompt.button(1, true).is_some());
+                assert!(prompt.button(1, false).is_some());
+            }
+        }
+    }
+}
+
+#[test]
 fn both_abis_keep_narrow_and_wide_readers_independent_across_seeks_and_closes() {
     use WinCall::*;
     let imports = [

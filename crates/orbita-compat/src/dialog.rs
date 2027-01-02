@@ -16,10 +16,25 @@ pub struct Message {
     pub text: String,
     /// Standard Win32 icon family. No external icon data is accepted.
     pub icon: DialogIcon,
+    /// Primary action of a plain message box. A resource-backed form
+    /// defines its own actions and leaves this field empty.
+    pub primary: Option<DialogPrimary>,
     /// Whether the caller requested an additional Cancel button.
     pub can_cancel: bool,
     /// An active resource-backed dialog, distinct from a message box.
     pub form: Option<crate::wizard::Form>,
+}
+
+/// The first action in a standard Win32 message box. The application
+/// can choose a supported pair, never its labels or Win32 result codes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DialogPrimary {
+    /// MB_OK or MB_OKCANCEL.
+    Ok,
+    /// MB_YESNO. No is a choice, never an implicit cancellation.
+    Yes,
+    /// MB_RETRYCANCEL.
+    Retry,
 }
 
 /// The standard message category requested by the application.
@@ -52,6 +67,20 @@ pub enum DialogAnswer {
         /// False for IDOK, true for IDCANCEL on MB_OKCANCEL.
         cancel: bool,
     },
+    /// IDYES or IDNO for this specific MB_YESNO message.
+    YesNo {
+        /// Ordinal returned by [Task::message_with_turn].
+        turn: u16,
+        /// True for IDYES and false for IDNO.
+        yes: bool,
+    },
+    /// IDRETRY or IDCANCEL for this specific MB_RETRYCANCEL message.
+    RetryCancel {
+        /// Ordinal returned by [Task::message_with_turn].
+        turn: u16,
+        /// True for IDRETRY and false for IDCANCEL.
+        retry: bool,
+    },
     /// WM_COMMAND for an offered root dialog button in this exact turn.
     Command {
         /// Current snapshot sequence.
@@ -61,7 +90,45 @@ pub enum DialogAnswer {
     },
 }
 
+impl DialogAnswer {
+    /// Win32 result for a message after [Task::begin_dialog] consumed its
+    /// exact response. A resource command needs its own dialog callback.
+    pub fn message_result(self) -> Option<u64> {
+        match self {
+            Self::Ok => Some(1),
+            Self::Cancel | Self::RetryCancel { retry: false, .. } => Some(2),
+            Self::RetryCancel { retry: true, .. } => Some(4),
+            Self::YesNo { yes: true, .. } => Some(6),
+            Self::YesNo { yes: false, .. } => Some(7),
+            Self::Button { .. } | Self::Command { .. } => None,
+        }
+    }
+}
+
 impl Message {
+    /// Get the exact action associated with this offered message button.
+    /// `primary` selects OK, Yes or Retry. The secondary action may be
+    /// Cancel, No, or absent. Forms use [DialogAnswer::Command] instead.
+    pub fn button(&self, turn: u16, primary: bool) -> Option<DialogAnswer> {
+        if turn == 0 || self.form.is_some() {
+            return None;
+        }
+        match self.primary? {
+            DialogPrimary::Ok if primary || self.can_cancel => Some(DialogAnswer::Button {
+                turn,
+                cancel: !primary,
+            }),
+            DialogPrimary::Yes if !self.can_cancel => {
+                Some(DialogAnswer::YesNo { turn, yes: primary })
+            }
+            DialogPrimary::Retry if self.can_cancel => Some(DialogAnswer::RetryCancel {
+                turn,
+                retry: primary,
+            }),
+            _ => None,
+        }
+    }
+
     pub(super) fn read(
         mem: &Memory,
         [owner, body, title, style]: [u64; 4],
@@ -70,9 +137,16 @@ impl Message {
         // No owners, user-specified icons, default buttons, modality or
         // desktop flags. Win64 passes the flags as a 32-bit UINT.
         let flags = style as u32;
-        if owner != 0 || flags & !0x71 != 0 {
+        if owner != 0 || flags & !0x7f != 0 {
             return Err(Error::Service);
         }
+        let (primary, can_cancel) = match flags & 0x0f {
+            0 => (DialogPrimary::Ok, false),
+            1 => (DialogPrimary::Ok, true),
+            4 => (DialogPrimary::Yes, false),
+            5 => (DialogPrimary::Retry, true),
+            _ => return Err(Error::Service),
+        };
         let icon = match flags & 0x70 {
             0x00 => DialogIcon::None,
             0x10 => DialogIcon::Error,
@@ -86,7 +160,8 @@ impl Message {
             icon,
             title: read_text(mem, title, 64, 1, "Windows")?,
             text: read_text(mem, body, 256, 4, "")?,
-            can_cancel: flags & 1 != 0,
+            primary: Some(primary),
+            can_cancel,
             form: None,
         })
     }
@@ -242,6 +317,14 @@ impl Bridge {
 
     fn park(&self, message: Message, frame: Saved) -> Result<()> {
         let mut phase = self.0.lock();
+        // Reject contradictory snapshots before publishing any controls.
+        if message.form.is_some() {
+            if message.primary.is_some() {
+                return Err(Error::Service);
+            }
+        } else if message.button(1, true).is_none() {
+            return Err(Error::Service);
+        }
         let previous = match *phase {
             Phase::Running(owner) if owner == frame.owner() => None,
             Phase::Resumed(answer, owner) if owner == frame.owner() => Some(answer),
@@ -252,7 +335,14 @@ impl Bridge {
         let turn = match (previous, &message.form) {
             (None, None) => 1,
             (None, Some(form)) if form.turn == 1 => 1,
-            (Some(DialogAnswer::Button { turn, .. }), None) => turn
+            (
+                Some(
+                    DialogAnswer::Button { turn, .. }
+                    | DialogAnswer::YesNo { turn, .. }
+                    | DialogAnswer::RetryCancel { turn, .. },
+                ),
+                None,
+            ) => turn
                 .checked_add(1)
                 .filter(|n| *n <= crate::wizard::MAX_TURNS)
                 .ok_or(Error::Limit)?,
@@ -351,7 +441,7 @@ impl Task {
     }
 
     /// Read the message and its one-based ordinal under the same lock.
-    /// Use [DialogAnswer::Button] with this ordinal for sequential messages.
+    /// Use [Message::button] with this ordinal for sequential messages.
     /// Resource-backed forms continue to use [DialogAnswer::Command].
     pub fn message_with_turn(&self) -> Result<(Message, u16)> {
         self.signal.check()?;
@@ -373,10 +463,16 @@ impl Task {
             return Err(Error::Service);
         };
         match (&message.form, choice) {
-            (None, DialogAnswer::Ok) if *offered == 1 => {}
-            (None, DialogAnswer::Cancel) if *offered == 1 && message.can_cancel => {}
-            (None, DialogAnswer::Button { turn, cancel })
-                if *offered == turn && (!cancel || message.can_cancel) => {}
+            (None, DialogAnswer::Ok)
+                if *offered == 1 && message.primary == Some(DialogPrimary::Ok) => {}
+            (None, DialogAnswer::Cancel)
+                if *offered == 1
+                    && message.primary == Some(DialogPrimary::Ok)
+                    && message.can_cancel => {}
+            (None, answer)
+                if [true, false]
+                    .into_iter()
+                    .any(|primary| message.button(*offered, primary) == Some(answer)) => {}
             (Some(form), DialogAnswer::Command { turn, id })
                 if turn == form.turn && form.label(id).is_some() => {}
             _ => return Err(Error::Arguments),
@@ -460,11 +556,151 @@ mod tests {
     }
 
     #[test]
+    fn plain_boxes_accept_both_encodings_and_only_the_four_supported_button_sets() {
+        let mem = Memory::new(&Plan::read(EXE).unwrap()).unwrap();
+        for wide in [false, true] {
+            for (flags, expected, cancel) in [
+                (0, DialogPrimary::Ok, false),
+                (1, DialogPrimary::Ok, true),
+                (4, DialogPrimary::Yes, false),
+                (5, DialogPrimary::Retry, true),
+            ] {
+                let prompt = Message::read(&mem, [0, 0, 0, flags | 0x20], wide).unwrap();
+                assert_eq!(prompt.icon, DialogIcon::Question);
+                assert_eq!(prompt.primary, Some(expected));
+                assert_eq!(prompt.can_cancel, cancel);
+                assert!(prompt.button(0, true).is_none());
+                assert!(prompt.button(1, true).is_some());
+                assert_eq!(prompt.button(1, false).is_some(), flags != 0);
+            }
+            for flags in [2, 3, 6, 7, 8, 9, 15, 0x54, 0x85, 0x104, 0x1005, 0x40004] {
+                assert_eq!(
+                    Message::read(&mem, [0, 0, 0, flags], wide),
+                    Err(Error::Service)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn numbered_yes_no_and_retry_cancel_continue_only_their_own_question() {
+        let mem = Memory::new(&Plan::read(EXE).unwrap()).unwrap();
+        for positive in [false, true] {
+            let task = reviewed().with_window().unwrap();
+            assert!(task.begin_dialog::<u64>().unwrap().is_none());
+            for (turn, flags, reply, wrong, code) in [
+                (
+                    1,
+                    4,
+                    DialogAnswer::YesNo {
+                        turn: 1,
+                        yes: positive,
+                    },
+                    DialogAnswer::RetryCancel {
+                        turn: 1,
+                        retry: positive,
+                    },
+                    if positive { 6 } else { 7 },
+                ),
+                (
+                    2,
+                    5,
+                    DialogAnswer::RetryCancel {
+                        turn: 2,
+                        retry: positive,
+                    },
+                    DialogAnswer::YesNo {
+                        turn: 2,
+                        yes: positive,
+                    },
+                    if positive { 4 } else { 2 },
+                ),
+                (
+                    3,
+                    4,
+                    DialogAnswer::YesNo {
+                        turn: 3,
+                        yes: positive,
+                    },
+                    DialogAnswer::YesNo {
+                        turn: 1,
+                        yes: positive,
+                    },
+                    if positive { 6 } else { 7 },
+                ),
+            ] {
+                let prompt = Message::read(&mem, [0, 0, 0, flags], turn != 2).unwrap();
+                let frame = Box::new(0x1_0000_0000u64 + u64::from(turn));
+                task.park_dialog(prompt.clone(), frame.clone()).unwrap();
+                let offered = task.message_with_turn().unwrap();
+                assert_eq!(offered, (prompt.clone(), turn));
+                assert_eq!(prompt.button(turn, positive), Some(reply));
+                for other in [
+                    DialogAnswer::Ok,
+                    DialogAnswer::Cancel,
+                    DialogAnswer::Button { turn, cancel: true },
+                    DialogAnswer::Button {
+                        turn,
+                        cancel: false,
+                    },
+                    DialogAnswer::Command {
+                        turn,
+                        id: code as u16,
+                    },
+                    prompt.button(turn + 1, positive).unwrap(),
+                    wrong,
+                ] {
+                    assert_eq!(task.answer(other), Err(Error::Arguments));
+                    assert_eq!(task.message_with_turn().unwrap(), offered);
+                }
+                task.answer(reply).unwrap();
+                assert_eq!(task.answer(reply), Err(Error::Service));
+                let (answer, state) = task.begin_dialog::<u64>().unwrap().unwrap();
+                assert_eq!(answer.message_result(), Some(code));
+                assert_eq!(state, frame);
+            }
+        }
+        assert_eq!(DialogAnswer::Ok.message_result(), Some(1));
+        assert_eq!(DialogAnswer::Cancel.message_result(), Some(2));
+        assert_eq!(
+            DialogAnswer::Command { turn: 1, id: 6 }.message_result(),
+            None
+        );
+    }
+
+    #[test]
+    fn malformed_pairs_never_park_and_closing_a_yes_no_box_does_not_mean_no() {
+        let mem = Memory::new(&Plan::read(EXE).unwrap()).unwrap();
+        let task = reviewed().with_window().unwrap();
+        assert!(task.begin_dialog::<u64>().unwrap().is_none());
+        for (primary, can_cancel) in [
+            (None, false),
+            (Some(DialogPrimary::Yes), true),
+            (Some(DialogPrimary::Retry), false),
+        ] {
+            let mut bad = Message::read(&mem, [0, 0, 0, 4], false).unwrap();
+            bad.primary = primary;
+            bad.can_cancel = can_cancel;
+            assert_eq!(task.park_dialog(bad, Box::new(1u64)), Err(Error::Service));
+        }
+        let good = Message::read(&mem, [0, 0, 0, 4], true).unwrap();
+        task.park_dialog(good, Box::new(1u64)).unwrap();
+        task.cancellation().cancel();
+        let no = DialogAnswer::YesNo {
+            turn: 1,
+            yes: false,
+        };
+        assert_eq!(task.answer(no), Err(Error::Cancelled));
+        assert_eq!(task.begin_dialog::<u64>(), Err(Error::Cancelled));
+    }
+
+    #[test]
     fn native_message_owns_a_single_typed_continuation_and_rejects_replay() {
         let prompt = Message {
             title: "Test".into(),
             text: "Continue?".into(),
             icon: DialogIcon::Question,
+            primary: Some(DialogPrimary::Ok),
             can_cancel: true,
             form: None,
         };
@@ -503,6 +739,7 @@ mod tests {
             title: "Photo".into(),
             text: "Continue?".into(),
             icon: DialogIcon::Question,
+            primary: Some(DialogPrimary::Ok),
             can_cancel: true,
             form: None,
         };
@@ -564,6 +801,7 @@ mod tests {
             title: "Reading".into(),
             text: "Next file".into(),
             icon: DialogIcon::None,
+            primary: Some(DialogPrimary::Ok),
             can_cancel: false,
             form: None,
         };
@@ -605,6 +843,7 @@ mod tests {
                 title: "Title".into(),
                 text: "Body".into(),
                 icon: DialogIcon::Information,
+                primary: Some(DialogPrimary::Ok),
                 can_cancel: false,
                 form: None,
             };

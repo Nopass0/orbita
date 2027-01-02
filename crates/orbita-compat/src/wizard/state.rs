@@ -185,6 +185,7 @@ impl State {
             title,
             text,
             icon: DialogIcon::None,
+            primary: None,
             can_cancel: actions.iter().any(|c| c.id == 2),
             form: Some(Form {
                 turn: self.turn,
@@ -374,6 +375,7 @@ mod tests {
             title: "Test".into(),
             text: "".into(),
             icon: DialogIcon::Question,
+            primary: None,
             can_cancel: false,
             form: Some(Form {
                 turn,
