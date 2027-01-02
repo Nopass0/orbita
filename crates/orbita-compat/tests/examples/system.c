@@ -30,6 +30,36 @@ API int __stdcall MessageBoxA(void *, const char *, const char *, Dword);
 API int __stdcall MessageBoxW(void *, const Short *, const Short *, Dword);
 #endif
 
+#ifdef REPORT_QUERY
+#ifndef REPORT_SPLIT
+#error REPORT_QUERY needs split memory
+#endif
+typedef struct {
+    Word base, allocation;
+    Dword initial;
+    Word bytes;
+    Dword state, protect, kind;
+} MemoryInfo;
+_Static_assert(sizeof(MemoryInfo) == (sizeof(Word) == 4 ? 28 : 48), "MEMORY_BASIC_INFORMATION");
+API Word __stdcall VirtualQuery(const void *, MemoryInfo *, Word);
+
+enum { COMMIT = 0x1000, RESERVE = 0x2000, FREE = 0x10000, PRIVATE = 0x20000,
+       IMAGE = 0x1000000, RW = 4, RX = 0x20 };
+static volatile Dword queries;
+
+static void query(Word at, Word allocation, Word size, Dword state, Dword rights, Dword kind) {
+    MemoryInfo info;
+    if (VirtualQuery((void *)at, &info, sizeof(info)) != sizeof(info)) ExitProcess(34);
+    if (info.base != (at & ~(Word)4095) || !info.bytes || info.bytes % 4096 ||
+        info.state != state || info.protect != rights || info.kind != kind ||
+        info.initial != (state == RESERVE ? RW : rights)) ExitProcess(35);
+    if (size) {
+        if (info.allocation != allocation || info.bytes != size) ExitProcess(36);
+    } else if (!info.allocation || info.allocation > info.base) ExitProcess(37);
+    ++queries;
+}
+#endif
+
 static char text[384];
 static Dword length;
 
@@ -77,9 +107,21 @@ void mainCRTStartup(void) {
     Word size = (Word)5 * current.page;
 #define SECOND_OFFSET ((Word)2 * current.page)
     volatile unsigned char *p = VirtualAlloc(0, size, 0x2000, 4);
+#ifdef REPORT_QUERY
+    if (!p || current.page != 4096) ExitProcess(38);
+    query((Word)p + 1, (Word)p, size, RESERVE, 0, PRIVATE);
+    query((Word)&current, 0, 0, COMMIT, RW, PRIVATE);
+    query((Word)&mainCRTStartup, 0, 0, COMMIT, RX, IMAGE);
+#endif
     if (!p || VirtualAlloc((void *)(p + current.page - 1), 1, 0x1000, 4) != p ||
         VirtualAlloc((void *)(p + SECOND_OFFSET + 17), 1, 0x1000, 4) != p + SECOND_OFFSET)
         ExitProcess(26);
+#ifdef REPORT_QUERY
+    query((Word)p, (Word)p, current.page, COMMIT, RW, PRIVATE);
+    query((Word)p + current.page, (Word)p, current.page, RESERVE, 0, PRIVATE);
+    query((Word)p + SECOND_OFFSET + 17, (Word)p, current.page, COMMIT, RW, PRIVATE);
+    query((Word)p + 3 * current.page, (Word)p, 2 * current.page, RESERVE, 0, PRIVATE);
+#endif
 #else
     Word size = (Word)current.page + 1;
 #define SECOND_OFFSET current.page
@@ -103,6 +145,10 @@ void mainCRTStartup(void) {
     if (VirtualAlloc((void *)(p + current.page - 1), current.page + 2, 0x1000, 4) != p ||
         p[0] != 17 || p[current.page] || p[SECOND_OFFSET] != 19) ExitProcess(27);
     p[current.page] = 43;
+#ifdef REPORT_QUERY
+    if (queries != 7) ExitProcess(39);
+    query((Word)p + 17, (Word)p, 3 * current.page, COMMIT, RW, PRIVATE);
+#endif
 #endif
     p[0] = (unsigned char)detail;
     p[SECOND_OFFSET] = (unsigned char)(detail + 42);
@@ -124,10 +170,18 @@ void mainCRTStartup(void) {
 #ifdef REPORT_SPLIT
     // The new root must still know the whole reservation, including holes.
     Word final_page = 2 * SECOND_OFFSET;
+#ifdef REPORT_QUERY
+    if (queries != 8) ExitProcess(40);
+    query(base + current.page + 1, base, 2 * current.page, COMMIT, RW, PRIVATE);
+#endif
     if (p[current.page] != 43 ||
         VirtualAlloc((void *)(p + final_page + 37), 1, 0x1000, 4) != p + final_page ||
         p[final_page]) ExitProcess(28);
     p[final_page] = 83;
+#ifdef REPORT_QUERY
+    query(base + 3 * current.page, base, current.page, RESERVE, 0, PRIVATE);
+    query(base + size - 1, base, current.page, COMMIT, RW, PRIVATE);
+#endif
     if (VirtualAlloc((void *)(p + size - 1), 2, 0x1000, 4) || GetLastError() != 487)
         ExitProcess(29);
     if (VirtualFree((void *)(p + final_page), 0, 0x8000) || GetLastError() != 487 ||
@@ -135,10 +189,17 @@ void mainCRTStartup(void) {
 #endif
     if (!VirtualFree((void *)p, 0, 0x8000)) ExitProcess(18);
 #ifdef REPORT_SPLIT
+#ifdef REPORT_QUERY
+    query(base, 0, current.last - base + 1, FREE, 0, 0);
+#endif
     if (VirtualAlloc((void *)base, 1, 0x1000, 4) || GetLastError() != 487)
         ExitProcess(31);
     p = VirtualAlloc(0, size, 0x1000, 4);
     if ((Word)p != base) ExitProcess(32);
+#ifdef REPORT_QUERY
+    query((Word)p, base, size, COMMIT, RW, PRIVATE);
+    if (queries != 13) ExitProcess(41);
+#endif
     Word reset = 0;
     for (Word i = 0; i < size; i += current.page)
         if (!p[i]) ++reset;
@@ -161,6 +222,9 @@ void mainCRTStartup(void) {
 #ifdef REPORT_SPLIT
     field("\nReserved ", size / current.page, 10);
     field("  reset ", reset, 10);
+#ifdef REPORT_QUERY
+    field("  queries ", queries, 10);
+#endif
 #endif
     if (detail == 6)
 #endif

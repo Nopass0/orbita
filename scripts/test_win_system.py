@@ -179,5 +179,49 @@ class MessageChoiceTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             check_output(WIN32, cpus=1, short=True, split=True)
 
+    def test_query_requires_the_extra_import_and_saved_image_counter(self):
+        for short in (False, True):
+            def header(calls):
+                return f"native: PE32 ring3 pid=5 imports=12 calls={calls}\n" if short else ""
+
+            parts = [
+                header(17) + "native: Windows dialog parked pid=5 calls=17 saved_bytes=16384\n",
+                "native: Windows dialog resumed pid=5 calls=17\n" + header(20)
+                + "native: Windows dialog parked pid=5 calls=20 saved_bytes=20480\n",
+                "native: Windows dialog resumed pid=5 calls=20\n" + header(38)
+                + EXIT.replace("calls=9", "calls=38"),
+            ]
+            for stage in (1, 2, 3):
+                log = SINGLE + "".join(parts[:stage])
+                self.assertEqual(check_process(log, cpus=1, short=short, stage=stage,
+                                               complete=stage == 3, split=True, query=True), 5)
+            invalid = [log.replace("16384", "12288"), log.replace("20480", "16384"),
+                       log.replace("calls=17", "calls=16"), log.replace("calls=20", "calls=19"),
+                       log.replace("calls=38", "calls=37"), log.replace("exit=0", "exit=35")]
+            if short:
+                invalid.append(log.replace("imports=12", "imports=11"))
+            for bad in invalid:
+                with self.assertRaises(RuntimeError):
+                    check_process(bad, cpus=1, short=short, stage=3, complete=True, split=True, query=True)
+            with self.assertRaises(RuntimeError):
+                check_process(log, cpus=1, short=short, stage=3, complete=True, split=True)
+
+    def test_query_report_counts_all_thirteen_queries_and_rejects_other_profiles(self):
+        for short, template, cpus in ((False, WIN64, 4), (True, WIN32, 1)):
+            lines = template.splitlines()
+            lines[3:3] = [b"Answers 6 / 4  checks 2", b"Reserved 5  reset 5  queries 13"]
+            report = b"\n".join(lines)
+            opts = dict(cpus=cpus, short=short, questions="yes-retry")
+            check_output(report, split=True, query=True, **opts)
+            for invalid in (report.replace(b"queries 13", b"queries 12"), report.replace(b"  queries 13", b"")):
+                with self.assertRaises(RuntimeError):
+                    check_output(invalid, split=True, query=True, **opts)
+            with self.assertRaises(RuntimeError):
+                check_output(report, split=True, **opts)
+            with self.assertRaises(RuntimeError):
+                check_output(report, query=True, **opts)
+            with self.assertRaises(RuntimeError):
+                SYSTEM["build"](None, short=short, questions=True, query=True)
+
 if __name__ == "__main__":
     unittest.main()
