@@ -3,7 +3,12 @@
 use super::*;
 #[path = "arrays.rs"]
 mod arrays;
+#[cfg(feature = "stream-launch")]
+#[path = "cross_calls.rs"]
+mod cross;
 pub use arrays::{ArrayCall, ArrayLinks, ArrayMethod};
+#[cfg(feature = "stream-launch")]
+pub(super) use cross::Imports;
 
 /// Location of an exact APK definition. Type IDs are local to their DEX.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

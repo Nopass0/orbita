@@ -139,6 +139,63 @@ pub(in crate::dex::read::api::directory::bootstrap) fn check(
         bytes[offset..offset + 2].copy_from_slice(original);
     }
     let log = index.class(body.logging_owner().unwrap()).unwrap().unwrap();
+    // Primary verification alone must not publish the cross-file methods.
+    assert!(body.delivery.bound.is_none());
+    assert_eq!(body.methods.len(), 3);
+    assert!(!body.delivery.allows(9902, 0, 0, 1, 0));
+    for (id, mutations) in [
+        (
+            9902,
+            &[
+                (1, 801u16),
+                (3, 4),
+                (4, 0x000f),
+                (6, 9913),
+                (8, 0x021a),
+                (11, 345),
+                (12, 0),
+                (14, 9910),
+                (16, 0x000a),
+                (18, 965),
+                (20, 15),
+                (22, 9910),
+                (26, 969),
+                (27, 0x0022),
+                (30, 9757),
+                (31, 0x0012),
+                (33, 9889),
+                (34, 0x0001),
+                (35, 0x0011),
+            ][..],
+        ),
+        (
+            9910,
+            &[
+                (1, 9910),
+                (3, 0x000a),
+                (4, 0x1071),
+                (5, 9910),
+                (6, 1),
+                (7, 0x0011),
+            ][..],
+        ),
+    ] {
+        let start = log
+            .methods
+            .iter()
+            .find(|m| m.id == id)
+            .unwrap()
+            .code_offset
+            .unwrap()
+            + 16;
+        for &(pc, word) in mutations {
+            let at = start + 2 * pc;
+            let old = &unit.d.0[at..at + 2];
+            bytes[at..at + 2].copy_from_slice(&word.to_le_bytes());
+            assert!(check(&bytes), "accepted changed message word {id} at {pc}");
+            bytes[at..at + 2].copy_from_slice(old);
+        }
+    }
     let start = log.method("<clinit>", "()V").unwrap().code_offset.unwrap() + 16;
     for (pc, word) in [
         (0, 0x2012u16),

@@ -1,0 +1,346 @@
+//! Verify both branches of a guarded String log call and the initializer
+//! it delegates to. Publication waits for the two secondary declarations.
+use super::*;
+
+type Definition = (u16, u16, u16);
+struct Import {
+    source: Target,
+    owner: String,
+    name: String,
+    descriptor: String,
+}
+impl Import {
+    fn resolve(&self, loader: &SignedClassPath) -> Result<Definition> {
+        loader.secondary_call(
+            &self.owner,
+            self.source.owner,
+            self.source.method,
+            &self.name,
+            &self.descriptor,
+        )
+    }
+}
+
+pub(crate) struct Delivery {
+    pub ensure: usize,
+    pub getter: usize,
+    pub initialize: usize,
+    pub platform: usize,
+    pub writer: u16,
+    pub queue: u16,
+    pub units: [usize; 2],
+    pub bound: Option<[Definition; 2]>,
+    imports: [Import; 2],
+    staged: Vec<Option<Method>>,
+    edges: early::Edges,
+}
+impl Delivery {
+    pub(crate) fn allows(
+        &self,
+        id: usize,
+        entry: usize,
+        site: usize,
+        cost: usize,
+        writes: u64,
+    ) -> bool {
+        self.bound.is_some() && self.edges.allows(id, entry, site, cost, writes)
+    }
+    fn resolve(&self, loader: &SignedClassPath) -> Result<[Definition; 2]> {
+        if !loader.external_definition(PLATFORM_LOG) || !loader.external_definition(WRITER) {
+            return Err(Error::Framework);
+        }
+        Ok([
+            self.imports[0].resolve(loader)?,
+            self.imports[1].resolve(loader)?,
+        ])
+    }
+}
+
+impl Inherited {
+    pub(in crate::dex::read::api::directory::bootstrap) fn bind_delivery(
+        &mut self,
+        loader: &SignedClassPath,
+    ) -> Result<()> {
+        let delivery = &mut self.delivery;
+        if self.methods.len() != 3 || delivery.staged.len() != 2 || delivery.bound.is_some() {
+            return Err(Bad);
+        }
+        if let Ok(definitions) = delivery.resolve(loader) {
+            delivery.bound = Some(definitions);
+            self.methods.append(&mut delivery.staged);
+        }
+        Ok(())
+    }
+    pub(super) fn validate_delivery(&self, loader: &SignedClassPath) -> Result<()> {
+        let d = &self.delivery;
+        match d.bound {
+            Some(pair)
+                if d.staged.is_empty()
+                    && self.methods.len() == 5
+                    && d.resolve(loader)? == pair
+                    && d.writer != d.queue
+                    && d.ensure != d.getter
+                    && d.initialize != d.ensure
+                    && d.platform != d.initialize
+                    && !d.units.contains(&0)
+                    && self.methods[3..]
+                        .iter()
+                        .all(|body| body.as_ref().is_some_and(|m| !m.ops.is_empty())) =>
+            {
+                Ok(())
+            }
+            None if self.methods.len() == 3 && d.staged.len() == 2 => Ok(()),
+            _ => Err(Bad),
+        }
+    }
+    #[cfg(all(test, any(unix, windows)))]
+    pub(crate) fn verify_cross_references(&self, loader: &SignedClassPath) {
+        for import in &self.delivery.imports {
+            assert!(import.resolve(loader).is_ok());
+            let (ty, id) = (import.source.owner, import.source.method);
+            assert!(
+                loader
+                    .secondary_call(&import.owner, ty, id ^ 1, &import.name, &import.descriptor)
+                    .is_err()
+            );
+            assert!(
+                loader
+                    .secondary_call(&import.owner, ty ^ 1, id, &import.name, &import.descriptor)
+                    .is_err()
+            );
+            assert!(
+                loader
+                    .secondary_call(
+                        self.logging_owner().unwrap(),
+                        ty,
+                        id,
+                        &import.name,
+                        &import.descriptor
+                    )
+                    .is_err()
+            );
+            assert!(
+                loader
+                    .secondary_call(&import.owner, ty, id, "run", &import.descriptor)
+                    .is_err()
+            );
+            assert!(
+                loader
+                    .secondary_call(&import.owner, ty, id, &import.name, "()V")
+                    .is_err()
+            );
+        }
+    }
+    #[cfg(all(test, any(unix, windows)))]
+    pub(crate) fn delivery_sizes(&self) -> [(usize, usize); 2] {
+        [3, 4].map(|i| Self::generated(self.methods[i].as_ref().unwrap()))
+    }
+}
+
+impl<'a, 'b> Cursor<'a, 'b> {
+    fn delegated<'c>(
+        &self,
+        owner: &'a str,
+        method: &DexMethod,
+        params: usize,
+        outs: usize,
+        blocked: &mut Vec<(usize, usize)>,
+        bindings: &[Binding],
+        work: &'c mut usize,
+    ) -> Result<Cursor<'a, 'c>> {
+        let d = &self.unit.d;
+        let at = method.code_offset.ok_or(Bad)?;
+        let regs = d.u16(at)?;
+        let units = method.code_units;
+        if !(1..=16).contains(&regs)
+            || regs <= params
+            || d.u16(at + 2)? != params
+            || d.u16(at + 4)? != outs
+            || d.u16(at + 6)? != 0
+            || !(1..=64).contains(&units)
+            || d.word(at + 12)? != units
+            || !method.direct
+            || method.access != 9
+        {
+            return Err(Bad);
+        }
+        let end = at + 16 + units * 2;
+        if blocked.iter().any(|&(lo, hi)| at < hi && lo < end)
+            || bindings
+                .iter()
+                .any(|b| b.id == usize::from(method.id) || at < b.end && b.offset < end)
+        {
+            return Err(Bad);
+        }
+        blocked.push((at, end));
+        let mut values = [None; 16];
+        values[regs - params..regs].fill(Some(0));
+        Ok(Cursor {
+            index: self.index,
+            unit: self.unit,
+            symbols: Symbols::checked(d, work)?,
+            fields: Table::read(d, 80, 8)?,
+            callback: owner,
+            code: d.at(at + 16, units * 2)?,
+            this: Operand {
+                reg: (regs - params) as u8,
+                generation: 0,
+            },
+            regs: values,
+            pc: 0,
+            ops: Vec::new(),
+            names: Bindings::default(),
+            classes: BTreeMap::new(),
+        })
+    }
+    fn end_delegate(
+        self,
+        method: &DexMethod,
+        params: u8,
+        edges: &mut early::Edges,
+    ) -> Result<Method> {
+        if self.pc != method.code_units {
+            return Err(Bad);
+        }
+        edges.trace(usize::from(method.id), &self.ops, None)?;
+        Ok(Method {
+            registers: self.this.reg + params,
+            params,
+            pairs: 0,
+            ops: self.ops,
+            guard: None,
+        })
+    }
+    fn private_reference(
+        &mut self,
+        logging: &logging::Logging,
+        instance: Operand,
+    ) -> Result<(Operand, u16, u16)> {
+        let pair = self.take(0x54)?;
+        let receiver = pair >> 4;
+        let dst = pair & 15;
+        self.check(receiver, instance)?;
+        let field = self.word()?;
+        let kind = *logging.private.get(&field).ok_or(Bad)?;
+        self.ops.push(Op::Startup(StartupOp::ReadMember {
+            dst,
+            receiver,
+            field,
+        }));
+        Ok((self.write(dst)?, field, kind))
+    }
+    fn import(&mut self, source: Target) -> Result<Import> {
+        let owner = self.unit.class(usize::from(source.owner))?;
+        let (name, proto) = self
+            .symbols
+            .signature(self.symbols.methods.at(usize::from(source.method))?)?;
+        Ok(Import {
+            source,
+            owner: owner.into(),
+            name,
+            descriptor: proto.descriptor,
+        })
+    }
+    fn end_void(&mut self) -> Result<()> {
+        if self.word()? != 0x000e {
+            return Err(Bad);
+        }
+        self.ops.push(Op::Return(None));
+        Ok(())
+    }
+    pub(super) fn delivery(
+        &self,
+        setup: &Setup,
+        logging: &logging::Logging,
+        blocked: &[(usize, usize)],
+        bindings: &[Binding],
+    ) -> Result<Delivery> {
+        let mut work = SYMBOL_BYTES;
+        let mut forbidden = blocked.to_vec();
+        let log = &setup.log;
+        let owner = self.unit.class(usize::from(log.owner))?;
+        let class = self.classes.get(&log.owner).ok_or(Bad)?;
+        let method = class
+            .method(&logging.member, "(Ljava/lang/String;)V")
+            .ok_or(Bad)?;
+        let mut edges = early::Edges::default();
+        let mut c = self.delegated(owner, method, 1, 2, &mut forbidden, bindings, &mut work)?;
+        let flag = c.read_known(0x63, setup.flag)?;
+        let enabled = c.branch(0x39, flag)?;
+        c.end_void()?;
+        c.target(enabled)?;
+        let ensure = c.invoke(0x71, Dispatch::Static, &[], "()V")?;
+        if ensure.owner != log.owner {
+            return Err(Bad);
+        }
+        let tag = c.text()?;
+        let platform = c.platform(
+            PLATFORM_LOG,
+            "d",
+            &[tag, c.this],
+            "(Ljava/lang/String;Ljava/lang/String;)I",
+        )?;
+        let signature = alloc::format!("(){owner}");
+        let getter = c.invoke(0x71, Dispatch::Static, &[], &signature)?;
+        if getter.owner != log.owner {
+            return Err(Bad);
+        }
+        let instance = c.result(0x0c)?;
+        let (stream, writer, kind) = c.private_reference(logging, instance)?;
+        if self.unit.class(usize::from(kind))? != WRITER {
+            return Err(Bad);
+        }
+        let disabled = c.branch(0x38, stream)?;
+        if c.invoke(0x71, Dispatch::Static, &[], &signature)? != getter {
+            return Err(Bad);
+        }
+        let instance = c.result(0x0c)?;
+        let (receiver, queue, ty) = c.private_reference(logging, instance)?;
+        let (task, kind) = c.allocate()?;
+        if kind == ty || writer == queue {
+            return Err(Bad);
+        }
+        let build = c.invoke(
+            0x70,
+            Dispatch::ExternalTask(kind),
+            &[task, c.this],
+            "(Ljava/lang/String;)V",
+        )?;
+        let post = c.invoke(
+            0x6e,
+            Dispatch::ExternalPost(ty),
+            &[receiver, task],
+            "(Ljava/lang/Runnable;)Z",
+        )?;
+        let imports = [c.import(build)?, c.import(post)?];
+        c.target(disabled)?;
+        c.end_void()?;
+        let emit = c.end_delegate(method, 1, &mut edges)?;
+        let init = class
+            .methods
+            .iter()
+            .find(|m| m.id == ensure.method)
+            .ok_or(Bad)?;
+        let mut c = self.delegated(owner, init, 0, 1, &mut forbidden, bindings, &mut work)?;
+        if c.invoke(0x71, Dispatch::Static, &[], &signature)? != getter {
+            return Err(Bad);
+        }
+        let instance = c.result(0x0c)?;
+        let initialize = c.invoke(0x6e, Dispatch::Virtual(log.owner), &[instance], "()V")?;
+        c.end_void()?;
+        let prepare = c.end_delegate(init, 0, &mut edges)?;
+        Ok(Delivery {
+            ensure: usize::from(ensure.method),
+            getter: usize::from(getter.method),
+            initialize: usize::from(initialize.method),
+            platform: usize::from(platform.method),
+            writer,
+            queue,
+            units: [method.code_units, init.code_units],
+            bound: None,
+            imports,
+            staged: vec![Some(emit), Some(prepare)],
+            edges,
+        })
+    }
+}

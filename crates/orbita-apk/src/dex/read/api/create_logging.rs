@@ -5,6 +5,9 @@ use super::*;
 
 pub(crate) struct Logging {
     pub member: String,
+    pub(super) region: (usize, usize),
+    pub(super) encoded: (usize, usize),
+    pub(super) private: BTreeMap<u16, u16>,
     pub fields: BTreeMap<u16, StaticValue>,
     pub literals: BTreeMap<u16, String>,
     pub flag: u16,
@@ -190,6 +193,30 @@ impl Cursor<'_, '_> {
                 }
             }
         }
+        // Static and instance lists each begin with a fresh field delta.
+        if class.instance_fields > 64 {
+            return Err(Error::Limit);
+        }
+        let mut private = BTreeMap::new();
+        let mut index = 0;
+        for i in 0..class.instance_fields {
+            index = next_id(d, &mut pos, index, i)?;
+            let access = d.leb(&mut pos)?;
+            let row = self.fields.at(index)?;
+            if d.u16(row)? != usize::from(target.owner) || access & 8 != 0 {
+                return Err(Bad);
+            }
+            if access == 2 {
+                let name = self.symbols.symbol(d.word(row + 4)?)?;
+                if !valid_identifier(&name) || !names.insert(name) {
+                    return Err(Bad);
+                }
+                private.insert(
+                    u16::try_from(index).map_err(|_| Bad)?,
+                    d.u16(row + 2)? as u16,
+                );
+            }
+        }
         if values.left != 0
             || (values.start < end && at < values.pos)
             || blocked
@@ -245,6 +272,9 @@ impl Cursor<'_, '_> {
         }
         let logger = Logging {
             member: member.name.clone(),
+            region: (at, end),
+            encoded: (values.start, values.pos),
+            private,
             fields,
             literals,
             flag: written[0],

@@ -1,5 +1,6 @@
-//! All local references must resolve to an accessible declaration in
-//! the same DEX. Platform imports bind by owner, prototype and opcode.
+//! Local calls require an accessible declaration in the same DEX.
+//! Secondary references are provisional until bound to the signed catalog.
+//! Platform imports bind by owner, prototype and opcode.
 use super::*;
 use Dispatch::*;
 
@@ -38,7 +39,12 @@ impl Cursor<'_, '_> {
                     && match opcode {
                         0x6f => owner == APPLICATION && name == "onCreate",
                         0x70 => name == "<init>",
-                        0x71 => owner == CLOCK,
+                        0x71 => {
+                            owner == CLOCK
+                                || (owner == PLATFORM_LOG
+                                    && member == "d"
+                                    && descriptor == "(Ljava/lang/String;Ljava/lang/String;)I")
+                        }
                         0x6e => name != "<init>",
                         _ => false,
                     } =>
@@ -48,7 +54,25 @@ impl Cursor<'_, '_> {
             Inherited(member) if class == self.callback && opcode == 0x6e && member == name => {
                 return Ok(());
             }
-            Platform(..) | Inherited(..) => return Err(Bad),
+            ExternalTask(ty)
+                if opcode == 0x70
+                    && ty == target.owner
+                    && name == "<init>"
+                    && descriptor == "(Ljava/lang/String;)V"
+                    && self.index.find(class).is_none() =>
+            {
+                return Ok(());
+            }
+            ExternalPost(ty)
+                if opcode == 0x6e
+                    && ty == target.owner
+                    && valid_identifier(name)
+                    && descriptor == "(Ljava/lang/Runnable;)Z"
+                    && self.index.find(class).is_none() =>
+            {
+                return Ok(());
+            }
+            ExternalTask(_) | ExternalPost(_) | Platform(..) | Inherited(..) => return Err(Bad),
             _ => {}
         }
         let same_package =
@@ -84,6 +108,16 @@ impl Cursor<'_, '_> {
                     && method.direct
                     && method.code_offset.is_some()
                     && (method.access == 0x10001 || (method.access == 0x10000 && same_package)) =>
+            {
+                Ok(())
+            }
+            Virtual(ty)
+                if opcode == 0x6e
+                    && ty == target.owner
+                    && valid_identifier(name)
+                    && !method.direct
+                    && matches!(method.access, 1 | 0x11)
+                    && method.code_offset.is_some() =>
             {
                 Ok(())
             }
@@ -159,7 +193,7 @@ impl Cursor<'_, '_> {
         let opcode = match (owner, name) {
             (APPLICATION, "onCreate") => 0x6f,
             (_, "<init>") => 0x70,
-            (CLOCK, _) => 0x71,
+            (CLOCK, _) | (PLATFORM_LOG, "d") => 0x71,
             _ => 0x6e,
         };
         self.invoke(opcode, Platform(owner, name), operands, desc)

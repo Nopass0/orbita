@@ -761,7 +761,7 @@ impl<'a> Event<'a> {
         #[cfg(feature = "stream-launch")]
         let entered = if let Some(run) = &self.opening {
             calls += run.total_calls()?;
-            entered + 3
+            entered + run.entered()
         } else {
             entered
         };
@@ -1000,10 +1000,10 @@ pub(crate) fn test_pinned_event(plan: &Bootstrap, ordinary: bool) -> Result<(u32
         Some(StreamStop::ApplicationEntered {
             providers: 4,
             method: 9446,
-            pending: 9902
+            pending: 9913
         })
     );
-    assert_eq!(worker.position(), (1862, Some((153, 4))));
+    assert_eq!(worker.position(), (1865, Some((155, 0))));
     Ok((status, report))
 }
 

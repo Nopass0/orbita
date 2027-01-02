@@ -13,7 +13,7 @@ fn checked(plan: &Bootstrap, ordinary: bool) -> Result<(u32, String)> {
     }
     let code = plan.native_image()?.code().len();
     assert!(text.contains(&alloc::format!(
-        "entered=16 completed=15 calls=1862 steps=2449 stores=13 code={code}"
+        "entered=18 completed=15 calls=1865 steps=2453 stores=13 code={code}"
     )));
     assert!(text.contains("defer_resume=3/18884 calls=12 steps=12 component=24718 calls=3 steps=3 query=24715 calls=7 steps=8"));
     assert!(text.contains(
@@ -46,7 +46,8 @@ fn checked(plan: &Bootstrap, ordinary: bool) -> Result<(u32, String)> {
         .unwrap();
     assert!(sample <= u64::MAX / 1_000_000);
     assert!(text.contains(&alloc::format!("Application clock_ms={sample} field=791 append_long=1211 text=1233 invoke=1/9902 unit=41 initializing=1/9897 Lorg/telegram/messenger/FileLog;-><clinit>()V")));
-    assert!(text.contains("logger returned=1/9897 units=7 ops=5 calls=3 steps=5 fields=9 literals=2 writes=2 flag=957 instance=955 waiting=1/9902 Lorg/telegram/messenger/FileLog;->d(Ljava/lang/String;)V"));
+    assert!(text.contains("logger returned=1/9897 units=7 ops=5 calls=3 steps=5 fields=9 literals=2 writes=2 flag=957 instance=955 target=1/9902 Lorg/telegram/messenger/FileLog;->d(Ljava/lang/String;)V"));
+    assert!(text.contains("message entered=1/9902 delegate=1/9910 calls=3 steps=4 flag=802 task=4/23110 post=4/22336 waiting=1/9913"));
     assert!(text.contains("field=774 applicationLoaderInstance=Application"));
     assert!(text.contains("field=771 applicationContext=Application"));
     assert!(text.contains("Application linked=1/9446 units=273 ops=126 handlers=4 imports=28 literals=8 loader=12133 native=13016"));

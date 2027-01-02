@@ -6,6 +6,8 @@ use super::*;
 use crate::dex::bootstrap::Inherited;
 #[path = "opening_logging.rs"]
 mod logging;
+#[path = "opening_message.rs"]
+mod message;
 #[path = "opening_settings.rs"]
 mod settings;
 
@@ -44,6 +46,7 @@ pub(super) struct Opening {
     providers: usize,
     settings: Option<settings::Initialization>,
     logger: Option<logging::Log>,
+    forwarded: Option<message::Forward>,
 }
 
 impl Opening {
@@ -52,7 +55,19 @@ impl Opening {
             .checked_add(self.settings.as_ref().ok_or(Bad)?.calls)
             .ok_or(Bad)?
             .checked_add(self.logger.as_ref().ok_or(Bad)?.calls)
+            .ok_or(Bad)?
+            .checked_add(self.forwarded.as_ref().map_or(0, |f| f.calls))
             .ok_or(Bad)
+    }
+    pub(super) fn entered(&self) -> usize {
+        3 + if self.forwarded.is_some() { 2 } else { 0 }
+    }
+    fn pending(&self, body: &Inherited) -> Result<usize> {
+        match (&self.forwarded, body.delivery.bound) {
+            (None, None) => Ok(body.setup.log.level),
+            (Some(path), Some(_)) => path.validate(body),
+            _ => Err(Bad),
+        }
     }
     fn advance(&mut self, from: Progress, to: Progress) -> Result<()> {
         if self.state != from {
@@ -69,7 +84,7 @@ impl Opening {
             || self.calls > self.steps
             || self.last != Some(body.setup.log.call_site)
             || self.state != Progress::Waiting
-            || self.waiting != Some(body.setup.log.level)
+            || self.waiting != Some(self.pending(body)?)
             || self.sample.is_none_or(|n| n < 0)
         {
             return Err(Bad);
@@ -87,7 +102,11 @@ impl Opening {
             body.method,log.builder,log.constructor,log.append,log.unit,log.clock).map_err(|_|Bad)?;
         writeln!(out,"APK prologue Application clock_ms={} field={} append_long={} text={} invoke=1/{} unit={} initializing=1/{} {}-><clinit>()V",
             self.sample.ok_or(Bad)?,log.start,log.append_time,log.finish,log.level,log.call_unit,log.initializer,body.logging_owner()?.escape_default()).map_err(|_|Bad)?;
-        self.logger.as_ref().ok_or(Bad)?.report(body, out)
+        self.logger.as_ref().ok_or(Bad)?.report(body, out)?;
+        if let Some(path) = &self.forwarded {
+            path.report(body, out)?
+        }
+        Ok(())
     }
 }
 
@@ -371,7 +390,12 @@ impl Event<'_> {
                         .loader
                         .primary_class(body.logging_owner()?, usize::from(log.owner))?;
                     run.logger = Some(self.initialize_log(body, slot)?);
-                    run.waiting = Some(log.level);
+                    if body.delivery.bound.is_some() {
+                        run.forwarded =
+                            Some(self.forward(body, slot, &run, frame.get(args[0])?)?);
+                    }
+                    let pending = run.pending(body)?;
+                    run.waiting = Some(pending);
                     run.validate(body, count)?;
                     if self.phase != Phase::SuperCreated {
                         return Err(Bad);
@@ -380,7 +404,7 @@ impl Event<'_> {
                     return Ok(Some(StreamStop::ApplicationEntered {
                         providers: count,
                         method: body.method,
-                        pending: log.level,
+                        pending,
                     }));
                 }
                 _ => return Err(Error::Framework),

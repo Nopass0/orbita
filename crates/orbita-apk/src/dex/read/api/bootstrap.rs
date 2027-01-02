@@ -220,6 +220,16 @@ impl Bootstrap {
         if let Some(interface) = &plan.interface {
             loader.primary_class(&interface.descriptor, usize::from(interface.id))?;
         }
+        #[cfg(feature = "stream-launch")]
+        if let Some(body) = plan
+            .attach
+            .as_mut()
+            .and_then(|a| a.lifecycle.as_mut())
+            .and_then(|l| l.callback.as_mut())
+            .and_then(|c| c.inherited.as_mut())
+        {
+            body.bind_delivery(&loader)?;
+        }
         plan.loader = Some(loader);
         plan.application_class()?;
         Ok((self, pages))

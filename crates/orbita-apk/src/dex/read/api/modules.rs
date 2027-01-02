@@ -136,6 +136,8 @@ struct Directory {
     text: String,
     rows: Vec<Class>,
     declarations: usize,
+    #[cfg(feature = "stream-launch")]
+    cross: class_path::Imports,
     // Preserve the original work budget across DEX members even when
     // many local references share one retained descriptor.
     referenced_bytes: usize,
@@ -220,6 +222,11 @@ impl Directory {
             rows.try_reserve_exact(defs.len())
                 .map_err(|_| Error::Limit)?;
         }
+        #[cfg(feature = "stream-launch")]
+        if primary.is_some() {
+            // Failure disables only the optional cross-file call projection.
+            self.cross = class_path::Imports::primary(&d).unwrap_or_default();
+        }
         // Local type IDs can name unrelated classes in the next member.
         // A nonempty slot means this exact local type ID was checked in
         // this immutable member. Repeated parent references still consume
@@ -259,6 +266,15 @@ impl Directory {
                 let (at, n) = symbols.class_name(parent_id)?;
                 self.intern(d.at(at, n)?, names.get_mut(parent_id))?
             };
+            #[cfg(feature = "stream-launch")]
+            if file > 1
+                && self
+                    .cross
+                    .capture(&d, def, owner.get(&self.text), parent.get(&self.text), file)
+                    .is_err()
+            {
+                self.cross = class_path::Imports::default();
+            }
             self.rows.push(Class {
                 owner,
                 parent,

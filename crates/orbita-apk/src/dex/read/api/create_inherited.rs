@@ -9,6 +9,8 @@ mod callback;
 mod cursor;
 #[path = "create_logging.rs"]
 mod logging;
+#[path = "create_message.rs"]
+mod message;
 #[path = "create_references.rs"]
 mod references;
 #[path = "create_settings.rs"]
@@ -27,6 +29,8 @@ const FAILURE: &str = "Ljava/lang/RuntimeException;";
 const EXCEPTION: &str = "Ljava/lang/Exception;";
 const LINK_ERROR: &str = "Ljava/lang/UnsatisfiedLinkError;";
 const BUILD: &str = "Landroid/os/Build;";
+const PLATFORM_LOG: &str = "Landroid/util/Log;";
+const WRITER: &str = "Ljava/io/OutputStreamWriter;";
 const RUNNABLE: &str = "Ljava/lang/Runnable;";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -35,6 +39,9 @@ enum Dispatch {
     Inherited(&'static str),
     Static,
     Construct(u16),
+    Virtual(u16),
+    ExternalTask(u16),
+    ExternalPost(u16),
     Native,
     Interface(u16),
 }
@@ -117,6 +124,7 @@ pub(crate) struct Inherited {
     pub setup: Setup,
     pub settings: settings_link::Preferences,
     pub logging: logging::Logging,
+    pub delivery: message::Delivery,
     pub methods: Vec<Option<Method>>,
     regions: [Region; 4],
     edges: early::Edges,
@@ -211,6 +219,12 @@ impl Inherited {
         let (settings, holder) = c.settings(&setup, (at, end), bindings)?;
         let (logging, initialize_log) =
             c.logging(&setup, &[(at, end), settings.region], bindings)?;
+        let delivery = c.delivery(
+            &setup,
+            &logging,
+            &[(at, end), settings.region, logging.region, logging.encoded],
+            bindings,
+        )?;
         let method = usize::from(method.id);
         let mut edges = early::Edges::default();
         edges.trace_handlers(method, &c.ops, &regions.map(|r| r.handler))?;
@@ -229,6 +243,7 @@ impl Inherited {
             setup,
             settings,
             logging,
+            delivery,
             methods: vec![Some(body), Some(holder), Some(initialize_log)],
             regions,
             edges,
@@ -301,6 +316,7 @@ impl Inherited {
         {
             return Err(Bad);
         }
+        self.validate_delivery(loader)?;
         for external in [
             APPLICATION,
             CONTEXT,

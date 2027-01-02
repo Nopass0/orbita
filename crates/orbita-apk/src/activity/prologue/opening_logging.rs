@@ -30,7 +30,7 @@ impl Log {
     pub(super) fn report(&self, body: &Inherited, out: &mut dyn core::fmt::Write) -> Result<()> {
         let log = &body.setup.log;
         let class = &body.logging;
-        writeln!(out,"APK prologue logger returned=1/{} units={} ops={} calls={} steps={} fields={} literals={} writes={} flag={} instance={} waiting=1/{} {}->{}(Ljava/lang/String;)V",
+        writeln!(out,"APK prologue logger returned=1/{} units={} ops={} calls={} steps={} fields={} literals={} writes={} flag={} instance={} target=1/{} {}->{}(Ljava/lang/String;)V",
             log.initializer,class.units,body.logger()?.ops.len(),self.calls,self.steps,self.cells.len()+class.literals.len(),class.literals.len(),self.writes.len(),class.flag,class.instance,
             log.level,body.logging_owner()?.escape_default(),class.member.escape_default()).map_err(|_|Bad)
     }
