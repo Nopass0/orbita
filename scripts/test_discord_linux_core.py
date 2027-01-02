@@ -169,7 +169,7 @@ class Module(unittest.TestCase):
         self.assertTrue(all(len(guest.rule(call, label)) < 1024
                             for call in guest.TRACE_CALLS for label in guest.LOOKUPS))
         counts = {name: 65535 for name in guest.LOOKUPS}
-        data = dict(jitless=False, layout="core", open_ms={k: 45000 for k in guest.watched("node")},
+        data = dict(jitless=False, layout="core", open_ms={k: 45000 for k in guest.watched("bundled")},
                     present_ms={k: 45000 for k in guest.PROFILE}, window_ms=45000,
                     frame_ms=None, observed_ms=300000, exit_code=-127,
                     module_table=guest.lookup_table(

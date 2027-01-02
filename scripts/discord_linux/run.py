@@ -17,11 +17,14 @@ MODES = ("default", "jitless")
 FILES = ("files", "files_crashpad")
 CORE = ("core", "core_jitless")
 NODE = ("node", "node_jitless")
-SEEDED = CORE + NODE
+BUNDLED = ("bundled", "bundled_jitless")
+SEEDED = CORE + NODE + BUNDLED
 DEADLINE = 300
 
 
 def layout(mode):
+    if mode in BUNDLED:
+        return "bundled"
     if mode in NODE:
         return "node"
     if mode in CORE:
@@ -38,7 +41,7 @@ def command(base, initrd, mode, accel):
         "-smp", "2", "-m", "4096", "-display", "none", "-nic", "none", "-monitor", "none",
         "-serial", "stdio", "-kernel", str(base / "kernel"), "-initrd", str(initrd),
         "-append", f"quiet console=tty0 rdinit=/init panic=-1 reference_layout={layout(mode)}"
-                   f" reference_jitless={int(mode not in ('default', 'core', 'node'))}",
+                   f" reference_jitless={int(mode not in ('default', 'core', 'node', 'bundled'))}",
     ]
 
 
@@ -123,7 +126,7 @@ def checked(raw, mode):
         launches = fields.pop("processes")
         require(type(launches) is dict)
     observed = None
-    if mode in NODE:
+    if mode in NODE + BUNDLED:
         require("module_table" in fields)
     if mode in SEEDED and "module_table" in fields:
         observed = expand_table(fields.pop("module_table"))
@@ -142,7 +145,7 @@ def checked(raw, mode):
                 require(row.keys() == {"status"})
     require(fields.keys() == {"jitless", "open_ms", "present_ms", "window_ms", "frame_ms",
                               "observed_ms", "exit_code"})
-    require(mode in MODES + FILES + SEEDED and fields["jitless"] is (mode not in ("default", "core", "node")))
+    require(mode in MODES + FILES + SEEDED and fields["jitless"] is (mode not in ("default", "core", "node", "bundled")))
     if observed is not None:
         fields["module_lookups"] = observed
     end = fields["observed_ms"]
@@ -195,7 +198,7 @@ def boot(base, initrd, mode, out):
                   accelerator=accel, mode=mode, nic=False, **data)
     if mode in SEEDED:
         report["profile_seed"] = dict(module=core.MODULE, version=1, sha256=core.SHA256)
-    if mode in NODE:
+    if mode in NODE + BUNDLED:
         report["resource_module_sha256"] = core.SHA256
     if picture:
         (out / (mode + ".png")).write_bytes(picture)
@@ -211,8 +214,14 @@ def main():
     comparison.add_argument("--files", action="store_true")
     comparison.add_argument("--core", action="store_true")
     comparison.add_argument("--compare-node", action="store_true")
+    comparison.add_argument("--compare-resources", action="store_true")
     args = parser.parse_args()
-    modes = SEEDED if args.compare_node else FILES if args.files else CORE if args.core else MODES
+    if args.compare_resources:
+        modes = CORE + BUNDLED
+    elif args.compare_node:
+        modes = CORE + NODE
+    else:
+        modes = FILES if args.files else CORE if args.core else MODES
     args.output.mkdir(parents=True)
     with tempfile.TemporaryDirectory() as tmp:
         images = image.prepare(Path(tmp), args.base, map(layout, modes))

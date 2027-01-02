@@ -44,7 +44,7 @@ class NodeControl(unittest.TestCase):
               patch.object(core, "fetch", return_value=modules) as fetch):
             work = Path(directory)
             (work / "base.gz").write_bytes(gzip.compress(b""))
-            images = image.prepare(work, work, map(run.layout, run.SEEDED))
+            images = image.prepare(work, work, map(run.layout, run.CORE + run.NODE))
             self.assertEqual(set(images), {"core", "node"})
             ordinary, node = self.records(images["core"]), self.records(images["node"])
             fetch.assert_called_once_with(work)
@@ -65,6 +65,54 @@ class NodeControl(unittest.TestCase):
                 extra[name.removeprefix(prefix + "/")] = data
         self.assertEqual(extra, {k: v for k, v in modules.items() if k != "installed.json"})
         self.assertTrue(all("opt/Discord/" + name in node for name in guest.NODE_WATCH.values()))
+
+    def test_bundled_root_contains_the_same_verified_resource_tree_without_node_modules(self):
+        modules = core.members(distribution(reviewed=True))
+        with (tempfile.TemporaryDirectory() as directory, patch.object(image.release, "fetch"),
+              patch.object(image.client, "unpack", return_value=281136128),
+              patch.object(image, "validated", return_value={}),
+              patch.object(core, "fetch", return_value=modules) as fetch):
+            work = Path(directory)
+            (work / "base.gz").write_bytes(gzip.compress(b""))
+            images = image.prepare(work, work, map(run.layout, run.CORE + run.BUNDLED))
+            self.assertEqual(set(images), {"core", "bundled"})
+            ordinary, bundled = self.records(images["core"]), self.records(images["bundled"])
+            fetch.assert_called_once_with(work)
+        self.assertTrue(ordinary.items() <= bundled.items())
+        self.assertFalse(any("node_modules" in name for name in bundled))
+        expected = {"opt/Discord/resources/modules/" + name: (stat.S_IFREG | 0o444, 0, 0, data)
+                    for name, data in modules.items() if name != "installed.json"}
+        extra = {name: value for name, value in bundled.items()
+                 if name not in ordinary and stat.S_ISREG(value[0])}
+        self.assertEqual(extra, expected)
+        for label, name in guest.BUNDLED_WATCH.items():
+            self.assertIn("opt/Discord/" + name, extra)
+            self.assertIn(guest.ROOT / name, guest.LOOKUPS["resource_modules"])
+            self.assertNotIn(label, guest.watched("node"))
+            self.assertNotIn(label, guest.watched("core"))
+            self.assertIn(label, guest.watched("bundled"))
+            with (patch.object(image, "validated", return_value={name: (0, 1, False)}),
+                  self.assertRaises(ValueError)):
+                image.append(io.BytesIO(), io.BytesIO(), "bundled")
+
+    def test_bundled_launch_is_offline_and_its_open_cannot_be_relabelled_as_node(self):
+        for mode in run.BUNDLED:
+            args = run.command(Path("base"), Path("initrd"), mode, "kvm")
+            self.assertEqual(args[args.index("-nic") + 1], "none")
+            self.assertIn("reference_layout=bundled", args[-1])
+            self.assertIn(f"reference_jitless={int(mode.endswith('_jitless'))}", args[-1])
+            data = dict(jitless=mode.endswith("_jitless"), layout="bundled",
+                        open_ms={"program": 0, "bundled_entry": 3}, present_ms={}, window_ms=None,
+                        frame_ms=None, observed_ms=20, exit_code=1,
+                        module_table=guest.lookup_table({k: dict(status="unavailable") for k in guest.TRACE_CALLS}))
+
+            def packet():
+                return b"LINUX1 " + base64.b64encode(json.dumps(data).encode()) + b" \n"
+
+            self.assertEqual(run.checked(packet(), mode)[0]["open_ms"]["bundled_entry"], 3)
+            data["layout"] = "node"
+            with self.assertRaises(ValueError):
+                run.checked(packet(), mode.replace("bundled", "node"))
 
     def test_existing_resource_never_gets_replaced(self):
         for path in ("resources", "resources/node_modules", *guest.NODE_WATCH.values()):
@@ -119,12 +167,14 @@ class NodeControl(unittest.TestCase):
                     run.checked(data, target)
 
     def test_cli_preserves_the_existing_core_pair_and_explicitly_selects_the_new_control(self):
-        for option, expected in (("--core", run.CORE), ("--compare-node", run.SEEDED)):
+        for option, expected in (("--core", run.CORE), ("--compare-node", run.CORE + run.NODE),
+                                 ("--compare-resources", run.CORE + run.BUNDLED)):
             with (tempfile.TemporaryDirectory() as folder,
                   patch.object(sys, "argv", ["run", "base", str(Path(folder) / "out"), option]),
-                  patch.object(image, "prepare", return_value={"core": "first", "node": "second"}),
+                  patch.object(image, "prepare", return_value={"core": "first", "node": "second", "bundled": "third"}),
                   patch.object(run, "boot", return_value=True) as boot):
                 run.main()
                 self.assertEqual([call.args[2] for call in boot.call_args_list], list(expected))
                 for call in boot.call_args_list:
-                    self.assertEqual(call.args[1], "second" if call.args[2] in run.NODE else "first")
+                    name = run.layout(call.args[2])
+                    self.assertEqual(call.args[1], {"core": "first", "node": "second", "bundled": "third"}[name])

@@ -71,8 +71,14 @@ def validated(raw):
     return files
 
 
+MODULE_ROOTS = {
+    "node": PurePosixPath("resources/node_modules"),
+    "bundled": PurePosixPath("resources/modules"),
+}
+
+
 def selected(files, layout):
-    if layout in ("full", "core", "node"):
+    if layout in ("full", "core", *MODULE_ROOTS):
         return files
     if layout not in ("files", "files_crashpad"):
         raise ValueError("unsupported file comparison")
@@ -104,10 +110,10 @@ def append(raw, output, layout="full", *, work=None, seed=None):
     # interprets these modes. The original, separately pinned sandbox
     # helper has its normal root-owned installation mode inside Linux.
     files = selected(validated(raw), layout)
-    node_root = PurePosixPath("resources/node_modules")
-    if layout == "node" and any(PurePosixPath(name).is_relative_to(node_root)
-                                or PurePosixPath(name) in node_root.parents for name in files):
-        raise ValueError("existing Node resource path")
+    module_root = MODULE_ROOTS.get(layout)
+    if module_root is not None and any(PurePosixPath(name).is_relative_to(module_root)
+                                       or PurePosixPath(name) in module_root.parents for name in files):
+        raise ValueError("existing module resource path")
     prefix = PurePosixPath("opt/Discord")
     directories = set()
     serial = 0
@@ -137,7 +143,7 @@ def append(raw, output, layout="full", *, work=None, seed=None):
         raw.seek(offset)
         mode = 0o4755 if name == "chrome-sandbox" else 0o555 if executable and name in EXECUTABLES else 0o444
         record(path, stat.S_IFREG | mode, size)
-    if layout in ("core", "node"):
+    if layout == "core" or module_root is not None:
         # The temporary Linux user owns this single installed module.
         # No vendor bytes or profile entries are materialized on the host.
         modules = (seed if seed is not None else _Seed(work)).files()
@@ -148,7 +154,7 @@ def append(raw, output, layout="full", *, work=None, seed=None):
                     record(parent, stat.S_IFDIR | 0o700, uid=1000)
                     directories.add(parent)
             record(path, stat.S_IFREG | 0o600, len(data), io.BytesIO(data), 1000)
-        if layout == "node":
+        if module_root is not None:
             # Keep the ordinary profile and its index identical. Add only
             # the reviewed package, not installed.json or an executable.
             for name, data in modules.items():
@@ -156,8 +162,8 @@ def append(raw, output, layout="full", *, work=None, seed=None):
                     continue
                 relative = PurePosixPath(name)
                 if relative.parts[:1] != (core.MODULE,) or ".." in relative.parts:
-                    raise ValueError("unexpected Node member")
-                path = prefix / node_root / relative
+                    raise ValueError("unexpected resource member")
+                path = prefix / module_root / relative
                 for parent in reversed(path.parents):
                     if parent.is_relative_to(prefix) and parent not in directories:
                         record(parent, stat.S_IFDIR | 0o755)

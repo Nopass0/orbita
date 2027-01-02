@@ -14,6 +14,10 @@ on:
         description: Compare the original profile with the same pinned module also in resources/node_modules
         type: boolean
         default: false
+      compare_resources:
+        description: Compare the original profile with the same pinned module also in resources/modules
+        type: boolean
+        default: false
       compare_files:
         description: Compare the origin file set with and without the original crash reporter
         type: boolean
@@ -47,7 +51,7 @@ jobs:
   linux:
     if: ${{ !inputs.inspect_core }}
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ inputs.compare_node && 35 || 25 }}
+    timeout-minutes: ${{ (inputs.compare_node || inputs.compare_resources) && 35 || 25 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -67,12 +71,13 @@ jobs:
             --mount "type=bind,src=$RUNNER_TEMP/linux-base,dst=/out" \
             debian:13-slim bash /control/system.sh
       - name: Verify the release and run independent Linux boots without a NIC
-        timeout-minutes: ${{ inputs.compare_node && 22 || 14 }}
+        timeout-minutes: ${{ (inputs.compare_node || inputs.compare_resources) && 22 || 14 }}
         run: |
           PYTHONPATH=scripts /usr/bin/python3 -B -m discord_linux.run \
             "$RUNNER_TEMP/linux-base" target/discord-linux-control \
             ${{ inputs.compare_files && '--files' || '' }} \
             ${{ inputs.compare_node && '--compare-node' || '' }} \
+            ${{ inputs.compare_resources && '--compare-resources' || '' }} \
             ${{ inputs.with_core && '--core' || '' }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
@@ -97,3 +102,7 @@ jobs:
             target/discord-linux-control/node.png
             target/discord-linux-control/node_jitless.json
             target/discord-linux-control/node_jitless.png
+            target/discord-linux-control/bundled.json
+            target/discord-linux-control/bundled.png
+            target/discord-linux-control/bundled_jitless.json
+            target/discord-linux-control/bundled_jitless.png

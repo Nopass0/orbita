@@ -4243,6 +4243,21 @@ flowchart TD
 после чтения модуля. Этот опыт проверяет поиск пакета на Linux, запуск
 в Orbita OS проверяется своим испытанием.
 
+В отдельном опыте `compare_resources=true` пара `core`, `core_jitless`
+остаётся контрольной. В паре `bundled`, `bundled_jitless` проверенный
+модуль дополнительно размещён в
+`/opt/Discord/resources/modules/discord_desktop_core`. Этот вариант
+выбирается без других параметров сравнения. Каталог `resources/node_modules`
+в таком опыте не добавляется. Состав предыдущей установки и права файлов
+сохранены.
+
+Группа `module_lookups.*.attempts.resource_modules` отражает обращения
+по заданным именам. Открытия именно дополнительной копии показывают поля
+`open_ms.bundled_package`, `open_ms.bundled_entry` и
+`open_ms.bundled_archive`. Основание для проверки — соседство
+`modulesPath`, `resourcesPath`, `join` и `modules` в статическом отчёте.
+Само соседство не устанавливает путь поиска модуля.
+
 Параметр `inspect_core=true` выбирает только [проверку состава](../scripts/discord_linux/core_inventory.py).
 Действуют те же ограничения источника, размера и хеша. Гостевые системы
 не загружаются. В `core-inventory.json` видны только классы имён из

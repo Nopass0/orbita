@@ -40,9 +40,15 @@ NODE_WATCH = {
     "node_entry": "resources/node_modules/discord_desktop_core/index.js",
     "node_archive": "resources/node_modules/discord_desktop_core/core.asar",
 }
+BUNDLED_WATCH = {
+    "bundled_package": "resources/modules/discord_desktop_core/package.json",
+    "bundled_entry": "resources/modules/discord_desktop_core/index.js",
+    "bundled_archive": "resources/modules/discord_desktop_core/core.asar",
+}
 OMIT = {
     "core": (),
     "node": (),
+    "bundled": (),
     "full": (),
     "files": ("crash_reporter", "updater_launcher", "egl", "gles"),
     "files_crashpad": ("updater_launcher", "egl", "gles"),
@@ -266,6 +272,8 @@ def lookup_table(results):
 
 
 def watched(layout):
+    if layout == "bundled":
+        return WATCH | CORE_WATCH | BUNDLED_WATCH
     if layout == "node":
         return WATCH | CORE_WATCH | NODE_WATCH
     return WATCH | CORE_WATCH if layout == "core" else WATCH
@@ -493,12 +501,12 @@ def boot():
             step = "compositor"
             env = session(channel)
             step = "watches"
-            active = {call: start_lookup(call) for call in TRACE_CALLS} if layout in ("core", "node") else {}
+            active = {call: start_lookup(call) for call in TRACE_CALLS} if layout in ("core", "node", "bundled") else {}
             launches = processes.Observer(run_probe) if layout in ("files", "files_crashpad") else None
             watcher = Opens(ROOT, layout)
             step = "profile"
             home = os.open("/home", os.O_DIRECTORY)
-            expected = [".config"] if layout in ("core", "node") else []
+            expected = [".config"] if layout in ("core", "node", "bundled") else []
             if os.listdir(home) != expected:
                 raise ValueError("unexpected reference profile")
             step = "observation"
