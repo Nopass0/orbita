@@ -81,6 +81,18 @@ class Module(unittest.TestCase):
                     core.fetch(Path("unused"))
                 download.assert_not_called()
 
+    def test_nested_inventory_keeps_the_archive_budget_and_closed_install_list(self):
+        extras = [(f"files/tree/leaf-{n}.js", b"a") for n in range(67)]
+        report = core_inventory.inventory(distribution(extras))
+        self.assertEqual(report["counts"]["regular"], 70)
+        self.assertEqual(len(report["entries"]), 70)
+        self.assertNotIn("leaf-", json.dumps(report))
+        self.assertFalse(report["launched"])
+        with patch.object(core.client, "FILES", 69), self.assertRaisesRegex(ValueError, "member limit"):
+            core_inventory.inventory(distribution(extras))
+        with self.assertRaisesRegex(ValueError, "unreviewed Desktop Core layout"):
+            core.members(distribution(extras))
+
     def test_core_archive_cannot_install_unknown_linked_or_missing_entries(self):
         for name, data in (("files/other", b"unexpected"), ("files/lib.node", b"\x7fELF"),
                            ("files/manifest.json", b"#!x"), ("files/core.asar", None),

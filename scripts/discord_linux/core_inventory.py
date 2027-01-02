@@ -17,8 +17,8 @@ def inventory(raw):
     entries = []
 
     def visit(key, item, archive):
-        if len(entries) >= 64:
-            raise ValueError("unexpected inventory size")
+        # archive_members applies the release cap to every header, including
+        # directories and links. Nested resources count against that same cap.
         with archive.extractfile(item) as stream:
             head = stream.read(8)
         kind = ("native" if head.startswith(b"\x7fELF") else "pe" if head.startswith(b"MZ")
