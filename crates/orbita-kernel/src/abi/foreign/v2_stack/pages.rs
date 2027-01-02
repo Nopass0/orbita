@@ -6,6 +6,10 @@ use core::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
+#[cfg(feature = "test-win-bss")]
+#[path = "pages/bss.rs"]
+pub(crate) mod bss;
+
 pub(crate) const BLOCK: u64 = 32 << 10;
 pub(crate) const SIZE: u64 = BLOCK * u64::BITS as u64;
 
@@ -138,6 +142,10 @@ impl Pages {
 pub(crate) struct Gate {
     owner: AtomicU64,
     pending: AtomicU64,
+    #[cfg(feature = "test-win-bss")]
+    bss_base: AtomicU64,
+    #[cfg(feature = "test-win-bss")]
+    bss_end: AtomicU64,
 }
 
 impl Gate {
@@ -145,6 +153,10 @@ impl Gate {
         Self {
             owner: AtomicU64::new(0),
             pending: AtomicU64::new(0),
+            #[cfg(feature = "test-win-bss")]
+            bss_base: AtomicU64::new(0),
+            #[cfg(feature = "test-win-bss")]
+            bss_end: AtomicU64::new(0),
         }
     }
 
@@ -159,8 +171,11 @@ impl Gate {
     }
 
     pub(crate) fn capture(&self, root: u64, offset: u64, error: u64) -> bool {
+        offset < SIZE && self.post(root, offset, error)
+    }
+
+    fn post(&self, root: u64, offset: u64, error: u64) -> bool {
         matches!(error, 4 | 6)
-            && offset < SIZE
             && root != 0
             && self.owner.load(Ordering::Acquire) == root
             && self
@@ -184,6 +199,11 @@ impl Ticket<'_> {
 impl Drop for Ticket<'_> {
     fn drop(&mut self) {
         self.0.pending.store(0, Ordering::Relaxed);
+        #[cfg(feature = "test-win-bss")]
+        {
+            self.0.bss_end.store(0, Ordering::Release);
+            self.0.bss_base.store(0, Ordering::Relaxed);
+        }
         self.0.owner.store(0, Ordering::Release);
     }
 }

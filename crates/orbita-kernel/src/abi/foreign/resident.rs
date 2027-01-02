@@ -116,6 +116,8 @@ impl Resident {
             memory: Memory {
                 #[cfg(feature = "command-stack")]
                 stack_pages: None,
+                #[cfg(feature = "test-win-bss")]
+                bss: None,
                 #[cfg(feature = "test-v2-commit-profile")]
                 data_commits: None,
                 fixed: p.address_space(),
@@ -204,7 +206,11 @@ impl Resident {
         } else {
             scheduler::start_script_image(root, &self.source, self.quota)?;
             let program = native::image::read(self.source.bytes()).ok()?;
-            let frame = install(root, &program, &self.stack, STACK_SIZE)
+            let frame = install(
+                root, &program, &self.stack, STACK_SIZE,
+                #[cfg(feature = "test-win-bss")]
+                None,
+            )
                 .map_err(|why| {
                     orbita_platform::log_line(why);
                 })

@@ -435,6 +435,8 @@ test-v2-files = ["test-v2-files-profile", "orbita-process/demand-private"]
 # User-owned x64 foreground stack groups, independent of instrumentation.
 command-stack = ["orbita-arch-x86_64/stack-stop"]
 test-v2-stack = ["test-v2-stack-profile", "command-stack"]
+# Experimental first-touch groups for zero-filled Win64 console data.
+test-win-bss = ["test-v2-stack"]
 # One 13-page initial stack for ordinary direct x64 commands.
 test-v2-stack-extent = ["test-v2-stack", "test-v2-buffers"]
 # Update the existing per-source digest while the next FAT batch is in flight.

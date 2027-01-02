@@ -69,6 +69,8 @@ const FOREGROUND_MS: u64 = 15_000;
 struct Memory {
     #[cfg(feature = "command-stack")]
     stack_pages: Option<v2_stack::Pages>,
+    #[cfg(feature = "test-win-bss")]
+    bss: Option<v2_stack::Bss>,
     #[cfg(feature = "test-v2-commit-profile")]
     data_commits: Option<DataCommits>,
     fixed: AddressSpace,
@@ -834,6 +836,7 @@ fn install(
     program: &Program<'_>,
     stack: &native::Stack,
     stack_bytes: u64,
+    #[cfg(feature = "test-win-bss")] bss: Option<&v2_stack::Bss>,
 ) -> Result<ResumeFrame, &'static str> {
     // Only the typed direct root has a verified supervisor-only APP
     // mapping from creation. Commands in an SDK root still seal all PTEs.
@@ -848,6 +851,19 @@ fn install(
     }
     for r in program.regions() {
         let (offset, data) = r.initial();
+        #[cfg(feature = "test-win-bss")]
+        if let Some(section) = bss {
+            let skip = section.skip(r.address());
+            if skip != 0 {
+                if skip > r.length() || offset != 0 || !data.is_empty() || r.rights() != 3 {
+                    return Err("run: invalid zero section");
+                }
+                if skip < r.length() {
+                    map(root, r.address() + skip, r.length() - skip, 0, &[], 3)?;
+                }
+                continue;
+            }
+        }
         map(
             root,
             r.address(),
@@ -1379,6 +1395,8 @@ fn execute(
     } else {
         None
     };
+    #[cfg(feature = "test-win-bss")]
+    let bss = stack_pages.as_ref().and_then(|_| v2_stack::bss_plan(program));
     if let Some(input) = stdin {
         console.bind_stdin(input).map_err(|_| "run: invalid standard input")?;
     }
@@ -1460,6 +1478,13 @@ fn execute(
     let joined = false;
     #[cfg(feature = "test-v2-stack-extent")]
     let (mut stack_pages, mut stack_bytes) = (stack_pages, stack_bytes);
+    let install_program = |stack_bytes| {
+        install(
+            root, program, &stack, stack_bytes,
+            #[cfg(feature = "test-win-bss")]
+            bss.as_ref(),
+        )
+    };
     #[cfg(feature = "command-image")]
     let (initial, _image_pages) = if _fixed_shadows.is_some() {
         let owner = guard.direct.as_ref().ok_or("run: private console root required")?;
@@ -1484,14 +1509,14 @@ fn execute(
             joined = true;
             initial_frame(root, program, &stack)
         } else {
-            install(root, program, &stack, stack_bytes)?
+            install_program(stack_bytes)?
         };
         #[cfg(not(feature = "test-source-leaves"))]
-        let frame = install(root, program, &stack, stack_bytes)?;
+        let frame = install_program(stack_bytes)?;
         (frame, None)
     };
     #[cfg(not(feature = "command-image"))]
-    let initial = install(root, program, &stack, stack_bytes)?;
+    let initial = install_program(stack_bytes)?;
     #[cfg(any(feature = "desktop-source-reader-root", feature = "command-source"))]
     if protected_reader && !guard.owns_reader(root) {
         return Err("run: cannot publish private reader".into());
@@ -1532,6 +1557,8 @@ fn execute(
                 memory: Memory {
                     #[cfg(feature = "command-stack")]
                     stack_pages,
+                    #[cfg(feature = "test-win-bss")]
+                    bss,
                     #[cfg(feature = "test-v2-commit-profile")]
                     data_commits: direct_client.map(|_| DataCommits::default()),
                     fixed: compact.map_or_else(|| program.address_space(), |(space, _)| space),
@@ -1562,6 +1589,10 @@ fn execute(
     let parent_active = syscall::ring3_active();
     #[cfg(feature = "command-stack")]
     let ticket = state.memory.stack_pages.as_ref().map(|_| v2_stack::arm(root)).transpose()?;
+    #[cfg(feature = "test-win-bss")]
+    if let Some(section) = &state.memory.bss {
+        ticket.as_ref().ok_or("run: missing private data owner")?.bind_bss(section);
+    }
     #[cfg(any(feature = "test-source-desktop-disk", feature = "desktop-usb-files"))]
     let range_reader = state.console.desktop_disk_request(0);
     *PROCESS.lock() = Some(state);
@@ -1658,6 +1689,13 @@ fn execute(
             "v2-stack: pid={pid} initial_bytes={stack_bytes} committed_bytes={committed} faults={faults} install_us={} setup_us={}",
             installed_us.saturating_sub(install_us), ready_us.saturating_sub(setup_us)
         ));
+        #[cfg(feature = "test-win-bss")]
+        if let Some(section) = &process.memory.bss {
+            let (bytes, initial, resident, misses) = section.profile();
+            console_line(records.as_deref(), format_args!(
+                "win32-bss: pid={pid} bytes={bytes} initial_bytes={initial} committed_bytes={resident} faults={misses}"
+            ));
+        }
         #[cfg(feature = "command-root")]
         if let Some(layout) = direct_client {
             console_line(records.as_deref(), format_args!(
