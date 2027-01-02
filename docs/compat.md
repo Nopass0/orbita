@@ -1685,6 +1685,48 @@ python3 scripts/qemu-compat-upstream.py --efi "$DESKTOP_EFI" \
   --exe target/make2compdb.data --out target/compat-win
 ```
 
+### Исходные программы Windows из «Файлов»
+
+[Сценарий](../scripts/qemu-win-files.py) открывает оригинальные
+`nroff.exe` и `xxd.exe` из W64DevKit 2.12.1 x64. Каждая проверка
+загружает настольную сборку `test-kit` на отдельном тестовом томе
+OrbitaFS. Нужна сборка с подключением постоянного диска. При загрузке
+Live USB только в памяти проверка останавливается до первого действия.
+
+~~~sh
+archive=w64devkit-x64-2.12.1.7z.exe
+7zz x -so "$archive" w64devkit/bin/nroff.exe > target/nroff.data
+7zz x -so "$archive" w64devkit/share/man/man1/vimtutor.1 > target/vimtutor.1
+7zz x -so "$archive" w64devkit/bin/xxd.exe > target/xxd.data
+python3 scripts/qemu-win-files.py --nroff target/nroff.data --manual target/vimtutor.1 \
+  --efi "$DESKTOP_EFI" --pkg "$PKG" --verifier "$VERIFIER" --out target/files-nroff
+python3 scripts/qemu-win-files.py --xxd target/xxd.data \
+  --efi "$DESKTOP_EFI" --pkg "$PKG" --verifier "$VERIFIER" --out target/files-xxd
+~~~
+
+Стенд проверяет размер и SHA-256 программ по таблице выше. Страница
+`vimtutor.1` из того же архива занимает 1 058 байт, её SHA-256 равен
+`5a905a200dd11cf01814d87f7fb2319bd3745623e05e7d429800419954da6ecb`.
+
+1. Откройте «Файлы» сочетанием Ctrl+Shift+N. Найдите EXE через Ctrl+F
+   и нажмите Enter. Установка и преобразование в `.orbimg` не требуются.
+2. Введите параметры и выберите документ кнопкой «Ввод». Для `nroff.exe`
+   это `-man` и `0-vimtutor.1`, для `xxd.exe` — `-p -u -c 8` и `0-sample.bin`.
+   Orbita передаёт байты через стандартный ввод. Проверка чтения файла
+   по имени через `CreateFileW` описана в разделе о просмотрщике.
+3. Нажмите «Запустить», затем «Копировать». Откройте `zzout.txt`
+   в редакторе, выделите всё, вставьте результат и сохраните его.
+
+Стенд проверяет, что до подтверждения ни одна программа не запускалась.
+После запуска в журнале ядра должна быть запись ровно об одном процессе
+Windows в ring 3 с кодом возврата 0 и без неизвестных вызовов. Запуск
+терминала или интерпретатора считается ошибкой. После синхронизации
+стенд читает том, сверяет оба входных файла побайтно и проверяет
+сохранённый результат. Для `nroff.exe` проверяются разделы справки
+и отсутствие управляющих последовательностей оформления, для `xxd.exe`
+побайтно сравниваются четыре строки с 27 байтами исходных данных
+в шестнадцатеричной записи.
+
 ### Форматирование руководства в терминале
 
 `nroff.exe` запрашивает 256 МиБ при запуске. Получив `NULL`, утилита
