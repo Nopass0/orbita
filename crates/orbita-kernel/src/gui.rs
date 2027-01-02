@@ -2393,7 +2393,13 @@ pub(crate) fn run(
     // frame and never waits for the workers to complete.
     macro_rules! present_ready {
         () => {
-            if let Some((updated, elapsed, stamp)) = pipeline.as_mut().and_then(|p| p.present(framebuffer, outputs.as_mut().filter(|h| !h.direct_gop()))) {
+            #[cfg(feature = "test-win-raster")]
+            let mut win_cost = None;
+            if let Some((updated, elapsed, stamp)) = pipeline.as_mut().and_then(|p| p.present(
+                framebuffer, outputs.as_mut().filter(|h| !h.direct_gop()),
+                #[cfg(feature = "test-win-raster")]
+                &mut win_cost,
+            )) {
                 if updated {
                     let submitted = now();
                     timings.presented(stamp, submitted);
@@ -2402,6 +2408,10 @@ pub(crate) fn run(
                     #[cfg(feature = "test-win-input")]
                     if let Some(record) = win_input.presented(stamp.started(), submitted, |id| win_visible(&desktop, id)) {
                         orbita_platform::log_line_fmt(format_args!("{record}"));
+                        #[cfg(feature = "test-win-raster")]
+                        if let Some(cost) = win_cost.and_then(|cost| record.raster(cost)) {
+                            orbita_platform::log_line_fmt(format_args!("{cost}"));
+                        }
                     }
                     #[cfg(feature = "test-source-input")]
                     if let Some(record) = input_probe.presented(stamp.started(), submitted) {

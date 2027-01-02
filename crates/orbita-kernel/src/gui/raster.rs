@@ -37,6 +37,12 @@ struct Work {
     shared_rows: usize,
     pixels: usize,
     recorded: f64,
+    #[cfg(feature = "test-win-raster")]
+    prepared: f64,
+    #[cfg(feature = "test-win-raster")]
+    painted: f64,
+    #[cfg(feature = "test-win-raster")]
+    dirty: Option<super::win_input::Damage>,
     queued: f64,
     start: f64,
     ready: f64,
@@ -278,6 +284,16 @@ fn paint(work: &Work, index: usize) {
 }
 
 fn publish(mut work: Work) {
+    #[cfg(feature = "test-win-raster")]
+    {
+        work.painted = super::now_s();
+        // Cursor or theme changes may extend the output list below.
+        // Measure the regions actually consumed by the painters here.
+        work.dirty = super::win_input::Damage::measure(
+            [work.frame.width, work.frame.height],
+            work.damage.iter().map(|r| [r.x, r.y, r.w, r.h]),
+        );
+    }
     work.pixels = work.damage.iter().map(|r| (r.w * r.h) as usize).sum();
     let content_changed = work.switched || !work.damage.is_empty();
     // Raster damage is relative to the saved theme. The display contains
@@ -362,6 +378,8 @@ fn render() {
     work.shared_rows = work.renderer.share_window_rows(
         &work.plan, &mut work.bands, |band| &mut band.get_mut().scratch,
     );
+    #[cfg(feature = "test-win-raster")]
+    { work.prepared = super::now_s(); }
     if painters < 2 {
         paint_available(&work, false);
         publish(work);
@@ -448,6 +466,12 @@ impl Pipeline {
             shared_rows: 0,
             pixels: 0,
             recorded: 0.,
+            #[cfg(feature = "test-win-raster")]
+            prepared: 0.,
+            #[cfg(feature = "test-win-raster")]
+            painted: 0.,
+            #[cfg(feature = "test-win-raster")]
+            dirty: None,
             queued: 0.,
             start: 0.,
             ready: 0.,
@@ -582,6 +606,8 @@ impl Pipeline {
 
     pub(super) fn present(&mut self, fb: &mut super::Framebuffer,
         mut displays: Option<&mut super::monitors::Monitors>,
+        #[cfg(feature = "test-win-raster")]
+        win_cost: &mut Option<super::win_input::Raster>,
     ) -> Option<(bool, f32, FrameStamp)> {
         if self.idle.is_some() { return None; }
         let mut work = DONE.lock().take()?;
@@ -631,6 +657,20 @@ impl Pipeline {
             self.stats.peak = self.stats.peak.max(work.pixels);
             self.timings.presented([work.stamp.started(), work.recorded, work.queued,
                 work.start, work.ready, displaying, displayed]);
+            #[cfg(feature = "test-win-raster")]
+            if !switched && !work.pointer_only && let Some(dirty) = work.dirty {
+                *win_cost = Some(super::win_input::Raster {
+                    frame: work.stamp.started(),
+                    marks: [work.recorded, work.queued, work.start, work.prepared, work.painted,
+                        work.ready, displaying, displayed],
+                    dirty,
+                    pixels: work.pixels,
+                    copies: work.damage.len(),
+                    copy_pixels: work.damage.iter().map(|r| (r.w * r.h) as usize).sum(),
+                    workers: painters,
+                    items: work.frame.instances.len(),
+                });
+            }
         }
         let key = work.renderer.background_key();
         let changed = !work.damage.is_empty();

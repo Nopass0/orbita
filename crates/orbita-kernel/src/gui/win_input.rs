@@ -2,6 +2,12 @@
 //! frame. No file names, input values or program text leave the window.
 use core::{cell::Cell, fmt};
 
+#[cfg(feature = "test-win-raster")]
+#[path = "win_input/cost.rs"]
+mod cost;
+#[cfg(feature = "test-win-raster")]
+pub(super) use cost::{Damage, Raster};
+
 #[derive(Clone, Copy)]
 struct Edge {
     poll: f64,
@@ -162,7 +168,7 @@ impl Probe {
         frame: f64,
         submitted: f64,
         visible: impl Fn(u64) -> bool,
-    ) -> Option<impl fmt::Display> {
+    ) -> Option<Presentation> {
         let p = self.pending.get()?;
         if !visible(p.output.approval.window) {
             self.pending.set(None);
@@ -182,7 +188,7 @@ impl Probe {
     }
 }
 
-struct Presentation {
+pub(super) struct Presentation {
     painted: Painted,
     submitted: f64,
 }
