@@ -41,10 +41,12 @@ def check_files(client, files, loader, indexed):
 def chain(volume, key):
     line = subprocess.check_output(["mshowfat", "-i", volume, "::" + key], timeout=20)
     prefix = re.escape(("::" + key).encode("ascii"))
-    match = re.fullmatch(prefix + rb" <([1-9]\d{0,8})-([1-9]\d{0,8})>\r?\n", line)
+    # mshowfat prints <n> for a one-cluster file, including build_info.json.
+    # checked_files still requires the exact cluster count for its pinned size.
+    match = re.fullmatch(prefix + rb" <([1-9]\d{0,8})(?:-([1-9]\d{0,8}))?>\r?\n", line)
     if not match:
         raise ValueError("expected exactly one contiguous FAT chain")
-    return [int(x) for x in match.groups()]
+    return [int(match[1]), int(match[2] or match[1])]
 
 
 def checked(value, client, *, shared_index=False):

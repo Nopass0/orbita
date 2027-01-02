@@ -61,6 +61,49 @@ class Boot(unittest.TestCase):
             with patch.object(subprocess, "check_output", return_value=line), self.assertRaises(ValueError):
                 check.chain("image", key)
 
+    def test_single_cluster_does_not_allow_extra_fragments_or_wrong_sizes(self):
+        key = "/programs/Discord.files/resources/build_info.json"
+        line = ("::" + key).encode("ascii")
+        with patch.object(subprocess, "check_output", return_value=line + b" <32>\n"):
+            self.assertEqual(check.chain("image", key), [32, 32])
+        for bad in (b"<0>", b"<032>", b"<32->", b"<32> <33>", b"<32>\nextra"):
+            with patch.object(subprocess, "check_output", return_value=line + b" " + bad + b"\n"):
+                with self.assertRaises(ValueError):
+                    check.chain("image", key)
+
+    @unittest.skipUnless(all(shutil.which(c) for c in ("mkfs.fat", "mcopy", "mmd", "mshowfat")),
+                         "FAT utilities required")
+    def test_actual_small_asset_before_or_after_loader_on_an_unconfirmed_boot(self):
+        import desktop_usb_reads as reads
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            loader, small = root/"sample.efi", root/"data"
+            loader.write_bytes(sample_efi()+b"usb: protected BOT capacity="+bytes(8192))
+            small.write_bytes(bytes(171))
+            key = "/programs/Discord.files/resources/build_info.json"
+            pins = {BUILD["LOADER"]: pin(loader.read_bytes()), key: pin(small.read_bytes())}
+            image, log = root/"packages.img", root/"usb-reads.trace"
+            for first in ((), (key,)):
+                desktop_usb.create(image, loader, [(small, key)], first=first)
+                if first:
+                    pins = dict(reversed(list(pins.items())))
+                files = {name: (name, entry[0]) for name, entry in pins.items()}
+                layout = check.allocation_for(image, files)
+                begin, end = layout[key]
+                self.assertEqual(begin, end)
+                with self.assertRaises(ValueError):
+                    check.checked_files(layout, files | {key: (key, 4097)})
+                lba = layout["first_data_lba"] + (begin-2)*layout["sectors_per_cluster"]
+                log.write_bytes(b"")
+                trace = reads.Trace(root)
+                log.write_bytes(f"scsi_disk_dma_command_READ Read (sector {lba}, count 1)\n".encode("ascii"))
+                trace.finish()
+                summary = trace.result(pins, desktop_usb.SECTORS, 512, widths=True)
+                self.assertFalse(summary["window_observed"])
+                self.assertTrue(summary["matches_device_bytes"])
+                self.assertEqual(summary["files"][list(pins).index(key)]["requested"], 1)
+                image.unlink()
+
     def test_verify_all_pins_and_count_the_same_cpu_and_io_on_both_sides(self):
         trial = API["boot_trial"]
         for name, index in [(FULL, None), (INDEX, 3)]:
