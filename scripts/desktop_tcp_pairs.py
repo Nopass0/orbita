@@ -31,11 +31,13 @@ WIDE = ("cache", "wide")
 BALANCE = ("cache", "balance")
 ARCHIVE = ("cache", "archive")
 REOPEN = ("cache", "reopen")
+RECENT = ("cache", "recent")
+PROMPT = (REOPEN, RECENT)
 MEMORY = ("cache", "memory")
 BURST = ("cache", "burst")
 QUAD_WORK = ("cache", "quadwork")
 PROGRESS = ("cache", "progress")
-SCSI = (QUAD_SMP, QUAD_CPU, CACHE, WIDE, BALANCE, PROGRESS, REOPEN, ARCHIVE, MEMORY, BURST, QUAD_WORK)
+SCSI = (QUAD_SMP, QUAD_CPU, CACHE, WIDE, BALANCE, PROGRESS, *PROMPT, ARCHIVE, MEMORY, BURST, QUAD_WORK)
 SMP = (CPU_SMP, *SCSI)
 RETAIN = ("pages", "retain")
 DISPATCH = ("pages", "dispatch")
@@ -199,7 +201,7 @@ def work_counters(row, start):
 
 
 def summary(root, hashes, policies=POLICIES, *, scsi=False, activity=False, prompt=False):
-    if prompt and policies != REOPEN:
+    if prompt and policies not in PROMPT:
         raise ValueError("prompt reopen requires matched cache and reopen kernels")
     if activity and policies != BURST:
         raise ValueError("activity requires paired burst profiles")
@@ -248,14 +250,14 @@ def summary(root, hashes, policies=POLICIES, *, scsi=False, activity=False, prom
             values.update(reads.checked(first["scsi"], first["read_bytes"],
                                         allow_quad=policy != "pair", allow_wide=policy == "wide",
                                         archive=archive_plan(policies, policy)))
-            if policies in (QUAD_CPU, CACHE, BALANCE, PROGRESS, REOPEN, ARCHIVE, MEMORY, BURST, QUAD_WORK) and not values["scsi_program_256k"]:
+            if policies in (QUAD_CPU, CACHE, BALANCE, PROGRESS, *PROMPT, ARCHIVE, MEMORY, BURST, QUAD_WORK) and not values["scsi_program_256k"]:
                 raise ValueError("missing 256 KiB control or candidate reads")
             if policies == WIDE:
                 if policy == "cache" and not values["scsi_program_256k"]:
                     raise ValueError("missing 256 KiB control reads")
                 if policy == "wide" and not values["scsi_program_512k"]:
                     raise ValueError("missing 512 KiB candidate reads")
-            if policies in (CACHE, WIDE, BALANCE, PROGRESS, REOPEN, ARCHIVE, MEMORY, BURST, QUAD_WORK):
+            if policies in (CACHE, WIDE, BALANCE, PROGRESS, *PROMPT, ARCHIVE, MEMORY, BURST, QUAD_WORK):
                 # A reduction in device bytes is meaningful only after a
                 # complete check of the file, on the same physical extent.
                 extra = values["scsi_program_bytes"] - CLIENT["PROGRAM"][0]
@@ -314,6 +316,8 @@ def main():
                          help="map sequential 256 KiB from verified memory in the candidate")
     variant.add_argument("--archive-efi", type=Path,
                          help="Compare system volume reads on the same 256 KiB program profile")
+    variant.add_argument("--recent-efi", type=Path,
+                         help="Compare a prompt reopen with both program and archive retention")
     variant.add_argument("--reopen-efi", type=Path,
                          help="Compare one offline reopen from touched verified file blocks")
     variant.add_argument("--progress-efi", type=Path,
@@ -353,6 +357,8 @@ def main():
         policies, paths = MEMORY, dict(cache=args.efi, memory=args.memory_efi)
     elif args.archive_efi is not None:
         policies, paths = ARCHIVE, dict(cache=args.efi, archive=args.archive_efi)
+    elif args.recent_efi is not None:
+        policies, paths = RECENT, dict(cache=args.efi, recent=args.recent_efi)
     elif args.reopen_efi is not None:
         policies, paths = REOPEN, dict(cache=args.efi, reopen=args.reopen_efi)
     elif args.progress_efi is not None:
@@ -394,8 +400,8 @@ def main():
     for sample, policy, online in schedule(policies):
         boot(args, paths[policy], digests[policy], sample, online, paged=policy in PAGED, cpus=cpus,
              scsi=scsi and online, archive=archive_plan(policies, policy) if online else None,
-             prompt=online and policies == REOPEN)
-    stats = summary(args.out, digests, policies, scsi=scsi, activity=args.measure_work, prompt=policies == REOPEN)
+             prompt=online and policies in PROMPT)
+    stats = summary(args.out, digests, policies, scsi=scsi, activity=args.measure_work, prompt=policies in PROMPT)
     dest = args.out / "summary"
     dest.mkdir()
     (dest / "results.json").write_text(json.dumps(stats, indent=2) + "\n")

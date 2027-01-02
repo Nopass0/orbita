@@ -366,6 +366,30 @@ class Pairs(unittest.TestCase):
         with self.assertRaises(ValueError):
             summary()
 
+    def test_recent_requires_cold_256k_reads_and_fresh_reopen_times_in_both_kernels(self):
+        self.check_cache_control(series.RECENT)
+        self.assertEqual(series.PROMPT, (series.REOPEN, series.RECENT))
+        for name, policy, online in series.schedule(series.RECENT):
+            if online:
+                path = self.root / name / "results.json"
+                report = json.loads(path.read_text())
+                report["runs"][1]["close_to_action_ns"] = 101 if policy == "recent" else 114
+                path.write_text(json.dumps(report))
+
+        def measure():
+            return series.summary(self.root, self.hashes, series.RECENT, prompt=True, scsi=True)
+        result = measure()
+        self.assertEqual(result["paired_median"]["close_to_action_ns"], -13)
+        for name in ("first-cache", "second-recent"):
+            path = self.root / name / "results.json"
+            saved = path.read_text()
+            report = json.loads(saved)
+            del report["runs"][1]["close_to_action_ns"]
+            path.write_text(json.dumps(report))
+            with self.assertRaisesRegex(ValueError, "interval"):
+                measure()
+            path.write_text(saved)
+
     def test_progress_comparison_requires_cache_and_256k_in_both_images(self):
         self.check_cache_control(series.PROGRESS)
 
@@ -675,7 +699,7 @@ class Pairs(unittest.TestCase):
         self.assertEqual(modes, {"files-tcp-" + m for m in (
             "pair", "work", "hold", "reuse", "pages", "retain", "dispatch", "verified",
             "cpu-smp", "quad-smp", "quad-cpu", "cache", "512k", "balance", "progress",
-            "archive", "burst", "memory", "reopen", "quad-work",
+            "archive", "burst", "memory", "reopen", "quad-work", "recent",
         )})
         for mode in sorted(modes):
             self.assertIn("== " + mode + " ", build)
@@ -701,6 +725,11 @@ class Pairs(unittest.TestCase):
         self.assertIn("policies=(pair hold)", trial)
         self.assertIn("--quad-work-efi target/desktop-files-tcp-quadwork.efi", trial)
         self.assertIn("policies=(cache quadwork)", trial)
+        self.assertIn("policies=(cache recent)", trial)
+        self.assertIn("--recent-efi target/desktop-files-tcp-recent.efi", trial)
+        self.assertIn("features=desktop-tcp-reopen", build)
+        self.assertIn("features+=,desktop-usb-hold", build)
+        self.assertNotIn("desktop-usb-hold", kernel["desktop-usb-release"])
         self.assertIn("cargo desktop-usb --features desktop-usb-profile,desktop-tcp-work", build)
         self.assertIn("protected-file-quad,protected-file-work", build)
         self.assertIn("source-tcp-cache,source-tcp-work", build)

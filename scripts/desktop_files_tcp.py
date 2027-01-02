@@ -328,7 +328,7 @@ def exercise(qmp, out, root, verifier, *, online, efi, counters, sample=None, pa
                       common_fat=layout.allocation(root / "packages.img", CLIENT))
     if sample is not None:
         for row in runs:
-            if ("program_cache" in row) != sample.endswith("-reopen"):
+            if ("program_cache" in row) != sample.endswith(("-reopen", "-recent")):
                 raise ValueError("cache counters do not match the selected kernel")
     if trace is not None:
         if not online or cpus != 2 or paged or sample is None:
