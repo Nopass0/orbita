@@ -4,13 +4,17 @@ use super::{MIN_FREE, Range, Vec};
 use crate::store::desktop::file::MAX_DESKTOP_FILE;
 
 // Do not depend on finding one contiguous allocation as large as the file.
-pub(super) const BLOCK: usize = 2 << 20;
+pub(super) const BLOCK: usize = if cfg!(feature = "source-tcp-slices") {
+    256 << 10
+} else {
+    2 << 20
+};
 
 #[cfg(all(
     feature = "source-tcp-reopen",
     not(any(feature = "tools", target_os = "orbita"))
 ))]
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicU8, Ordering};
 #[cfg(all(
     feature = "source-tcp-reopen",
     not(any(feature = "tools", target_os = "orbita"))
@@ -25,7 +29,7 @@ pub(super) struct Blocks {
         feature = "source-tcp-reopen",
         not(any(feature = "tools", target_os = "orbita"))
     ))]
-    touched: [AtomicBool; BLOCKS],
+    touched: [AtomicU8; BLOCKS.div_ceil(8)],
 }
 
 impl Blocks {
@@ -41,11 +45,14 @@ impl Blocks {
                 feature = "source-tcp-reopen",
                 not(any(feature = "tools", target_os = "orbita"))
             ))]
-            touched: [const { AtomicBool::new(false) }; BLOCKS],
+            touched: [const { AtomicU8::new(0) }; BLOCKS.div_ceil(8)],
         })
     }
 
-    #[cfg(all(feature = "source-tcp-reopen", not(any(feature = "tools", target_os = "orbita"))))]
+    #[cfg(all(
+        feature = "source-tcp-reopen",
+        not(any(feature = "tools", target_os = "orbita"))
+    ))]
     pub(super) fn length(&self) -> usize {
         self.len
     }
@@ -86,8 +93,9 @@ impl Blocks {
             return 0;
         }
         let mut kept = 0;
-        for (part, used) in self.data.iter_mut().zip(&mut self.touched) {
-            if *used.get_mut() && part.capacity() <= budget - kept {
+        for (index, part) in self.data.iter_mut().enumerate() {
+            let used = *self.touched[index / 8].get_mut() & (1 << (index % 8)) != 0;
+            if used && part.capacity() <= budget - kept {
                 kept += part.capacity();
             } else {
                 *part = Vec::new();
@@ -115,9 +123,12 @@ impl Blocks {
         not(any(feature = "tools", target_os = "orbita"))
     ))]
     fn touch(&self, index: usize) {
-        let flag = &self.touched[index];
-        if !flag.load(Ordering::Relaxed) {
-            flag.store(true, Ordering::Relaxed);
+        // One mark per allocation. Independent readers may mark the same
+        // byte, so never overwrite other bits with a load/store pair.
+        let flags = &self.touched[index / 8];
+        let mask = 1 << (index % 8);
+        if flags.load(Ordering::Relaxed) & mask == 0 {
+            flags.fetch_or(mask, Ordering::Relaxed);
         }
     }
 
@@ -211,6 +222,62 @@ mod tests {
         assert!(!blocks.resident(&(2 * BLOCK..2 * BLOCK + 2)));
         assert_eq!(blocks.keep_recent(0), 0);
         assert!(blocks.copy(0, &mut []));
+    }
+
+    #[cfg(all(
+        feature = "source-tcp-reopen",
+        not(any(feature = "tools", target_os = "orbita"))
+    ))]
+    #[test]
+    fn adjacent_bits_and_bytes_keep_only_the_requested_ranges_within_budget() {
+        let len = BLOCK * 9 + 13;
+        let mut plan = Blocks::new(len, usize::MAX).unwrap();
+        for i in 0..9 {
+            plan.append(i * BLOCK, &alloc::vec![i as u8; BLOCK])
+                .unwrap();
+        }
+        plan.append(9 * BLOCK, &[9; 13]).unwrap();
+        // Several marks share a byte. A read crosses the byte boundary.
+        assert_eq!(plan.get(&(BLOCK..BLOCK + 1)).unwrap(), [1]);
+        assert_eq!(plan.get(&(BLOCK..BLOCK + 1)).unwrap(), [1]);
+        let mut pair = [0; 2];
+        assert!(plan.copy(8 * BLOCK - 1, &mut pair));
+        assert_eq!(pair, [7, 8]);
+        assert_eq!(plan.get(&(len - 2..len)).unwrap(), [9, 9]);
+        let budget = 2 * BLOCK + 13;
+        assert_eq!(plan.keep_recent(budget), budget);
+        assert_eq!(plan.get(&(BLOCK..BLOCK + 1)).unwrap(), [1]);
+        assert_eq!(plan.get(&(7 * BLOCK..7 * BLOCK + 1)).unwrap(), [7]);
+        assert_eq!(plan.get(&(len - 2..len)).unwrap(), [9, 9]);
+        assert!(!plan.resident(&(2 * BLOCK..7 * BLOCK)));
+        assert!(!plan.copy(8 * BLOCK - 1, &mut pair));
+        assert_eq!(pair, [7, 8]);
+        assert_eq!(plan.keep_recent(0), 0);
+        assert!(!plan.resident(&(0..len)));
+    }
+
+    #[cfg(all(
+        feature = "source-tcp-slices",
+        not(any(feature = "tools", target_os = "orbita"))
+    ))]
+    #[test]
+    fn sparse_256k_reads_preserve_coverage_for_a_small_budget() {
+        assert_eq!(BLOCK, 256 << 10);
+        assert_eq!(BLOCKS.div_ceil(8), 160);
+        let mut plan = Blocks::new(32 * BLOCK, usize::MAX).unwrap();
+        for i in 0..32 {
+            plan.append(i * BLOCK, &alloc::vec![i as u8; BLOCK])
+                .unwrap();
+        }
+        for i in [2, 10, 18, 26] {
+            assert_eq!(plan.get(&(i * BLOCK..i * BLOCK + 1)).unwrap(), [i as u8]);
+        }
+        assert_eq!(plan.keep_recent(1 << 20), 1 << 20);
+        for i in 0..32 {
+            let mut buf = [0; 1];
+            assert_eq!(plan.copy(i * BLOCK + 5, &mut buf), i % 8 == 2);
+            assert_eq!(buf, [if i % 8 == 2 { i as u8 } else { 0 }]);
+        }
     }
 
     #[test]

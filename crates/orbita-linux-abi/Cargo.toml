@@ -87,6 +87,8 @@ source-tcp-cache = ["source-tcp-reuse", "source-tcp-quad"]
 source-cache-r256 = ["source-tcp-cache", "source-r128-seq"]
 # Offer only touched, verified blocks to one offline reopen in the same login.
 source-tcp-reopen = ["source-tcp-cache"]
+# Measure shorter retention units without increasing the retained byte limit.
+source-tcp-slices = ["source-tcp-reopen"]
 # Same digest, release reuse and scheduler budget. No new file data.
 source-tcp-512k = ["source-tcp-cache", "orbita-fs/protected-file-512k"]
 source-r128-profile = ["launch-groups"]

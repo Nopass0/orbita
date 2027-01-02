@@ -60,7 +60,7 @@ fn hits_cross_arbitrary_transfer_boundaries_and_misses_read_the_original() {
 #[cfg(feature = "source-tcp-cache")]
 #[test]
 fn complete_file_is_tied_to_its_source_and_owner_until_the_last_lease() {
-    let len = blocks::BLOCK + 131_072;
+    let len = blocks::BLOCK.max(1 << 20) + 131_072;
     let raw = Synthetic::new(len);
     let file: Arc<dyn FileSource> = raw.clone();
     let other: Arc<dyn FileSource> = Synthetic::new(len);
@@ -209,13 +209,14 @@ fn one_piece_never_reaches_the_consumer_after_owner_or_length_change() {
 #[cfg(feature = "source-tcp-cache")]
 #[test]
 fn block_seams_are_copied_once_but_contiguous_blocks_are_borrowed() {
-    let len = blocks::BLOCK + 65_536;
+    let len = blocks::BLOCK.max(1 << 20) + 65_536;
     let raw = Synthetic::new(len);
     let file: Arc<dyn FileSource> = raw.clone();
     let mut plan = Startup::new(&file, 64..128, 144..201, usize::MAX).unwrap();
     plan.enable_blocks(usize::MAX);
     plan.collect(0, &alloc::vec![2; blocks::BLOCK]).unwrap();
-    plan.collect(blocks::BLOCK, &alloc::vec![7; 65_536]).unwrap();
+    plan.collect(blocks::BLOCK, &alloc::vec![7; len - blocks::BLOCK])
+        .unwrap();
     let held = Arc::new(plan);
     let mut input = DesktopFile::open(file).unwrap();
     input.startup = Some(Arc::downgrade(&held));

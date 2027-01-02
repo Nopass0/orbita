@@ -366,9 +366,33 @@ class Pairs(unittest.TestCase):
         with self.assertRaises(ValueError):
             summary()
 
+    def test_retained_slices_require_a_corresponding_offer_and_allow_eviction(self):
+        self.check_cache_control(series.SLICES)
+        self.assertIn(series.SLICES, series.PROMPT)
+
+        def measure():
+            return series.summary(self.root, self.hashes, series.SLICES, scsi=True)
+
+        result = measure()
+        self.assertEqual(result["paired_median"]["retained_bytes"], (256 << 10) - (2 << 20))
+        self.assertEqual(result["policy_median"]["slices"]["reused_bytes"], 256 << 10)
+        path = self.root / "second-slices" / "results.json"
+        original = json.loads(path.read_text())
+        for index, update in [(0, dict(network=0)), (0, dict(bound=0)), (1, dict(bytes=1)),
+                              (1, dict(bytes=129 << 20)), (1, dict(bound=True)),
+                              (1, dict(matched=0)), (1, dict(free_mib=191))]:
+            changed = deepcopy(original)
+            changed["runs"][index]["program_cache"].update(update)
+            path.write_text(json.dumps(changed))
+            with self.assertRaisesRegex(ValueError, "cache"):
+                measure()
+        original["runs"][1]["program_cache"].update(bytes=0, matched=0, bound=0)
+        path.write_text(json.dumps(original))
+        self.assertEqual(measure()["samples"]["second-slices"]["reused_bytes"], 0)
+
     def test_recent_requires_cold_256k_reads_and_fresh_reopen_times_in_both_kernels(self):
         self.check_cache_control(series.RECENT)
-        self.assertEqual(series.PROMPT, (series.REOPEN, series.RECENT))
+        self.assertIn(series.RECENT, series.PROMPT)
         for name, policy, online in series.schedule(series.RECENT):
             if online:
                 path = self.root / name / "results.json"
@@ -467,6 +491,11 @@ class Pairs(unittest.TestCase):
         for sample, policy, online in series.schedule(policies):
             report = self.record(sample, policy, online)
             report["topology"] = cases.topology(2)
+            if policies == series.SLICES:
+                unit = 2 << 20 if policy == "recent" else 256 << 10
+                for row in report["runs"]:
+                    row["program_cache"] = dict(network=int(row["network"]), bytes=unit if online else 0,
+                                                bound=int(online), matched=int(online), free_mib=590)
             if policies in (series.BURST, series.QUAD_WORK):
                 for row in report["runs"]:
                     start = dict.fromkeys(series.tcp.profile.FIELDS, 1)
@@ -699,7 +728,7 @@ class Pairs(unittest.TestCase):
         self.assertEqual(modes, {"files-tcp-" + m for m in (
             "pair", "work", "hold", "reuse", "pages", "retain", "dispatch", "verified",
             "cpu-smp", "quad-smp", "quad-cpu", "cache", "512k", "balance", "progress",
-            "archive", "burst", "memory", "reopen", "quad-work", "recent",
+            "archive", "burst", "memory", "reopen", "quad-work", "recent", "slices",
         )})
         for mode in sorted(modes):
             self.assertIn("== " + mode + " ", build)
@@ -726,6 +755,10 @@ class Pairs(unittest.TestCase):
         self.assertIn("--quad-work-efi target/desktop-files-tcp-quadwork.efi", trial)
         self.assertIn("policies=(cache quadwork)", trial)
         self.assertIn("policies=(cache recent)", trial)
+        self.assertIn("policies=(recent slices)", trial)
+        self.assertIn("--slices-efi target/desktop-files-tcp-slices.efi", trial)
+        for policy in ("slices", "reopen"):
+            self.assertIn(f"cargo desktop-usb --features desktop-tcp-{policy},desktop-usb-hold", build)
         self.assertIn("--recent-efi target/desktop-files-tcp-recent.efi", trial)
         self.assertIn("features=desktop-tcp-reopen", build)
         self.assertIn("features+=,desktop-usb-hold", build)

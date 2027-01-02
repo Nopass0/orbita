@@ -32,7 +32,8 @@ BALANCE = ("cache", "balance")
 ARCHIVE = ("cache", "archive")
 REOPEN = ("cache", "reopen")
 RECENT = ("cache", "recent")
-PROMPT = (REOPEN, RECENT)
+SLICES = ("recent", "slices")
+PROMPT = (REOPEN, RECENT, SLICES)
 MEMORY = ("cache", "memory")
 BURST = ("cache", "burst")
 QUAD_WORK = ("cache", "quadwork")
@@ -200,6 +201,32 @@ def work_counters(row, start):
     return result
 
 
+def retained_pair(runs, online):
+    """Keep cache hits and misses visible, including a skipped low-memory offer."""
+    if len(runs) != (2 if online else 1):
+        raise ValueError("unexpected cache samples")
+    for index, row in enumerate(runs):
+        cache = row.get("program_cache")
+        if (not isinstance(cache, dict) or set(cache) != set(tcp.REOPEN_FIELDS)
+                or any(type(v) is not int or v < 0 for v in cache.values())
+                or cache["network"] != int(online and index == 0)
+                or not cache["bound"] <= cache["matched"] <= 1
+                or cache["bytes"] > 128 << 20 or cache["free_mib"] > 3072
+                or cache["bound"] and cache["free_mib"] < 192
+                or cache["matched"] and not cache["bytes"]
+                or cache["network"] and bool(cache["bytes"]) != bool(cache["matched"])
+                or not online and cache["bytes"]):
+            raise ValueError("invalid cache state")
+    if not online:
+        return {}
+    offer, use = (row["program_cache"] for row in runs)
+    if use["bytes"] and (not offer["bound"] or offer["bytes"] != use["bytes"]):
+        raise ValueError("unrelated cache use")
+    return dict(retained_bytes=offer["bytes"] if offer["bound"] else 0,
+                reused_bytes=use["bytes"] if use["bound"] else 0,
+                reuse_bound=use["bound"], reopen_free_mib=use["free_mib"])
+
+
 def summary(root, hashes, policies=POLICIES, *, scsi=False, activity=False, prompt=False):
     if prompt and policies not in PROMPT:
         raise ValueError("prompt reopen requires matched cache and reopen kernels")
@@ -216,6 +243,10 @@ def summary(root, hashes, policies=POLICIES, *, scsi=False, activity=False, prom
         report = json.loads((root / sample / "results.json").read_text())
         actual, values = checked(report, hashes[policy], sample, online, paged=policy in PAGED, cpus=cpus)
         first = report["runs"][0]
+        if policies == SLICES:
+            retained = retained_pair(report["runs"], online)
+            if online:
+                values.update(retained)
         if prompt:
             if "close_to_action_ns" in first:
                 raise ValueError("close recorded before the first launch")
@@ -316,6 +347,8 @@ def main():
                          help="map sequential 256 KiB from verified memory in the candidate")
     variant.add_argument("--archive-efi", type=Path,
                          help="Compare system volume reads on the same 256 KiB program profile")
+    variant.add_argument("--slices-efi", type=Path,
+                         help="Compare 2 MiB and 256 KiB retention units, both with archive retention")
     variant.add_argument("--recent-efi", type=Path,
                          help="Compare a prompt reopen with both program and archive retention")
     variant.add_argument("--reopen-efi", type=Path,
@@ -357,6 +390,8 @@ def main():
         policies, paths = MEMORY, dict(cache=args.efi, memory=args.memory_efi)
     elif args.archive_efi is not None:
         policies, paths = ARCHIVE, dict(cache=args.efi, archive=args.archive_efi)
+    elif args.slices_efi is not None:
+        policies, paths = SLICES, dict(recent=args.efi, slices=args.slices_efi)
     elif args.recent_efi is not None:
         policies, paths = RECENT, dict(cache=args.efi, recent=args.recent_efi)
     elif args.reopen_efi is not None:

@@ -182,6 +182,7 @@ desktop-tcp-archive = ["desktop-tcp-cache", "desktop-usb-quad", "desktop-usb-lin
 desktop-cache-r256 = ["desktop-tcp-cache", "desktop-r128-seq", "orbita-linux-abi/source-cache-r256"]
 # One offline reopen from touched immutable blocks of an accepted first frame.
 desktop-tcp-reopen = ["desktop-tcp-cache", "orbita-linux-abi/source-tcp-reopen"]
+desktop-tcp-slices = ["desktop-tcp-reopen", "orbita-linux-abi/source-tcp-slices"]
 desktop-tcp-cache = ["desktop-tcp-quad", "desktop-tcp-reuse", "orbita-linux-abi/source-tcp-cache"]
 # Only the authorized program file can issue an eight-buffer command.
 desktop-tcp-512k = [
