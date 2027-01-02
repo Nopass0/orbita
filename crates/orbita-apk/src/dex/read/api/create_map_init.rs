@@ -6,6 +6,8 @@ use crate::dex::{ClassId, Long};
 
 #[path = "create_map_access.rs"]
 mod accessor;
+#[path = "create_map_ctor.rs"]
+mod ctor;
 #[path = "create_map_layout.rs"]
 mod layout;
 const RUNTIME: &str = "Ljava/lang/Runtime;";
@@ -38,6 +40,7 @@ pub(crate) struct Link {
     pub accessor: Option<accessor::Plan>,
     pub local_access: u16,
     pub layout: layout::Layout,
+    pub build: Option<ctor::Plan>,
     pub labels: BTreeMap<u16, String>,
     pub initial: BTreeMap<u16, StaticValue>,
     owners: BTreeMap<u16, String>,
@@ -65,6 +68,9 @@ impl Link {
             access.validate(loader, self, definition.0)?
         }
         self.layout.validate(self)?;
+        if let Some(plan) = &self.build {
+            plan.validate(loader, definition.0, self)?
+        }
         // The array descriptors and their component classes use different
         // type indices. Resolve the component definitions independently.
         let prefix = owner
@@ -125,6 +131,61 @@ struct Decoder<'a, 'b, 'c> {
     stores: BTreeSet<u16>,
     labels: BTreeMap<u16, String>,
     owners: BTreeMap<u16, String>,
+}
+impl<'a, 'b: 'a, 'c> Decoder<'a, 'b, 'c> {
+    fn plain(
+        symbols: &'a mut Symbols<'b, 'c>,
+        class: &DexClass,
+        method: &DexMethod,
+        shape: (usize, usize, usize, usize),
+    ) -> Result<Self> {
+        let (registers, params, outs, units) = shape;
+        let d = symbols.d;
+        let at = method.code_offset.ok_or(Bad)?;
+        let end = at + 16 + 2 * units;
+        if at % 4 != 0
+            || method.code_units != units
+            || d.word(at + 12)? != units
+            || d.u16(at)? != registers
+            || d.u16(at + 2)? != params
+            || d.u16(at + 4)? != outs
+            || d.u16(at + 6)? != 0
+            || class.methods.iter().any(|m| {
+                m.id != method.id
+                    && m.code_offset
+                        .is_some_and(|p| p < end && at < p + 16 + 2 * m.code_units)
+            })
+        {
+            return Err(Bad);
+        }
+        Ok(Self {
+            code: d.at(at + 16, 2 * units)?,
+            symbols,
+            pc: 0,
+            ops: Vec::new(),
+            fields: BTreeMap::new(),
+            stores: BTreeSet::new(),
+            labels: BTreeMap::new(),
+            owners: BTreeMap::new(),
+        })
+    }
+    fn finish(self, method: &DexMethod) -> Result<Body> {
+        let at = method.code_offset.ok_or(Bad)?;
+        let d = self.symbols.d;
+        if self.pc != method.code_units
+            || self.pc * 2 != self.code.len()
+            || self.code != d.at(at + 16, self.pc * 2)?
+        {
+            return Err(Bad);
+        }
+        Ok(Body {
+            id: method.id,
+            handler: None,
+            registers: d.u16(at)? as u8,
+            params: d.u16(at + 2)? as u8,
+            ops: self.ops,
+        })
+    }
 }
 impl Decoder<'_, '_, '_> {
     fn word(&mut self) -> Result<u16> {
@@ -488,7 +549,13 @@ pub(super) fn link(
     if c.pc != 175 {
         return Err(Bad);
     }
+    let build = if accessor.is_some() {
+        ctor::link(c.symbols, class, &targets).ok()
+    } else {
+        None
+    };
     let link = Link {
+        build,
         runtime,
         processors,
         cpu_field,

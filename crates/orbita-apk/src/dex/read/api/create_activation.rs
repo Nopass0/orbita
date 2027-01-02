@@ -71,6 +71,36 @@ impl Entry {
     }
 }
 
+#[derive(Clone)]
+pub(crate) struct Body {
+    pub id: u16,
+    handler: Option<usize>,
+    registers: u8,
+    params: u8,
+    ops: Vec<Op>,
+}
+impl Body {
+    fn key(&self, file: u16) -> usize {
+        (usize::from(file) << 16) | usize::from(self.id)
+    }
+    fn append(
+        &self,
+        file: u16,
+        methods: &mut Vec<Option<Method>>,
+        edges: &mut early::Edges,
+    ) -> Result<()> {
+        edges.trace(self.key(file), &self.ops, self.handler)?;
+        methods.push(Some(Method {
+            registers: self.registers,
+            params: self.params,
+            pairs: 0,
+            ops: self.ops.clone(),
+            guard: None,
+        }));
+        Ok(())
+    }
+}
+
 #[derive(Clone, PartialEq, Eq)]
 struct Factory {
     methods: Vec<u16>,
@@ -85,12 +115,21 @@ pub(crate) struct Map {
 }
 impl Map {
     pub(crate) fn keys(&self) -> impl Iterator<Item = usize> + '_ {
-        self.init.iter().map(|_| self.key()).chain(
-            self.init
-                .iter()
-                .filter_map(|m| m.accessor.as_ref())
-                .flat_map(|a| a.keys()),
-        )
+        self.init
+            .iter()
+            .map(|_| self.key())
+            .chain(
+                self.init
+                    .iter()
+                    .filter_map(|m| m.accessor.as_ref())
+                    .flat_map(|a| a.keys()),
+            )
+            .chain(
+                self.init
+                    .iter()
+                    .filter_map(|m| m.build.as_ref())
+                    .flat_map(|b| b.keys()),
+            )
     }
     pub(crate) fn key(&self) -> usize {
         (usize::from(self.definition.0) << 16) | usize::from(self.definition.2)
@@ -119,12 +158,22 @@ impl Plan {
             if let Some(access) = &init.accessor {
                 access.append(methods, edges)?
             }
+            if let Some(build) = &init.build {
+                build.append(methods, edges)?
+            }
         }
         Ok(())
     }
     pub(super) fn validate(&self, loader: &SignedClassPath, source: Definition) -> Result<()> {
         if let Some(init) = &self.map.init {
             init.validate(loader, self.map.definition, &self.map.owner)?;
+            if init
+                .build
+                .as_ref()
+                .is_some_and(|b| b.constructor.id != self.map.constructor)
+            {
+                return Err(Bad);
+            }
         }
         if self.map.constructor == self.map.definition.2
             || (self.entries[1].definition.0 == self.map.definition.0

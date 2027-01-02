@@ -1,79 +1,120 @@
-//! A new-instance must initialize the requested class and its superclass
-//! before it may publish an object reference. These activations share the
-//! authenticated application image and the caller's remaining fuel.
+//! new-instance initializes the target class and its ancestors before it
+//! may publish the object. All frames use the authenticated application
+//! image, the same execution context and the caller's remaining fuel.
 use super::*;
 use alloc::collections::BTreeMap;
 
+#[path = "opening_map_ctor.rs"]
+mod constructor;
 #[path = "opening_map_init.rs"]
 mod map_init;
-
+use map_init::Cell;
 type Definition = (u16, u16, u16);
 
 struct Started {
     method: Definition,
     request: u16,
-    fields: BTreeMap<u16, StaticValue>,
+    fields: BTreeMap<u16, Cell>,
+    returned: Option<u16>,
 }
 struct Requested {
     payload: map_init::Payload,
+    receiver: Value,
     capacity: i32,
     constructor: Definition,
+    build: Option<constructor::Construction>,
 }
 #[derive(Default)]
 pub(super) struct Chain {
-    pub(super) calls: usize,
+    calls: usize,
     steps: usize,
     started: Vec<Started>,
-    pending: Option<Definition>,
+    target: Option<Definition>,
     map: Option<map_init::State>,
     requested: Option<Requested>,
 }
 impl Chain {
+    fn constructor(&self) -> Option<&constructor::Construction> {
+        self.requested.as_ref().and_then(|r| r.build.as_ref())
+    }
     pub(super) fn completed(&self) -> usize {
         self.map.as_ref().map_or(0, map_init::State::completed)
+            + self
+                .constructor()
+                .map_or(0, constructor::Construction::completed)
+            + self.started.iter().filter(|s| s.returned.is_some()).count()
     }
     pub(super) fn entered(&self) -> usize {
-        self.started.len() + self.map.as_ref().map_or(0, map_init::State::entered)
+        self.started.len()
+            + self.map.as_ref().map_or(0, map_init::State::entered)
+            + self
+                .constructor()
+                .map_or(0, constructor::Construction::completed)
     }
     pub(super) fn total_calls(&self) -> usize {
-        self.calls + self.map.as_ref().map_or(0, map_init::State::total_calls)
+        self.calls
+            + self.map.as_ref().map_or(0, map_init::State::total_calls)
+            + self.constructor().map_or(0, |s| s.calls)
+    }
+    fn step(&mut self, event: &mut Event<'_>, active: &mut linked::Active<'_>) -> Result<Op> {
+        let (op, cost) = active.step(event)?;
+        self.calls += 1;
+        self.steps += cost;
+        Ok(op)
     }
     pub(super) fn validate(&self, body: &Inherited) -> Result<()> {
         let plan = body.delivery.activation.as_ref().ok_or(Bad)?;
         if self.calls == 0
             || self.steps < self.calls
             || self.started.len() != plan.entries.len()
-            || self.pending != Some(plan.map.definition)
+            || self.target != Some(plan.map.definition)
             || self.map.is_some() != plan.map.init.is_some()
         {
             return Err(Bad);
         }
         if let Some(state) = &self.map {
-            state.validate(body)?;
+            state.validate(body)?
         }
-        match (self.map.as_ref().and_then(|m| m.returned), &self.requested) {
-            (Some(method), Some(request)) => {
+        match (self.map.as_ref(), &self.requested) {
+            (Some(state), Some(request)) => {
                 let (file, ty, clinit) = plan.map.definition;
-                if method != clinit
+                let link = plan.map.init.as_ref().ok_or(Bad)?;
+                if state.returned != Some(clinit)
                     || request.constructor != (file, ty, plan.map.constructor)
                     || Some(request.capacity) != plan.entries[1].capacity()
-                    || request.payload.count()?
-                        != plan.map.init.as_ref().ok_or(Bad)?.layout.map_fields
-                    || !request.payload.empty()?
+                    || request.receiver != Value::ConcurrentMap(0)
+                    || request.payload.count()? != link.layout.map_fields
+                    || request.build.is_some() != link.build.is_some()
                 {
                     return Err(Bad);
                 }
+                if let Some(build) = &request.build {
+                    build.validate(body, state, request)?
+                } else if !request.payload.empty()? {
+                    return Err(Bad);
+                }
             }
-            (None, None) => {}
+            (_, None) if self.map.as_ref().is_none_or(|m| m.returned.is_none()) => {}
             _ => return Err(Bad),
         }
-        for (active, link) in self.started.iter().zip(&plan.entries) {
+        for (index, (active, link)) in self.started.iter().zip(&plan.entries).enumerate() {
+            let done = index == 1 && self.constructor().is_some();
             if active.method != link.definition
                 || active.request != link.allocation
-                || active.fields != link.defaults
-                || active.fields.get(&link.field) != Some(&StaticValue::Null)
+                || active.fields.len() != link.defaults.len()
+                || active.returned != done.then_some(link.definition.2)
             {
                 return Err(Bad);
+            }
+            for (&field, &initial) in &link.defaults {
+                let value = if done && field == link.field {
+                    Cell::Reference(self.requested.as_ref().ok_or(Bad)?.receiver)
+                } else {
+                    Cell::Initial(initial)
+                };
+                if active.fields.get(&field) != Some(&value) {
+                    return Err(Bad);
+                }
             }
         }
         Ok(())
@@ -83,7 +124,7 @@ impl Chain {
         let [format, cache] = self.started.as_slice() else {
             return Err(Bad);
         };
-        let map = self.pending.ok_or(Bad)?;
+        let map = self.target.ok_or(Bad)?;
         writeln!(out,"APK prologue format_init entered={}/{} fields={} request={} parent={}/{} fields={} request={} calls={} steps={} target={}/{}",
             format.method.0,format.method.2,format.fields.len(),format.request,cache.method.0,cache.method.2,cache.fields.len(),
             cache.request,self.calls,self.steps,map.0,map.2).map_err(|_|Bad)?;
@@ -91,39 +132,127 @@ impl Chain {
             state.report(body, out)?
         }
         if let Some(request) = &self.requested {
-            let (file, ty, method) = request.constructor;
-            writeln!(
-                out,
-                "APK prologue map_object allocated={}/{} slots={} capacity={} waiting={}/{}",
-                file,
-                ty,
-                request.payload.count()?,
-                request.capacity,
-                file,
-                method
-            )
-            .map_err(|_| Bad)?
+            if let Some(build) = &request.build {
+                build.report(request, out)?;
+                let plan = body.delivery.activation.as_ref().ok_or(Bad)?;
+                writeln!(
+                    out,
+                    "APK prologue cache_class returned={}/{} field={} next_allocation={}/{}",
+                    cache.method.0,
+                    cache.returned.ok_or(Bad)?,
+                    plan.entries[1].field,
+                    format.method.0,
+                    format.request
+                )
+                .map_err(|_| Bad)?
+            } else {
+                let (file, ty, method) = request.constructor;
+                writeln!(
+                    out,
+                    "APK prologue map_object allocated={}/{} slots={} capacity={} waiting={}/{}",
+                    file,
+                    ty,
+                    request.payload.count()?,
+                    request.capacity,
+                    file,
+                    method
+                )
+                .map_err(|_| Bad)?
+            }
         }
         Ok(())
     }
 }
 
 impl Event<'_> {
+    fn activate_map(
+        &mut self,
+        body: &Inherited,
+        app: usize,
+        run: &mut Chain,
+        active: &mut linked::Active<'_>,
+        dst: u8,
+    ) -> Result<()> {
+        let plan = body.delivery.activation.as_ref().ok_or(Bad)?;
+        let entry = &plan.entries[1];
+        run.target = Some(plan.map.definition);
+        let Some(link) = &plan.map.init else {
+            return Ok(());
+        };
+        let state = self.start_map(body, app)?;
+        if state.returned.is_some() {
+            let payload = map_init::Payload::new(link.layout.map_fields)?;
+            let receiver = Value::ConcurrentMap(0);
+            active.frame.put(dst, receiver);
+            let Op::Invoke {
+                target: Call::Local(id),
+                args,
+                argc: 2,
+            } = run.step(self, active)?
+            else {
+                return Err(Bad);
+            };
+            let Value::Int(capacity) = active.frame.get(args[1])? else {
+                return Err(Bad);
+            };
+            if id != usize::from(entry.constructor)
+                || active.frame.get(args[0])? != receiver
+                || Some(capacity) != entry.capacity()
+            {
+                return Err(Bad);
+            }
+            let (file, ty, _) = plan.map.definition;
+            let mut request = Requested {
+                payload,
+                receiver,
+                capacity,
+                constructor: (file, ty, plan.map.constructor),
+                build: None,
+            };
+            if link.build.is_some() {
+                request.build = Some(self.construct_map(body, app, &state, &request)?);
+                let Op::Startup(StartupOp::Store {
+                    src,
+                    field,
+                    opcode: 0x69,
+                }) = run.step(self, active)?
+                else {
+                    return Err(Bad);
+                };
+                let slot = run
+                    .started
+                    .get_mut(1)
+                    .and_then(|s| s.fields.get_mut(&field))
+                    .ok_or(Bad)?;
+                if field != entry.field
+                    || *slot != Cell::Initial(StaticValue::Null)
+                    || active.frame.get(src)? != receiver
+                {
+                    return Err(Bad);
+                }
+                *slot = Cell::Reference(receiver);
+                if !matches!(run.step(self, active)?, Op::Return(None)) {
+                    return Err(Bad);
+                }
+                run.started[1].returned = Some(entry.definition.2);
+            }
+            run.requested = Some(request);
+        }
+        run.map = Some(state);
+        Ok(())
+    }
     pub(super) fn activate_format(&mut self, body: &Inherited, app: usize) -> Result<Chain> {
         let plan = body.delivery.activation.as_ref().ok_or(Bad)?;
         let mut run = Chain::default();
         for (index, entry) in plan.entries.iter().enumerate() {
-            let fields = entry.defaults.clone();
             let mut active = self.enter_linked(body, app, entry.key(), &[])?;
-            let (op, cost) = active.step(self)?;
-            run.calls += 1;
-            run.steps += cost;
-            let Op::Startup(StartupOp::Allocate { kind, dst }) = op else {
+            let Op::Startup(StartupOp::Allocate { kind, dst }) = run.step(self, &mut active)?
+            else {
                 return Err(Bad);
             };
             if kind != entry.allocation
                 || active.frame.regs[usize::from(dst)].is_some()
-                || fields.get(&entry.field) != Some(&StaticValue::Null)
+                || entry.defaults.get(&entry.field) != Some(&StaticValue::Null)
                 || run.started.iter().any(|s| s.method == entry.definition)
             {
                 return Err(Bad);
@@ -131,44 +260,15 @@ impl Event<'_> {
             run.started.push(Started {
                 method: entry.definition,
                 request: kind,
-                fields,
+                fields: entry
+                    .defaults
+                    .iter()
+                    .map(|(&field, &value)| (field, Cell::Initial(value)))
+                    .collect(),
+                returned: None,
             });
             if index == 1 {
-                run.pending = Some(plan.map.definition);
-                if let Some(link) = &plan.map.init {
-                    let state = self.start_map(body, app)?;
-                    if state.returned.is_some() {
-                        let payload = map_init::Payload::new(link.layout.map_fields)?;
-                        active.frame.put(dst, Value::ConcurrentMap);
-                        let (op, cost) = active.step(self)?;
-                        run.calls += 1;
-                        run.steps += cost;
-                        let Op::Invoke {
-                            target: Call::Local(id),
-                            args,
-                            argc: 2,
-                        } = op
-                        else {
-                            return Err(Bad);
-                        };
-                        let Value::Int(capacity) = active.frame.get(args[1])? else {
-                            return Err(Bad);
-                        };
-                        if id != usize::from(entry.constructor)
-                            || active.frame.get(args[0])? != Value::ConcurrentMap
-                            || Some(capacity) != entry.capacity()
-                        {
-                            return Err(Bad);
-                        }
-                        let (file, ty, _) = plan.map.definition;
-                        run.requested = Some(Requested {
-                            payload,
-                            capacity,
-                            constructor: (file, ty, plan.map.constructor),
-                        });
-                    }
-                    run.map = Some(state);
-                }
+                self.activate_map(body, app, &mut run, &mut active, dst)?
             }
         }
         run.validate(body)?;

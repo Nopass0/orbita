@@ -11,7 +11,7 @@ mod layout;
 pub(super) use layout::Payload;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Cell {
+pub(super) enum Cell {
     Initial(StaticValue),
     Reference(Value),
 }
@@ -37,6 +37,28 @@ pub(super) struct State {
 }
 
 impl State {
+    pub(super) fn offset_for(&self, body: &Inherited, field: u16) -> Result<i64> {
+        let link = body
+            .delivery
+            .activation
+            .as_ref()
+            .and_then(|a| a.map.init.as_ref())
+            .ok_or(Bad)?;
+        let target = link
+            .layout
+            .targets
+            .iter()
+            .find(|m| m.id == field && m.owner == link.owner_kind())
+            .ok_or(Bad)?;
+        let Some(Cell::Initial(StaticValue::Long(offset))) = self.fields.get(&target.destination)
+        else {
+            return Err(Bad);
+        };
+        if !self.written.contains(&target.destination) {
+            return Err(Bad);
+        }
+        Ok(*offset)
+    }
     pub(super) fn completed(&self) -> usize {
         self.access.as_ref().map_or(0, accessor::Access::completed)
             + usize::from(self.returned.is_some())

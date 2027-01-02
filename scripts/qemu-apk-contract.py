@@ -56,8 +56,8 @@ def counts(arm, providers=False):
         provider = 53676 if arm else 39120
         application = 3632 + 1116 if arm else 2573 + 850
         logger = 136 + 628 + 972 + 2528 if arm else 106 + 447 + 723 + 1748
-        formatter = 256 + 2588 + 1452 if arm else 184 + 1864 + 1062
-        return image + provider + application + logger + formatter, calls + 1889, steps + 2474
+        formatter = 256 + 2588 + 1452 + 1324 if arm else 184 + 1864 + 1062 + 1162
+        return image + provider + application + logger + formatter, calls + 1897, steps + 2504
     return image, calls, steps
 
 
@@ -107,7 +107,7 @@ def expected(arm, level, providers=False, *, sample=None, processors=None):
         "Log.i MultiDex install done",
         "field=141 installedApk=Set(size=1)",
         "field=133 IS_VM_MULTIDEX_CAPABLE=Boolean(false)",
-        f"factory returned={base['APP']} entered={27 if providers else 13} completed={19 if providers else 13} calls={calls} steps={steps} stores={13 if providers else 10} code={size}",
+        f"factory returned={base['APP']} entered={29 if providers else 13} completed={22 if providers else 13} calls={calls} steps={steps} stores={13 if providers else 10} code={size}",
         f"BaseContext bound uid=1000 bytes={APK[1]}",
         *(f"{'initialized' if providers else 'pending'} provider={dex}/{ty} {name}"
           for dex, ty, name in PROVIDERS),
@@ -276,12 +276,14 @@ def expected(arm, level, providers=False, *, sample=None, processors=None):
             "singleton entered=1/9913 field=955 reads=2 ctor=1/9898 base=1125 stores=9 flag=802 calls=18 steps=23 target=1/9916",
             "log_init entered=1/9916 flag=964 ready=false locale=221 pattern=14074 calls=6 steps=7 "
             "waiting=1/12856 factory=4/32927 format=4/32910 queue=4/22324",
-            "format_init entered=4/32905 fields=6 request=6145 parent=4/33086 fields=2 request=969 calls=3 steps=4 target=2/4126",
+            "format_init entered=4/32905 fields=6 request=6145 parent=4/33086 fields=2 request=969 calls=5 steps=6 target=2/4126",
             f"map_init entered=2/4126 runtime=9360 processors=9359 cpus={processors} field=951 ints=5 array=967 "
             "records=3 calls=70 steps=82",
             "atomic returned=2/4233 initializer=2/4226 getter=2/4234 member=975 destination=959 calls=15 steps=18",
             "map_layout returned=2/4126 fields=[969, 971, 961, 962, 864] offsets=56,72,8,16,8 base=8 scale=8 leading=28 shift=3",
-            "map_object allocated=2/369 slots=10 capacity=7 waiting=2/4128",
+            "map_object allocated=2/369 slots=10 capacity=7 returned=2/4128 base=9518 field=969 offset=56 value=16 calls=6 steps=28",
+            "table_size returned=2/4181 input=11 result=16",
+            "cache_class returned=4/33086 field=43014 next_allocation=4/6145",
             ATTACHED,
         ]
     return rows + [
@@ -334,8 +336,8 @@ def validate(text, arm, level, providers=False, *, cpus=None):
             "ordinary_initialized_providers": len(PROVIDERS), "ordinary_pending_providers": 0,
             "ordinary_guest_open_ms": timings[1],
             "diagnostic_attach_api": level, "code_bytes": event[0], "calls": event[1], "steps": event[2],
-            "entered_methods": len(ROUTE) + (148 if providers else 0),
-            "completed_methods": len(ROUTE) + (140 if providers else 0),
+            "entered_methods": len(ROUTE) + (150 if providers else 0),
+            "completed_methods": len(ROUTE) + (143 if providers else 0),
             "initialized_providers": len(PROVIDERS) if providers else 0,
             "pending_providers": 0 if providers else len(PROVIDERS),
             "provider_xml": "res/xml/provider_paths.xml", "declared_roots": 4,
@@ -523,7 +525,13 @@ def validate(text, arm, level, providers=False, *, cpus=None):
             "map_member_offsets": [[969, 56], [971, 72], [961, 8], [962, 16], [864, 8]] if providers else [],
             "map_array_layout": {"base": 8, "scale": 8, "shift": 3} if providers else None,
             "map_capacity_argument": 7 if providers else None,
-            "map_pending_method": [2, 4128] if providers else None,
+            "map_constructor": [2, 4128] if providers else None,
+            "map_constructor_bytes": (1324 if arm else 1162) if providers else None,
+            "map_size_helper": [2, 4181] if providers else None,
+            "map_size_control": 16 if providers else None,
+            "cache_initializer_returned": providers,
+            "cache_static_field": [4, 43014] if providers else None,
+            "cache_next_allocation": [4, 6145] if providers else None,
             "application_clock": [1, 345] if providers else None,
             "application_elapsed_realtime_ms": sample, "application_time_field": 791 if providers else None,
             "settings_initializer_bytes": (1116 if arm else 850) if providers else None,

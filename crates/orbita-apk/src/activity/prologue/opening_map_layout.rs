@@ -43,6 +43,33 @@ impl Payload {
         }
         self.0.get(1 + within / SCALE).ok_or(Bad)
     }
+    pub(crate) fn initialize_int(&self, offset: i64, value: i32) -> Result<()> {
+        self.slot(offset)?
+            .compare_exchange(
+                0,
+                u64::from(value as u32),
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .map_err(|_| Bad)?;
+        Ok(())
+    }
+    pub(crate) fn only_int(&self, offset: i64, value: i32) -> Result<bool> {
+        let count = self.count()?;
+        let _ = self.slot(offset)?;
+        for index in 0..count {
+            let current = Self::offset(index, count)?;
+            let expected = if current == offset {
+                u64::from(value as u32)
+            } else {
+                0
+            };
+            if self.slot(current)?.load(Ordering::Acquire) != expected {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
     pub(crate) fn empty(&self) -> Result<bool> {
         for index in 0..self.count()? {
             let offset = Self::offset(index, self.count()?)?;
@@ -245,6 +272,13 @@ mod tests {
         assert_eq!(a.0[10].load(Ordering::Acquire), 73);
         assert!(!a.empty().unwrap());
         assert!(b.empty().unwrap());
+        assert!(a.only_int(last, 73).unwrap());
+        assert!(a.initialize_int(last, 92).is_err());
+        assert!(b.initialize_int(last, 92).is_err());
+        let first = Payload::offset(0, 1).unwrap();
+        b.initialize_int(first, -1).unwrap();
+        assert!(b.only_int(first, -1).unwrap());
+        assert!(a.only_int(last, 73).unwrap());
         assert!(b.slot(last).is_err());
         for bad in [-1, 0, 1, last - 1, last + 1, last + SCALE as i64, i64::MAX] {
             assert!(a.slot(bad).is_err());

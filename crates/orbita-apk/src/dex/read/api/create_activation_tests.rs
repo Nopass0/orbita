@@ -87,6 +87,21 @@ fn verified_foss_initializer_bodies_reject_wrong_cross_file_calls() {
             map[row + delta] ^= 1;
         }
     }
+    assert_eq!(
+        plan.build.as_ref().unwrap().keys(),
+        [4128, 4181].map(|n| (2 << 16) | n)
+    );
+    for (start, units) in [(0x78f54, 31), (0x77988, 29)] {
+        for pos in (0..units).map(|i| 16 + 2 * i).chain([0, 2, 4, 6, 12]) {
+            map[start + pos] ^= 1;
+            assert!(
+                check_map(&map).ok().is_none_or(|m| m.build.is_none()),
+                "accepted constructor path {start:#x} at {pos}"
+            );
+            map[start + pos] ^= 1;
+        }
+    }
+    assert!(check_map(&map).unwrap().build.is_some());
     let access = plan.accessor.as_ref().expect("helper linked");
     assert_eq!(access.keys(), [4226, 4233, 4234].map(|n| (2 << 16) | n));
     for (start, units) in [

@@ -10,19 +10,6 @@ const CLASS_TOKEN: ClassId = ClassId::Defined(29);
 const ERROR_CTOR: &str = "(Ljava/lang/String;Ljava/lang/Throwable;)V";
 
 #[derive(Clone)]
-pub(crate) struct Body {
-    pub id: u16,
-    pub handler: Option<usize>,
-    registers: u8,
-    ops: Vec<Op>,
-}
-impl Body {
-    fn key(&self, file: u16) -> usize {
-        (usize::from(file) << 16) | usize::from(self.id)
-    }
-}
-
-#[derive(Clone)]
 pub(crate) struct Plan {
     pub file: u16,
     pub owner: u16,
@@ -52,14 +39,7 @@ impl Plan {
         edges: &mut early::Edges,
     ) -> Result<()> {
         for body in self.bodies() {
-            edges.trace(body.key(self.file), &body.ops, body.handler)?;
-            methods.push(Some(Method {
-                registers: body.registers,
-                params: 0,
-                pairs: 0,
-                ops: body.ops.clone(),
-                guard: None,
-            }));
+            body.append(self.file, methods, edges)?;
         }
         Ok(())
     }
@@ -165,6 +145,7 @@ impl Layout {
         }
         Ok(Body {
             registers: self.registers,
+            params: 0,
             id: method.id,
             handler,
             ops: c.ops,

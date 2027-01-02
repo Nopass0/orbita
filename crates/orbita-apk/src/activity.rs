@@ -431,7 +431,7 @@ enum Value {
     #[cfg(feature = "stream-launch")]
     AtomicMember(u8),
     #[cfg(feature = "stream-launch")]
-    ConcurrentMap,
+    ConcurrentMap(u8),
     MainLooper,
     NewHandler(u32),
     Handler(u32),
