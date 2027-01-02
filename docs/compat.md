@@ -1165,6 +1165,32 @@ Windows к нему не подключается. `GetConsoleMode` и `SetConso
 завершает задачу без частичной записи. Эти два вызова не создают потоки
 и не меняют значение `GetLastError`.
 
+#### Проверка на одном и четырёх процессорах
+
+Сценарий `qemu-win-system.py` собирает автономную консольную программу
+из [system.c](../crates/orbita-compat/tests/examples/system.c) с помощью
+`clang` и `lld-link`. Для проверки нужен тестовый образ рабочего стола
+с `test-kit` и отдельным томом OrbitaFS. В `--verifier` передайте
+собранный пример `gui_workflow_disk` из `orbita-build`.
+
+~~~sh
+python3 scripts/qemu-win-system.py --cpus 1 \
+  --efi "$DESKTOP_EFI" --pkg "$PKG" --verifier "$VERIFIER" \
+  --out target/win-system-one
+python3 scripts/qemu-win-system.py --cpus 4 \
+  --efi "$DESKTOP_EFI" --pkg "$PKG" --verifier "$VERIFIER" \
+  --out target/win-system-four
+~~~
+
+В обоих случаях «Проводник» открывает исходный `system.exe` для x64.
+Программа обращается к обоим API и читает `CPUID` в пользовательском
+режиме. Она проверяет доступ к страницам по обе стороны границы в
+4096 байт и освобождает их. Текст копируется из карточки результата
+и сохраняется в редакторе Orbita. Повторное чтение тома позволяет
+сравнить вывод с журналом запуска процессоров и убедиться, что
+исполняемый файл не изменился. Добавьте `--x86` и укажите отдельный
+каталог вывода, чтобы проверить 32-разрядный `system32.exe`.
+
 ### Время в программах Windows
 
 [Обработчики KERNEL32](../crates/orbita-compat/src/platform/clock.rs)

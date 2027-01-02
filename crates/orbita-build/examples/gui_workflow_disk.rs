@@ -344,6 +344,8 @@ fn main() {
             || action.starts_with("seed-nroff=")
             || action.starts_with("seed-clock=")
             || action.starts_with("seed-clock32=")
+            || action.starts_with("seed-system=")
+            || action.starts_with("seed-system32=")
             || action.starts_with("import-clock=")
             || action.starts_with("import-filt=")
             || action.starts_with("seed-filt=")
@@ -394,6 +396,10 @@ fn main() {
                 &[("w64devkit.exe", b"MZ")]
             } else if kind == "seed-clock" {
                 &[("clock.exe", b"MZ")]
+            } else if kind == "seed-system" {
+                &[("system.exe", b"MZ"), ("zzout.txt", b"Ready")]
+            } else if kind == "seed-system32" {
+                &[("system32.exe", b"MZ"), ("zzout.txt", b"Ready")]
             } else if kind == "seed-clock32" {
                 &[("clock32.exe", b"MZ")]
             } else if kind == "seed-finfo" {
