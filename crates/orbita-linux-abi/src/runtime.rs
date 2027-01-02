@@ -1016,14 +1016,12 @@ impl<'a> Machine<'a> {
         #[cfg(all(feature = "source-key-proof", feature = "source-origin",
                   not(any(feature = "tools", target_os = "orbita"))))]
         if self.tail.origin.opened_archive() {
-            self.tail.forks.begin(n, self.family.pid() == 1, self.preparing_image());
+            self.begin_launch_observation(n);
         }
         let result = launch_time!(self, Dispatch(n), self.allowed_call(regs, args));
         #[cfg(all(feature = "source-key-proof", feature = "source-origin",
                   not(any(feature = "tools", target_os = "orbita"))))]
-        if self.tail.origin.opened_archive() {
-            self.tail.forks.complete(n, &args, result.err(), self.tail.origin.opened_build_info());
-        }
+        self.finish_launch_observation(n, &args, result.err());
         #[cfg(all(feature = "source-origin", feature = "source-outcome",
                   not(any(feature = "tools", target_os = "orbita"))))]
         self.tail.origin.complete(result.err());

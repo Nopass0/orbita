@@ -577,6 +577,28 @@ impl Machine<'_> {
         self.family.active.after_archive && !self.family.active.execed
     }
 
+    #[cfg(all(feature = "source-key-proof", feature = "source-origin",
+              not(any(feature = "tools", target_os = "orbita"))))]
+    pub(super) fn begin_launch_observation(&mut self, number: u64) {
+        let leader = self.tid == self.family.local_pid();
+        self.tail.forks.begin(number, self.family.pid() == 1, leader, self.preparing_image(),
+                              self.family.active.request.loaded_self_link);
+    }
+
+    #[cfg(all(feature = "source-key-proof", feature = "source-origin",
+              not(any(feature = "tools", target_os = "orbita"))))]
+    pub(super) fn finish_launch_observation(&mut self, number: u64, args: &[u64; 6], error: Option<i32>) {
+        // Remember only the class of the last successful exec by this
+        // identity. Neither failed retries nor a fork inherit a new class.
+        if number == 59 && error.is_none() {
+            let request = &mut self.family.active.request;
+            request.loaded_self_link = request.target() == 1;
+        }
+        if self.tail.origin.opened_archive() {
+            self.tail.forks.complete(number, args, error, self.tail.origin.opened_build_info());
+        }
+    }
+
     pub(super) fn spawn_process(
         &mut self,
         regs: &Registers,

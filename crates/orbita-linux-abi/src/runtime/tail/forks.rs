@@ -19,8 +19,26 @@ pub(in crate::runtime) struct Forks {
     owner_failure: Failure,
     setup_failure: Failure,
     exec_errno: u8,
-    pending: Option<bool>,
+    leader_children: u8,
+    leader_after_info: u8,
+    leader_threads_after_info: u8,
+    signals: u8,
+    other_setup: Failure,
+    other_accepted: u8,
+    other_rejected: u8,
+    self_accepted: u8,
+    self_rejected: u8,
+    other_errno: u8,
+    pending: Option<Caller>,
     tag: u8,
+}
+
+enum Caller {
+    Leader,
+    Worker,
+    Preparing,
+    AfterSelfLink,
+    Other,
 }
 
 #[derive(Default)]
@@ -43,12 +61,20 @@ fn increment(value: &mut u8) {
 }
 
 impl Forks {
-    // Capture the caller before a successful exec replaces its identity.
-    // A child which already switched images cannot contribute preparation
-    // events, nor can any of its future children.
-    pub(in crate::runtime) fn begin(&mut self, number: u64, primary: bool, preparing: bool) {
-        self.pending = (preparing || primary && matches!(number, 53 | 54 | 56..=58 | 435))
-            .then_some(primary);
+    // Capture the caller before a successful exec replaces its image.
+    // New descendants and attempts by an existing image stay separate.
+    pub(in crate::runtime) fn begin(
+        &mut self, number: u64, primary: bool, leader: bool, preparing: bool, self_link: bool,
+    ) {
+        self.pending = if primary && matches!(number, 53 | 54 | 56..=58 | 435) {
+            Some(if leader { Caller::Leader } else { Caller::Worker })
+        } else if preparing {
+            Some(Caller::Preparing)
+        } else if !primary && matches!(number, 59 | 322) {
+            Some(if self_link { Caller::AfterSelfLink } else { Caller::Other })
+        } else {
+            None
+        };
         self.tag = 0;
     }
 
@@ -61,7 +87,7 @@ impl Forks {
     }
 
     pub(in crate::runtime) fn target(&mut self, role: u8) {
-        if self.pending == Some(false) {
+        if self.pending.is_some() {
             self.tag = role;
         }
     }
@@ -73,7 +99,7 @@ impl Forks {
         error: Option<i32>,
         info: bool,
     ) {
-        let Some(primary) = self.pending.take() else { return };
+        let Some(caller) = self.pending.take() else { return };
         let tag = core::mem::take(&mut self.tag);
         let errno = error.map_or(0, |e| u8::try_from(e).unwrap_or(255));
         let process = match number {
@@ -82,7 +108,27 @@ impl Forks {
             435 => tag != 0,
             _ => false,
         };
-        if primary {
+        if matches!(caller, Caller::Other | Caller::AfterSelfLink) {
+            let after_self_link = matches!(caller, Caller::AfterSelfLink);
+            if errno == 0 {
+                self.other_accepted |= 1 << tag;
+                if after_self_link {
+                    self.self_accepted |= 1 << tag;
+                }
+            } else {
+                self.other_rejected |= 1 << tag;
+                if after_self_link {
+                    self.self_rejected |= 1 << tag;
+                }
+                if self.other_errno == 0 {
+                    self.other_errno = errno;
+                }
+            }
+        } else if matches!(caller, Caller::Leader | Caller::Worker) {
+            let leader = matches!(caller, Caller::Leader);
+            if leader && info && errno == 0 && !process && matches!(number, 56 | 435) {
+                increment(&mut self.leader_threads_after_info);
+            }
             let pair = number == 53 && args[0] == 1 && args[1] & 15 == 5;
             let credentials = number == 54 && args[1] == 1 && args[2] == 16;
             if !(pair || credentials || process) {
@@ -96,6 +142,12 @@ impl Forks {
                 increment(&mut self.credentials);
             } else {
                 increment(&mut self.children);
+                if leader {
+                    increment(&mut self.leader_children);
+                    if info {
+                        increment(&mut self.leader_after_info);
+                    }
+                }
                 if info {
                     increment(&mut self.after_info);
                 }
@@ -118,6 +170,20 @@ impl Forks {
             }
         } else if errno != 0 {
             self.setup_failure.first(number, errno);
+            if number == 13 && errno == 22 {
+                let reason = match args[0] {
+                    _ if args[3] != 8 => 4,
+                    9 if args[1] != 0 => 1,
+                    19 if args[1] != 0 => 2,
+                    value if value as u32 as u64 != value && (1..=64).contains(&(value as u32)) => 8,
+                    _ => 16,
+                };
+                self.signals |= reason;
+                if reason <= 2 {
+                    return;
+                }
+            }
+            self.other_setup.first(number, errno);
         } else if process {
             increment(&mut self.descendants);
         } else if number == 231 {
@@ -131,6 +197,11 @@ impl Forks {
             self.descendants, self.accepted, self.rejected, self.exits,
             self.accepted_roles, self.rejected_roles, self.owner_failure.number,
             self.owner_failure.errno, self.setup_failure.number, self.setup_failure.errno,
-            self.exec_errno)
+            self.exec_errno)?;
+        write!(f, "/{}/{}/{}/{}/{}/{}/{}/{}/{}/{}/{}",
+            self.leader_children, self.leader_after_info, self.leader_threads_after_info,
+            self.signals, self.other_setup.number, self.other_setup.errno,
+            self.other_accepted, self.other_rejected, self.self_accepted,
+            self.self_rejected, self.other_errno)
     }
 }

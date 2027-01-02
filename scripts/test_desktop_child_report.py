@@ -8,6 +8,41 @@ TOTAL = "usb-child-summary: pid=3 children=1 threads=3 overflow=0\n"
 
 
 class ChildReport(unittest.TestCase):
+    def test_primary_creator_and_repeat_exec_are_checked_separately(self):
+        base = ("usb-loading: pid=2 turns=0 calls=17 timers=2 unsupported=0 children=0 clients=0"
+                " protocol=0 commits=0 read=0 mapped=0 phase=1 free_bytes=32 free_blocks=2 used_frames=3"
+                " origin=2/3/1 waits=3/1/0/1/0/1/0/0/0/0/0/0/1 seen=9 leader=5"
+                " recent=2/202/0/1,1/232/0/1 errors=1/257/2/2 files=1/3/7")
+        earlier = [0, 0, 1, 0, 0, 0, 1, 0, 0, 2, 0, 0, 0, 13, 22, 0]
+        more = [1, 0, 0, 3, 72, 9, 64, 17, 64, 16, 2]
+
+        def row(extra, turn=0):
+            fields = "/".join(map(str, earlier + extra))
+            return base.replace("turns=0", f"turns={turn}") + f" forks={fields} assets=1/1/128/0/0"
+
+        job = dict(pid=2, mapping_ms=0)
+        report.startup(row(more), job)
+        launch = job["startup"][0]["activity"]["primary"]["process_launch"]
+        self.assertEqual(launch["leader_children"], 1)
+        self.assertEqual(launch["other_setup_failure"], dict(number=72, errno=9))
+        self.assertEqual(launch["rejected_signal_actions"], ["kill", "stop"])
+        self.assertEqual(launch["after_self_link_rejected"], ["crash_reporter"])
+        self.assertEqual(launch["other_rejected_roles"], ["unclassified", "crash_reporter"])
+        for index, value in ((0, 2), (1, 1), (2, 1), (3, 0), (3, 32), (4, 513), (4, 59),
+                             (5, 0), (6, 1), (7, 1), (8, 1), (9, 4), (10, 0)):
+            changed = more.copy()
+            changed[index] = value
+            with self.subTest(index=index, value=value), self.assertRaises(ValueError):
+                report.startup(row(changed), dict(pid=2, mapping_ms=0))
+        for index, value in ((0, 0), (3, 1), (4, 73), (5, 10), (8, 0), (9, 0), (10, 14)):
+            changed = more.copy()
+            changed[index] = value
+            with self.subTest(index=index, value=value), self.assertRaises(ValueError):
+                report.startup(row(changed, 1), job)
+        with self.assertRaises(ValueError):
+            report.startup(row([], 1), job)
+        report.startup(row(more, 1), job)
+
     def test_post_archive_process_launch_is_bounded_and_preserves_first_errors(self):
         base = ("usb-loading: pid=2 turns=0 calls=17 timers=2 unsupported=0 children=0 clients=0"
                 " protocol=0 commits=0 read=0 mapped=0 phase=1 free_bytes=32 free_blocks=2 used_frames=3"

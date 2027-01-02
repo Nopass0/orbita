@@ -45,6 +45,9 @@ impl core::fmt::Display for Consumed {
 #[cfg(all(feature = "source-outcome", not(feature = "tools")))]
 #[derive(Default)]
 pub(in crate::runtime) struct Request {
+    #[cfg(all(feature = "source-key-proof", feature = "source-origin",
+              not(any(feature = "tools", target_os = "orbita"))))]
+    pub(in crate::runtime) loaded_self_link: bool,
     target: u8,
     pub(super) consumed: Option<Consumed>,
 }

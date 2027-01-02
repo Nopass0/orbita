@@ -336,7 +336,7 @@ def services(value, fields, prior):
 
 def parse(value, calls):
     """The selected group can be a child. The histories always describe the original group."""
-    if len(value) > 710:
+    if len(value) > 754:
         raise ValueError("oversized startup history")
     head, fields = value.split(" waits=")
     groups, peers, runnable = _values(head)
