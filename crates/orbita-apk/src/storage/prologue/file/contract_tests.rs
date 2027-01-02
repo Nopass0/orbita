@@ -772,7 +772,14 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert_eq!(binding.strategy,12751);
         assert_eq!(binding.strategy_name,"getPathStrategy");
         assert_eq!(initial.create_id(),12757);
-        assert_eq!(full.code().len()-6561,39120+2573);
+        assert_eq!(full.code().len()-6561,39120+2573+850);
+        let settings=&body.settings;
+        assert_eq!((settings.units,body.holder()?.ops.len(),settings.fields.len(),settings.text.len()),(71,39,11,5));
+        assert_eq!((settings.open,settings.query,settings.open_site,settings.query_site),(105,148,27,32));
+        assert!(settings.allows(9492,0,1,2,1));
+        assert!(!settings.allows(9492,0,1,1,1));
+        assert!(!settings.allows(9492,0,1,2,2));
+        assert!(!settings.allows(9446,0,1,2,1));
         let setup=&body.setup;
         assert_eq!((setup.receiver,setup.context,setup.getter,setup.parent),(774,771,9425,41));
         assert_eq!((setup.flag,setup.site,setup.unit,setup.initializer),(802,7,13,9492));

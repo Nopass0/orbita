@@ -9,6 +9,8 @@ mod callback;
 mod cursor;
 #[path = "create_references.rs"]
 mod references;
+#[path = "create_settings.rs"]
+mod settings_link;
 #[cfg(all(test, any(unix, windows)))]
 #[path = "create_inherited_tests.rs"]
 pub(super) mod tests;
@@ -93,6 +95,7 @@ pub(crate) struct Inherited {
     pub units: usize,
     end: usize,
     pub setup: Setup,
+    pub settings: settings_link::Preferences,
     pub methods: Vec<Option<Method>>,
     regions: [Region; 4],
     edges: early::Edges,
@@ -146,6 +149,10 @@ impl Inherited {
                         (m.name.as_str(), m.signature.as_str()),
                         ("getApplicationContext", "()Landroid/content/Context;")
                             | ("getCacheDir", "()Ljava/io/File;")
+                            | (
+                                "getSharedPreferences",
+                                "(Ljava/lang/String;I)Landroid/content/SharedPreferences;"
+                            )
                     )
                 })
             })
@@ -180,6 +187,7 @@ impl Inherited {
         if bindings.iter().any(|b| at < b.end && b.offset < end) {
             return Err(Bad);
         }
+        let (settings, holder) = c.settings(&setup, (at, end), bindings)?;
         let method = usize::from(method.id);
         let mut edges = early::Edges::default();
         edges.trace_handlers(method, &c.ops, &regions.map(|r| r.handler))?;
@@ -196,7 +204,8 @@ impl Inherited {
             units,
             end,
             setup,
-            methods: vec![Some(body)],
+            settings,
+            methods: vec![Some(body), Some(holder)],
             regions,
             edges,
             names: c.names,
@@ -211,6 +220,9 @@ impl Inherited {
     pub(crate) fn allows(&self, entry: usize, site: usize, cost: usize, writes: u64) -> bool {
         self.edges.allows(self.method, entry, site, cost, writes)
     }
+    pub(crate) fn holder(&self) -> Result<&Method> {
+        self.methods.get(1).and_then(Option::as_ref).ok_or(Bad)
+    }
     pub(crate) fn settings_owner(&self) -> Result<&str> {
         self.names
             .owners
@@ -222,6 +234,11 @@ impl Inherited {
         if self.method != id
             || self.at + 16 + self.units * 2 >= self.end
             || self.body()?.ops.is_empty()
+            || self.holder()?.ops.is_empty()
+            || self.settings.units == 0
+            || self.settings.open == self.settings.query
+            || self.settings.open_site >= self.settings.query_site
+            || self.settings.query_site >= self.holder()?.ops.len()
             || self.names.imports.get(&self.loader.method) != Some(&self.loader)
             || self.names.imports.get(&self.native.method) != Some(&self.native)
             || self.loader.kind != Dispatch::Static
@@ -237,6 +254,9 @@ impl Inherited {
         for external in [
             APPLICATION,
             CONTEXT,
+            settings_link::VERSION,
+            settings_link::STORE,
+            "Ljava/lang/Object;",
             BUILDER,
             MANAGER,
             INFO,

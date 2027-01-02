@@ -4,6 +4,8 @@
 //! is supplied to the caller.
 use super::*;
 use crate::dex::bootstrap::Inherited;
+#[path = "opening_settings.rs"]
+mod settings;
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 enum Progress {
@@ -20,14 +22,20 @@ enum Progress {
 #[derive(Default)]
 pub(super) struct Opening {
     state: Progress,
-    pub(super) calls: usize,
+    calls: usize,
     steps: usize,
     last: Option<usize>,
     waiting: Option<u16>,
     providers: usize,
+    settings: Option<settings::Initialization>,
 }
 
 impl Opening {
+    pub(super) fn total_calls(&self) -> Result<usize> {
+        self.calls
+            .checked_add(self.settings.as_ref().ok_or(Bad)?.calls)
+            .ok_or(Bad)
+    }
     fn advance(&mut self, from: Progress, to: Progress) -> Result<()> {
         if self.state != from {
             return Err(Bad);
@@ -47,12 +55,13 @@ impl Opening {
         {
             return Err(Bad);
         }
-        Ok(())
+        self.settings.as_ref().ok_or(Bad)?.validate(body)
     }
     pub(super) fn report(&self, body: &Inherited, out: &mut dyn core::fmt::Write) -> Result<()> {
         let setup = &body.setup;
-        writeln!(out,"APK prologue Application entered=1/{} calls={} steps={} completed=false providers={} receiver={} context={} getter={} super={} field={} unit={} waiting=1/{} {}-><clinit>()V",
-            body.method,self.calls,self.steps,self.providers,setup.receiver,setup.context,setup.getter,setup.parent,setup.flag,setup.unit,self.waiting.ok_or(Bad)?,body.settings_owner()?.escape_default()).map_err(|_|Bad)
+        writeln!(out,"APK prologue Application entered=1/{} calls={} steps={} completed=false providers={} receiver={} context={} getter={} super={} field={} unit={} initializing=1/{} {}-><clinit>()V",
+            body.method,self.calls,self.steps,self.providers,setup.receiver,setup.context,setup.getter,setup.parent,setup.flag,setup.unit,self.waiting.ok_or(Bad)?,body.settings_owner()?.escape_default()).map_err(|_|Bad)?;
+        self.settings.as_ref().ok_or(Bad)?.report(body, out)
     }
 }
 
@@ -192,6 +201,7 @@ impl Event<'_> {
                         .primary_class(body.settings_owner()?, usize::from(setup.owner))?;
                     run.advance(Progress::Super, Progress::Waiting)?;
                     run.waiting = Some(setup.initializer);
+                    run.settings = Some(self.begin_settings(body, slot, callback.owner_type)?);
                     run.validate(body, count)?;
                     if self.phase != Phase::SuperCreated {
                         return Err(Bad);
@@ -200,7 +210,7 @@ impl Event<'_> {
                     return Ok(Some(StreamStop::ApplicationEntered {
                         providers: count,
                         method: body.method,
-                        pending: usize::from(setup.initializer),
+                        pending: usize::from(body.settings.open),
                     }));
                 }
                 _ => return Err(Error::Framework),

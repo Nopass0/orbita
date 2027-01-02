@@ -101,6 +101,43 @@ pub(in crate::dex::read::api::directory::bootstrap) fn check(
         assert!(check(&bytes), "accepted altered code unit {pc}");
         bytes[at..at + 2].copy_from_slice(original);
     }
+    let settings = index
+        .class(body.settings_owner().unwrap())
+        .unwrap()
+        .unwrap();
+    let at = settings
+        .method("<clinit>", "()V")
+        .unwrap()
+        .code_offset
+        .unwrap();
+    let code_at = at + 16;
+    // The delegated method is also closed over both branches of the
+    // initializer. Changing a field, class import, context, mode, invoke
+    // receiver or an otherwise skipped query must invalidate the link.
+    for (pc, word) in [
+        (2, 806u16),
+        (12, 802),
+        (35, 802),
+        (43, 774),
+        (44, 0x0139),
+        (47, 806),
+        (50, 0x3072),
+        (51, 148),
+        (52, 0x0031),
+        (53, 0x010a),
+        (60, 0x306e),
+        (61, 105),
+        (62, 0x0340),
+        (63, 0x030c),
+        (69, 771),
+        (70, 0x000f),
+    ] {
+        let offset = code_at + pc * 2;
+        let original = &unit.d.0[offset..offset + 2];
+        bytes[offset..offset + 2].copy_from_slice(&word.to_le_bytes());
+        assert!(check(&bytes), "accepted changed settings word {pc}");
+        bytes[offset..offset + 2].copy_from_slice(original);
+    }
     let tries = code + 2 * body.units.next_multiple_of(2);
     for at in [
         tries - 2,
