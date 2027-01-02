@@ -76,5 +76,63 @@ class WindowsSystemTests(unittest.TestCase):
             check_process(SINGLE + EXIT, cpus=1, short=False, complete=False)
 
 
+class MessageChoiceTests(unittest.TestCase):
+    def test_all_button_combinations_for_both_abis(self):
+        for template, cpus, short in [(WIN64, 4, False), (WIN32, 1, True)]:
+            for label, answers, show in [
+                ("yes-retry", b"Answers 6 / 4  checks 2", True),
+                ("yes-cancel", b"Answers 6 / 2  checks 1", True),
+                ("no-retry", b"Answers 7 / 4  checks 2", False),
+                ("no-cancel", b"Answers 7 / 2  checks 1", False),
+            ]:
+                with self.subTest(label=label, short=short):
+                    lines = template.splitlines()
+                    lines[3:5] = [answers] + (lines[3:5] if show else [])
+                    data = b"\n".join(lines)
+                    check_output(data, cpus=cpus, short=short, questions=label)
+                    for wrong in [template, data.replace(answers, b"Answers 1 / 2  checks 1")]:
+                        with self.assertRaises(RuntimeError):
+                            check_output(wrong, cpus=cpus, short=short, questions=label)
+                    for other in SYSTEM["BUTTONS"]:
+                        if other != label:
+                            with self.assertRaises(RuntimeError):
+                                check_output(data, cpus=cpus, short=short, questions=other)
+
+    def dialogs(self, short):
+        segments = []
+        for calls in [6, 7, 11]:
+            prefix = SHORT.replace("imports=9 calls=9", f"imports=11 calls={calls}") if short else ""
+            if calls < 11:
+                line = f"native: Windows dialog parked pid=5 calls={calls} saved_bytes=12288\n"
+            else:
+                line = EXIT.replace("calls=9", "calls=11")
+            if calls > 6:
+                prefix = f"native: Windows dialog resumed pid=5 calls={6 if calls == 7 else 7}\n" + prefix
+            segments.append(prefix + line)
+        return segments
+
+    def test_each_park_and_resume_matches_one_native_caller(self):
+        for short in [False, True]:
+            for stage in [1, 2, 3]:
+                log = SINGLE + "".join(self.dialogs(short)[:stage])
+                self.assertEqual(check_process(log, cpus=1, short=short,
+                                               complete=stage == 3, stage=stage), 5)
+                for other in [1, 2, 3]:
+                    if other != stage:
+                        with self.assertRaises(RuntimeError):
+                            check_process(log, cpus=1, short=short, complete=other == 3, stage=other)
+
+    def test_missing_pages_wrong_task_and_changed_calls_fail(self):
+        for short in [False, True]:
+            parts = self.dialogs(short)
+            good = "".join(parts)
+            for bad in [good.replace("12288", "8192"), good + EXIT,
+                        good.replace("pid=5", "pid=6", 1), good.replace("calls=7", "calls=6"),
+                        good.replace("unknown=0", "unknown=1"), good.replace("exit=0", "exit=24"),
+                        "".join(self.dialogs(not short)), parts[0] + parts[2]]:
+                with self.subTest(short=short, events=bad), self.assertRaises(RuntimeError):
+                    check_process(SINGLE + bad, cpus=1, short=short, complete=True, stage=3)
+
+
 if __name__ == "__main__":
     unittest.main()

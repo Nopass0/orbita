@@ -22,6 +22,10 @@ API void *__stdcall GetStdHandle(Dword);
 API int __stdcall WriteFile(void *, const void *, Dword, Dword *, void *);
 API __declspec(noreturn) void __stdcall ExitProcess(Dword);
 void __cpuid(int registers[4], int function);
+#ifdef REPORT_QUESTIONS
+API int __stdcall MessageBoxA(void *, const char *, const char *, Dword);
+API int __stdcall MessageBoxW(void *, const Short *, const Short *, Dword);
+#endif
 
 static char text[384];
 static Dword length;
@@ -71,6 +75,28 @@ void mainCRTStartup(void) {
     p[0] = 17;
     p[current.page] = 19;
     if (p[0] != 17 || p[current.page] != 19) ExitProcess(17);
+#ifdef REPORT_QUESTIONS
+    // Two real USER32 calls. Leave both private pages and the report in
+    // the original process's pages until the user answers each question.
+    int detail = MessageBoxA(0, "Показать адреса памяти?", "Отчёт о системе", 0x24);
+    if (detail != 6 && detail != 7) ExitProcess(20);
+    if (p[0] != 17 || p[current.page] != 19) ExitProcess(21);
+    p[0] = (unsigned char)detail;
+    p[current.page] = (unsigned char)(detail + 42);
+    const Short *prompt = detail == 6
+        ? L"Выбран полный отчёт.\nПовторить проверку памяти?"
+        : L"Выбран краткий отчёт.\nПовторить проверку памяти?";
+    int again = MessageBoxW(0, prompt, L"Отчёт о системе", 0x45);
+    if (again != 4 && again != 2) ExitProcess(22);
+    if (p[0] != detail || p[current.page] != detail + 42) ExitProcess(23);
+    Dword checks = 1;
+    if (again == 4) {
+        p[0] = 73;
+        p[current.page] = 79;
+        if (p[0] != 73 || p[current.page] != 79) ExitProcess(24);
+        ++checks;
+    }
+#endif
     Word base = (Word)p;
     if (!VirtualFree((void *)p, 0, 0x8000)) ExitProcess(18);
 
@@ -83,9 +109,17 @@ void mainCRTStartup(void) {
     field(" / ", native.type, 10);
     field("\nPage ", current.page, 10);
     field("  granularity ", current.granularity, 10);
-    field("\nFirst 0x", current.first, 16);
-    field("  last 0x", current.last, 16);
-    field("\nVirtualAlloc 0x", base, 16);
+#ifdef REPORT_QUESTIONS
+    field("\nAnswers ", (Dword)detail, 10);
+    field(" / ", (Dword)again, 10);
+    field("  checks ", checks, 10);
+    if (detail == 6)
+#endif
+    {
+        field("\nFirst 0x", current.first, 16);
+        field("  last 0x", current.last, 16);
+        field("\nVirtualAlloc 0x", base, 16);
+    }
     field("\nCPUID 0x", (Dword)registers[0], 16);
     field("  family ", current.family, 10);
     field("  revision 0x", current.revision, 16);
