@@ -24,6 +24,7 @@ const MANAGER: &str = "Landroid/content/pm/PackageManager;";
 const INFO: &str = "Landroid/content/pm/PackageInfo;";
 const HANDLER: &str = "Landroid/os/Handler;";
 const CLOCK: &str = "Landroid/os/SystemClock;";
+const SYSTEM: &str = "Ljava/lang/System;";
 const FILE: &str = "Ljava/io/File;";
 const FAILURE: &str = "Ljava/lang/RuntimeException;";
 const EXCEPTION: &str = "Ljava/lang/Exception;";
@@ -42,6 +43,8 @@ enum Dispatch {
     Virtual(u16),
     ExternalTask(u16),
     ExternalPost(u16),
+    ExternalFactory(u16),
+    ExternalFormat(u16),
     Native,
     Interface(u16),
 }
@@ -212,7 +215,11 @@ impl Inherited {
         if c.pc != units {
             return Err(Bad);
         }
-        let (end, regions) = c.regions(at + 16 + units * 2, ranges)?;
+        let (end, regions) = c.regions(
+            at + 16 + units * 2,
+            ranges,
+            [None, Some(EXCEPTION), Some(LINK_ERROR), Some(EXCEPTION)],
+        )?;
         if bindings.iter().any(|b| at < b.end && b.offset < end) {
             return Err(Bad);
         }

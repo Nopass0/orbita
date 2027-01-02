@@ -63,11 +63,15 @@ impl Opening {
             .ok_or(Bad)?
             .checked_add(self.forwarded.as_ref().map_or(0, |f| f.calls))
             .ok_or(Bad)?
-            .checked_add(self.construction.as_ref().map_or(0, |s| s.calls))
+            .checked_add(
+                self.construction
+                    .as_ref()
+                    .map_or(Ok(0), |s| s.total_calls())?,
+            )
             .ok_or(Bad)
     }
     pub(super) fn entered(&self) -> usize {
-        3 + 2 * usize::from(self.forwarded.is_some()) + 2 * usize::from(self.construction.is_some())
+        3 + 2 * usize::from(self.forwarded.is_some()) + 3 * usize::from(self.construction.is_some())
     }
     fn pending(&self, body: &Inherited) -> Result<usize> {
         match (&self.forwarded, &self.construction, body.delivery.bound) {

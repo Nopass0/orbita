@@ -273,6 +273,83 @@ pub(in crate::dex::read::api::directory::bootstrap) fn check(
             }
         }
     }
+    let init = log
+        .methods
+        .iter()
+        .find(|m| m.id == 9916)
+        .unwrap()
+        .code_offset
+        .unwrap()
+        + 16;
+    for (pc, word) in [
+        (0, 0x071au16),
+        (4, 0x6255),
+        (5, 955),
+        (7, 2),
+        (8, 0x000f),
+        (10, 220),
+        (14, 12854),
+        (15, 0x0032),
+        (16, 0x000a),
+        (18, 961),
+        (20, 220),
+        (24, 12854),
+        (28, 958),
+        (30, 345),
+        (32, 0x060b),
+        (34, 12856),
+        (35, 0x0332),
+        (38, 9910),
+        (42, 2),
+        (43, 0x000f),
+        (45, 923),
+        (50, 4),
+        (58, 0x0025),
+        (65, 0x0434),
+        (67, 971),
+        (91, 956),
+        (92, 0x0428),
+        (93, 0x020d),
+        (95, 345),
+        (98, 2297),
+        (102, 9889),
+        (105, 969),
+        (107, 971),
+        (109, 345),
+        (114, 971),
+        (117, 0x0034),
+        (122, 0x0043),
+        (124, 972),
+        (138, 0x0015),
+        (144, 345),
+        (147, 972),
+        (149, 345),
+        (154, 956),
+        (159, 0x0622),
+        (164, 969),
+        (187, 969),
+        (191, 0x0428),
+        (192, 0x010d),
+        (195, 1),
+        (196, 0x0012),
+        (198, 957),
+        (199, 0x000f),
+    ] {
+        let at = init + 2 * pc;
+        let old = &unit.d.0[at..at + 2];
+        bytes[at..at + 2].copy_from_slice(&word.to_le_bytes());
+        assert!(
+            check(&bytes),
+            "accepted changed log initialization word {pc}"
+        );
+        bytes[at..at + 2].copy_from_slice(old);
+    }
+    for i in 0..26 {
+        let at = init + 2 * 200 + i;
+        bytes[at] ^= 1;
+        assert!(check(&bytes), "accepted changed log handler byte {i}");
+        bytes[at] ^= 1;
+    }
     let start = log.method("<clinit>", "()V").unwrap().code_offset.unwrap() + 16;
     for (pc, word) in [
         (0, 0x2012u16),

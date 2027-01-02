@@ -1,11 +1,15 @@
-//! A primary method_id for a one-string Runnable constructor or a queue
-//! method is not a definition. While each secondary DEX is still borrowed,
+//! Primary DEX references to task, queue and format operations require
+//! separate definitions. While each secondary DEX is still borrowed,
 //! retain only matching public declarations. No bytecode survives here.
 use super::*;
 
 const TASK: &str = "Ljava/lang/Runnable;";
 const CONSTRUCT: &str = "(Ljava/lang/String;)V";
 const POST: &str = "(Ljava/lang/Runnable;)Z";
+const FORMAT: &str = "(J)Ljava/lang/String;";
+const PREPARE: &str = "(Ljava/lang/String;Ljava/util/Locale;)";
+const LOCALE: &str = "Ljava/util/Locale;";
+const THREAD: &str = "Ljava/lang/Thread;";
 const LIMIT: usize = 128;
 const WORK: usize = 512 * 1024;
 
@@ -13,23 +17,33 @@ const WORK: usize = 512 * 1024;
 enum Kind {
     Task,
     Post,
+    Prepare,
+    Format,
 }
 impl Kind {
-    fn of(name: &str, descriptor: &str) -> Option<Self> {
+    fn of(owner: &str, name: &str, descriptor: &str) -> Option<Self> {
         match (name, descriptor) {
             ("<init>", CONSTRUCT) => Some(Self::Task),
             (_, POST) if valid_identifier(name) => Some(Self::Post),
+            (_, FORMAT) if valid_identifier(name) => Some(Self::Format),
+            (_, sig) if valid_identifier(name) && sig.strip_prefix(PREPARE) == Some(owner) => {
+                Some(Self::Prepare)
+            }
             _ => None,
         }
     }
-    fn signature(self) -> &'static str {
-        match self {
+    fn accepts(self, class: &DexClass, name: &str) -> Option<u16> {
+        let owned;
+        let signature = match self {
             Self::Task => CONSTRUCT,
             Self::Post => POST,
-        }
-    }
-    fn accepts(self, class: &DexClass, name: &str) -> Option<u16> {
-        let m = class.method(name, self.signature())?;
+            Self::Format => FORMAT,
+            Self::Prepare => {
+                owned = alloc::format!("{PREPARE}{}", class.descriptor);
+                &owned
+            }
+        };
+        let m = class.method(name, signature)?;
         if m.code_offset.is_none()
             || m.code_units == 0
             || class.access & 1 == 0
@@ -39,7 +53,8 @@ impl Kind {
         }
         match self {
             Self::Task
-                if class.interfaces.iter().any(|s| s == TASK)
+                if (class.interfaces.iter().any(|s| s == TASK)
+                    || class.parent.as_deref() == Some(THREAD))
                     && m.direct
                     && matches!(m.access, 0x10001 | 0x11001)
                     && class.method("run", "()V").is_some_and(|f| {
@@ -51,7 +66,8 @@ impl Kind {
             {
                 Some(m.id)
             }
-            Self::Post if !m.direct && matches!(m.access, 1 | 0x11) => Some(m.id),
+            Self::Post | Self::Format if !m.direct && matches!(m.access, 1 | 0x11) => Some(m.id),
+            Self::Prepare if m.direct && matches!(m.access, 9 | 0x19) => Some(m.id),
             _ => None,
         }
     }
@@ -77,21 +93,29 @@ impl Imports {
         if symbols.protos.count > 8192 || symbols.methods.count > 16384 {
             return Err(Error::Limit);
         }
-        // Most prototypes have no single reference parameter. Resolve the
+        // Most prototypes cannot match any of these calls. Resolve the
         // full name and shorty only after this inexpensive table filter.
         let mut selected = alloc::vec![false;symbols.protos.count];
         for (index, keep) in selected.iter_mut().enumerate() {
             let at = symbols.protos.at(index)?;
             let list = d.word(at + 8)?;
-            if list == 0 || d.word(list)? != 1 {
+            if list == 0 || !matches!(d.word(list)?, 1 | 2) {
                 continue;
             }
             let result = symbols.ty(d.word(at + 4)?)?;
             let argument = symbols.ty(d.u16(list + 4)?)?;
-            *keep = matches!(
-                (result.as_str(), argument.as_str()),
-                ("V", STRING) | ("Z", TASK)
-            );
+            *keep = match d.word(list)? {
+                1 => matches!(
+                    (result.as_str(), argument.as_str()),
+                    ("V", STRING) | ("Z", TASK) | (STRING, "J")
+                ),
+                2 => {
+                    argument == STRING
+                        && valid_class(&result)
+                        && symbols.ty(d.u16(list + 6)?)? == LOCALE
+                }
+                _ => false,
+            };
         }
         let mut wanted = BTreeMap::<String, Vec<Reference>>::new();
         let mut count = 0;
@@ -101,11 +125,11 @@ impl Imports {
                 continue;
             }
             let (name, proto) = symbols.signature(row)?;
-            let Some(kind) = Kind::of(&name, &proto.descriptor) else {
-                continue;
-            };
             let source_type = d.u16(row)? as u16;
             let owner = symbols.ty(usize::from(source_type))?;
+            let Some(kind) = Kind::of(&owner, &name, &proto.descriptor) else {
+                continue;
+            };
             if !valid_class(&owner) || !inheritance::app_namespace(&owner[1..owner.len() - 1], '/')
             {
                 continue;
@@ -174,7 +198,7 @@ impl Imports {
         name: &str,
         descriptor: &str,
     ) -> Result<(u16, u16, u16)> {
-        let kind = Kind::of(name, descriptor).ok_or(Bad)?;
+        let kind = Kind::of(owner, name, descriptor).ok_or(Bad)?;
         self.wanted
             .get(owner)
             .ok_or(Bad)?
@@ -201,7 +225,7 @@ impl SignedClassPath {
         let def = directory.get(owner).ok_or(Bad)?;
         if target.0 <= 1
             || (def.file, def.ty) != (target.0, target.1)
-            || [TASK, STRING, OBJECT, "Ljava/lang/Thread;"]
+            || [TASK, STRING, OBJECT, THREAD, LOCALE]
                 .iter()
                 .any(|s| directory.get(s).is_some())
         {

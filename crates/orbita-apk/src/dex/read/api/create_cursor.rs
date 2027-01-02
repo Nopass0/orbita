@@ -118,11 +118,12 @@ impl Cursor<'_, '_> {
 
     // The encoded handler list may use a different order from the try items.
     // Each offset has to refer to a distinct handler boundary within it.
-    pub(super) fn regions(
+    pub(super) fn regions<const N: usize>(
         &self,
         mut at: usize,
-        ranges: [(Point, Point, Point); 4],
-    ) -> Result<(usize, [Region; 4])> {
+        ranges: [(Point, Point, Point); N],
+        kinds: [Option<&'static str>; N],
+    ) -> Result<(usize, [Region; N])> {
         let d = &self.unit.d;
         if at & 3 != 0 {
             if d.u16(at)? != 0 {
@@ -130,13 +131,13 @@ impl Cursor<'_, '_> {
             }
             at += 2;
         }
-        let start = at + 32;
+        let start = at + N * 8;
         let mut p = start;
-        if d.leb(&mut p)? != 4 {
+        if d.leb(&mut p)? != N {
             return Err(Bad);
         }
         let mut handlers = BTreeMap::new();
-        for _ in 0..4 {
+        for _ in 0..N {
             let offset = p - start;
             // Only +1 (one typed catch) and 0 (a catch-all) are
             // admissible signed LEB128 sizes and both fit one byte.
@@ -150,7 +151,6 @@ impl Cursor<'_, '_> {
             let address = d.leb(&mut p)?;
             handlers.insert(offset, (kind, address));
         }
-        let kinds = [None, Some(EXCEPTION), Some(LINK_ERROR), Some(EXCEPTION)];
         let mut result = Vec::new();
         for (n, (first, limit, handler)) in ranges.into_iter().enumerate() {
             let row = at + 8 * n;

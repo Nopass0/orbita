@@ -2,6 +2,8 @@
 //! An unsupported callee unwinds the event and releases the monitor without
 //! publishing the unfinished object or manufacturing a Java return.
 use super::*;
+#[path = "opening_log_init.rs"]
+mod initialization;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 struct Held<'a>(&'a AtomicBool);
@@ -30,8 +32,14 @@ pub(super) struct Construction {
     writes: Vec<u16>,
     flag: Option<u16>,
     pending: Option<usize>,
+    configured: Option<initialization::Progress>,
 }
 impl Construction {
+    pub(super) fn total_calls(&self) -> Result<usize> {
+        self.calls
+            .checked_add(self.configured.as_ref().ok_or(Bad)?.calls)
+            .ok_or(Bad)
+    }
     pub(super) fn validate(&self, body: &Inherited) -> Result<usize> {
         let d = &body.delivery;
         let link = &d.singleton;
@@ -47,12 +55,13 @@ impl Construction {
         {
             return Err(Bad);
         }
-        self.pending.ok_or(Bad)
+        self.configured.as_ref().ok_or(Bad)?.validate(body)
     }
     pub(super) fn report(&self, body: &Inherited, out: &mut dyn core::fmt::Write) -> Result<()> {
-        writeln!(out,"APK prologue singleton entered=1/{} field={} reads={} ctor=1/{} base={} stores={} flag={} calls={} steps={} waiting=1/{}",
+        writeln!(out,"APK prologue singleton entered=1/{} field={} reads={} ctor=1/{} base={} stores={} flag={} calls={} steps={} target=1/{}",
             body.delivery.getter,body.logging.instance,self.reads,self.constructor.ok_or(Bad)?,self.base.ok_or(Bad)?,self.writes.len(),
-            self.flag.ok_or(Bad)?,self.calls,self.steps,self.validate(body)?).map_err(|_|Bad)
+            self.flag.ok_or(Bad)?,self.calls,self.steps,self.pending.ok_or(Bad)?).map_err(|_|Bad)?;
+        self.configured.as_ref().ok_or(Bad)?.report(body, out)
     }
     fn step(&mut self, event: &mut Event<'_>, active: &mut linked::Active<'_>) -> Result<Op> {
         let (op, cost) = active.step(event)?;
@@ -196,6 +205,10 @@ impl Event<'_> {
                 _ => return Err(Bad),
             }
         }
+        if held.is_none() || !log.lock.load(Ordering::Acquire) {
+            return Err(Bad);
+        }
+        result.configured = Some(self.configure_log(body, app, receiver)?);
         result.validate(body)?;
         drop(held.ok_or(Bad)?);
         log.validate(body)?;

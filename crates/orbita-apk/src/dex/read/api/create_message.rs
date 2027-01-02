@@ -1,7 +1,9 @@
 //! Verify both branches of a guarded String log call and the initializer
-//! it delegates to. Publication waits for the two secondary declarations.
+//! it delegates to. Publication waits for every secondary declaration.
 use super::*;
 
+#[path = "create_log_init.rs"]
+mod configure;
 #[path = "create_singleton.rs"]
 mod singleton;
 
@@ -10,6 +12,7 @@ enum Form {
     Static,
     Guarded,
     Constructor,
+    Initialize,
 }
 
 type Definition = (u16, u16, u16);
@@ -38,6 +41,7 @@ pub(crate) struct Delivery {
     pub platform: usize,
     pub writer: u16,
     pub singleton: singleton::Link,
+    pub configure: configure::Link,
     pub queue: u16,
     pub units: [usize; 2],
     pub bound: Option<[Definition; 2]>,
@@ -74,10 +78,13 @@ impl Inherited {
         loader: &SignedClassPath,
     ) -> Result<()> {
         let delivery = &mut self.delivery;
-        if self.methods.len() != 3 || delivery.staged.len() != 4 || delivery.bound.is_some() {
+        if self.methods.len() != 3 || delivery.staged.len() != 5 || delivery.bound.is_some() {
             return Err(Bad);
         }
-        if let Ok(definitions) = delivery.resolve(loader) {
+        if let Ok(definitions) = delivery.resolve(loader)
+            && let Ok(targets) = delivery.configure.resolve(loader)
+        {
+            delivery.configure.bound = Some(targets);
             delivery.bound = Some(definitions);
             self.methods.append(&mut delivery.staged);
         }
@@ -88,7 +95,8 @@ impl Inherited {
         match d.bound {
             Some(pair)
                 if d.staged.is_empty()
-                    && self.methods.len() == 7
+                    && self.methods.len() == 8
+                    && d.configure.bound == Some(d.configure.resolve(loader)?)
                     && d.resolve(loader)? == pair
                     && d.writer != d.queue
                     && d.ensure != d.getter
@@ -101,13 +109,23 @@ impl Inherited {
             {
                 Ok(())
             }
-            None if self.methods.len() == 3 && d.staged.len() == 4 => Ok(()),
+            None if self.methods.len() == 3
+                && d.staged.len() == 5
+                && d.configure.bound.is_none() =>
+            {
+                Ok(())
+            }
             _ => Err(Bad),
         }
     }
     #[cfg(all(test, any(unix, windows)))]
     pub(crate) fn verify_cross_references(&self, loader: &SignedClassPath) {
-        for import in &self.delivery.imports {
+        for import in self
+            .delivery
+            .imports
+            .iter()
+            .chain(&self.delivery.configure.imports)
+        {
             assert!(import.resolve(loader).is_ok());
             let (ty, id) = (import.source.owner, import.source.method);
             assert!(
@@ -169,16 +187,26 @@ impl<'a, 'b> Cursor<'a, 'b> {
             || regs <= params
             || d.u16(at + 2)? != params
             || d.u16(at + 4)? != outs
-            || d.u16(at + 6)? != usize::from(form == Form::Guarded)
-            || !(1..=64).contains(&units)
             || d.word(at + 12)? != units
-            || !method.direct
-            || method.access
-                != if form == Form::Constructor {
-                    0x10001
-                } else {
-                    9
+            || match form {
+                Form::Initialize => {
+                    d.u16(at + 6)? != 2
+                        || !(1..=256).contains(&units)
+                        || method.direct
+                        || !matches!(method.access, 1 | 0x11)
                 }
+                _ => {
+                    d.u16(at + 6)? != usize::from(form == Form::Guarded)
+                        || !(1..=64).contains(&units)
+                        || !method.direct
+                        || method.access
+                            != if form == Form::Constructor {
+                                0x10001
+                            } else {
+                                9
+                            }
+                }
+            }
         {
             return Err(Bad);
         }
@@ -383,7 +411,19 @@ impl<'a, 'b> Cursor<'a, 'b> {
             &mut work,
             &mut edges,
         )?;
+        let (configure, write_log) = self.configure(
+            setup,
+            logging,
+            initialize,
+            writer,
+            queue,
+            &mut forbidden,
+            bindings,
+            &mut work,
+            &mut edges,
+        )?;
         Ok(Delivery {
+            configure,
             singleton,
             ensure: usize::from(ensure.method),
             getter: usize::from(getter.method),
@@ -394,7 +434,13 @@ impl<'a, 'b> Cursor<'a, 'b> {
             units: [method.code_units, init.code_units],
             bound: None,
             imports,
-            staged: vec![Some(emit), Some(prepare), Some(fetch), Some(construct)],
+            staged: vec![
+                Some(emit),
+                Some(prepare),
+                Some(fetch),
+                Some(construct),
+                Some(write_log),
+            ],
             edges,
         })
     }

@@ -28,6 +28,7 @@ impl Event<'_> {
             d.ensure,
             d.getter,
             d.singleton.constructor,
+            d.initialize,
         ]
         .iter()
         .position(|&m| m == id)

@@ -41,6 +41,9 @@ impl Cursor<'_, '_> {
                         0x70 => name == "<init>",
                         0x71 => {
                             owner == CLOCK
+                                || (owner == SYSTEM
+                                    && member == "currentTimeMillis"
+                                    && descriptor == "()J")
                                 || (owner == PLATFORM_LOG
                                     && member == "d"
                                     && descriptor == "(Ljava/lang/String;Ljava/lang/String;)I")
@@ -72,7 +75,27 @@ impl Cursor<'_, '_> {
             {
                 return Ok(());
             }
-            ExternalTask(_) | ExternalPost(_) | Platform(..) | Inherited(..) => return Err(Bad),
+            ExternalFactory(ty)
+                if target.owner == ty
+                    && opcode == 0x71
+                    && valid_identifier(name)
+                    && descriptor.strip_prefix("(Ljava/lang/String;Ljava/util/Locale;)")
+                        == Some(class)
+                    && self.index.find(class).is_none() =>
+            {
+                return Ok(());
+            }
+            ExternalFormat(ty)
+                if target.owner == ty
+                    && opcode == 0x6e
+                    && valid_identifier(name)
+                    && descriptor == "(J)Ljava/lang/String;"
+                    && self.index.find(class).is_none() =>
+            {
+                return Ok(());
+            }
+            ExternalFormat(_) | ExternalFactory(_) | ExternalTask(_) | ExternalPost(_)
+            | Platform(..) | Inherited(..) => return Err(Bad),
             _ => {}
         }
         let same_package =
@@ -193,7 +216,7 @@ impl Cursor<'_, '_> {
         let opcode = match (owner, name) {
             (APPLICATION, "onCreate") => 0x6f,
             (_, "<init>") => 0x70,
-            (CLOCK, _) | (PLATFORM_LOG, "d") => 0x71,
+            (CLOCK, _) | (PLATFORM_LOG, "d") | (SYSTEM, "currentTimeMillis") => 0x71,
             _ => 0x6e,
         };
         self.invoke(opcode, Platform(owner, name), operands, desc)

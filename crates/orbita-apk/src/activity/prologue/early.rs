@@ -64,6 +64,11 @@ enum Object {
     Tokens(Tokens),
     Builder(String),
     #[cfg(feature = "stream-launch")]
+    Locale {
+        language: &'static str,
+        country: &'static str,
+    },
+    #[cfg(feature = "stream-launch")]
     Local {
         owner: u16,
         fields: alloc::collections::BTreeMap<u16, StaticValue>,
@@ -160,6 +165,57 @@ impl Runtime {
         Ok(receiver)
     }
 
+    #[cfg(feature = "stream-launch")]
+    pub(super) fn local_flag(
+        &mut self,
+        receiver: Value,
+        owner: u16,
+        field: u16,
+        method: usize,
+    ) -> Result<Value> {
+        let Object::Local {
+            owner: kind,
+            fields,
+            base,
+        } = self.object(receiver)?
+        else {
+            return Err(Bad);
+        };
+        if *kind != owner || *base != Some(method) {
+            return Err(Bad);
+        }
+        match fields.get(&field) {
+            Some(StaticValue::Boolean(v)) => Ok(Value::Int(i32::from(*v))),
+            _ => Err(Bad),
+        }
+    }
+    #[cfg(feature = "stream-launch")]
+    pub(super) fn locale_us(&mut self) -> Result<Value> {
+        if let Some(index) = self.objects.iter().position(|o| {
+            matches!(
+                o,
+                Object::Locale {
+                    language: "en",
+                    country: "US"
+                }
+            )
+        }) {
+            return Ok(Value::Instance(index as u8));
+        }
+        if self.objects.len() >= MAX_OBJECTS {
+            return Err(Error::Budget);
+        }
+        let index = self.objects.len() as u8;
+        self.objects.push(Object::Locale {
+            language: "en",
+            country: "US",
+        });
+        Ok(Value::Instance(index))
+    }
+    #[cfg(feature = "stream-launch")]
+    pub(super) fn literal(&mut self, text: &str) -> Result<Value> {
+        self.save(text.into())
+    }
     #[cfg(feature = "stream-launch")]
     pub(super) fn local_object(
         &mut self,
@@ -874,6 +930,14 @@ mod tests {
         assert!(r.clear_reference(object, 8, 2, 37).is_err());
         assert!(r.clear_reference(object, 8, 3, 37).is_err());
         r.clear_reference(object, 8, 1, 37).unwrap();
+        assert!(r.local_flag(other, 8, 2, 37).is_err());
+        assert!(r.local_flag(object, 8, 1, 37).is_err());
+        assert_eq!(r.local_flag(object, 8, 2, 37), Ok(Value::Int(0)));
+        let us = r.locale_us().unwrap();
+        assert_ne!(us, object);
+        assert_eq!(r.locale_us().unwrap(), us);
+        assert!(r.local_flag(us, 8, 2, 37).is_err());
+        assert!(r.generated_string(us).is_err());
     }
     #[test]
     fn native_properties_have_no_vm_identity_or_host_environment() {
