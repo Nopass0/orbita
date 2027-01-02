@@ -237,8 +237,8 @@ def summary(root, hashes, policies=POLICIES, *, scsi=False, activity=False, prom
         raise ValueError("sealed comparison requires a prompt reopen on both sides")
     if prompt and policies not in PROMPT:
         raise ValueError("prompt reopen requires matched cache and reopen kernels")
-    if activity and policies != BURST:
-        raise ValueError("activity requires paired burst profiles")
+    if activity and policies != BURST and not (policies == SHARED and stages):
+        raise ValueError("activity requires burst profiles or both verified stage profiles")
     if scsi and policies not in SCSI:
         raise ValueError("unexpected command comparison")
     if len(set(hashes.values())) != 2 or set(hashes) != set(policies):
@@ -282,8 +282,9 @@ def summary(root, hashes, policies=POLICIES, *, scsi=False, activity=False, prom
             if online:
                 values.update(times[0])
                 values.update({"reopen_" + k: v for k, v in times[1].items()})
-        if policies == SHARED and any(("guest_start" in row) != stages or "guest_work" in row
-                                      for row in report["runs"]):
+        if policies == SHARED and any(
+                ("guest_start" in row) != stages or ("guest_work" in row) != activity
+                for row in report["runs"]):
             raise ValueError("unexpected or missing verified reader stage timing")
         if stages or policies in (BURST, QUAD_WORK):
             for index, row in enumerate(report["runs"]):
@@ -400,7 +401,7 @@ def main():
     parser.add_argument("--measure-stages", action="store_true",
                         help="Require launch timings for both verified readers, including reopen")
     parser.add_argument("--measure-work", action="store_true",
-                        help="Require per-process activity in both burst kernels")
+                        help="Require per-process activity in both burst or verified stage kernels")
     parser.add_argument("--program", required=True, type=Path)
     parser.add_argument("--system", required=True, type=Path)
     args = parser.parse_args()
@@ -408,8 +409,8 @@ def main():
         parser.error("requires KVM and the original Telegram")
     if args.measure_stages and args.shared_efi is None:
         parser.error("--measure-stages requires --shared-efi")
-    if args.measure_work and args.burst_efi is None:
-        parser.error("--measure-work requires --burst-efi")
+    if args.measure_work and args.burst_efi is None and not args.measure_stages:
+        parser.error("--measure-work requires --burst-efi or --measure-stages")
     if args.burst_efi is not None:
         policies, paths = BURST, dict(cache=args.efi, burst=args.burst_efi)
     elif args.quad_work_efi is not None:

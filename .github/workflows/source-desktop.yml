@@ -403,7 +403,7 @@ jobs:
               if [[ "$RELEASE_PAIR" == files-tcp-sealed || "$RELEASE_PAIR" == files-tcp-shared ]]; then
                 stages=()
                 if [[ "$MEASURE_STAGES" == true ]]; then
-                  stages=(--features desktop-usb-profile)
+                  stages=(--features desktop-usb-work)
                   RUSTFLAGS="-D warnings" cargo desktop-usb-telegram "${stages[@]}"
                 else
                   RUSTFLAGS="-D warnings" cargo desktop-usb-telegram
@@ -790,7 +790,7 @@ jobs:
           elif [[ "$RELEASE_PAIR" == files-tcp-shared ]]; then
             policies=(sealed shared)
             kernels=(--efi target/desktop-files-tcp-sealed.efi --shared-efi target/desktop-files-tcp-shared.efi)
-            if [[ "$MEASURE_STAGES" == true ]]; then kernels+=(--measure-stages); fi
+            if [[ "$MEASURE_STAGES" == true ]]; then kernels+=(--measure-stages --measure-work); fi
           elif [[ "$RELEASE_PAIR" == files-tcp-sealed ]]; then
             policies=(recent sealed)
             kernels=(--efi target/desktop-files-tcp-recent.efi --sealed-efi target/desktop-files-tcp-sealed.efi)

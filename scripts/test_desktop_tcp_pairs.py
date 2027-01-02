@@ -278,6 +278,15 @@ class Pairs(unittest.TestCase):
                 series.summary(self.root, self.hashes, series.BURST, scsi=True)
             path.write_text(saved)
 
+    @staticmethod
+    def add_work(row):
+        work = series.tcp.work
+        activity = dict.fromkeys(work.NUMERIC, 0)
+        activity.update(pid=row["pid"], dispatch_us=1, reads=1, bytes=4096, commands=1,
+                        sectors=8, wait_ns=900, samples=dict.fromkeys(work.GROUPS, 0),
+                        top=[[9, 1]] + [[0, 0]] * 7)
+        row["guest_work"] = activity
+
     def test_activity_is_complete_per_process_and_file_wait_stays_nested(self):
         self.check_cache_control(series.BURST)
 
@@ -286,16 +295,11 @@ class Pairs(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             summary()
-        work = series.tcp.work
         for name, _, _ in series.schedule(series.BURST):
             path = self.root / name / "results.json"
             report = json.loads(path.read_text())
             for row in report["runs"]:
-                activity = dict.fromkeys(work.NUMERIC, 0)
-                activity.update(pid=row["pid"], dispatch_us=1, reads=1, bytes=4096, commands=1,
-                                sectors=8, wait_ns=900, samples=dict.fromkeys(work.GROUPS, 0),
-                                top=[[9, 1]] + [[0, 0]] * 7)
-                row["guest_work"] = activity
+                self.add_work(row)
             path.write_text(json.dumps(report))
         stats = summary()
         self.assertEqual(stats["paired_median"]["work_dispatch_us"], 0)
@@ -688,6 +692,43 @@ class Pairs(unittest.TestCase):
                         measured()
             path.write_text(original)
 
+        def detailed():
+            return series.summary(self.root, self.hashes, policies, stages=True,
+                                  activity=True, prompt=True)
+
+        with self.assertRaisesRegex(ValueError, "stage timing"):
+            detailed()
+        with self.assertRaisesRegex(ValueError, "activity"):
+            series.summary(self.root, self.hashes, policies, activity=True, prompt=True)
+        for sample, _, _ in series.schedule(policies):
+            path = self.root / sample / "results.json"
+            report = json.loads(path.read_text())
+            for row in report["runs"]:
+                self.add_work(row)
+            path.write_text(json.dumps(report))
+        for policy, median in detailed()["policy_median"].items():
+            with self.subTest(policy=policy):
+                self.assertEqual(median["work_dispatch_us"], 1)
+                self.assertEqual(median["reopen_work_wait_ns"], 900)
+                self.assertEqual(median["reopen_work_unattributed_us"], 0)
+        with self.assertRaisesRegex(ValueError, "stage timing"):
+            measured()
+        for sample, _, online in series.schedule(policies):
+            path = self.root / sample / "results.json"
+            original = path.read_text()
+            for index in range(2 if online else 1):
+                for field in ("pid", "dispatch_us", "wait_ns", None):
+                    report = json.loads(original)
+                    row = report["runs"][index]
+                    if field is None:
+                        del row["guest_work"]
+                    else:
+                        row["guest_work"][field] += 10000
+                    path.write_text(json.dumps(report))
+                    with self.subTest(sample=sample, index=index, field=field), self.assertRaises(ValueError):
+                        detailed()
+            path.write_text(original)
+
     def test_page_identity_compares_both_the_cold_owner_and_the_reopen(self):
         policies = series.PAGES
         paths = {p: self.root / p for p in policies}
@@ -895,9 +936,9 @@ class Pairs(unittest.TestCase):
         self.assertIn("policies=(cache recent)", trial)
         self.assertIn("policies=(recent sealed)", trial)
         self.assertIn("policies=(sealed shared)", trial)
-        self.assertIn("stages=(--features desktop-usb-profile)", build)
+        self.assertIn("stages=(--features desktop-usb-work)", build)
         self.assertIn('desktop-shared-block "${stages[@]}"', build)
-        self.assertIn('kernels+=(--measure-stages)', trial)
+        self.assertIn('kernels+=(--measure-stages --measure-work)', trial)
         self.assertIn("--efi target/desktop-files-tcp-sealed.efi --shared-efi target/desktop-files-tcp-shared.efi", trial)
         self.assertIn("cargo desktop-usb-telegram --features desktop-shared-block", build)
         self.assertIn("--sealed-efi target/desktop-files-tcp-sealed.efi", trial)
