@@ -10,6 +10,7 @@ import tempfile
 import discord_client as client
 import discord_client_release as release
 import upstream_apps
+from . import core
 
 
 # The same archive as discord-client.yml, including the original Linux
@@ -71,7 +72,7 @@ def validated(raw):
 
 
 def selected(files, layout):
-    if layout == "full":
+    if layout in ("full", "core"):
         return files
     if layout not in ("files", "files_crashpad"):
         raise ValueError("unsupported file comparison")
@@ -86,7 +87,7 @@ def selected(files, layout):
     return {k: v for k, v in files.items() if k in allowed}
 
 
-def append(raw, output, layout="full"):
+def append(raw, output, layout="full", *, work=None):
     # Construct a newc stream directly. Only the disposable guest kernel
     # interprets these modes. The original, separately pinned sandbox
     # helper has its normal root-owned installation mode inside Linux.
@@ -95,16 +96,16 @@ def append(raw, output, layout="full"):
     directories = set()
     serial = 0
 
-    def record(path, mode, size=0):
+    def record(path, mode, size=0, source=raw, uid=0):
         nonlocal serial
         name = str(path).encode("ascii") + b"\0"
         serial += 1
-        fields = (serial, mode, 0, 0, 1, 0, size, 0, 0, 0, 0, len(name), 0)
+        fields = (serial, mode, uid, uid, 1, 0, size, 0, 0, 0, 0, len(name), 0)
         header = b"070701" + "".join(f"{n:08x}" for n in fields).encode("ascii") + name
         output.write(header + bytes(-len(header) % 4))
         remaining = size
         while remaining:
-            chunk = raw.read(min(remaining, 1 << 20))
+            chunk = source.read(min(remaining, 1 << 20))
             if not chunk:
                 raise ValueError("short member")
             output.write(chunk)
@@ -120,6 +121,16 @@ def append(raw, output, layout="full"):
         raw.seek(offset)
         mode = 0o4755 if name == "chrome-sandbox" else 0o555 if executable and name in EXECUTABLES else 0o444
         record(path, stat.S_IFREG | mode, size)
+    if layout == "core":
+        # The temporary Linux user owns this single installed module.
+        # No vendor bytes or profile entries are materialized on the host.
+        for name, data in core.fetch(work).items():
+            path = core.DIRECTORY / name
+            for parent in reversed(path.parents):
+                if len(parent.parts) > 1 and parent not in directories:
+                    record(parent, stat.S_IFDIR | 0o700, uid=1000)
+                    directories.add(parent)
+            record(path, stat.S_IFREG | 0o600, len(data), io.BytesIO(data), 1000)
     record("TRAILER!!!", 0)
 
 
@@ -136,6 +147,6 @@ def prepare(work, base, layouts):
                 with (base / "base.gz").open("rb") as linux:
                     shutil.copyfileobj(linux, out)
                 with gzip.GzipFile(mode="wb", fileobj=out, compresslevel=1, mtime=0) as vendor:
-                    append(raw, vendor, layout)
+                    append(raw, vendor, layout, work=work)
             images[layout] = path
     return images

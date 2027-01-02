@@ -4114,6 +4114,29 @@ flowchart TD
 к файлам приложения. Системные библиотеки, ядро и графическая
 среда обеих загрузок относятся к Debian.
 
+При выборе `with_core=true` выполняется отдельный опыт на полном
+дистрибутиве. Этот параметр несовместим с `compare_files`. Проверяется
+[официальный архив Desktop Core](https://stable.dl2.discordapp.net/distro/app/stable/linux/x64/1.0.177/discord_desktop_core/1/full.distro)
+версии 1 для Linux x64 1.0.177.
+[Список поставки](https://github.com/4evy/nixcord/blob/001a75c1bc6b5ed128498a854ad1b14690dc8474/pkgs/discord/sources/sources.json#L241-L257)
+связывает хеши клиента и модуля. Хеш модуля также указан в
+[данных Flathub](https://github.com/flathub/com.discordapp.Discord/blob/287f45fc496ac3a5df84f336abdfa19d66311d2f/com.discordapp.Discord.yaml#L153-L175).
+
+[Проверка модуля](../scripts/discord_linux/core.py) сопоставляет версию,
+издателя и SHA-256 до распаковки. В обеих загрузках создаётся отдельный
+временный профиль с единственным установленным модулем и записью для него
+в `modules/installed.json`.
+[Каталог модуля](https://github.com/4evy/nixcord/blob/001a75c1bc6b5ed128498a854ad1b14690dc8474/pkgs/discord/modules/stage.sh#L79-L99)
+расположен в `~/.config/discord/1.0.177/modules/discord_desktop_core`.
+Исходные байты `app.asar`, `build_info.json` и файлов модуля сохраняются.
+
+Результаты `core` и `core_jitless` содержат `profile_seed`. Наличие
+каталогов конфигурации и модулей при старте ожидается. Этот опыт
+не измеряет первый запуск с пустым профилем. Классы `module_index`,
+`core_entry`, `core_archive` появляются только при фактическом открытии
+индекса установки, входного скрипта и архива соответственно. Из факта
+открытия нельзя заключить, что программа успешно инициализировала модуль.
+
 #### Отдельный испытательный носитель клиента Discord
 
 В сетевом испытании загрузчика помощник завершился с кодом 0.

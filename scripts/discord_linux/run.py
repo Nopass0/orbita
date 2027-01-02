@@ -10,19 +10,22 @@ import tempfile
 
 from PIL import Image
 import discord_client as client
-from . import guest, image
+from . import core, guest, image
 
 MODES = ("default", "jitless")
 FILES = ("files", "files_crashpad")
+CORE = ("core", "core_jitless")
 DEADLINE = 300
 
 
 def layout(mode):
+    if mode in CORE:
+        return "core"
     return "full" if mode in MODES else mode
 
 
 def command(base, initrd, mode, accel):
-    if mode not in MODES + FILES or accel not in ("kvm", "tcg"):
+    if mode not in MODES + FILES + CORE or accel not in ("kvm", "tcg"):
         raise ValueError("invalid reference mode")
     return [
         "qemu-system-x86_64", "-nodefaults", "-no-user-config", "-no-reboot",
@@ -30,7 +33,7 @@ def command(base, initrd, mode, accel):
         "-smp", "2", "-m", "4096", "-display", "none", "-nic", "none", "-monitor", "none",
         "-serial", "stdio", "-kernel", str(base / "kernel"), "-initrd", str(initrd),
         "-append", f"quiet console=tty0 rdinit=/init panic=-1 reference_layout={layout(mode)}"
-                   f" reference_jitless={int(mode != 'default')}",
+                   f" reference_jitless={int(mode not in ('default', 'core'))}",
     ]
 
 
@@ -49,16 +52,17 @@ def checked(raw, mode):
     if fields.keys() == {"failure"}:
         require(fields["failure"] in ("isolation", "compositor", "watches", "profile", "observation") and not png)
         return fields, None
-    if mode in FILES:
-        require(fields.pop("layout", None) == mode)
+    if mode in FILES + CORE:
+        require(fields.pop("layout", None) == layout(mode))
     require(fields.keys() == {"jitless", "open_ms", "present_ms", "window_ms", "frame_ms",
                               "observed_ms", "exit_code"})
-    require(mode in MODES + FILES and fields["jitless"] is (mode != "default"))
+    require(mode in MODES + FILES + CORE and fields["jitless"] is (mode not in ("default", "core")))
     end = fields["observed_ms"]
     require(type(end) is int and 0 <= end <= DEADLINE * 1000)
     status = fields["exit_code"]
     require(status is None or type(status) is int and -127 <= status <= 255)
-    for key, allowed in (("open_ms", guest.WATCH), ("present_ms", guest.PROFILE)):
+    watches = guest.WATCH | guest.CORE_WATCH if mode in CORE else guest.WATCH
+    for key, allowed in (("open_ms", watches), ("present_ms", guest.PROFILE)):
         group = fields[key]
         require(type(group) is dict and group.keys() <= set(allowed))
         require(all(type(t) is int and 0 <= t <= end for t in group.values()))
@@ -99,6 +103,8 @@ def boot(base, initrd, mode, out):
         data = {"failure": "boot_or_receipt"}
     report = dict(scope="linux_reference_only", version=client.VERSION, sha256=client.SHA256,
                   accelerator=accel, mode=mode, nic=False, **data)
+    if mode in CORE:
+        report["profile_seed"] = dict(module=core.MODULE, version=1, sha256=core.SHA256)
     if picture:
         (out / (mode + ".png")).write_bytes(picture)
     (out / (mode + ".json")).write_text(json.dumps(report, indent=2) + "\n")
@@ -109,9 +115,11 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("base", type=Path)
     parser.add_argument("output", type=Path)
-    parser.add_argument("--files", action="store_true")
+    comparison = parser.add_mutually_exclusive_group()
+    comparison.add_argument("--files", action="store_true")
+    comparison.add_argument("--core", action="store_true")
     args = parser.parse_args()
-    modes = FILES if args.files else MODES
+    modes = FILES if args.files else CORE if args.core else MODES
     args.output.mkdir(parents=True)
     with tempfile.TemporaryDirectory() as tmp:
         images = image.prepare(Path(tmp), args.base, map(layout, modes))

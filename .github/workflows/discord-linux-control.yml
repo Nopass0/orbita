@@ -2,6 +2,10 @@ name: Discord on isolated Linux (reference only)
 on:
   workflow_dispatch:
     inputs:
+      with_core:
+        description: Install the pinned Desktop Core in two separate temporary Linux profiles
+        type: boolean
+        default: false
       compare_files:
         description: Compare the origin file set with and without the original crash reporter
         type: boolean
@@ -24,7 +28,7 @@ jobs:
           sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends \
             python3-brotli python3-pil qemu-system-x86 binutils
           PYTHONPATH=scripts /usr/bin/python3 -B -m unittest \
-            test_discord_client test_discord_client_release test_discord_linux
+            test_discord_client test_discord_client_release test_discord_linux test_discord_linux_core
       - name: Build a disposable Debian system without the client or host folders
         run: |
           mkdir "$RUNNER_TEMP/linux-base"
@@ -37,7 +41,8 @@ jobs:
         run: |
           PYTHONPATH=scripts /usr/bin/python3 -B -m discord_linux.run \
             "$RUNNER_TEMP/linux-base" target/discord-linux-control \
-            ${{ inputs.compare_files && '--files' || '' }}
+            ${{ inputs.compare_files && '--files' || '' }} \
+            ${{ inputs.with_core && '--core' || '' }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
@@ -53,3 +58,7 @@ jobs:
             target/discord-linux-control/files.png
             target/discord-linux-control/files_crashpad.json
             target/discord-linux-control/files_crashpad.png
+            target/discord-linux-control/core.json
+            target/discord-linux-control/core.png
+            target/discord-linux-control/core_jitless.json
+            target/discord-linux-control/core_jitless.png

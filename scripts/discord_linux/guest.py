@@ -22,7 +22,14 @@ WATCH = {
     "build_info": "resources/build_info.json", "updater_addon": "updater.node",
     "updater_launcher": "updater_launcher", "egl": "libEGL.so", "gles": "libGLESv2.so",
 }
+MODULES = Path("/home/.config/discord/1.0.177/modules")
+CORE_WATCH = {
+    "module_index": MODULES / "installed.json",
+    "core_entry": MODULES / "discord_desktop_core/index.js",
+    "core_archive": MODULES / "discord_desktop_core/core.asar",
+}
 OMIT = {
+    "core": (),
     "full": (),
     "files": ("crash_reporter", "updater_launcher", "egl", "gles"),
     "files_crashpad": ("updater_launcher", "egl", "gles"),
@@ -46,7 +53,8 @@ class Opens:
         libc = ctypes.CDLL(None)
         self.fd = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
         self.keys = {}
-        for label, path in WATCH.items():
+        targets = WATCH | CORE_WATCH if layout == "core" else WATCH
+        for label, path in targets.items():
             if label in OMIT[layout]:
                 if (root / path).exists():
                     raise ValueError("unexpected file in reference boot")
@@ -245,8 +253,9 @@ def boot():
             watcher = Opens(ROOT, layout)
             step = "profile"
             home = os.open("/home", os.O_DIRECTORY)
-            if os.listdir(home):
-                raise ValueError("profile is not empty")
+            expected = [".config"] if layout == "core" else []
+            if os.listdir(home) != expected:
+                raise ValueError("unexpected reference profile")
             step = "observation"
             result, picture = observe(channel, env, jitless, watcher, home)
             if layout != "full":
