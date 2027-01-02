@@ -1377,6 +1377,9 @@ def main():
         server.v8_journal = args.v8_journal
         if server.journal:
             article = (TEST_SITE / "journal.html").read_bytes()
+            if server.v8_journal:
+                from web_journal import require_worker
+                article = require_worker(article)
             if server.storage:
                 # Only the test origin creates data. Reaching /ready confirms
                 # both DOM storage APIs worked before opening the inspector.

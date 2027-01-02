@@ -271,6 +271,7 @@ function cycle(stamp,view,rects,event,reply,media,hidden,storage,source,videoFra
             if (video instanceof HTMLVideoElement) video._quality=quality;
         }
         phase=17;
+        if (workerReady.size && !doc.hidden && !hidden) advanceWorker();
         if (readyPorts.size && !doc.hidden && !hidden) deliverPortMessage();
         phase=18;
         if (storage) hydrateStorage(storage,true);
@@ -398,7 +399,12 @@ function flush() {
     const deadlines=Array.from(timers.values(),t=>t.at);
     // Zero means a task is ready. Timers use a positive delay and keep
     // their host-side minimum even if an earlier script took too long.
-    const delay=readyPorts.size ? 0 : deadlines.length ?
+    let workerTask=false;
+    for(const at of workerReady.values()) {
+        if(at<=now) workerTask=true;
+        else deadlines.push(at);
+    }
+    const delay=readyPorts.size || workerTask ? 0 : deadlines.length ?
         Math.max(1,Math.ceil(Math.min(...deadlines)-now)) : null;
     const destination=fullWrite?[routes,nextLocation,null,null,fullWrite]:
         pictureWrite?[routes,nextLocation,null,pictureWrite]:

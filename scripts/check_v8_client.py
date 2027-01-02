@@ -122,6 +122,7 @@ if __name__ == "__main__":
         from check_v8_globals import check as check_globals
         from check_v8_packed import check as check_packed
         from check_v8_playback import check_dom
+        from check_v8_workers import check_workers
         check_exception_kinds(args.worker.resolve())
         check_modules(args.worker.resolve())
         check_timing(args.worker.resolve())
@@ -129,3 +130,4 @@ if __name__ == "__main__":
         check_packed(args.worker.resolve())
         check_dom(args.worker.resolve(), False)
         check_dom(args.worker.resolve(), True)
+        check_workers(args.worker.resolve())

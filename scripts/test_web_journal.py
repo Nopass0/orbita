@@ -1,6 +1,7 @@
 """Check the guest export validator against mixed order and private data."""
+from pathlib import Path
 import unittest
-from web_journal import verify_errors, verify_fetch_order, verify_warnings
+from web_journal import require_worker, verify_errors, verify_fetch_order, verify_warnings
 
 
 class Requests(unittest.TestCase):
@@ -9,6 +10,17 @@ class Requests(unittest.TestCase):
     json = f"GET Fetch {base}/report HTTP 200 11 B Content-Type=application/json Content-Length=11\n"
     ok = f"GET Fetch {base}/ready HTTP 200 2 B Content-Type=text/plain 4 ms\n"
     rows = error + json + ok
+
+    def test_v8_page_requires_the_worker_and_transfer_before_ready(self):
+        article = (Path(__file__).parent / "fixtures/web/journal.html").read_bytes()
+        required = require_worker(article)
+        self.assertIn(b"const workerRequired = true;", required)
+        self.assertIn(b"station.postMessage(wind, {transfer: [wind.buffer]})", required)
+        self.assertIn(b"postMessage(wind, [wind.buffer])", required)
+        self.assertNotIn(b"const workerRequired = false;", required)
+        for bad in (required, article + article, article.replace(b"stationWorker(report)", b"report")):
+            with self.assertRaises(ValueError):
+                require_worker(bad)
 
     def test_single_error_and_all_fetch_sorted(self):
         verify_errors(self.error, self.base)

@@ -52,6 +52,38 @@
   }
   // Read the station record out of a local file after receiving it.
   // The outer bytes are delimiters. The server must never see this URL.
+  // The V8 journal run requires a successful asynchronous round trip.
+  // The station name and body stay local, with no second network fetch.
+  const workerRequired = false;
+  function stationWorker(report) {
+    return new Promise((resolve, reject) => {
+      const address = URL.createObjectURL(new Blob([`
+        onmessage = event => {
+          const wind = event.data;
+          if (typeof document !== "undefined" || self.name !== "station" ||
+              !(wind instanceof Uint8Array) || wind.length !== 1) throw Error();
+          Promise.resolve().then(() => {
+            postMessage(wind, [wind.buffer]);
+            close();
+          });
+        };
+      `], {type: "text/javascript"}));
+      const station = new Worker(address, {name: "station"});
+      URL.revokeObjectURL(address);
+      const wind = new Uint8Array([report.wind]);
+      station.onerror = () => reject(Error("Station worker failed"));
+      station.onmessage = ({data}) => {
+        station.terminate();
+        if (wind.byteLength || !(data instanceof Uint8Array) ||
+            data.length !== 1 || data[0] !== 13) {
+          reject(Error("Incorrect worker transfer"));
+          return;
+        }
+        resolve({wind: data[0]});
+      };
+      station.postMessage(wind, {transfer: [wind.buffer]});
+    });
+  }
   async function readStation(response) {
     const part = await response.blob();
     const file = new File(["[", part, "]"], "station.json", {type:"application/json"});
@@ -65,7 +97,7 @@
     }
     const report = await record.json();
     if (report.wind !== 13) throw Error("Incorrect local record");
-    return report;
+    return workerRequired ? stationWorker(report) : report;
   }
   fetch("/report?station=7").then(readStation).then(report => {
     document.getElementById("reading").textContent = report.wind + " knots";

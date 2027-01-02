@@ -2,6 +2,14 @@
 import re
 
 
+def require_worker(article):
+    """Never accept a V8 recording that skipped the local worker round trip."""
+    marker = b"const workerRequired = false;"
+    if article.count(marker) != 1 or article.count(b"workerRequired ? stationWorker(report)") != 1:
+        raise ValueError("missing dedicated worker test in the journal")
+    return article.replace(marker, b"const workerRequired = true;")
+
+
 def _row(line, base, path, status, mime):
     error = " ERROR" if status >= 400 else ""
     prefix = re.escape(f"GET Fetch {base}/{path} HTTP {status} ")

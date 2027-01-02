@@ -10,6 +10,7 @@
 #ifdef ORBITA_V8_STATIC
 #include "v8-exceptions.h"
 #include "v8-modules.h"
+#include "v8-dedicated.h"
 #endif
 
 #ifdef ORBITA_NATIVE_V8
@@ -141,6 +142,7 @@ class Page {
     v8::Global<v8::Function> dispatch, flush, finish;
 #ifdef ORBITA_V8_STATIC
     Modules modules;
+    DedicatedWorkers dedicated;
     Inspector inspector;
     std::unique_ptr<ExceptionKinds> kinds;
     bool late_kinds = false;
@@ -179,6 +181,7 @@ class Page {
             || !object->IsObject() || !object.As<v8::Object>()->Get(ctx,
                 v8::String::NewFromUtf8Literal(vm, "parse")).ToLocal(&fn) || !fn->IsFunction()) return false;
         parse.Reset(vm, fn.As<v8::Function>());
+        if (!dedicated.bind()) return false;
 #endif
         if (!bridge.IsEmpty() || !bind("__orbitaURL", resolve_url)
             || !bind("__orbitaBytes", string_bytes) || !bind("__orbitaStyle", query_style)
@@ -316,7 +319,7 @@ class Page {
 public:
     Page(v8::Isolate *vm, Context ctx, Channel &link) : vm(vm), ctx(ctx), link(link)
 #ifdef ORBITA_V8_STATIC
-        , modules(vm, ctx, link), inspector(vm, ctx, link)
+        , modules(vm, ctx, link), dedicated(vm, ctx), inspector(vm, ctx, link)
 #endif
     {}
     bool cycle(Bytes input) {

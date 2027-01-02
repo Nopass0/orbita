@@ -162,7 +162,9 @@ class Modules {
             v8::TryCatch caught(vm);
             Module mod;
             Promise result;
-            if (resource->IsString()
+            // Only the document owns the resource channel. A dedicated
+            // context must never import through the page's module graph.
+            if (ctx == self.ctx && resource->IsString()
                 && self.dependency(resource.As<v8::String>(), specifier, attributes).ToLocal(&mod)
                 && self.start(mod, result)) {
                 v8::Local<v8::Function> done;
