@@ -34,6 +34,7 @@ mod range;
 mod root;
 mod sync;
 mod timestamps;
+mod tmpfile;
 mod unread;
 mod write_input;
 use write_input::Input;
@@ -504,6 +505,7 @@ impl Machine<'_> {
         if raw.is_empty() {
             return Err(2);
         }
+        let temporary = tmpfile::request(flags)?;
         if raw == "." && self.family.root_owner().is_some() && dir != CWD {
             let source = self.fd(dir)?;
             if matches!(source.proc_data, Some(ProcFile::ProcRoot(_)))
@@ -574,6 +576,9 @@ impl Machine<'_> {
         let directory = self.is_directory(&key);
         if !directory && (flags & lookup::DIRECTORY != 0 || lookup::directory_suffix(&raw)) {
             return Err(self.directory_error(&key));
+        }
+        if temporary {
+            return self.open_temporary(&path, &key, &raw, flags, mode);
         }
         if key == userns::USER || key == PID {
             // This handle identifies and pins one namespace. It is never
@@ -1734,7 +1739,7 @@ impl Machine<'_> {
             90 | 91 | 268 => {
                 let (path, mode) = match n {
                     90 => (self.at_name(CWD, a, 0)?, b),
-                    91 if self.is_memfd(fd) && b & 0o111 != 0 => return Err(1),
+                    91 if b & 0o111 != 0 && self.private_data_fd(fd) => return Err(1),
                     91 => (self.fd(fd)?.current_path().into_owned(), b),
                     _ => (self.at_name(fd, b, 0)?, c),
                 };

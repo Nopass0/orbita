@@ -28,6 +28,7 @@ struct State {
     native_inode: Option<orbita_fs::InodeId>,
     readers: usize,
     exclusive: bool,
+    publishable: bool,
     moved: Option<String>,
     records: Vec<Record>,
 }
@@ -93,6 +94,23 @@ impl Registry {
         let lease = self.open(&key);
         lease.state.borrow_mut().moved = Some(key.clone());
         (key, lease)
+    }
+
+    pub(super) fn temporary(&mut self, publishable: bool) -> (String, Rc<Lease>) {
+        let (key, lease) = self.anonymous();
+        lease.state.borrow_mut().publishable = publishable;
+        (key, lease)
+    }
+
+    // Call only after validating the destination. All duplicates and
+    // inherited descriptions share this one publication opportunity.
+    pub(super) fn claim_temporary(&mut self, key: &str) -> bool {
+        let Some(state) = self.open.get(key).and_then(Weak::upgrade) else { return false };
+        if !core::mem::take(&mut state.borrow_mut().publishable) {
+            return false;
+        }
+        self.retired.retain(|hidden| hidden != key);
+        true
     }
 
     // Diagnostics must never allocate an inode or affect its lifetime.

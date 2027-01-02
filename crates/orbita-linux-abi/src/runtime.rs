@@ -536,7 +536,7 @@ impl<'a> Machine<'a> {
             return Err(19);
         }
         let backed = file.is_some() || blocks.is_some();
-        let noexec = blocks.is_some() || file.is_some() && (user_file || self.is_memfd(fd as i32));
+        let noexec = blocks.is_some() || file.is_some() && (user_file || self.private_data_fd(fd as i32));
         #[cfg(all(feature = "source-resources", not(any(feature = "tools", target_os = "orbita"))))]
         let noexec = noexec || file.is_some() && self.fds.get(&(fd as i32))
             .is_some_and(|d| self.fs.data_file(d.current_path().as_ref()));

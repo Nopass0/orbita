@@ -12,7 +12,7 @@ const EMPTY_PATH: u64 = 0x1000;
 const NOW: u64 = (1 << 30) - 1;
 const OMIT: u64 = NOW - 1;
 
-fn now() -> [u64; 2] {
+pub(super) fn now() -> [u64; 2] {
     let t = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();

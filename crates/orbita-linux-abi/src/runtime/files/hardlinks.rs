@@ -74,10 +74,18 @@ impl Machine<'_> {
             return Err(2);
         }
         let old = self.key(source_dir, &from)?;
-        if old.starts_with('\0') {
-            return Err(2);
-        }
-        let old = if flags & FOLLOW != 0 {
+        let publish = old.starts_with('\0');
+        let old = if publish {
+            if !from.is_empty() || !self.fd(source_dir)?.temporary() {
+                return Err(2);
+            }
+            // Never move anonymous data from an outer root or a
+            // separate device into a different private filesystem.
+            if self.family.root_owner().is_some() || self.fd(source_dir)?.path.starts_with("/dev/") {
+                return Err(18);
+            }
+            old
+        } else if flags & FOLLOW != 0 {
             self.resolve_file(&old)?
         } else {
             self.unfollowed(&old)?
@@ -124,6 +132,14 @@ impl Machine<'_> {
         }
         if to.ends_with('/') {
             return Err(2);
+        }
+        if publish {
+            if !self.locks.claim_temporary(&key) {
+                return Err(2);
+            }
+            self.move_entry(&key, &dest);
+            self.changes.created(&dest, false);
+            return Ok(0);
         }
         if self.fs.hardlinks.len() >= MAX_NAMES {
             return Err(31);
