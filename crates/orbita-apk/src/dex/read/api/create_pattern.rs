@@ -5,6 +5,8 @@ use super::*;
 
 #[path = "create_pattern_cases.rs"]
 mod cases;
+#[path = "create_numbers.rs"]
+mod numbers;
 #[path = "create_token.rs"]
 mod token;
 const SYMBOLS: &str = "Ljava/text/DateFormatSymbols;";
@@ -30,6 +32,9 @@ pub(crate) struct Pattern {
     pub char_at: usize,
     pub scanner: Option<alloc::boxed::Box<token::Token>>,
     pub number: usize,
+    pub numbers: Option<alloc::boxed::Box<numbers::Numbers>>,
+    pub substring: usize,
+    pub literals: [u16; 2],
     pub add: usize,
     pub codes: usize,
     pub cases: usize,
@@ -37,7 +42,14 @@ pub(crate) struct Pattern {
 }
 impl Pattern {
     pub(crate) fn keys(&self) -> impl Iterator<Item = usize> + '_ {
-        core::iter::once(self.key()).chain(self.scanner.iter().map(|s| s.key(self.file)))
+        core::iter::once(self.key())
+            .chain(self.scanner.iter().map(|s| s.key(self.file)))
+            .chain(
+                self.numbers
+                    .iter()
+                    .flat_map(|n| n.bodies())
+                    .map(|m| m.key(self.file)),
+            )
     }
     pub(crate) fn operations(&self) -> usize {
         self.method.ops.len()
@@ -66,6 +78,9 @@ impl Pattern {
                 || self.char_at == self.length)
         {
             return Err(Bad);
+        }
+        if let Some(numbers) = &self.numbers {
+            numbers.validate(loader, printing, self)?;
         }
         for (ty, name) in &self.bindings {
             let path = name
@@ -290,7 +305,7 @@ pub(super) fn link(
         return Err(Bad);
     }
     c.fixed(0x0c12, Op::Const(12, 0))?;
-    let (char_at, add) = cases::decode(
+    let (char_at, add, substring) = cases::decode(
         &mut c,
         &bound,
         owner,
@@ -299,9 +314,18 @@ pub(super) fn link(
         usize::from(token.id),
         usize::from(number.id),
     )?;
+    let codes = method.code_units;
+    let method = c.finish(method)?;
+    let scanner = token::link(s, class, token, length, char_at)
+        .ok()
+        .map(alloc::boxed::Box::new);
+    let numbers = scanner
+        .as_ref()
+        .and_then(|_| numbers::link(s, class, number, &bound).ok())
+        .map(alloc::boxed::Box::new);
     Ok(Pattern {
         file: class.file as u16,
-        method: c.finish(method)?,
+        method,
         symbols,
         symbols_init,
         list,
@@ -310,12 +334,16 @@ pub(super) fn link(
         length,
         token: usize::from(token.id),
         char_at,
-        scanner: token::link(s, class, token, length, char_at)
-            .ok()
-            .map(alloc::boxed::Box::new),
+        scanner,
+        numbers,
+        literals: [
+            bound.classes.get("CharacterLiteral").ok_or(Bad)?.0,
+            bound.classes.get("StringLiteral").ok_or(Bad)?.0,
+        ],
+        substring,
         number: usize::from(number.id),
         add,
-        codes: method.code_units,
+        codes,
         cases: cases::BRANCHES.len(),
         bindings: bound.symbols,
     })

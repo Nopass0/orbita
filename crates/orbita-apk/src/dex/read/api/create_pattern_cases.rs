@@ -214,7 +214,7 @@ pub(super) fn decode(
     length: usize,
     token: usize,
     number: usize,
-) -> Result<(usize, usize)> {
+) -> Result<(usize, usize, usize)> {
     let mut flow = Control::default();
     flow.mark(c, 48)?;
     flow.branch(c, 0x9c35, 538)?;
@@ -392,7 +392,7 @@ pub(super) fn decode(
     // A literal is either a single UTF-16 unit or a string.
     flow.block(c, 494)?;
     small(c, 1, 1)?;
-    c.invoke(0x6e, &[14, 1], STRING, "substring", "(I)Ljava/lang/String;")?;
+    let substring = c.invoke(0x6e, &[14, 1], STRING, "substring", "(I)Ljava/lang/String;")?;
     result(c, 6)?;
     if c.invoke(0x6e, &[6], STRING, "length", "()I")? != length {
         return Err(Bad);
@@ -431,5 +431,5 @@ pub(super) fn decode(
     flow.mark(c, 542)?;
     c.fixed(0x0211, Op::Return(Some(2)))?;
     flow.finish(c)?;
-    Ok((char_at, add))
+    Ok((char_at, add, substring))
 }

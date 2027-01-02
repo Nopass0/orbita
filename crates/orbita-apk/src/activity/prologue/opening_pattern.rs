@@ -57,11 +57,16 @@ pub(super) struct Parsed {
     offsets: Vec<i32>,
     arguments: [Value; 3],
     token: usize,
-    selected: Option<token::Selection>,
+    input: Vec<u16>,
+    selected: Vec<token::Selection>,
+    returned: Option<Value>,
 }
 impl Parsed {
+    pub(super) fn keys(&self) -> impl Iterator<Item = usize> + '_ {
+        self.selected.iter().flat_map(|s| s.keys())
+    }
     pub(super) fn completed(&self) -> usize {
-        usize::from(self.selected.is_some())
+        self.keys().count() + usize::from(self.returned.is_some())
     }
     pub(super) fn validate(&self, body: &Inherited, params: [Value; 2]) -> Result<()> {
         let link = body
@@ -73,19 +78,28 @@ impl Parsed {
         if self.symbols != (link.symbols, link.symbols_init, params[1])
             || self.list.0 != link.list
             || self.list.1 != link.list_init
-            || !self.list.2.is_empty()
+            || self.list.2.len()
+                != self
+                    .selected
+                    .iter()
+                    .filter(|s| s.receiver().is_some())
+                    .count()
+            || self
+                .returned
+                .is_some_and(|v| v != Value::RuleList || self.list.2.len() != self.selected.len())
+            || self.length as usize != self.input.len()
             || self.arrays.len() != link.getters.len()
             || self.arrays.iter().any(|a| a.is_empty())
             || self.length <= 0
-            || self.selected.is_some() != link.scanner.is_some()
-            || self.selected.is_none() && self.offsets != [0]
+            || self.selected.is_empty() != link.scanner.is_none()
+            || self.offsets != [self.selected.last().map_or(0, token::Selection::index)]
             || self.token != link.token
             || self.arguments != [Value::DatePrinter, params[0], Value::DateOffset]
         {
             return Err(Bad);
         }
-        if let Some(selection) = &self.selected {
-            selection.validate(body, self)?;
+        for (slot, selection) in self.selected.iter().enumerate() {
+            selection.validate(body, self, slot)?;
         }
         Ok(())
     }
@@ -103,10 +117,18 @@ impl Parsed {
         };
         writeln!(out,"APK prologue pattern_symbols arrays={},{},{},{},{},{} length={} index={} {}={}/{} select={} add={}",
             a.len(),b.len(),c.len(),d.len(),e.len(),f.len(),self.length,self.offsets[0],
-            if self.selected.is_some(){"invoked"}else{"waiting"},link.file,self.token,link.number,link.add).map_err(|_|Bad)?;
-        if let Some(selection) = &self.selected {
+            if self.selected.is_empty(){"waiting"}else{"invoked"},link.file,self.token,link.number,link.add).map_err(|_|Bad)?;
+        for selection in &self.selected {
             selection.report(body, out)?;
         }
+        writeln!(
+            out,
+            "APK prologue pattern_rules tokens={} added={} returned={}",
+            self.selected.len(),
+            self.list.2.len(),
+            self.returned.is_some()
+        )
+        .map_err(|_| Bad)?;
         Ok(())
     }
 }
@@ -237,7 +259,8 @@ impl Formatting {
             return Err(Bad);
         }
         let text = event.early.as_ref().ok_or(Bad)?.generated_string(pattern)?;
-        let length = i32::try_from(text.encode_utf16().count()).map_err(|_| Bad)?;
+        let input: Vec<_> = text.encode_utf16().collect();
+        let length = i32::try_from(input.len()).map_err(|_| Bad)?;
         self.deliver(event, &mut active, Value::Int(length))?;
         let Op::NewIntArray(dst, count) = self.step(event, &mut active)? else {
             return Err(Bad);
@@ -286,10 +309,12 @@ impl Formatting {
             offsets,
             arguments,
             token,
-            selected: None,
+            input,
+            selected: Vec::new(),
+            returned: None,
         };
         if link.scanner.is_some() {
-            parsed.selected = Some(self.first_token(event, body, app, &mut parsed, &mut active)?);
+            self.collect_rules(event, body, app, &mut parsed, &mut active)?;
         }
         parsed.validate(body, self.params)?;
         Ok(parsed)

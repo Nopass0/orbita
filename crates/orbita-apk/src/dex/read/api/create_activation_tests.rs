@@ -400,6 +400,36 @@ fn verified_foss_initializer_bodies_reject_wrong_cross_file_calls() {
         copied[9418508] ^= mask;
     }
     assert!(token(&copied));
+    let numeric = |bytes: &[u8]| {
+        check(bytes)
+            .ok()
+            .and_then(|p| p.dispatch)
+            .and_then(|d| d.creation)
+            .and_then(|c| c.printing)
+            .and_then(|p| p.pattern)
+            .is_some_and(|p| p.numbers.is_some())
+    };
+    assert!(numeric(&copied));
+    for (start, units) in [(0x3e3860, 30), (0x3e257c, 17), (0x3e2be4, 6), (0x3e2de8, 6)] {
+        for offset in (0..2 * units).map(|i| 16 + i).chain([0, 2, 4, 6, 12]) {
+            let pos = start + offset;
+            copied[pos] ^= 1;
+            assert!(
+                !numeric(&copied),
+                "accepted number rule {start:#x} at {offset}"
+            );
+            copied[pos] ^= 1;
+        }
+    }
+    for pos in [
+        9418514, 9487426, 9487428, 9487432, 9487588, 9487592, 9487718, 9487722, 798788, 798790,
+        798796, 798798, 798932, 798934, 798956, 798958, 1457480, 1457608, 1457704,
+    ] {
+        copied[pos] ^= 1;
+        assert!(!numeric(&copied), "accepted number member {pos}");
+        copied[pos] ^= 1;
+    }
+    assert!(numeric(&copied));
     let hash = call.hash.as_ref().expect("key hash method");
     assert_eq!((hash.file, hash.method.id, hash.element), (4, 33085, 5622));
     for pos in (0..31)

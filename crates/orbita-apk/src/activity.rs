@@ -420,7 +420,11 @@ enum Value {
     #[cfg(feature = "stream-launch")]
     DateBuilder,
     #[cfg(feature = "stream-launch")]
-    DateToken,
+    DateToken(usize),
+    #[cfg(feature = "stream-launch")]
+    DateLiteral(usize),
+    #[cfg(feature = "stream-launch")]
+    DateRule(usize),
     #[cfg(feature = "stream-launch")]
     RuleList,
     Failure(crate::dex::ProviderFailure, Option<u16>),

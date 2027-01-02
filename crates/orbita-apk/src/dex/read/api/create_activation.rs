@@ -162,6 +162,11 @@ impl Plan {
             if let Some(scan) = &p.scanner {
                 scan.method.append(p.file, methods, edges)?;
             }
+            if let Some(numbers) = &p.numbers {
+                for body in numbers.bodies() {
+                    body.append(p.file, methods, edges)?;
+                }
+            }
         }
         Ok(())
     }

@@ -980,6 +980,23 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert!(!d.allows((2<<16)|33079,2,3,2,2));
         assert!(d.allows(parse,39,158,19,(1<<13)|(1<<17)|(1<<18)|2));
         assert!(!d.allows(parse,39,158,18,0));
+        let numbers=pattern.numbers.as_ref().expect("number selector");
+        let choose=numbers.key(pattern.file);
+        assert_eq!(choose,(4<<16)|33081);
+        assert_eq!((pattern.substring,pattern.literals),(5696,[6157,6161]));
+        let [padded,two,plain]=&numbers.classes;
+        assert_eq!((padded.kind,padded.constructor.id,padded.field,padded.size),(6159,33005,42978,Some(42979)));
+        assert_eq!((two.kind,two.constructor.id,two.field,two.size),(6169,33040,42996,None));
+        assert_eq!((plain.kind,plain.constructor.id,plain.field,plain.size),(6172,33054,42999,None));
+        for (site,cost) in [(2,3),(5,3),(8,2)]{
+            assert!(d.allows(choose,0,site,cost,0));
+            assert!(!d.allows(choose,0,site,cost,1));
+            assert!(!d.allows(choose,0,site,cost+1,0));
+        }
+        let pad=padded.key(pattern.file);
+        assert!(d.allows(pad,1,3,3,1));
+        assert!(d.allows(pad,1,6,3,1));
+        assert!(!d.allows(pad,1,6,3,2));
         let format_sizes=body.formatter_sizes();
         std::println!("formatter body sizes x86_64/aarch64 {format_sizes:?}");
         let cache_sizes=body.cache_constructor_sizes();
