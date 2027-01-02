@@ -190,6 +190,18 @@ impl Runtime {
         }
     }
     #[cfg(feature = "stream-launch")]
+    pub(super) fn locale_parts(&self, value: Value) -> Result<(&'static str, &'static str)> {
+        let Value::Instance(index) = value else {
+            return Err(Bad);
+        };
+        let Some(Object::Locale { language, country }) = self.objects.get(usize::from(index))
+        else {
+            return Err(Bad);
+        };
+        Ok((language, country))
+    }
+
+    #[cfg(feature = "stream-launch")]
     pub(super) fn locale_us(&mut self) -> Result<Value> {
         if let Some(index) = self.objects.iter().position(|o| {
             matches!(

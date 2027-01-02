@@ -2,6 +2,8 @@
 //! static and virtual bodies share the initialized cache object. The
 //! nullable time-zone argument comes from the signed caller's const/4.
 use super::*;
+#[path = "opening_key_hash.rs"]
+mod key_hash;
 
 pub(super) struct Formatting {
     pub(super) calls: usize,
@@ -17,6 +19,7 @@ pub(super) struct Formatting {
     returned: Option<usize>,
     request: Option<(usize, Value, Value)>,
     hash: Option<(usize, Value)>,
+    computed: Option<key_hash::Hashed>,
 }
 impl Formatting {
     fn step(&mut self, event: &mut Event<'_>, active: &mut linked::Active<'_>) -> Result<Op> {
@@ -26,7 +29,7 @@ impl Formatting {
         Ok(op)
     }
     pub(super) fn completed(&self) -> usize {
-        usize::from(self.returned.is_some())
+        usize::from(self.returned.is_some()) + usize::from(self.computed.is_some())
     }
 
     pub(super) fn validate(&self, body: &Inherited, chain: &Chain) -> Result<()> {
@@ -39,7 +42,9 @@ impl Formatting {
             || !self.entered.iter().copied().eq(link
                 .keys()
                 .into_iter()
-                .chain(plan.search().map(|s| s.key())))
+                .chain(plan.search().map(|s| s.key()))
+                .chain(plan.key_hash().map(|h| h.key())))
+            || self.computed.is_some() != plan.key_hash().is_some()
             || self.hash != plan.search().map(|s| (s.hash, Value::FormatKey))
             || !matches!(pattern, Value::NewString(_))
             || !matches!(locale, Value::Instance(_))
@@ -58,6 +63,9 @@ impl Formatting {
                 ))
         {
             return Err(Bad);
+        }
+        if let Some(state) = &self.computed {
+            state.validate(body)?
         }
         Ok(())
     }
@@ -84,7 +92,10 @@ impl Formatting {
               constructor>>16,constructor&65535,self.object.ok_or(Bad)?.0,self.array.iter().flatten().count(),self.member.ok_or(Bad)?.0,
               plan.cache.as_ref().ok_or(Bad)?.field,if self.hash.is_some(){"invoking"}else{"waiting"},link.file,self.request.ok_or(Bad)?.0).map_err(|_|Bad)?;
         if let Some(search) = plan.search() {
-            writeln!(out,"APK prologue map_get entered={}/{} table={} index={} node={} spread={} waiting={}/{} Ljava/lang/Object;->hashCode()I",search.file,search.method.id,search.table,search.index,search.node,search.spread,search.file,self.hash.ok_or(Bad)?.0).map_err(|_|Bad)?;
+            writeln!(out,"APK prologue map_get entered={}/{} table={} index={} node={} spread={} {}={}/{} Ljava/lang/Object;->hashCode()I",search.file,search.method.id,search.table,search.index,search.node,search.spread,if self.computed.is_some(){"invoking"}else{"waiting"},search.file,self.hash.ok_or(Bad)?.0).map_err(|_|Bad)?;
+        }
+        if let Some(state) = &self.computed {
+            state.report(body, out)?
         }
         writeln!(out,"APK prologue format_bindings dex={} locale={} key={} ctor={} get={} create={} bridge={} put={}",
             link.file,link.locale,link.key,link.key_ctor,link.get,link.create,link.bridge,link.insert).map_err(|_|Bad)
@@ -122,6 +133,7 @@ impl Event<'_> {
             returned: None,
             request: None,
             hash: None,
+            computed: None,
         };
         let mut active = self.enter_linked(body, app, factory, &params)?;
         let Op::Startup(StartupOp::ReadStatic {
@@ -312,6 +324,9 @@ impl Event<'_> {
             };
             run.entered.push(target.key());
             run.hash = Some((id, get.frame.get(args[0])?));
+            if plan.key_hash().is_some() {
+                run.computed = Some(run.hash_key(self, body, app, &mut get)?);
+            }
         }
         run.validate(body, chain)?;
         Ok(run)

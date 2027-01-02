@@ -876,6 +876,11 @@ fn scalar(op: Op) -> bool {
                 ..
             }
             | Op::Literal {
+                operation: 2,
+                right: 7,
+                ..
+            }
+            | Op::Literal {
                 operation: 10,
                 right: 1 | 2 | 4 | 8 | 16,
                 ..

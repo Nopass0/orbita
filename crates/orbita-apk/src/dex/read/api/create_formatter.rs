@@ -3,6 +3,10 @@
 use super::map_init::Decoder;
 use super::*;
 
+#[path = "create_key_hash.rs"]
+mod hash;
+pub(crate) use hash::HashMethod;
+
 const ZONE: &str = "Ljava/util/TimeZone;";
 const LOCALE: &str = "Ljava/util/Locale;";
 const NULL: &str = "Ljava/lang/NullPointerException;";
@@ -22,6 +26,7 @@ pub(crate) struct Dispatch {
     pub object: usize,
     pub keys_field: u16,
     pub hash_field: u16,
+    pub hash: Option<HashMethod>,
     pub get: usize,
     pub create: usize,
     pub bridge: u16,
@@ -51,6 +56,10 @@ impl Dispatch {
             || plan.cache.as_ref().ok_or(Bad)?.object != self.object
             || usize::from(self.constructor.id) != self.key_ctor
             || self.hash_field == self.keys_field
+            || self
+                .hash
+                .as_ref()
+                .is_some_and(|h| h.file != self.file || h.element == self.object)
             || self.zone == self.locale
             || self.get == self.insert
             || self.create == usize::from(self.bridge)
@@ -361,6 +370,7 @@ pub(super) fn link(
         key,
         key_ctor,
         constructor,
+        hash: hash::link(s, &component, hash_field, keys_field).ok(),
         hash_field,
         keys_field,
         object,

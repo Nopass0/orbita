@@ -269,6 +269,25 @@ fn verified_foss_initializer_bodies_reject_wrong_cross_file_calls() {
     assert_eq!(inner.defaults.get(&43013), Some(&StaticValue::Int(-1)));
     assert_eq!(inner.code.capacity, Some((1, 7)));
     let mut copied = review.bytes;
+    let hash = call.hash.as_ref().expect("key hash method");
+    assert_eq!((hash.file, hash.method.id, hash.element), (4, 33085, 5622));
+    for pos in (0..31)
+        .map(|i| 16 + 2 * i)
+        .chain([0, 2, 4, 6, 12])
+        .map(|offset| 0x3e39a0 + offset)
+        .chain([9338814])
+    {
+        copied[pos] ^= 1;
+        assert!(
+            check(&copied)
+                .ok()
+                .and_then(|p| p.dispatch)
+                .is_none_or(|d| d.hash.is_none()),
+            "accepted hash method at {pos}"
+        );
+        copied[pos] ^= 1;
+    }
+    assert!(check(&copied).unwrap().dispatch.unwrap().hash.is_some());
     for (start, units) in [(0x3e1164, 10), (0x3e3bac, 65), (0x3e39f0, 6)] {
         for offset in (0..units)
             .filter(|&unit| unit != 60)
