@@ -1,0 +1,45 @@
+name: Discord on isolated Linux (reference only)
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Check narrow observation and publication rules
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends \
+            python3-brotli python3-pil qemu-system-x86 binutils
+          PYTHONPATH=scripts /usr/bin/python3 -B -m unittest \
+            test_discord_client test_discord_client_release test_discord_linux
+      - name: Build a disposable Debian system without the client or host folders
+        run: |
+          mkdir "$RUNNER_TEMP/linux-base"
+          docker run --rm --network bridge \
+            --mount "type=bind,src=$PWD/scripts/discord_linux,dst=/control,readonly" \
+            --mount "type=bind,src=$RUNNER_TEMP/linux-base,dst=/out" \
+            debian:13-slim bash /control/system.sh
+      - name: Verify the release and run two independent Linux boots without a NIC
+        timeout-minutes: 14
+        run: |
+          PYTHONPATH=scripts /usr/bin/python3 -B -m discord_linux.run \
+            "$RUNNER_TEMP/linux-base" target/discord-linux-control
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: discord-linux-control
+          retention-days: 5
+          if-no-files-found: warn
+          path: |
+            target/discord-linux-control/default.json
+            target/discord-linux-control/default.png
+            target/discord-linux-control/jitless.json
+            target/discord-linux-control/jitless.png
