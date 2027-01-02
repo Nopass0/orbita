@@ -5,6 +5,7 @@
 use crate::prelude::*;
 use super::{Machine, Memory, Registers, Result, process::Family};
 
+mod actions;
 mod fpstate;
 mod queued;
 
@@ -352,56 +353,8 @@ impl Machine<'_> {
     ) -> Result<u64> {
         let vm = &mut self.vm;
         match r.rax {
-            13 if d == 8 => {
-                let sig = bit(a)?;
-                // A null act queries the current disposition. These
-                // signals can never be blocked, handled or ignored.
-                if b != 0 && sig & IMMUTABLE != 0 {
-                    return Err(22);
-                }
-                let cur = &mut self.dispositions[a as usize - 1];
-                let new = if b == 0 {
-                    None
-                } else {
-                    vm.readable(b, 32)?;
-                    Some(Action {
-                        handler: vm.word(b)?,
-                        flags: vm.word(b + 8)?,
-                        restorer: vm.word(b + 16)?,
-                        mask: vm.word(b + 24)? & !IMMUTABLE,
-                    })
-                };
-                if c != 0 {
-                    vm.writable(c, 32)?;
-                    for (i, w) in [cur.handler, cur.flags, cur.restorer, cur.mask]
-                        .into_iter()
-                        .enumerate()
-                    {
-                        vm.put(c + i as u64 * 8, w)?;
-                    }
-                }
-                if let Some(new) = new {
-                    *cur = new;
-                }
-            }
-            14 if d == 8 => {
-                let mask = self.local.mask;
-                let updated = if b == 0 {
-                    mask
-                } else {
-                    let bits = vm.word(b)?;
-                    match a {
-                        0 => mask | bits,
-                        1 => mask & !bits,
-                        2 => bits,
-                        _ => return Err(22),
-                    }
-                };
-                if c != 0 {
-                    vm.put(c, mask)?;
-                }
-                self.local.mask = updated & !IMMUTABLE;
-            }
+            13 if d == 8 => return self.rt_action(a as u32, b, c),
+            14 if d == 8 => return self.rt_mask(a as u32, b, c),
             127 if b == 8 => vm.put(a, self.local.pending & self.local.mask)?,
             128 if d == 8 => {
                 let mask = vm.word(a)? & !IMMUTABLE;
