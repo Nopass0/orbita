@@ -900,6 +900,15 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert!(!d.allows(lookup,4,7,1,0));
         assert!(!d.allows(lookup,4,7,2,1));
         assert!(!d.allows((2<<16)|33093,0,2,3,0));
+        let search=chain.search().expect("bound map get");
+        assert_eq!((search.key(),search.table,search.index,search.node,search.hash,search.spread),((2<<16)|4152,970,7,359,9355,4178));
+        assert!(d.allows(search.key(),0,0,1,0));
+        assert!(!d.allows(search.key(),0,0,1,1));
+        assert!(!d.allows((4<<16)|4152,0,0,1,0));
+        assert!(d.allows(search.key(),5,50,4,12));
+        assert!(d.allows(search.key(),5,8,4,12));
+        assert!(!d.allows(search.key(),5,50,3,12));
+        assert!(!d.allows(search.key(),5,50,4,13));
         let format_sizes=body.formatter_sizes();
         std::println!("formatter body sizes x86_64/aarch64 {format_sizes:?}");
         let cache_sizes=body.cache_constructor_sizes();
@@ -912,7 +921,7 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         std::println!("map body sizes x86_64/aarch64 {map:?}");
         let cross=body.activation_sizes();
         std::println!("activation body sizes x86_64/aarch64 {cross:?}");
-        assert_eq!(full.code().len()-6561,39120+2573+850+sizes.0+more[0].0+more[1].0+added[0].0+added[1].0+info.0+cross[0].0+cross[1].0+map.0+access[0].0+access[1].0+access[2].0+cc[0].0+cc[1].0+cache_sizes[0].0+cache_sizes[1].0+format_sizes[0].0+format_sizes[1].0+format_sizes[2].0);
+        assert_eq!(full.code().len()-6561,39120+2573+850+sizes.0+more[0].0+more[1].0+added[0].0+added[1].0+info.0+cross[0].0+cross[1].0+map.0+access[0].0+access[1].0+access[2].0+cc[0].0+cc[1].0+cache_sizes[0].0+cache_sizes[1].0+format_sizes[0].0+format_sizes[1].0+format_sizes[2].0+format_sizes[3].0);
         assert_eq!((body.logging.units,body.logger()?.ops.len(), body.logging.fields.len(),body.logging.literals.len()),(7,5,7,2));
         assert_eq!((body.logging.flag,body.logging.instance),(957,955));
         assert!(body.logging.allows(9897,0,1,2,1));

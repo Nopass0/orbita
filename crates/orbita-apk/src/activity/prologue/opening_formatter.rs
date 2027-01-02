@@ -15,7 +15,8 @@ pub(super) struct Formatting {
     object: Option<(usize, Value)>,
     member: Option<(u16, Value)>,
     returned: Option<usize>,
-    pending: Option<(usize, Value, Value)>,
+    request: Option<(usize, Value, Value)>,
+    hash: Option<(usize, Value)>,
 }
 impl Formatting {
     fn step(&mut self, event: &mut Event<'_>, active: &mut linked::Active<'_>) -> Result<Op> {
@@ -35,7 +36,11 @@ impl Formatting {
         let [pattern, locale] = self.params;
         if self.calls == 0
             || self.steps < self.calls
-            || self.entered.as_slice() != link.keys()
+            || !self.entered.iter().copied().eq(link
+                .keys()
+                .into_iter()
+                .chain(plan.search().map(|s| s.key())))
+            || self.hash != plan.search().map(|s| (s.hash, Value::FormatKey))
             || !matches!(pattern, Value::NewString(_))
             || !matches!(locale, Value::Instance(_))
             || self.arguments != Some([instance.receiver, pattern, Value::Int(0), locale])
@@ -45,7 +50,7 @@ impl Formatting {
             || self.object != Some((link.object, Value::FormatKey))
             || self.member != Some((link.keys_field, Value::FormatKeyArray))
             || self.returned != Some(link.keys()[2])
-            || self.pending
+            || self.request
                 != Some((
                     link.get,
                     instance.map(instance.receiver, plan.cache.as_ref().ok_or(Bad)?.field)?,
@@ -59,7 +64,7 @@ impl Formatting {
     pub(super) fn report(&self, body: &Inherited, out: &mut dyn core::fmt::Write) -> Result<()> {
         let plan = body.delivery.activation.as_ref().ok_or(Bad)?;
         let link = plan.dispatch.as_ref().ok_or(Bad)?;
-        let [factory, lookup, constructor] = self.entered.as_slice() else {
+        let [factory, lookup, constructor, ..] = self.entered.as_slice() else {
             return Err(Bad);
         };
         let (returned, zone) = self.zone.ok_or(Bad)?;
@@ -75,9 +80,12 @@ impl Formatting {
             self.allocated.ok_or(Bad)?.0
         )
         .map_err(|_| Bad)?;
-        writeln!(out,"APK prologue format_key returned={}/{} base={} values={} field={} cache_member={} waiting={}/{} Ljava/util/concurrent/ConcurrentMap;->get(Ljava/lang/Object;)Ljava/lang/Object;",
+        writeln!(out,"APK prologue format_key returned={}/{} base={} values={} field={} cache_member={} {}={}/{} Ljava/util/concurrent/ConcurrentMap;->get(Ljava/lang/Object;)Ljava/lang/Object;",
               constructor>>16,constructor&65535,self.object.ok_or(Bad)?.0,self.array.iter().flatten().count(),self.member.ok_or(Bad)?.0,
-              plan.cache.as_ref().ok_or(Bad)?.field,link.file,self.pending.ok_or(Bad)?.0).map_err(|_|Bad)?;
+              plan.cache.as_ref().ok_or(Bad)?.field,if self.hash.is_some(){"invoking"}else{"waiting"},link.file,self.request.ok_or(Bad)?.0).map_err(|_|Bad)?;
+        if let Some(search) = plan.search() {
+            writeln!(out,"APK prologue map_get entered={}/{} table={} index={} node={} spread={} waiting={}/{} Ljava/lang/Object;->hashCode()I",search.file,search.method.id,search.table,search.index,search.node,search.spread,search.file,self.hash.ok_or(Bad)?.0).map_err(|_|Bad)?;
+        }
         writeln!(out,"APK prologue format_bindings dex={} locale={} key={} ctor={} get={} create={} bridge={} put={}",
             link.file,link.locale,link.key,link.key_ctor,link.get,link.create,link.bridge,link.insert).map_err(|_|Bad)
     }
@@ -112,7 +120,8 @@ impl Event<'_> {
             object: None,
             member: None,
             returned: None,
-            pending: None,
+            request: None,
+            hash: None,
         };
         let mut active = self.enter_linked(body, app, factory, &params)?;
         let Op::Startup(StartupOp::ReadStatic {
@@ -286,7 +295,24 @@ impl Event<'_> {
         else {
             return Err(Bad);
         };
-        run.pending = Some((id, search.frame.get(args[0])?, search.frame.get(args[1])?));
+        let args = [search.frame.get(args[0])?, search.frame.get(args[1])?];
+        if id != link.get || args != [map, Value::FormatKey] {
+            return Err(Bad);
+        }
+        run.request = Some((id, args[0], args[1]));
+        if let Some(target) = plan.search() {
+            let mut get = self.enter_linked(body, app, target.key(), &args)?;
+            let Op::Invoke {
+                target: Call::Local(id),
+                args,
+                argc: 1,
+            } = run.step(self, &mut get)?
+            else {
+                return Err(Bad);
+            };
+            run.entered.push(target.key());
+            run.hash = Some((id, get.frame.get(args[0])?));
+        }
         run.validate(body, chain)?;
         Ok(run)
     }

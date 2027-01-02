@@ -56,8 +56,8 @@ def counts(arm, providers=False):
         provider = 53676 if arm else 39120
         application = 3632 + 1116 if arm else 2573 + 850
         logger = 136 + 628 + 972 + 2528 if arm else 106 + 447 + 723 + 1748
-        formatter = 256 + 2588 + 1452 + 1324 + 228 + 1308 if arm else 184 + 1864 + 1062 + 1162 + 165 + 976
-        return image + provider + application + logger + formatter, calls + 1928, steps + 2566
+        formatter = 256 + 2588 + 1452 + 1324 + 228 + 3080 if arm else 184 + 1864 + 1062 + 1162 + 165 + 2448
+        return image + provider + application + logger + formatter, calls + 1929, steps + 2567
     return image, calls, steps
 
 
@@ -107,7 +107,7 @@ def expected(arm, level, providers=False, *, sample=None, processors=None):
         "Log.i MultiDex install done",
         "field=141 installedApk=Set(size=1)",
         "field=133 IS_VM_MULTIDEX_CAPABLE=Boolean(false)",
-        f"factory returned={base['APP']} entered={36 if providers else 13} completed={28 if providers else 13} calls={calls} steps={steps} stores={13 if providers else 10} code={size}",
+        f"factory returned={base['APP']} entered={37 if providers else 13} completed={28 if providers else 13} calls={calls} steps={steps} stores={13 if providers else 10} code={size}",
         f"BaseContext bound uid=1000 bytes={APK[1]}",
         *(f"{'initialized' if providers else 'pending'} provider={dex}/{ty} {name}"
           for dex, ty, name in PROVIDERS),
@@ -287,11 +287,12 @@ def expected(arm, level, providers=False, *, sample=None, processors=None):
             "cache_object allocated=4/6145 parent=4/33087 returned=4/32902 base=5617 member=43015 "
             "map=2/4128 capacity=7 control=16 calls=13 steps=36",
             "format_class returned=4/32905 field=42934 next_call=4/32927",
-            "format_call entered=4/32927 cache=42934 virtual=4/33093 pattern=14074 locale=221 calls=15 steps=23 "
+            "format_call entered=4/32927 cache=42934 virtual=4/33093 pattern=14074 locale=221 calls=16 steps=24 "
             "returned=4/6455 Ljava/util/TimeZone;->getDefault()Ljava/util/TimeZone;",
             "time_zone id=GMT fallback=0 allocated=4/6174",
-            "format_key returned=4/33083 base=5617 values=3 field=43012 cache_member=43015 waiting=4/6521 "
+            "format_key returned=4/33083 base=5617 values=3 field=43012 cache_member=43015 invoking=4/6521 "
             "Ljava/util/concurrent/ConcurrentMap;->get(Ljava/lang/Object;)Ljava/lang/Object;",
+            "map_get entered=2/4152 table=970 index=7 node=359 spread=4178 waiting=2/9355 Ljava/lang/Object;->hashCode()I",
             "format_bindings dex=4 locale=6384 key=6174 ctor=33083 get=6521 create=33088 bridge=32903 put=6522",
             ATTACHED,
         ]
@@ -345,7 +346,7 @@ def validate(text, arm, level, providers=False, *, cpus=None):
             "ordinary_initialized_providers": len(PROVIDERS), "ordinary_pending_providers": 0,
             "ordinary_guest_open_ms": timings[1],
             "diagnostic_attach_api": level, "code_bytes": event[0], "calls": event[1], "steps": event[2],
-            "entered_methods": len(ROUTE) + (157 if providers else 0),
+            "entered_methods": len(ROUTE) + (158 if providers else 0),
             "completed_methods": len(ROUTE) + (149 if providers else 0),
             "initialized_providers": len(PROVIDERS) if providers else 0,
             "pending_providers": 0 if providers else len(PROVIDERS),
@@ -548,14 +549,17 @@ def validate(text, arm, level, providers=False, *, cpus=None):
             "format_initializer_returned": providers,
             "format_static_field": [4, 42934] if providers else None,
             "format_next_call": [4, 32927] if providers else None,
-            "formatter_entries": [[4, 32927], [4, 33093], [4, 33083]] if providers else [],
-            "formatter_bytes": (1308 if arm else 976) if providers else None,
+            "formatter_entries": [[4, 32927], [4, 33093], [4, 33083], [2, 4152]] if providers else [],
+            "formatter_bytes": (3080 if arm else 2448) if providers else None,
             "formatter_arguments": {"pattern": 14074, "locale": 221} if providers else None,
             "formatter_zone_returned": [4, 6455] if providers else None,
             "formatter_allocation": [4, 6174] if providers else None,
             "formatter_key_returned": [4, 33083] if providers else None,
             "formatter_key_member": [4, 43012] if providers else None,
-            "formatter_pending_get": [4, 6521] if providers else None,
+            "formatter_get_reference": [4, 6521] if providers else None,
+            "formatter_get_entered": [2, 4152] if providers else None,
+            "formatter_table_field": [2, 970] if providers else None,
+            "formatter_pending_hash": [2, 9355] if providers else None,
             "time_zone_id": "GMT" if providers else None,
             "time_zone_fallback": 0 if providers else None,
             "application_clock": [1, 345] if providers else None,

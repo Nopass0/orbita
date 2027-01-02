@@ -149,6 +149,10 @@ pub(crate) struct Plan {
     pub source: Definition,
 }
 impl Plan {
+    pub(crate) fn search(&self) -> Option<&map_init::Lookup> {
+        self.dispatch.as_ref()?;
+        self.map.init.as_ref()?.search.as_ref()
+    }
     pub(crate) fn keys(&self) -> impl Iterator<Item = usize> + '_ {
         self.entries
             .iter()
@@ -156,6 +160,7 @@ impl Plan {
             .chain(self.map.keys())
             .chain(self.cache.iter().flat_map(|c| c.keys()))
             .chain(self.dispatch.iter().flat_map(|m| m.keys()))
+            .chain(self.search().map(|m| m.key()))
     }
     pub(super) fn append(
         &self,
@@ -183,6 +188,9 @@ impl Plan {
         }
         if let Some(dispatch) = &self.dispatch {
             dispatch.append(methods, edges)?
+        }
+        if let Some(search) = self.search() {
+            search.method.append(search.file, methods, edges)?
         }
         Ok(())
     }

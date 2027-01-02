@@ -78,6 +78,23 @@ impl Record {
             fields,
         })
     }
+    pub(super) fn member(
+        &self,
+        s: &mut Symbols<'_, '_>,
+        name: &str,
+        flags: usize,
+        ty: &str,
+    ) -> Result<(u16, usize)> {
+        for (&id, field) in &self.fields {
+            if s.symbol(usize::from(id))? == name {
+                if field.flags != flags || s.ty(field.ty)? != ty {
+                    return Err(Bad);
+                }
+                return Ok((field.id, field.index));
+            }
+        }
+        Err(Bad)
+    }
     pub(super) fn len(&self) -> usize {
         self.fields.len()
     }

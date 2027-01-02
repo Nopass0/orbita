@@ -73,6 +73,39 @@ fn verified_foss_initializer_bodies_reject_wrong_cross_file_calls() {
     }
     let mut map = review.map;
     let plan = check_map(&map).unwrap();
+    let search = plan.search.as_ref().expect("concurrent lookup");
+    assert_eq!(
+        (
+            search.file,
+            search.method.id,
+            search.table,
+            search.index,
+            search.node
+        ),
+        (2, 4152, 970, 7, 359)
+    );
+    assert_eq!((search.hash, search.spread), (9355, 4178));
+    for offset in (0..87).map(|i| 16 + 2 * i).chain([0, 2, 4, 6, 12]) {
+        let pos = 0x78360 + offset;
+        map[pos] ^= 1;
+        assert!(
+            check_map(&map).ok().is_none_or(|p| p.search.is_none()),
+            "accepted get body {offset}"
+        );
+        map[pos] ^= 1;
+    }
+    for pos in [
+        994490, 994492, 994494, 994496, 994512, 1025874, 1025971, 1025976, 1026091, 73016, 73018,
+        73024, 73026, 73032, 73034, 73040, 73042, 73656, 73658,
+    ] {
+        map[pos] ^= 1;
+        assert!(
+            check_map(&map).ok().is_none_or(|p| p.search.is_none()),
+            "accepted get binding {pos}"
+        );
+        map[pos] ^= 1;
+    }
+    assert!(check_map(&map).unwrap().search.is_some());
     for flags in [1025853, 1025856, 1025871, 1025877, 994425] {
         for mask in [0x40, 0x10, 0x08] {
             map[flags] ^= mask;

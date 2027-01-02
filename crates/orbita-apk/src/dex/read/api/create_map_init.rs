@@ -10,6 +10,9 @@ mod accessor;
 mod ctor;
 #[path = "create_map_layout.rs"]
 mod layout;
+#[path = "create_map_lookup.rs"]
+mod search;
+pub(crate) use search::Lookup;
 const RUNTIME: &str = "Ljava/lang/Runtime;";
 const STREAM: &str = "Ljava/io/ObjectStreamField;";
 const SERIES: &str = "[Ljava/io/ObjectStreamField;";
@@ -41,6 +44,7 @@ pub(crate) struct Link {
     pub local_access: u16,
     pub layout: layout::Layout,
     pub build: Option<ctor::Plan>,
+    pub search: Option<Lookup>,
     pub labels: BTreeMap<u16, String>,
     pub initial: BTreeMap<u16, StaticValue>,
     owners: BTreeMap<u16, String>,
@@ -68,6 +72,9 @@ impl Link {
             access.validate(loader, self, definition.0)?
         }
         self.layout.validate(self)?;
+        if let Some(search) = &self.search {
+            search.validate(self, definition.0)?;
+        }
         if let Some(plan) = &self.build {
             plan.validate(loader, definition.0, self)?
         }
@@ -581,7 +588,18 @@ pub(super) fn link(
     } else {
         None
     };
+    let search = if build.is_some() {
+        search::link(c.symbols, class, &map_record)
+            .ok()
+            .map(|(search, descriptor)| {
+                c.owners.insert(search.node, descriptor);
+                search
+            })
+    } else {
+        None
+    };
     let link = Link {
+        search,
         build,
         runtime,
         processors,
