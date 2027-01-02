@@ -172,8 +172,70 @@ class Module(unittest.TestCase):
         data = dict(jitless=False, layout="core", open_ms={k: 45000 for k in guest.WATCH | guest.CORE_WATCH},
                     present_ms={k: 45000 for k in guest.PROFILE}, window_ms=45000,
                     frame_ms=None, observed_ms=300000, exit_code=-127,
-                    module_lookups={call: dict(status="observed", attempts=counts) for call in guest.TRACE_CALLS})
+                    module_table=guest.lookup_table(
+                        {call: dict(status="observed", attempts=counts) for call in guest.TRACE_CALLS}))
         self.assertLessEqual(len(base64.b64encode(json.dumps(data).encode())), 4096)
+
+    def test_relative_names_preserve_their_spelling_without_resolving_a_directory(self):
+        stem = "discord_desktop_core"
+        expected = {"relative": stem + "/index.js",
+                    "relative_files": "core.asar",
+                    "relative_modules": "modules/" + stem + "/index.js",
+                    "relative_version": "1.0.177/modules/" + stem + "/package.json",
+                    "relative_profile": "discord/1.0.177/modules/" + stem,
+                    "relative_home": ".config/discord/1.0.177/modules/installed.json",
+                    "relative_dot": "./modules/" + stem + "/index.js",
+                    "relative_entry": "./" + stem + "/index.js",
+                    "trailing_directory": "modules/" + stem + "/"}
+        for label, name in expected.items():
+            matches = [key for key in guest.LOOKUPS if f'== "{name}"' in guest.rule("openat", key)]
+            self.assertEqual(matches, [label])
+        for call in guest.TRACE_CALLS:
+            self.assertIn('== "/opt/Discord/resources/build_info.json"', guest.rule(call, "probe"))
+        self.assertIn('path.ustring == "', guest.rule("readlink", "relative"))
+        self.assertIn('pathname.ustring == "', guest.rule("readlinkat", "relative"))
+
+    def test_probe_uses_the_matching_file_operation_and_rejects_link_target_bytes(self):
+        ids = {"openat": 257, "statx": 332, "newfstatat": 262, "newstat": 4,
+               "newlstat": 6, "access": 21, "faccessat": 269, "faccessat2": 439,
+               "open": 2, "openat2": 437, "readlink": 89, "readlinkat": 267}
+        self.assertEqual(set(ids), set(guest.TRACE_CALLS))
+        with patch.object(guest.ctypes, "CDLL") as library, patch.object(guest.os, "close") as close:
+            invoke = library.return_value.syscall
+            for name, number in ids.items():
+                invoke.return_value = 0
+                self.assertEqual(guest.calibration(name), name not in guest.LINK_FIELDS)
+                self.assertEqual(invoke.call_args.args[0], number)
+                invoke.return_value = -1
+                with patch.object(guest.ctypes, "get_errno", return_value=guest.errno.EINVAL):
+                    self.assertEqual(guest.calibration(name), name in guest.LINK_FIELDS)
+            self.assertEqual(close.call_count, 3)
+
+    def test_packed_table_matches_the_named_receipt_and_rejects_mixed_or_shifted_columns(self):
+        groups = {name: dict(status="observed", attempts={"relative": 65535, "core_archive": 2})
+                  for name in guest.TRACE_CALLS}
+        groups["openat2"] = dict(status="unavailable")
+        table = guest.lookup_table(groups)
+
+        def parse(packet, **extras):
+            data = dict(jitless=False, layout="core", open_ms={"program": 0}, present_ms={},
+                        window_ms=None, frame_ms=None, observed_ms=20, exit_code=1, module_table=packet, **extras)
+            raw = b"LINUX1 " + base64.b64encode(json.dumps(data).encode()) + b" \n"
+            return run.checked(raw, "core")[0]["module_lookups"]
+
+        self.assertEqual(parse(table), groups)
+        self.assertNotIn("discord_desktop_core", json.dumps(table))
+        with self.assertRaises(ValueError):
+            parse(table, module_lookups={})
+        with self.assertRaises(ValueError):
+            parse(dict(table, columns=list(reversed(table["columns"]))))
+        rows = table["rows"]
+        with self.assertRaises(ValueError):
+            parse(dict(table, rows={k: v for k, v in rows.items() if k != "open"}))
+        for bad in (None, "observed", "bogus", {"counts": ""}, {"counts": "!"}, {"counts": 4},
+                    {"counts": rows["statx"]["counts"][:-4]}, dict(rows["statx"], extra=1)):
+            with self.subTest(row=bad), self.assertRaises(ValueError):
+                parse(dict(table, rows=dict(rows, statx=bad)))
 
     def test_fixed_lookups_count_attempts_but_not_guest_names_or_memory(self):
         def record(call, label, count, dropped=0):
@@ -198,7 +260,7 @@ class Module(unittest.TestCase):
             for key, paths in guest.LOOKUPS.items():
                 query = guest.rule(call, key)
                 self.assertIn("common_pid != 1", query)
-                self.assertEqual(query.count("filename.ustring == "), len(paths))
+                self.assertEqual(query.count(guest.LINK_FIELDS.get(call, "filename") + ".ustring == "), len(paths))
                 self.assertNotIn("*", query)
                 self.assertNotIn("~", query)
         with patch.object(guest.os, "getpid", return_value=2), patch.object(Path, "open") as opened:

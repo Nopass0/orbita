@@ -1,6 +1,7 @@
 """PID 1 in an offline Linux reference boot. Never forward application output."""
 import base64
 import ctypes
+import errno
 import io
 import json
 import os
@@ -55,7 +56,10 @@ PROFILE_ROOT = MODULES.parent.parent
 CORE_NAME = "discord_desktop_core"
 CORE_ROOT = MODULES / CORE_NAME
 TRACE_ROOT = Path("/run/core-check/events/syscalls")
-TRACE_CALLS = ("openat", "newfstatat", "statx")
+LEGACY_CALLS = ("openat", "newfstatat", "statx")
+LINK_FIELDS = {"readlink": "path", "readlinkat": "pathname"}
+TRACE_CALLS = (*LEGACY_CALLS, "newstat", "newlstat", "access", "faccessat", "faccessat2",
+               "open", "openat2", *LINK_FIELDS)
 TRACE_STATES = ("unavailable", "unsupported", "probe_failed", "setup_failed", "invalid", "observed")
 
 
@@ -98,6 +102,31 @@ LOOKUPS = {
     "bundled": candidates(ROOT / "modules"),
     "packaged": candidates(ROOT / "resources/node_modules"),
     "relative": (Path("installed.json"), Path(CORE_NAME), Path(CORE_NAME + "/index.js")),
+    # Relative arguments deliberately stay relative. They can resolve
+    # against AT_FDCWD or a directory descriptor that this check never
+    # identifies. Account for the same known names at each possible base.
+    "relative_files": tuple(map(Path, ("index.js", "core.asar", "package.json",
+                                        CORE_NAME + "/package.json", CORE_NAME + "/core.asar"))),
+    "relative_modules": candidates(Path("modules")),
+    "relative_version": candidates(Path("1.0.177/modules")),
+    "relative_profile": candidates(Path("discord/1.0.177/modules")),
+    "relative_home": candidates(Path(".config/discord/1.0.177/modules")),
+    "relative_node": candidates(Path("node_modules")),
+    "relative_resources": candidates(Path("resources/node_modules")),
+    # Preserve './' and the final slash in comparisons. Path normalizes
+    # them, so only these explicitly written variants are plain strings.
+    "relative_dot": tuple("./" + str(path) for path in candidates(Path("modules"))),
+    "relative_entry": ("./" + CORE_NAME, "./" + CORE_NAME + "/index.js",
+                       "./" + CORE_NAME + "/package.json", "./" + CORE_NAME + "/core.asar"),
+    "trailing_directory": tuple(str(path) + "/" for path in
+                                (PROFILE_ROOT, MODULES.parent, MODULES, CORE_ROOT,
+                                 Path("modules"), Path("modules") / CORE_NAME, Path(CORE_NAME))),
+    "node_asar": candidates(ROOT / "resources/app.asar/node_modules"),
+    "node_parent": candidates(ROOT.parent / "node_modules"),
+    "node_root": candidates(Path("/node_modules")),
+    "node_home": candidates(Path("/home/.node_modules")),
+    "resource_modules": candidates(ROOT / "resources/modules"),
+    "unpacked_modules": candidates(ROOT / "resources/app.asar.unpacked/modules"),
 }
 
 
@@ -105,7 +134,8 @@ def rule(call, label):
     # No pathname, directory contents, argv, or user pointer is recorded.
     # A single common_type bin receives hits only on the fixed names.
     targets = LOOKUPS["owner_info"] if label == "probe" else LOOKUPS[label]
-    paths = " || ".join(f'filename.ustring == "{target}"' for target in targets)
+    field = LINK_FIELDS.get(call, "filename")
+    paths = " || ".join(f'{field}.ustring == "{target}"' for target in targets)
     who = "==" if label == "probe" else "!="
     return (f"hist:keys=common_type:size=128:name=orb_{call}_{label} "
             f"if common_pid {who} 1 && ({paths})\n")
@@ -129,15 +159,41 @@ def counters(text, call):
 def calibration(call):
     # PID 1 touches only a pinned public file before installing the IN_OPEN
     # watches. Raw calls avoid glibc changing which stat interface it uses.
-    kernel = ctypes.CDLL(None)
+    kernel = ctypes.CDLL(None, use_errno=True)
     name = ctypes.c_char_p(os.fsencode(LOOKUPS["owner_info"][0]))
     out = ctypes.create_string_buffer(512)
-    if call == "openat":
-        fd = kernel.syscall(257, -100, name, os.O_PATH | os.O_CLOEXEC, 0)
-        if fd >= 0:
-            os.close(fd)
-            return True
-        return False
+    if call in ("open", "openat", "openat2"):
+        flags = os.O_PATH | os.O_CLOEXEC
+        if call == "open":
+            fd = kernel.syscall(2, name, flags, 0)
+        elif call == "openat":
+            fd = kernel.syscall(257, -100, name, flags, 0)
+        else:
+            how = (ctypes.c_uint64 * 3)(flags, 0, 0)
+            fd = kernel.syscall(437, -100, name, how, ctypes.sizeof(how))
+        if fd < 0:
+            return False
+        os.close(fd)
+        return True
+    if call == "newstat":
+        return kernel.syscall(4, name, out) == 0
+    if call == "newlstat":
+        return kernel.syscall(6, name, out) == 0
+    if call == "access":
+        return kernel.syscall(21, name, os.F_OK) == 0
+    if call == "faccessat":
+        return kernel.syscall(269, -100, name, os.F_OK) == 0
+    if call == "faccessat2":
+        return kernel.syscall(439, -100, name, os.F_OK, 0) == 0
+    if call in LINK_FIELDS:
+        # The pinned build information is a regular file. Reject any
+        # result other than the expected "not a symbolic link" error.
+        ctypes.set_errno(0)
+        if call == "readlink":
+            result = kernel.syscall(89, name, out, 1)
+        else:
+            result = kernel.syscall(267, -100, name, out, 1)
+        return result == -1 and ctypes.get_errno() == errno.EINVAL
     if call == "newfstatat":
         return kernel.syscall(262, -100, name, out, 0) == 0
     return call == "statx" and kernel.syscall(332, -100, name, 0, 0x7ff, out) == 0
@@ -181,6 +237,21 @@ def lookups(active):
         except (ValueError, OSError):
             result[call] = {"status": "invalid"}
     return result
+
+
+def lookup_table(results):
+    # Keep the complete dictionary in the host receipt. On the bounded
+    # serial wire, name its columns once and send unsigned 16-bit counts.
+    columns = list(LOOKUPS)
+    rows = {}
+    for call, report in results.items():
+        if report["status"] != "observed":
+            rows[call] = report["status"]
+            continue
+        counts = [report["attempts"].get(label, 0) for label in columns]
+        words = struct.pack(f"<{len(columns)}H", *counts)
+        rows[call] = {"counts": base64.b64encode(words).decode("ascii")}
+    return dict(columns=columns, rows=rows)
 
 
 class Opens:
@@ -396,7 +467,7 @@ def boot():
             step = "observation"
             result, picture = observe(channel, env, jitless, watcher, home)
             if active:
-                result["module_lookups"] = lookups(active)
+                result["module_table"] = lookup_table(lookups(active))
             if layout != "full":
                 result["layout"] = layout
     except Exception:

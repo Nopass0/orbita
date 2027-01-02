@@ -4,6 +4,7 @@ import base64
 import io
 import json
 import os
+import struct
 from pathlib import Path
 import subprocess
 import tempfile
@@ -37,6 +38,28 @@ def command(base, initrd, mode, accel):
     ]
 
 
+def expand_table(table):
+    """Decode only a complete table whose labels match this exact observer."""
+    labels = list(guest.LOOKUPS)
+    if (type(table) is not dict or table.keys() != {"columns", "rows"} or table["columns"] != labels
+            or type(table["rows"]) is not dict or table["rows"].keys() != set(guest.TRACE_CALLS)):
+        raise ValueError("invalid lookup dimensions")
+    groups = {}
+    for call, row in table["rows"].items():
+        if type(row) is str and row in guest.TRACE_STATES and row != "observed":
+            groups[call] = dict(status=row)
+            continue
+        if type(row) is not dict or row.keys() != {"counts"} or type(row["counts"]) is not str:
+            raise ValueError("invalid lookup status")
+        raw = base64.b64decode(row["counts"], validate=True)
+        if len(raw) != 2 * len(labels) or base64.b64encode(raw).decode("ascii") != row["counts"]:
+            raise ValueError("invalid lookup counts")
+        values = struct.unpack(f"<{len(labels)}H", raw)
+        counts = {key: n for key, n in zip(labels, values, strict=True) if n}
+        groups[call] = dict(status="observed", attempts=counts)
+    return groups
+
+
 def checked(raw, mode):
     """Publish only bounded values from the fixed protocol and a decoded frame."""
     def require(condition):
@@ -55,9 +78,12 @@ def checked(raw, mode):
     if mode in FILES + CORE:
         require(fields.pop("layout", None) == layout(mode))
     observed = None
-    if mode in CORE and "module_lookups" in fields:
+    if mode in CORE and "module_table" in fields:
+        observed = expand_table(fields.pop("module_table"))
+    elif mode in CORE and "module_lookups" in fields:
+        # The older three-column receipt never included the extra calls.
         observed = fields.pop("module_lookups")
-        require(type(observed) is dict and observed.keys() == set(guest.TRACE_CALLS))
+        require(type(observed) is dict and observed.keys() == set(guest.LEGACY_CALLS))
         for row in observed.values():
             require(type(row) is dict and row.get("status") in guest.TRACE_STATES)
             if row["status"] == "observed":
