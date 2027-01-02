@@ -10,6 +10,12 @@ pub(super) struct Literal {
     stored: Value,
 }
 impl Literal {
+    pub(super) fn read(&self, field: u16) -> Result<Value> {
+        if field != self.member {
+            return Err(Bad);
+        }
+        Ok(self.stored)
+    }
     pub(super) fn validate(&self, body: &Inherited, slot: usize, text: &[u16]) -> Result<()> {
         let link = body
             .delivery

@@ -5,7 +5,7 @@ use super::*;
 pub(super) struct Number {
     selector: usize,
     ctor: usize,
-    kind: u16,
+    pub(super) kind: u16,
     base: usize,
     field: (u16, i32),
     size: Option<(u16, i32)>,

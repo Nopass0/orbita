@@ -6,7 +6,7 @@ use super::*;
 pub(super) struct Month {
     entered: [usize; 2],
     pub(super) receiver: Value,
-    kind: u16,
+    pub(super) kind: u16,
     field: u16,
     object: usize,
     first: usize,

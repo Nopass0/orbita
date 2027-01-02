@@ -62,6 +62,22 @@ pub(super) struct Parsed {
     returned: Option<Value>,
 }
 impl Parsed {
+    pub(super) fn returned(&self) -> Option<Value> {
+        self.returned
+    }
+    pub(super) fn list(&self) -> &[Value] {
+        &self.list.2
+    }
+    pub(super) fn rule(&self, index: usize) -> Result<(u16, Value)> {
+        let (class, receiver) = self.selected.get(index).ok_or(Bad)?.rule()?;
+        if self.list().get(index) != Some(&receiver) {
+            return Err(Bad);
+        }
+        Ok((class, receiver))
+    }
+    pub(super) fn text(&self, index: usize, field: u16) -> Result<(Value, i32)> {
+        self.selected.get(index).ok_or(Bad)?.text(field)
+    }
     pub(super) fn keys(&self) -> impl Iterator<Item = usize> + '_ {
         self.selected.iter().flat_map(|s| s.keys())
     }
@@ -156,7 +172,7 @@ impl Formatting {
         Ok(value)
     }
 
-    fn deliver(
+    pub(super) fn deliver(
         &mut self,
         event: &mut Event<'_>,
         active: &mut linked::Active<'_>,

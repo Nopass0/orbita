@@ -20,6 +20,9 @@ pub(crate) struct Printing {
     pub pattern: Option<alloc::boxed::Box<Pattern>>,
     pub rule: u16,
     pub rules: u16,
+    pub array: u16,
+    pub size: usize,
+    pub to_array: usize,
     pub estimate: usize,
     pub maximum: u16,
 }
@@ -177,13 +180,13 @@ pub(super) fn link(s: &mut Symbols<'_, '_>, file: usize, part: &Part) -> Result<
         return Err(Bad);
     }
     c.fixed(0x000c, Op::Result(0))?;
-    c.invoke(0x72, &[0], LIST, "size", "()I")?;
+    let size = c.invoke(0x72, &[0], LIST, "size", "()I")?;
     c.fixed(0x010a, Op::Result(1))?;
     c.fixed(0x1123, Op::NewArray(1, 1))?;
     if c.type_word()? != array {
         return Err(Bad);
     }
-    c.invoke(
+    let to_array = c.invoke(
         0x72,
         &[0, 1],
         LIST,
@@ -191,7 +194,8 @@ pub(super) fn link(s: &mut Symbols<'_, '_>, file: usize, part: &Part) -> Result<
         "([Ljava/lang/Object;)[Ljava/lang/Object;",
     )?;
     c.fixed(0x010c, Op::Result(1))?;
-    if c.cast(1, &array)? != fields.get("mRules").ok_or(Bad)?.ty {
+    let array = c.cast(1, &array)?;
+    if array != fields.get("mRules").ok_or(Bad)?.ty {
         return Err(Bad);
     }
     c.fixed(
@@ -274,6 +278,9 @@ pub(super) fn link(s: &mut Symbols<'_, '_>, file: usize, part: &Part) -> Result<
             .map(alloc::boxed::Box::new),
         rule,
         rules,
+        array,
+        size,
+        to_array,
         estimate: reference,
         maximum,
     })

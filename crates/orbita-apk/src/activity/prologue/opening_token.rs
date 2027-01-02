@@ -72,6 +72,24 @@ impl Selection {
                     .flatten(),
             )
     }
+    pub(super) fn rule(&self) -> Result<(u16, Value)> {
+        let kind = match &self.branch {
+            Branch::Numeric { .. } => self.number().ok_or(Bad)?.kind,
+            Branch::Literal { class, .. } => *class,
+            Branch::Month { .. } => self.singleton().ok_or(Bad)?.kind,
+        };
+        Ok((kind, self.receiver().ok_or(Bad)?))
+    }
+    pub(super) fn text(&self, field: u16) -> Result<(Value, i32)> {
+        let Branch::Literal { text, .. } = &self.branch else {
+            return Err(Bad);
+        };
+        let value = self.literal().ok_or(Bad)?.read(field)?;
+        if value != Value::DateLiteral(self.slot) {
+            return Err(Bad);
+        }
+        Ok((value, i32::try_from(text.len()).map_err(|_| Bad)?))
+    }
     pub(super) fn receiver(&self) -> Option<Value> {
         self.number()
             .map(|n| n.receiver)

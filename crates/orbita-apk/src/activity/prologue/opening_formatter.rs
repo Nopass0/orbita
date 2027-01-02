@@ -2,6 +2,8 @@
 //! static and virtual bodies share the initialized cache object. The
 //! nullable time-zone argument comes from the signed caller's const/4.
 use super::*;
+#[path = "opening_estimates.rs"]
+mod estimates;
 #[path = "opening_key_hash.rs"]
 mod key_hash;
 #[path = "opening_lookup.rs"]
@@ -32,6 +34,7 @@ pub(super) struct Formatting {
     creation: Option<object::Creating>,
     printer: Option<printer::Printer>,
     parsed: Option<pattern::Parsed>,
+    initialized: Option<estimates::Initialized>,
 }
 impl Formatting {
     fn step(&mut self, event: &mut Event<'_>, active: &mut linked::Active<'_>) -> Result<Op> {
@@ -49,6 +52,10 @@ impl Formatting {
             + 2 * usize::from(self.miss.is_some())
             + self.printer.as_ref().map_or(0, printer::Printer::completed)
             + self.parsed.as_ref().map_or(0, pattern::Parsed::completed)
+            + self
+                .initialized
+                .as_ref()
+                .map_or(0, estimates::Initialized::completed)
     }
 
     pub(super) fn validate(&self, body: &Inherited, chain: &Chain) -> Result<()> {
@@ -67,7 +74,11 @@ impl Formatting {
                 .chain(plan.creation().into_iter().flat_map(|c| c.keys()))
                 .chain(plan.printing().into_iter().flat_map(|p| p.keys()))
                 .chain(plan.pattern().map(|p| p.key()))
-                .chain(self.parsed.iter().flat_map(|p| p.keys())))
+                .chain(self.parsed.iter().flat_map(|p| p.keys()))
+                .chain(self.initialized.iter().flat_map(|p| p.keys())))
+            || self.initialized.is_some()
+                != (self.parsed.as_ref().and_then(|p| p.returned()).is_some()
+                    && plan.pattern().is_some_and(|p| p.estimates.is_some()))
             || self.parsed.is_some() != plan.pattern().is_some()
             || self.printer.is_some() != plan.printing().is_some()
             || self.creation.is_some() != plan.creation().is_some()
@@ -106,6 +117,9 @@ impl Formatting {
         }
         if let Some(state) = &self.parsed {
             state.validate(body, self.params)?
+        }
+        if let Some(state) = &self.initialized {
+            state.validate(body, self.parsed.as_ref().ok_or(Bad)?)?
         }
         Ok(())
     }
@@ -149,6 +163,9 @@ impl Formatting {
         if let Some(state) = &self.parsed {
             state.report(body, out)?
         }
+        if let Some(state) = &self.initialized {
+            state.report(body, out)?
+        }
         writeln!(out,"APK prologue format_bindings dex={} locale={} key={} ctor={} get={} create={} bridge={} put={}",
             link.file,link.locale,link.key,link.key_ctor,link.get,link.create,link.bridge,link.insert).map_err(|_|Bad)
     }
@@ -190,6 +207,7 @@ impl Event<'_> {
             creation: None,
             printer: None,
             parsed: None,
+            initialized: None,
         };
         let mut active = self.enter_linked(body, app, factory, &params)?;
         let Op::Startup(StartupOp::ReadStatic {
@@ -390,9 +408,6 @@ impl Event<'_> {
         }
         if plan.creation().is_some() {
             run.creation = Some(run.create_object(self, body, app, chain)?);
-        }
-        if plan.pattern().is_some() {
-            run.parsed = Some(run.read_pattern(self, body, app)?);
         }
         run.validate(body, chain)?;
         Ok(run)

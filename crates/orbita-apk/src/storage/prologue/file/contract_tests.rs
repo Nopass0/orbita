@@ -1014,6 +1014,23 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
             assert!(!d.allows(ctor,2,2,1,0));
             assert!(!d.allows(init,2,2,1,1));
         }
+        let estimates=pattern.estimates.as_deref().expect("rule estimates");
+        assert_eq!((printing.size,printing.to_array,printing.array),(6371,6373,9424));
+        for (r,(kind,id)) in estimates.iter().zip([(6159,33008),(6169,33043),(6172,33057),(6157,33002),(6161,33013),(6168,33039),(6171,33053)]) {
+            assert_eq!((r.kind,r.method.id),(kind,id));
+            let key=r.key(4);
+            assert!(!d.allows(r.key(2),0,1,2,1));
+            if kind == 6161 {
+                assert_eq!(r.text,Some(42980));
+                assert!(d.allows(key,0,0,1,0));
+                assert!(!d.allows(key,0,0,1,1));
+            } else {
+                assert!(r.text.is_none());
+                assert!(d.allows(key,0,1,2,1));
+                assert!(!d.allows(key,0,1,2,2));
+                assert!(!d.allows(key,0,1,1,1));
+            }
+        }
         let format_sizes=body.formatter_sizes();
         std::println!("formatter body sizes x86_64/aarch64 {format_sizes:?}");
         let cache_sizes=body.cache_constructor_sizes();

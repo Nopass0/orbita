@@ -201,15 +201,15 @@ impl Formatting {
         Ok((state, record))
     }
 
-    pub(super) fn new_printer(
+    pub(super) fn new_printer<'a>(
         &mut self,
         event: &mut Event<'_>,
-        body: &Inherited,
+        body: &'a Inherited,
         app: usize,
         chain: &Chain,
         caller: &mut linked::Active<'_>,
         request: (u8, u16),
-    ) -> Result<Printer> {
+    ) -> Result<(Printer, linked::Active<'a>, linked::Active<'a>)> {
         let plan = body.delivery.activation.as_ref().ok_or(Bad)?;
         let printing = plan.printing().ok_or(Bad)?;
         let [_, ctor, init] = printing.keys();
@@ -301,6 +301,6 @@ impl Formatting {
             pending,
         };
         printer.validate(body, chain, self.params)?;
-        Ok(printer)
+        Ok((printer, active, setup))
     }
 }

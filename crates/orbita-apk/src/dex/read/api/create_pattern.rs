@@ -5,6 +5,8 @@ use super::*;
 
 #[path = "create_pattern_cases.rs"]
 mod cases;
+#[path = "create_estimates.rs"]
+mod estimates;
 #[path = "create_literals.rs"]
 mod literals;
 #[path = "create_months.rs"]
@@ -42,6 +44,7 @@ pub(crate) struct Pattern {
     pub text_rules: Option<alloc::boxed::Box<[literals::Literal; 2]>>,
     pub months: [u16; 2],
     pub month_rules: Option<alloc::boxed::Box<[months::Month; 2]>>,
+    pub estimates: Option<alloc::boxed::Box<[estimates::Estimate; 7]>>,
     pub add: usize,
     pub codes: usize,
     pub cases: usize,
@@ -68,6 +71,12 @@ impl Pattern {
                     .iter()
                     .flat_map(|rules| rules.iter())
                     .flat_map(|r| r.keys(self.file)),
+            )
+            .chain(
+                self.estimates
+                    .iter()
+                    .flat_map(|rules| rules.iter())
+                    .map(|r| r.key(self.file)),
             )
     }
     pub(crate) fn operations(&self) -> usize {
@@ -116,6 +125,17 @@ impl Pattern {
                 if rule.object != printing.object
                     || rule.member != self.months[index]
                     || rule.initializer.id == rule.constructor.id
+                {
+                    return Err(Bad);
+                }
+            }
+        }
+        if let Some(estimates) = &self.estimates {
+            for (i, rule) in estimates.iter().enumerate() {
+                if usize::from(rule.method.id) == printing.estimate
+                    || estimates[..i]
+                        .iter()
+                        .any(|other| other.kind == rule.kind || other.method.id == rule.method.id)
                 {
                     return Err(Bad);
                 }
@@ -370,7 +390,8 @@ pub(super) fn link(
         .as_ref()
         .and_then(|_| months::link(s, class, &bound).ok())
         .map(alloc::boxed::Box::new);
-    Ok(Pattern {
+    let mut pattern = Pattern {
+        estimates: None,
         file: class.file as u16,
         method,
         symbols,
@@ -399,5 +420,9 @@ pub(super) fn link(
         codes,
         cases: cases::BRANCHES.len(),
         bindings: bound.symbols,
-    })
+    };
+    pattern.estimates = estimates::link(s, &pattern)
+        .ok()
+        .map(alloc::boxed::Box::new);
+    Ok(pattern)
 }

@@ -489,6 +489,44 @@ fn verified_foss_initializer_bodies_reject_wrong_cross_file_calls() {
         copied[pos] ^= 1;
     }
     assert!(month(&copied));
+    let estimates = |bytes: &[u8]| {
+        check(bytes)
+            .ok()
+            .and_then(|p| p.dispatch)
+            .and_then(|d| d.creation)
+            .and_then(|c| c.printing)
+            .and_then(|p| p.pattern)
+            .is_some_and(|p| p.estimates.is_some())
+    };
+    assert!(estimates(&copied));
+    for (start, units, flags) in [
+        (0x3e251c, 2, 9418170),
+        (0x3e2664, 7, 9418212),
+        (0x3e2568, 2, 9487454),
+        (0x3e2bd0, 2, 9487614),
+        (0x3e2dd4, 2, 9487744),
+        (0x3e2b28, 2, 9487576),
+        (0x3e2d18, 2, 9487706),
+    ] {
+        for offset in (0..2 * units).map(|i| 16 + i).chain([0, 2, 4, 6, 12]) {
+            let pos = start + offset;
+            copied[pos] ^= 1;
+            assert!(
+                !estimates(&copied),
+                "accepted estimate {start:#x} at {offset}"
+            );
+            copied[pos] ^= 1;
+        }
+        copied[flags] ^= 1;
+        assert!(!estimates(&copied), "accepted estimate access {flags}");
+        copied[flags] ^= 1;
+        if units == 2 {
+            copied[start + 17] ^= 0x80;
+            assert!(!estimates(&copied), "accepted negative width {start:#x}");
+            copied[start + 17] ^= 0x80;
+        }
+    }
+    assert!(estimates(&copied));
     let hash = call.hash.as_ref().expect("key hash method");
     assert_eq!((hash.file, hash.method.id, hash.element), (4, 33085, 5622));
     for pos in (0..31)

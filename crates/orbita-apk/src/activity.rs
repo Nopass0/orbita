@@ -429,6 +429,8 @@ enum Value {
     DateMonth(u8),
     #[cfg(feature = "stream-launch")]
     RuleList,
+    #[cfg(feature = "stream-launch")]
+    RuleArray,
     Failure(crate::dex::ProviderFailure, Option<u16>),
     PackageLoader,
     Inflater,

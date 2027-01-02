@@ -28,10 +28,10 @@ def lines(arm, level, providers=False):
     records = ["Orbita Phone ARM64 EL1", probe["arm_fixture"].READY] if arm else ["UEFI entry reached"]
     records += [
         "APK stream Install elapsed_ms=Some(100) result=Ok(None)",
-        event(arm, 7, (96072 if arm else 72022, 2567, 3925)),
+        event(arm, 7, (96524 if arm else 72379, 2646, 4072)),
         "APK stream Open elapsed_ms=Some(3) result=Ok(Some(ApplicationEntered { providers: 4, method: 9446, pending: 12856 }))",
         "APK prologue refused File unavailable in this home",
-        event(arm, 8, (96072 if arm else 72022, 2567, 3925) if providers else (8932 if arm else 6561, 88, 113)),
+        event(arm, 8, (96524 if arm else 72379, 2646, 4072) if providers else (8932 if arm else 6561, 88, 113)),
     ]
     expected = probe["expected"](arm, level, providers, sample=4_294_967_298 if providers else None)
     return records + ["APK prologue " + line for line in expected]
@@ -164,8 +164,8 @@ class Contract(unittest.TestCase):
                 text = "\n".join(lines(arm, level, True))
                 with redirect_stdout(StringIO()):
                     result = probe["validate"](text, arm, level, True)
-                self.assertEqual(result["entered_methods"], 216)
-                self.assertEqual(result["completed_methods"], 202)
+                self.assertEqual(result["entered_methods"], 229)
+                self.assertEqual(result["completed_methods"], 217)
                 self.assertIs(result["application_on_create_entered"], True)
                 self.assertIs(result["application_on_create_returned"], False)
                 self.assertEqual(result["application_callback_bytes"], 3632 if arm else 2573)
@@ -229,8 +229,10 @@ class Contract(unittest.TestCase):
                     [4, 33005], [4, 33079], [4, 33000], [4, 33079], [4, 33081], [4, 33040], [4, 33079],
                     [4, 33000], [4, 33079], [4, 33081], [4, 33040], [4, 33079], [4, 33000], [4, 33079],
                     [4, 33081], [4, 33040], [4, 33079], [4, 33000], [4, 33079], [4, 33081], [4, 33005],
+                    [4, 33008], [4, 33002], [4, 33043], [4, 33002], [4, 33043], [4, 33002], [4, 33043],
+                    [4, 33002], [4, 33008], [4, 33002], [4, 33039], [4, 33002], [4, 33043],
                 ])
-                self.assertEqual(result["formatter_bytes"], 18604 if arm else 15457)
+                self.assertEqual(result["formatter_bytes"], 19056 if arm else 15814)
                 self.assertEqual(result["formatter_arguments"], {"pattern": 14074, "locale": 221})
                 self.assertEqual(result["formatter_zone_returned"], [4, 6455])
                 self.assertEqual(result["formatter_allocation"], [4, 6174])
@@ -274,6 +276,12 @@ class Contract(unittest.TestCase):
                 self.assertEqual(result["pattern_month_returned"], [4, 33035])
                 self.assertEqual(result["pattern_padded_constructor"], [4, 33005])
                 self.assertEqual(result["printer_pattern_returned"], [4, 33078])
+                self.assertEqual(result["printer_rule_count"], 13)
+                self.assertEqual(result["printer_estimates"], [4, 1, 2, 1, 2, 1, 2, 1, 4, 1, 2, 1, 2])
+                self.assertEqual(result["printer_maximum"], 24)
+                self.assertEqual(result["printer_returns"], [[4, 33076], [4, 33059]])
+                self.assertEqual(result["formatter_printer_field"], [4, 42936])
+                self.assertEqual(result["parser_class_request"], [4, 6156])
                 self.assertEqual(result["pattern_literal_class"], [4, 6157])
                 self.assertEqual(result["time_zone_id"], "GMT")
                 self.assertEqual(result["time_zone_fallback"], 0)
@@ -283,8 +291,8 @@ class Contract(unittest.TestCase):
                 self.assertEqual(result["settings_initializer_bytes"], 1116 if arm else 850)
                 self.assertEqual(result["settings_stores"], 12)
                 self.assertEqual(result["settings_context_reads"], 2)
-                self.assertEqual(result["calls"], 2567)
-                self.assertEqual(result["steps"], 3925)
+                self.assertEqual(result["calls"], 2646)
+                self.assertEqual(result["steps"], 4072)
                 self.assertEqual(result["provider_code_bytes"], 53676 if arm else 39120)
                 self.assertTrue(result["provider_invoked"])
                 self.assertTrue(result["provider_attached"])
@@ -444,7 +452,7 @@ class Contract(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     probe["validate"](text, arm, level)
                 for a, b in [
-                    ("calls=2567", "calls=673"), ("steps=3925", "steps=968"),
+                    ("calls=2646", "calls=673"), ("steps=4072", "steps=968"),
                     ("next=4/5487", "next=4/6279"), ("fields=3 uid=1000", "fields=2 uid=1000"),
                     ("inherited_attach=true", "inherited_attach=false"), ("init=29653", "init=29661"),
                     ("onCreate=29661", "onCreate=12757"), ("invoking=4/31331", "invoking=1/31331"),
@@ -647,7 +655,7 @@ class Contract(unittest.TestCase):
                     ("native=13016", "native=13009"), ("completed=false", "completed=true"),
                     ("field=774 applicationLoaderInstance=Application", "field=774 applicationLoaderInstance=Null"),
                     ("field=771 applicationContext=Application", "field=771 applicationContext=Null"),
-                    ("entered=82 completed=68", "entered=82 completed=14"),
+                    ("entered=95 completed=83", "entered=95 completed=14"),
                     ("Application entered=1/9446", "Application entered=1/9447"),
                     ("calls=17 steps=20 completed=false", "calls=6 steps=8 completed=false"),
                     ("getter=9425 super=41", "getter=9424 super=41"),
@@ -786,6 +794,12 @@ class Contract(unittest.TestCase):
                     ("size=Some((42979, 4))", "size=Some((42979, 3))"),
                     ("field=42977 char=46", "field=42977 char=95"),
                     ("tokens=13 added=13 returned=true", "tokens=13 added=13 returned=false"),
+                    ("count=13 interface=33010", "count=12 interface=33010"),
+                    ("array=9424 rules=43008", "array=9425 rules=43008"),
+                    ("returned=33008:4,33002:1", "returned=33043:2,33002:1"),
+                    ("field=43006 maximum=24", "field=43006 maximum=23"),
+                    ("init=4/33076 constructor=4/33059", "init=4/33076 constructor=4/33058"),
+                    ("stored=42936 requested=4/6156", "stored=42935 requested=4/6156"),
                     ("tokens=13 added=13 returned=true", "tokens=2 added=2 returned=true"),
                     ("select=33081 add=6355", "select=33081 add=6356"),
                     ("printer=6173 field=42936", "printer=6173 field=42935"),
@@ -872,7 +886,7 @@ class Contract(unittest.TestCase):
                 ("text_defaults=11", "text_defaults=10"), ("ops=19", "ops=18"),
                 ("pending attachInfo=12745", "attached"), ("no entry", "started"),
                 ("calls=88", "calls=87"), ("steps=113", "steps=112"),
-                ("calls=2567", "calls=88"), ("steps=3925", "steps=113"),
+                ("calls=2646", "calls=88"), ("steps=4072", "steps=113"),
                 ("ApplicationEntered { providers: 4, method: 9446, pending: 12856 }", "Providers { count: 4 }"),
                 (probe["CERT"], "0"*64), (probe["APK"][2], "1"*64),
                 ("ApplicationEntered { providers: 4, method: 9446, pending: 12856 }", "ProvidersComplete { count: 4 }"),

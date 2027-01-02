@@ -156,8 +156,24 @@ impl Formatting {
         };
         object.validate(body, self.params)?;
         if plan.printing().is_some() {
-            self.printer =
-                Some(self.new_printer(event, body, app, chain, &mut extended, (dst, pending))?);
+            let (printer, mut ctor, mut setup) =
+                self.new_printer(event, body, app, chain, &mut extended, (dst, pending))?;
+            self.printer = Some(printer);
+            if let Some(pattern) = plan.pattern() {
+                let parsed = self.read_pattern(event, body, app)?;
+                if parsed.returned().is_some() && pattern.estimates.is_some() {
+                    self.initialized = Some(self.finish_printer(
+                        event,
+                        body,
+                        app,
+                        &parsed,
+                        &mut setup,
+                        &mut ctor,
+                        &mut extended,
+                    )?);
+                }
+                self.parsed = Some(parsed);
+            }
         }
         Ok(object)
     }

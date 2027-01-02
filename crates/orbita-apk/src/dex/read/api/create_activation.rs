@@ -178,6 +178,11 @@ impl Plan {
                     rule.constructor.append(p.file, methods, edges)?;
                 }
             }
+            if let Some(estimates) = &p.estimates {
+                for rule in estimates.iter() {
+                    rule.method.append(p.file, methods, edges)?;
+                }
+            }
         }
         Ok(())
     }
