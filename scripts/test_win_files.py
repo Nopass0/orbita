@@ -181,5 +181,43 @@ class StockWindowsPages(unittest.TestCase):
                 check(self.stack + bad, 5, "demand")
 
 
+class StockWindowsRoot(unittest.TestCase):
+    stack = "v2-stack: pid=5 initial_bytes=32768 committed_bytes=32768 faults=0 install_us=17 setup_us=48\n"
+    root = "v2-root: pid=5 tables=3 supervisor_2m=8 fixed=0\n"
+
+    def test_standalone_console_and_bss_measurements_are_compatible(self):
+        check = files["root_profile"]
+        self.assertIsNone(check(self.stack, 5, "sdk")["tables"])
+        rows = self.stack + StockWindowsPages.bss.replace("65536 faults=1", "98304 faults=2") + self.root
+        mapping = check(rows, 5, "private")
+        self.assertEqual(mapping["tables"], dict(owned=3, supervisor_2m=8, fixed=False))
+        pages = files["page_profile"](rows, 5, "demand")
+        for field in ("pid", "install_us", "setup_us", "stack_bytes"):
+            self.assertEqual(mapping[field], pages[field])
+        self.assertEqual(pages["bss"]["faults"], 2)
+
+    def test_another_console_may_need_more_stack_pages(self):
+        rows = self.stack.replace("committed_bytes=32768 faults=0", "committed_bytes=98304 faults=2")
+        mapping = files["root_profile"](rows + self.root, 5, "private")
+        self.assertEqual((mapping["stack_bytes"], mapping["stack_faults"]), (98304, 2))
+
+    def test_rejects_wrong_owner_duplicate_tables_and_fixed_layout(self):
+        check = files["root_profile"]
+        for bad in ("", self.root * 2, self.root.replace("pid=5", "pid=6"),
+                    self.root.replace("tables=3", "tables=4"), self.root.replace("2m=8", "2m=7"),
+                    self.root.replace("fixed=0", "fixed=1")):
+            with self.subTest(row=bad), self.assertRaises(RuntimeError):
+                check(self.stack + bad, 5, "private")
+        for bad in ("", self.stack * 2, self.stack.replace("17", "49"),
+                    self.stack.replace("faults=0", "faults=1"), self.stack.replace("pid=5", "pid=1"),
+                    self.stack.replace("committed_bytes=32768", "committed_bytes=32767")):
+            with self.subTest(stack=bad), self.assertRaises(RuntimeError):
+                check(bad + self.root, 5, "private")
+        with self.assertRaises(RuntimeError):
+            check(self.root + self.stack, 5, "private")
+        with self.assertRaises(RuntimeError):
+            check(self.stack + self.root, 5, "sdk")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -125,6 +125,26 @@ def verify_output(profile, data):
         position = start + len(phrase)
 
 
+def root_profile(log, pid, mode):
+    """One private Win64 image uses three tables and no low overlay."""
+    require(mode in ("sdk", "private"), "unknown page-table policy")
+    rows = [line for line in log.splitlines() if line.startswith(("v2-stack:", "v2-root:"))]
+    require(len(rows) == (2 if mode == "private" else 1), f"unexpected root records {rows!r}")
+    stack = re.fullmatch(rf"v2-stack: pid={pid} initial_bytes=32768 committed_bytes=(\d+) "
+                         r"faults=(\d+) install_us=(\d+) setup_us=(\d+)", rows[0])
+    require(stack, f"missing stack record for selected Win64 process {rows!r}")
+    committed, faults, install, setup = map(int, stack.groups())
+    require(32768 <= committed <= 2097152 and committed % 32768 == 0
+            and faults < committed // 32768 and install <= setup, "unexpected stack measurements")
+    tables = None
+    if mode == "private":
+        require(rows[1] == f"v2-root: pid={pid} tables=3 supervisor_2m=8 fixed=0",
+                f"unexpected private Win64 mapping {rows[1]!r}")
+        tables = dict(owned=3, supervisor_2m=8, fixed=False)
+    return dict(mode=mode, pid=pid, tables=tables, stack_bytes=committed,
+                stack_faults=faults, install_us=install, setup_us=setup)
+
+
 def page_profile(log, pid, mode):
     """Require the same initial stack and one isolated Win64 image on both builds."""
     require(mode in ("eager", "demand"), "unknown data page policy")
@@ -150,7 +170,7 @@ def page_profile(log, pid, mode):
     return report
 
 
-def exercise(qmp, out, root, verifier, *, profile, inputs, previous=None, pages=None):
+def exercise(qmp, out, root, verifier, *, profile, inputs, previous=None, pages=None, root_mode=None):
     serial = root / "serial.log"
     key, _, capture, persisted = actions(qmp, out, root, verifier, "stock")
     name, code, data = inputs
@@ -164,8 +184,9 @@ def exercise(qmp, out, root, verifier, *, profile, inputs, previous=None, pages=
 
     def check(complete=False):
         log = serial.read_text(errors="replace")
-        if pages and not complete:
-            require("v2-stack:" not in log and "win32-bss:" not in log, "unexpected early page records")
+        if (pages or root_mode) and not complete:
+            require(not any(marker in log for marker in ("v2-stack:", "win32-bss:", "v2-root:")),
+                    "unexpected page records before approval")
         return process(log, complete=complete, uuid_count=uuid_count)
 
     def settle():
@@ -235,6 +256,12 @@ def exercise(qmp, out, root, verifier, *, profile, inputs, previous=None, pages=
     require(persisted(name) == code, "original executable changed")
     require(check(complete=True) == (pid, calls), "unexpected second process")
     WINDOW["verify_guest"](serial)
+    if root_mode:
+        mapping = root_profile(serial.read_text(errors="replace"), pid, root_mode)
+        with (out / "win-root.json").open("x", encoding="utf-8") as report:
+            json.dump(mapping, report, indent=2)
+            report.write("\n")
+        print("FILES_WIN_ROOT_PASS", mapping, flush=True)
     if pages:
         stats = page_profile(serial.read_text(errors="replace"), pid, pages)
         with (out / "uuid-pages.json").open("x", encoding="utf-8") as report:
@@ -253,6 +280,8 @@ if __name__ == "__main__":
     target.add_argument("--nroff", type=Path, help="original W64DevKit nroff.exe")
     target.add_argument("--xxd", type=Path, help="original W64DevKit xxd.exe")
     target.add_argument("--uuidgen", type=Path, help="original W64DevKit uuidgen.exe")
+    parser.add_argument("--win-root", choices=("sdk", "private"),
+                        help="require the baseline or private page-table profile on any Win64 command")
     parser.add_argument("--uuid-pages", choices=("eager", "demand"),
                         help="compare test-v2-stack and test-win-bss on the original UUID Generator")
     parser.add_argument("--uuid-after", type=Path, help="compare -c -n4 with the first run's uuid.txt")
@@ -268,5 +297,5 @@ if __name__ == "__main__":
         work = Path(temp).resolve()
         inputs = prepare(work, args.nroff or args.xxd or args.uuidgen, profile, args.manual)
         run(args, lambda *a: exercise(*a, profile=profile, inputs=inputs,
-                                      previous=previous, pages=args.uuid_pages),
+                                      previous=previous, pages=args.uuid_pages, root_mode=args.win_root),
             cpus=2, seed=f"seed-files-{profile}={work}")
