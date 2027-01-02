@@ -236,11 +236,13 @@ fn post_archive_forks_distinguish_preparation_rejected_and_loaded_images() {
     let call = |m: &mut Machine<'_>, n, args| {
         m.dispatch(&mut Registers { rax: n, ..Default::default() }, args).unwrap()
     };
+    assert_eq!(call(&mut m, 41, [16, 0x80003, 0, 0, 0, 0]), Err(97));
     assert_eq!(call(&mut m, 53, [1, 5, 0, p + 640, 0, 0]), Ok(0));
     assert!(!m.startup_activity().to_string().contains(" forks="));
     call(&mut m, 2, [p + 128, 0, 0, 0, 0, 0]).unwrap();
     assert!(m.startup_activity().to_string().contains(" forks=0/0/0/"));
     call(&mut m, 2, [p + 256, 0, 0, 0, 0, 0]).unwrap();
+    assert_eq!(call(&mut m, 41, [16, 0x80003, 0, 0, 0, 0]), Err(97));
     assert_eq!(call(&mut m, 53, [1, 5, 0, p + 640, 0, 0]), Ok(0));
     let fd = u32::from_le_bytes(m.vm.read(p + 640, 4).unwrap().try_into().unwrap());
     assert_eq!(call(&mut m, 54, [u64::from(fd), 1, 16, p + 600, 4, 0]), Ok(0));
@@ -259,7 +261,7 @@ fn post_archive_forks_distinguish_preparation_rejected_and_loaded_images() {
     // A later request from the new image is not part of the handoff.
     assert!(call(&mut m, 59, [0; 6]).is_err());
     let result = m.startup_activity().to_string();
-    assert!(result.contains(" forks=1/1/1/1/0/0/1/2/0/64/17/56/14/72/9/2/1/1/0/0/72/9/0/1/0/0/14 assets="), "{result}");
+    assert!(result.contains(" forks=1/1/1/1/0/0/1/2/0/64/17/56/14/72/9/2/1/1/0/0/72/9/0/1/0/0/14/84 assets="), "{result}");
     assert!(!result.contains("Discord") && !result.contains("helper"));
 }
 
@@ -289,7 +291,7 @@ fn post_archive_double_fork_inherits_only_the_pending_image_observation() {
     assert_eq!(m.family.pid(), grandchild);
     assert_eq!(call(&mut m, 59, [p + 128, 0, 0, 0, 0, 0]), Err(2));
     let result = m.startup_activity().to_string();
-    assert!(result.contains(" forks=0/0/1/0/0/1/0/1/0/0/128/0/0/0/0/2/1/0/0/0/0/0/0/0/0/0/0 assets="), "{result}");
+    assert!(result.contains(" forks=0/0/1/0/0/1/0/1/0/0/128/0/0/0/0/2/1/0/0/0/0/0/0/0/0/0/0/0 assets="), "{result}");
 }
 
 #[cfg(feature = "source-key-proof")]
@@ -319,7 +321,7 @@ fn archive_observation_excludes_older_processes_and_counts_actual_vfork_exits() 
     assert_eq!(m.family.pid(), child);
     call(&mut m, 231, [0; 6]).unwrap();
     let result = m.startup_activity().to_string();
-    assert!(result.contains(" forks=0/0/1/0/1/0/0/0/1/0/0/53/14/0/0/0/1/0/0/0/0/0/0/1/0/0/14 assets="), "{result}");
+    assert!(result.contains(" forks=0/0/1/0/1/0/0/0/1/0/0/53/14/0/0/0/1/0/0/0/0/0/0/1/0/0/14/0 assets="), "{result}");
     assert!(core::mem::size_of_val(&m.tail.forks) <= 36);
 }
 
@@ -358,7 +360,7 @@ fn a_second_exec_is_scoped_to_the_last_success_and_does_not_hide_setup_errors() 
     assert_eq!(call(&mut m, 59, [p + 64, p + 128, 0, 0, 0, 0]), Ok(0));
     assert_eq!(call(&mut m, 59, [0; 6]), Err(14));
     let report = m.startup_activity().to_string();
-    assert!(report.contains(" forks=0/0/1/0/0/0/1/0/0/2/0/0/0/13/22/0/1/0/0/3/72/9/64/17/64/16/2 assets="),
+    assert!(report.contains(" forks=0/0/1/0/0/0/1/0/0/2/0/0/0/13/22/0/1/0/0/3/72/9/64/17/64/16/2/0 assets="),
             "{report}");
 }
 

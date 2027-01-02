@@ -337,7 +337,7 @@ def services(value, fields, prior):
 
 def parse(value, calls):
     """The selected group can be a child. The histories always describe the original group."""
-    if len(value) > 754 + desktop_origin_probes.LIMIT:
+    if len(value) > 754 + desktop_origin_probes.LIMIT + desktop_origin_forks.IPC_LIMIT:
         raise ValueError("oversized startup history")
     head, fields = value.split(" waits=")
     groups, peers, runnable = _values(head)
@@ -350,7 +350,9 @@ def parse(value, calls):
     body, staged, forks = body.partition(" forks=")
     body, measured_files, probes = body.partition(" probes=")
     existing = len(value) - len(measured_files) - len(probes)
-    if existing > 754 or existing - len(staged) - len(forks) > 640:
+    ipc = 1 + len(forks.rsplit("/", 1)[1]) if forks.count("/") == 27 else 0
+    if (ipc > desktop_origin_forks.IPC_LIMIT or existing - ipc > 754
+            or existing - len(staged) - len(forks) > 640):
         raise ValueError("oversized startup history")
     body, rejected, advice = body.partition(" advice=")
     body, polled, counts_text = body.partition(" epolls=")

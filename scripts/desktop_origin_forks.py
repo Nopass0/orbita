@@ -12,6 +12,10 @@ LEADER = ("leader_children", "leader_after_build_info", "leader_threads_after_bu
 PEERS = ("other_accepted_roles", "other_rejected_roles", "after_self_link_accepted",
          "after_self_link_rejected")
 SIGNALS = ("kill", "stop", "mask_size", "high_word", "other")
+IPC = ("other_netlink", "route_open", "route_unsupported", "route_error",
+       "seqpacket_created", "seqpacket_error", "passcred_applied", "passcred_error")
+# One separator and a decimal byte appended to an existing receipt.
+IPC_LIMIT = 4
 
 
 def _roles(mask):
@@ -45,12 +49,22 @@ def _more(result, numbers, primary, calls, owner_calls, child_calls, opened):
         result["other_exec_errno"] = other_errno
 
 
+def _ipc(result, mask, primary, opened):
+    minimum = result["leader_children"] + result["leader_threads_after_build_info"] + mask.bit_count()
+    if (mask and "build_info" not in opened or minimum > primary["leader"]
+            or mask & 16 and not result["seqpacket_pairs"]
+            or mask & 64 and not result["passcred_options"]
+            or mask & (32 | 128) and "owner_failure" not in result):
+        raise ValueError("inconsistent primary IPC results")
+    result["leader_ipc_after_build_info"] = [name for i, name in enumerate(IPC) if mask & (1 << i)]
+
+
 def parse(text, primary, calls):
     opened = primary.get("origin_assets", {}).get("open", ())
     if "app_archive" not in opened:
         raise ValueError("process launch outside application archive scope")
     fields = text.split("/")
-    if len(fields) not in (16, 27):
+    if len(fields) not in (16, 27, 28):
         raise ValueError("invalid process launch length")
     numbers = [detail.number(word, 512 if i in (13, 20) else 435 if i == 11 else 255)
                for i, word in enumerate(fields)]
@@ -77,8 +91,14 @@ def parse(text, primary, calls):
             result[key] = dict(number=number, errno=error)
     if exec_error:
         result["exec_errno"] = exec_error
-    if len(fields) == 27:
-        _more(result, numbers[16:], primary, calls, owner_calls, child_calls, opened)
+    if len(fields) >= 27:
+        extra = numbers[27] if len(fields) == 28 else 0
+        # Successful pairs and passcred calls, plus the first owner failure,
+        # are already counted. Distinct netlink outcomes need distinct calls.
+        owner_calls += (extra & 15).bit_count() + max(0, (extra & (32 | 128)).bit_count() - 1)
+        _more(result, numbers[16:27], primary, calls, owner_calls, child_calls, opened)
+        if len(fields) == 28:
+            _ipc(result, extra, primary, opened)
     return result
 
 
@@ -96,6 +116,13 @@ def history(current, previous):
         counts += LEADER
         masks += (*PEERS, "rejected_signal_actions")
         first += ("other_setup_failure", "other_exec_errno")
+    ipc = "leader_ipc_after_build_info"
+    if (ipc in old) != (ipc in new):
+        raise ValueError("mixed primary IPC formats")
+    if ipc in new:
+        masks += (ipc,)
+        if len(set(new[ipc]) - set(old[ipc])) > current["leader"] - previous["leader"]:
+            raise ValueError("inconsistent primary IPC history")
     if (any(new[key] < old[key] for key in counts)
             or any(not set(old[key]).issubset(new[key]) for key in masks)
             or any(key in old and new.get(key) != old[key] for key in first)):

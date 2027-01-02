@@ -22,6 +22,7 @@ pub(in crate::runtime) struct Forks {
     leader_children: u8,
     leader_after_info: u8,
     leader_threads_after_info: u8,
+    leader_ipc: u8,
     signals: u8,
     other_setup: Failure,
     other_accepted: u8,
@@ -66,7 +67,7 @@ impl Forks {
     pub(in crate::runtime) fn begin(
         &mut self, number: u64, primary: bool, leader: bool, preparing: bool, self_link: bool,
     ) {
-        self.pending = if primary && matches!(number, 53 | 54 | 56..=58 | 435) {
+        self.pending = if primary && (matches!(number, 53 | 54 | 56..=58 | 435) || leader && number == 41) {
             Some(if leader { Caller::Leader } else { Caller::Worker })
         } else if preparing {
             Some(Caller::Preparing)
@@ -131,6 +132,19 @@ impl Forks {
             }
             let pair = number == 53 && args[0] == 1 && args[1] & 15 == 5;
             let credentials = number == 54 && args[1] == 1 && args[2] == 16;
+            if leader && info {
+                // One bit per outcome in the same primary thread as the
+                // reference. No descriptor, peer, address or option value.
+                self.leader_ipc |= match (number, args[0], args[2], errno) {
+                    (41, 16, 0, 0) => 2,
+                    (41, 16, 0, 97) => 4,
+                    (41, 16, 0, _) => 8,
+                    (41, 16, _, _) => 1,
+                    _ if pair => if errno == 0 { 16 } else { 32 },
+                    _ if credentials => if errno == 0 { 64 } else { 128 },
+                    _ => 0,
+                };
+            }
             if !(pair || credentials || process) {
                 return;
             }
@@ -202,6 +216,53 @@ impl Forks {
             self.leader_children, self.leader_after_info, self.leader_threads_after_info,
             self.signals, self.other_setup.number, self.other_setup.errno,
             self.other_accepted, self.other_rejected, self.self_accepted,
-            self.self_rejected, self.other_errno)
+            self.self_rejected, self.other_errno)?;
+        write!(f, "/{}", self.leader_ipc)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_leader_calls_after_build_information_can_mark_the_ipc_outcomes() {
+        let mut sample = Forks::default();
+        let route = [16, 0x80003, 0, 0, 0, 0];
+        for (primary, leader, info) in [(false, true, true), (true, false, true), (true, true, false)] {
+            sample.begin(41, primary, leader, false, false);
+            sample.complete(41, &route, Some(97), info);
+        }
+        for (number, args) in [
+            (41, [2, 3, 0, 0, 0, 0]),
+            (53, [1, 1, 0, 0, 0, 0]),
+            (54, [0, 2, 16, 0, 0, 0]),
+        ] {
+            sample.begin(number, true, true, false, false);
+            sample.complete(number, &args, None, true);
+        }
+        assert_eq!(sample.leader_ipc, 0);
+        let pair = [1, 0x80805, 0, 0, 0, 0];
+        let option = [0, 1, 16, 0, 0, 0];
+        for (number, args, error, bit) in [
+            (41, [16, 3, 15, 0, 0, 0], Some(97), 1),
+            (41, route, None, 2),
+            (41, route, Some(97), 4),
+            (41, route, Some(13), 8),
+            (53, pair, None, 16),
+            (53, pair, Some(14), 32),
+            (54, option, None, 64),
+            (54, option, Some(9), 128),
+        ] {
+            let before = sample.leader_ipc;
+            for _ in 0..2 {
+                sample.begin(number, true, true, false, false);
+                sample.complete(number, &args, error, true);
+                assert_eq!(sample.leader_ipc, before | bit);
+            }
+        }
+        assert_eq!(sample.leader_ipc, u8::MAX);
+        assert_eq!((sample.pairs, sample.credentials), (2, 2));
+        assert_eq!((sample.owner_failure.number, sample.owner_failure.errno), (53, 14));
     }
 }

@@ -48,6 +48,40 @@ class ChildReport(unittest.TestCase):
         with self.assertRaises(ValueError):
             report.startup(row(good, turn=1), legacy)
 
+    def test_primary_ipc_after_build_information_has_fixed_results_and_valid_history(self):
+        base = ("usb-loading: pid=2 turns={} calls=17 timers=2 unsupported=0 children=0 clients=0"
+                " protocol=0 commits=0 read=0 mapped=0 phase=1 free_bytes=32 free_blocks=2 used_frames=3"
+                " origin=2/3/1 waits=3/1/0/1/0/1/0/0/0/0/0/0/1 seen=9 leader={}"
+                " recent=2/202/0/1,1/232/0/1 errors=1/257/2/2 files=1/3/7")
+
+        def row(mask=84, turn=0, leader=5, opened=9, pairs=1, credentials=1, failed=False):
+            fields = [pairs, credentials] + [0] * 25
+            if failed:
+                fields[11:13] = (53, 14)
+            if mask is not None:
+                fields.append(mask)
+            return (base.format(turn, leader) + " forks=" + "/".join(map(str, fields))
+                    + f" assets=1/{opened}/128/0/0")
+
+        job = dict(pid=2, mapping_ms=0)
+        report.startup(row(), job)
+        launch = job["startup"][0]["activity"]["primary"]["process_launch"]
+        self.assertEqual(launch["leader_ipc_after_build_info"],
+                         ["route_unsupported", "seqpacket_created", "passcred_applied"])
+        for bad in (row(opened=1), row(pairs=0), row(credentials=0), row(256), row(32),
+                    row(128), row(leader=2), row("0084"), row("unknown")):
+            with self.assertRaises(ValueError):
+                report.startup(bad, dict(pid=2, mapping_ms=0))
+        report.startup(row(255, leader=8, failed=True), dict(pid=2, mapping_ms=0))
+        for bad in (row(None, turn=1), row(16, turn=1), row(85, turn=1)):
+            with self.assertRaises(ValueError):
+                report.startup(bad, job)
+        report.startup(row(85, turn=1, leader=6), job)
+        earlier = dict(pid=2, mapping_ms=0)
+        report.startup(row(None), earlier)
+        with self.assertRaises(ValueError):
+            report.startup(row(turn=1), earlier)
+
     def test_primary_creator_and_repeat_exec_are_checked_separately(self):
         base = ("usb-loading: pid=2 turns=0 calls=17 timers=2 unsupported=0 children=0 clients=0"
                 " protocol=0 commits=0 read=0 mapped=0 phase=1 free_bytes=32 free_blocks=2 used_frames=3"
