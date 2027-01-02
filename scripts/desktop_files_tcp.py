@@ -290,6 +290,13 @@ def launch(qmp, serial, out, key, capture, target, counters, *, online, previous
     return row
 
 
+def valid_paged_trace(sample, archive):
+    """Only the two measured volume policies accept a paged SCSI trace."""
+    rank, _, policy = sample.partition("-")
+    step = {"sealed": 128, "volume": 512}.get(policy)
+    return rank in ("first", "second", "third") and step is not None and archive == (CLIENT["SYSTEM"][0], step)
+
+
 def exercise(qmp, out, root, verifier, *, online, efi, counters, sample=None, paged=False, cpus=1,
              scsi=False, archive=None, prompt=False):
     serial = root / "serial.log"
@@ -331,7 +338,9 @@ def exercise(qmp, out, root, verifier, *, online, efi, counters, sample=None, pa
             if ("program_cache" in row) != sample.endswith(("-reopen", "-recent", "-slices")):
                 raise ValueError("cache counters do not match the selected kernel")
     if trace is not None:
-        if not online or cpus != 2 or paged or sample is None:
+        if not online or cpus != 2 or sample is None:
+            raise ValueError("unexpected TCP command profile")
+        if paged and (not prompt or not valid_paged_trace(sample, archive)):
             raise ValueError("unexpected TCP command profile")
         first["scsi"] = desktop_tcp_reads.collect(trace.snapshot(), report["common_fat"],
                                                   first["read_bytes"], archive=archive)

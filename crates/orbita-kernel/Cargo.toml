@@ -187,7 +187,10 @@ desktop-tcp-progress = ["desktop-tcp-cache"]
 desktop-tcp-burst = ["desktop-tcp-cache", "desktop-usb-profile"]
 # Read the system volume in groups of up to four transfers and batch
 # FAT links. The original, separately verified program keeps its width.
-desktop-tcp-archive = ["desktop-tcp-cache", "desktop-usb-quad", "desktop-usb-links"]
+desktop-tcp-archive = ["desktop-tcp-cache", "desktop-volume-quad"]
+# Widen the verified system volume without changing the file reader,
+# requesting a program scan or accepting any additional file formats.
+desktop-volume-quad = ["desktop-usb-quad", "desktop-usb-links"]
 # Sequential data faults only. Neither the scan nor disk reads get wider.
 desktop-cache-r256 = ["desktop-tcp-cache", "desktop-r128-seq", "orbita-linux-abi/source-cache-r256"]
 # One offline reopen from touched immutable blocks of an accepted first frame.

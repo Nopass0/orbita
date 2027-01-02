@@ -35,18 +35,20 @@ RECENT = ("cache", "recent")
 SLICES = ("recent", "slices")
 SEALED = ("recent", "sealed")
 SHARED = ("sealed", "shared")
+VOLUME = ("sealed", "volume")
+VERIFIED_PAIRS = (SHARED, VOLUME)
 TRACED_PROMPT = (REOPEN, RECENT, SLICES)
-PROMPT = (*TRACED_PROMPT, SEALED, SHARED)
+PROMPT = (*TRACED_PROMPT, SEALED, *VERIFIED_PAIRS)
 MEMORY = ("cache", "memory")
 BURST = ("cache", "burst")
 QUAD_WORK = ("cache", "quadwork")
 PROGRESS = ("cache", "progress")
-SCSI = (QUAD_SMP, QUAD_CPU, CACHE, WIDE, BALANCE, PROGRESS, *TRACED_PROMPT, ARCHIVE, MEMORY, BURST, QUAD_WORK)
+SCSI = (QUAD_SMP, QUAD_CPU, CACHE, WIDE, BALANCE, PROGRESS, *TRACED_PROMPT, ARCHIVE, VOLUME, MEMORY, BURST, QUAD_WORK)
 SMP = (CPU_SMP, *SCSI, SEALED, SHARED)
 RETAIN = ("pages", "retain")
 DISPATCH = ("pages", "dispatch")
 METERED = (RETAIN, DISPATCH)
-PAGED = frozenset(p for comparison in METERED for p in comparison) | {"verified", *SHARED}
+PAGED = frozenset(p for comparison in METERED for p in comparison) | {"verified", *SHARED, *VOLUME}
 COMPARISONS = (POLICIES, OVERLAP, RETENTION, REUSE, PAGES, VERIFIED, *SMP, *METERED)
 RANKS = ("first", "second", "third")
 FRAMES = ("action_to_welcome", "start_release_to_form")
@@ -79,8 +81,8 @@ def images(paths, policies=POLICIES):
 
 def archive_plan(policies, policy):
     """Return the authenticated byte count and maximum command in sectors."""
-    if policies == ARCHIVE:
-        return CLIENT["SYSTEM"][0], 512 if policy == "archive" else 128
+    if policies in (ARCHIVE, VOLUME):
+        return CLIENT["SYSTEM"][0], 512 if policy == policies[1] else 128
     return None
 
 
@@ -231,13 +233,15 @@ def retained_pair(runs, online):
 
 
 def summary(root, hashes, policies=POLICIES, *, scsi=False, activity=False, prompt=False, stages=False):
-    if stages and policies != SHARED:
+    if policies == VOLUME and not scsi:
+        raise ValueError("volume comparison requires both command traces")
+    if stages and policies not in VERIFIED_PAIRS:
         raise ValueError("stage timing requires both verified readers")
-    if policies in (SEALED, SHARED) and not prompt:
+    if policies in (SEALED, *VERIFIED_PAIRS) and not prompt:
         raise ValueError("sealed comparison requires a prompt reopen on both sides")
     if prompt and policies not in PROMPT:
         raise ValueError("prompt reopen requires matched cache and reopen kernels")
-    if activity and policies != BURST and not (policies == SHARED and stages):
+    if activity and policies != BURST and not (policies in VERIFIED_PAIRS and stages):
         raise ValueError("activity requires burst profiles or both verified stage profiles")
     if scsi and policies not in SCSI:
         raise ValueError("unexpected command comparison")
@@ -250,10 +254,10 @@ def summary(root, hashes, policies=POLICIES, *, scsi=False, activity=False, prom
         report = json.loads((root / sample / "results.json").read_text())
         actual, values = checked(report, hashes[policy], sample, online, paged=policy in PAGED, cpus=cpus)
         first = report["runs"][0]
-        if policies in (SEALED, SHARED):
-            # No shared-buffer comparison may include a complete scan.
+        if policies in (SEALED, *VERIFIED_PAIRS):
+            # Verified reader comparisons must never scan the entire program.
             # In the older full-vs-paged pair only "recent" reads it all.
-            if online and policy in SHARED and first["read_bytes"] >= sum(
+            if online and policy in PAGED and first["read_bytes"] >= sum(
                     CLIENT[k][0] for k in ("SYSTEM", "PROGRAM")):
                 raise ValueError("sealed launch did not avoid reading the complete file")
             if any(("program_cache" in row) != (policy == "recent") for row in report["runs"]):
@@ -282,7 +286,7 @@ def summary(root, hashes, policies=POLICIES, *, scsi=False, activity=False, prom
             if online:
                 values.update(times[0])
                 values.update({"reopen_" + k: v for k, v in times[1].items()})
-        if policies == SHARED and any(
+        if policies in VERIFIED_PAIRS and any(
                 ("guest_start" in row) != stages or ("guest_work" in row) != activity
                 for row in report["runs"]):
             raise ValueError("unexpected or missing verified reader stage timing")
@@ -300,7 +304,8 @@ def summary(root, hashes, policies=POLICIES, *, scsi=False, activity=False, prom
             raise ValueError("unexpected or missing cold command profile")
         if scsi and online:
             values.update(reads.checked(first["scsi"], first["read_bytes"],
-                                        allow_quad=policy != "pair", allow_wide=policy == "wide",
+                                        allow_quad=policy != "pair" and policies != VOLUME,
+                                        allow_wide=policy == "wide",
                                         archive=archive_plan(policies, policy)))
             if policies in (QUAD_CPU, CACHE, BALANCE, PROGRESS, *TRACED_PROMPT, ARCHIVE, MEMORY, BURST, QUAD_WORK) and not values["scsi_program_256k"]:
                 raise ValueError("missing 256 KiB control or candidate reads")
@@ -368,6 +373,8 @@ def main():
                          help="map sequential 256 KiB from verified memory in the candidate")
     variant.add_argument("--archive-efi", type=Path,
                          help="Compare system volume reads on the same 256 KiB program profile")
+    variant.add_argument("--volume-efi", type=Path,
+                         help="Compare 64 and 256 KiB volume reads with the verified program unchanged")
     variant.add_argument("--shared-efi", type=Path,
                          help="Compare retained verified reads with and without a shared 64 KiB block")
     variant.add_argument("--sealed-efi", type=Path,
@@ -407,8 +414,8 @@ def main():
     args = parser.parse_args()
     if args.cpu_accelerator != "kvm" or args.program.name != "Telegram":
         parser.error("requires KVM and the original Telegram")
-    if args.measure_stages and args.shared_efi is None:
-        parser.error("--measure-stages requires --shared-efi")
+    if args.measure_stages and args.shared_efi is None and args.volume_efi is None:
+        parser.error("--measure-stages requires --shared-efi or --volume-efi")
     if args.measure_work and args.burst_efi is None and not args.measure_stages:
         parser.error("--measure-work requires --burst-efi or --measure-stages")
     if args.burst_efi is not None:
@@ -419,6 +426,8 @@ def main():
         policies, paths = MEMORY, dict(cache=args.efi, memory=args.memory_efi)
     elif args.archive_efi is not None:
         policies, paths = ARCHIVE, dict(cache=args.efi, archive=args.archive_efi)
+    elif args.volume_efi is not None:
+        policies, paths = VOLUME, dict(sealed=args.efi, volume=args.volume_efi)
     elif args.shared_efi is not None:
         policies, paths = SHARED, dict(sealed=args.efi, shared=args.shared_efi)
     elif args.sealed_efi is not None:

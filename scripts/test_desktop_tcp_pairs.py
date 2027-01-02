@@ -613,6 +613,78 @@ class Pairs(unittest.TestCase):
                     result()
             path.write_text(original)
 
+    def test_volume_comparison_changes_system_commands_only(self):
+        policies = series.VOLUME
+        paths = {p: self.root / p for p in policies}
+        for policy, path in paths.items():
+            path.write_text(policy)
+        self.hashes = series.images(paths, policies)
+        self.assertEqual(series.processor_count(policies), 2)
+        self.assertIn(policies, series.SCSI)
+        self.assertIn(policies, series.PROMPT)
+        self.assertTrue(set(policies).issubset(series.PAGED))
+        for sample, policy, online in series.schedule(policies):
+            report = self.record(sample, policy, online, -10 if policy == "volume" else 0)
+            report["topology"] = cases.topology(2)
+            report["verification"] = "on_read"
+            plan = series.archive_plan(policies, policy)
+            self.assertEqual(plan, (CLIENT["SYSTEM"][0], 128 if policy == "sealed" else 512))
+            self.assertEqual(series.tcp.valid_paged_trace(sample, plan), online)
+            self.assertFalse(series.tcp.valid_paged_trace(sample, (plan[0], 640 - plan[1])))
+            self.assertFalse(series.tcp.valid_paged_trace(sample, None))
+            if online:
+                count = 784 if policy == "sealed" else 196
+                first, second = report["runs"]
+                first["read_bytes"] = CLIENT["SYSTEM"][0] + (100 << 20) + 8192
+                first["scsi"] = dict(commands=count + 801, archive_commands=count,
+                                     archive_bytes=CLIENT["SYSTEM"][0], program_64k=0,
+                                     program_128k=800, program_256k=0, program_512k=0,
+                                     program_commands=800, program_bytes=100 << 20)
+                second["close_to_action_ns"] = 290000000
+            for row in report["runs"]:
+                start = dict.fromkeys(series.tcp.profile.FIELDS, 1)
+                start.update(pid=row["pid"], system_bytes=CLIENT["SYSTEM"][0],
+                             transfer_us=0, accepted_us=10, submitted_us=11)
+                row["guest_start"] = start
+                self.add_work(row)
+            folder = self.root / sample
+            folder.mkdir()
+            (folder / "results.json").write_text(json.dumps(report))
+
+        def compare():
+            return series.summary(self.root, self.hashes, policies, scsi=True,
+                                  stages=True, activity=True, prompt=True)
+
+        with self.assertRaisesRegex(ValueError, "command traces"):
+            series.summary(self.root, self.hashes, policies, prompt=True)
+        median = compare()["paired_median"]
+        self.assertEqual(median["scsi_archive_commands"], -588)
+        self.assertEqual(median["scsi_program_bytes"], 0)
+        self.assertEqual(median["client_active_us"], 0)
+        self.assertEqual(median["reopen_work_dispatch_us"], 0)
+        for policy in policies:
+            path = self.root / ("second-" + policy) / "results.json"
+            saved = path.read_text()
+            for error in ("count", "scan", "wide-program", "wrong-owner"):
+                report = json.loads(saved)
+                first, second = report["runs"]
+                commands = first["scsi"]
+                if error == "count":
+                    commands["archive_commands"] -= 1
+                elif error == "scan":
+                    first["read_bytes"] = sum(CLIENT[k][0] for k in ("SYSTEM", "PROGRAM"))
+                elif error == "wide-program":
+                    commands["program_256k"] = 1
+                    commands["program_128k"] -= 2
+                    commands["program_commands"] -= 1
+                    commands["commands"] -= 1
+                else:
+                    second["scsi"] = commands
+                path.write_text(json.dumps(report))
+                with self.subTest(policy=policy, error=error), self.assertRaises(ValueError):
+                    compare()
+            path.write_text(saved)
+
     def test_shared_pins_use_two_paged_owners_without_a_program_scan(self):
         policies = series.SHARED
         paths = {p: self.root / p for p in policies}
@@ -904,7 +976,7 @@ class Pairs(unittest.TestCase):
         self.assertEqual(modes, {"files-tcp-" + m for m in (
             "pair", "work", "hold", "reuse", "pages", "retain", "dispatch", "verified",
             "cpu-smp", "quad-smp", "quad-cpu", "cache", "512k", "balance", "progress",
-            "archive", "burst", "memory", "reopen", "quad-work", "recent", "slices", "sealed", "shared", "stages",
+            "archive", "burst", "memory", "reopen", "quad-work", "recent", "slices", "sealed", "shared", "stages", "volume",
         )})
         # Both measured images use the same release policies as shared.
         self.assertIn("inputs.release_pair == 'files-tcp-stages' && 'files-tcp-shared' || inputs.release_pair", flow[0])
@@ -936,6 +1008,11 @@ class Pairs(unittest.TestCase):
         self.assertIn("policies=(cache recent)", trial)
         self.assertIn("policies=(recent sealed)", trial)
         self.assertIn("policies=(sealed shared)", trial)
+        self.assertIn("policies=(sealed volume)", trial)
+        self.assertIn("--volume-efi target/desktop-files-tcp-volume.efi", trial)
+        self.assertIn('desktop-volume-quad "${stages[@]}"', build)
+        self.assertEqual(kernel["desktop-volume-quad"], ["desktop-usb-quad", "desktop-usb-links"])
+        self.assertEqual(kernel["desktop-tcp-archive"], ["desktop-tcp-cache", "desktop-volume-quad"])
         self.assertIn("stages=(--features desktop-usb-work)", build)
         self.assertIn('desktop-shared-block "${stages[@]}"', build)
         self.assertIn('kernels+=(--measure-stages --measure-work)', trial)

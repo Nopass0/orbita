@@ -225,12 +225,12 @@ impl FileSource for Libraries {
         }
         #[cfg(feature = "test-kit")]
         let start = crate::abi::foreign::source::micros();
-        #[cfg(any(feature = "desktop-tcp-archive",
+        #[cfg(any(feature = "desktop-volume-quad",
             all(feature = "desktop-usb-archive-both", not(feature = "desktop-usb-quad"))))]
         let (pending, _reads) = self
             .mount
             .with_paired_archive_links(|fat| DesktopTransfer::read(fat, &self.entry))?;
-        #[cfg(all(feature = "desktop-usb-pair", not(feature = "desktop-tcp-archive"),
+        #[cfg(all(feature = "desktop-usb-pair", not(feature = "desktop-volume-quad"),
             any(not(feature = "desktop-usb-archive-both"), feature = "desktop-usb-quad")))]
         let (pending, _reads) = self
             .mount
