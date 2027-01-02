@@ -169,11 +169,93 @@ fn header_reasons_require_explicit_agreement_and_do_not_reinspect_values() {
 }
 
 #[test]
+fn refused_requests_explain_the_local_failure_once_without_exposing_input() {
+    let mut ctx = Realm::new([0x47; 64]).unwrap();
+    run(&mut ctx, "", Mode::Browser);
+    run(
+        &mut ctx,
+        r#"[0,[[1,0,"html",[],""],[2,1,"head",[],""],[3,1,"body",[],""]],"https://example.test/",[390,804,true,true,false,"en"],[],125]"#,
+        Mode::Message,
+    );
+    run(
+        &mut ctx,
+        r#"
+        let reads=0;
+        const probe=()=>fetch("/sensitive-path",{headers:{
+            get "X-Sensitive"(){reads++;return "sensitive-value";}
+        }}).catch(()=>{});
+        probe();probe();
+        const req=new XMLHttpRequest();
+        req.open("GET","/sensitive-path");
+        req.setRequestHeader("Range","bytes=9-1");
+        req.send();
+        if(reads!==2 || "requestNotes" in globalThis || "noteRequest" in globalThis)throw 1;
+    "#,
+        Mode::Script,
+    );
+    run(&mut ctx, "[2]", Mode::Message);
+    let mut flush = || {
+        let reply = run(&mut ctx, "__orbita.flush()", Mode::Value);
+        assert!(!reply.to_ascii_lowercase().contains("sensitive"));
+        let frame: Value = serde_json::from_str(&reply).unwrap();
+        assert_eq!(frame[7], 0);
+        assert_eq!(frame[2], serde_json::json!([]));
+        frame
+    };
+    let first = flush();
+    assert_eq!(
+        first[9],
+        serde_json::json!([
+            [
+                3,
+                "Fetch/XHR blocked before send - unrecognized header, restricted field"
+            ],
+            [
+                3,
+                "Fetch/XHR blocked before send - Range header, unsupported value"
+            ]
+        ])
+    );
+    assert!(flush()[9].is_null());
+    run(
+        &mut ctx,
+        r#"
+        console.log("one");
+        probe();
+        const deny=headers=>fetch("/sensitive-path",{headers}).catch(()=>{});
+        deny({Authorization:"Bearer"});
+        deny({Cookie:"sensitive-value"});
+        deny({Accept:"bad"});
+        if(reads!==3)throw 2;
+    "#,
+        Mode::Script,
+    );
+    let reply = run(&mut ctx, "__orbita.flush()", Mode::Value);
+    assert!(!reply.to_ascii_lowercase().contains("sensitive"));
+    let frame: Value = serde_json::from_str(&reply).unwrap();
+    assert_eq!(
+        frame[9],
+        serde_json::json!([
+            [0, "one"],
+            [
+                3,
+                "Fetch/XHR blocked before send - authorization header, missing credentials"
+            ],
+            [
+                3,
+                "Fetch/XHR blocked before send - cookie header, restricted field"
+            ]
+        ])
+    );
+}
+
+#[test]
 fn optional_header_bits_never_displace_older_counters() {
     let (encoder, _) = include_str!("../media.js")
         .split_once("const mediaWrites=")
         .unwrap();
-    let mut source = String::from("\"use strict\";let errorSources;\n");
+    let mut source =
+        String::from("\"use strict\";const stringify=JSON.stringify;let errorSources;\n");
     source.push_str(encoder);
     source.push_str(
         r#"
@@ -220,7 +302,8 @@ fn first_detail_is_single_use_and_never_displaces_a_full_mask() {
     let (encoder, _) = include_str!("../media.js")
         .split_once("const mediaWrites=")
         .unwrap();
-    let mut source = String::from("\"use strict\";let errorSources;\n");
+    let mut source =
+        String::from("\"use strict\";const stringify=JSON.stringify;let errorSources;\n");
     source.push_str(encoder);
     source.push_str(
         r#"

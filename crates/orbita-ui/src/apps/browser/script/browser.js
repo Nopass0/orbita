@@ -444,7 +444,10 @@ function fetch(resource, init={}) {
     return new Promise((resolve,reject)=>{
         const req=new Request(resource,init,copyRequestBody);
         const payload=requestPayload(req);
-        if (pending.size>=16 || requests.length>=16) throw rejectedRequest(9,TypeError("Request limit"));
+        if (pending.size>=16 || requests.length>=16) {
+            noteRequest(29,"request queue full");
+            throw rejectedRequest(9,TypeError("Request limit"));
+        }
         const original=requestBodies.get(resource);
         if(original) {
             try {transferRequestBody(original);}
@@ -822,7 +825,7 @@ Object.assign(win, {
         log(...a){recordConsole(0,a);},info(...a){recordConsole(1,a);},
         debug(...a){recordConsole(2,a);},warn(...a){recordConsole(3,a);},
         error(...a){reportDomFailure(0);recordConsole(4,a);},dir(value){recordConsole(0,[value]);},
-        clear(){consoleLines.length=0;recordConsole(6,[]);},
+        clear(){consoleLines.length=queuedNotes=0;recordConsole(6,[]);},
         assert(ok,...a){if(!ok){reportDomFailure(1);recordConsole(4,["Assertion failed",...a]);}},
         time(id="default"){if(consoleTimes.size<16) consoleTimes.set(string(id).slice(0,48),now);},
         timeEnd(id="default"){

@@ -679,7 +679,7 @@ def check_journal(tap, key, server, command, capture, persisted, serial, base):
         if serial.read_text(errors="replace").count("UEFI entry reached") != 1:
             raise RuntimeError("guest restarted")
         return
-    from web_journal import verify_errors, verify_fetch_order
+    from web_journal import verify_errors, verify_fetch_order, verify_warnings
     # Check the first F6 independently. Otherwise the query below can
     # mask a dropped keyboard focus after navigation from Home.
     press("f6")
@@ -719,14 +719,14 @@ def check_journal(tap, key, server, command, capture, persisted, serial, base):
     capture("console-filtered")
     press("ctrl", "shift", "s")
     log = persisted("Загрузки/Orbita-Console-1.txt").decode("utf-8")
-    if not log.endswith(" ms [warn] Tide forecast 404\n") or log.count("\n") != 1:
-        raise RuntimeError(f"unexpected console export {log!r}")
+    verify_warnings(log)
     press("f12")
     if server.seen != ["/journal", "/report?station=7", "/tide?ticket=private", "/ready"]:
         raise RuntimeError(f"unexpected HTTP traffic {server.seen!r}")
     if serial.read_text(errors="replace").count("UEFI entry reached") != 1:
         raise RuntimeError("guest restarted")
     print("BROWSER_JOURNAL_PASS filtered HTTP 404 and warning saved on OrbitaFS", flush=True)
+    print("BROWSER_REFUSAL_PASS two caught refusals, one local warning, no HTTP request", flush=True)
     print("BROWSER_REQUESTS_PASS typed filters, 3 Fetch rows by size, no extra traffic", flush=True)
 
 

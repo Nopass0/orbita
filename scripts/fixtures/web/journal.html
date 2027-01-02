@@ -59,7 +59,13 @@
     document.getElementById("tide").textContent = "Forecast unavailable";
     console.warn("Tide forecast", response.status);
     console.error("No tide data");
-    return fetch("/ready");
+    // These must fail locally, even when the caller handles the rejection.
+    const refused = () => fetch("/not-sent?ticket=private", {
+      headers: {"X-Private": "secret-value"}
+    }).then(() => { throw Error("Unexpected dispatch"); }, error => {
+      if (!(error instanceof TypeError)) throw error;
+    });
+    return refused().then(refused).then(() => fetch("/ready"));
   });
 </script>
 </body>

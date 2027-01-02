@@ -77,16 +77,52 @@ function headerClass(name) {
         default:return 15;
     }
 }
+// A refusal before dispatch has no Network row. Only fixed classifications
+// reach DevTools. Keep author console slots ahead of these notices and do
+// not pass the private queue to page-provided formatters or toJSON hooks.
+const headerGroups=[
+    "", "Accept", "Range", "Content-Type", "language", "client", "cache", "request ID",
+    "session", "device", "authorization", "cookie", "browser-controlled", "body metadata",
+    "integrity", "unrecognized", "trace", "platform", "client metadata", "locale",
+    "GraphQL", "conditional", "privacy", "CORS", "referrer", "transport", "client hints",
+    "player"
+];
+const headerReasons=[
+    "", "unsupported value", "too many fields", "field size limit", "incompatible with request",
+    "restricted field", "HTTPS required", "missing credentials"
+];
+const requestNotes=["","","",""];
+let notedGroups=0, notedCount=0, queuedNotes=0;
+function noteRequest(group,detail) {
+    if(notedCount===4 || (notedGroups&(1<<group))) return;
+    notedGroups|=1<<group;
+    notedCount++;
+    requestNotes[queuedNotes++]='[3,'+stringify("Fetch/XHR blocked before send - "+detail)+']';
+}
+function consolePacket() {
+    const n=consoleLines.length;
+    let rows=n?stringify(consoleLines):"[]";
+    if(queuedNotes && n<16) {
+        rows=replySlice(rows,0,-1);
+        for(let i=0;i<queuedNotes && i+n<16;i++) rows+=(i+n?",":"")+requestNotes[i];
+        rows+="]";
+    }
+    queuedNotes=0;
+    consoleLines.length=0;
+    return rows;
+}
 // Observe only a rejected header. Do not convert a header key twice,
 // read its value or retain strings, methods or the request itself.
 function rejectedHeader(name,error,reason=1) {
+    const kind=headerClass(name);
+    const denial=kind>=8 && name!=="authorization"?5:reason;
+    if(notedCount<4 && !(notedGroups&(1<<kind))) {
+        noteRequest(kind,headerGroups[kind]+" header, "+headerReasons[denial]);
+    }
     if(headerRefusals!==null) {
         headerRefusals|=name==="accept"?1:name==="range"?2:name==="content-type"?4:
             name==="accept-language" || name==="content-language"?8:16;
-        if(firstHeader===0) {
-            const kind=headerClass(name);
-            firstHeader=(kind<<3)|(kind>=8 && name!=="authorization"?5:reason);
-        }
+        if(firstHeader===0) firstHeader=(kind<<3)|denial;
     }
     return rejectedRequest(5,error);
 }
@@ -101,6 +137,7 @@ function countRequest(slot) {
     }
 }
 function rejectedRequest(slot,error) {
+    if(slot===6) noteRequest(28,"unsupported request media type");
     countRequest(slot);
     return error;
 }

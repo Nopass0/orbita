@@ -422,12 +422,11 @@ function flush() {
     else if (media.length || watch && !scroll) packet.push([watch,nextScroll,media,scroll]);
     else if (watch || nextScroll!==null) packet.push([watch,nextScroll]);
     let message=stringify(packet),wroteLog=false;
-    if(consoleLines.length) {
+    if(consoleLines.length || queuedNotes) {
         // Defer diagnostics behind large DOM or media replies. Never let
         // them crowd the 512 KiB transport envelope.
         if(message.length<96*1024) {
-            message=message.slice(0,-1)+(packet.length===8?",null,":",")+stringify(consoleLines)+"]";
-            consoleLines.length=0;
+            message=message.slice(0,-1)+(packet.length===8?",null,":",")+consolePacket()+"]";
             wroteLog=true;
         }else if(packet[3]===null || packet[3]>16) {
             packet[3]=16;

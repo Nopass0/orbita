@@ -14,6 +14,21 @@ def _row(line, base, path, status, mime):
     return int(result[1])
 
 
+def verify_warnings(log):
+    """Two synthetic failures, one from the server and one before dispatch."""
+    expected = {
+        "Tide forecast 404",
+        "Fetch/XHR blocked before send - unrecognized header, restricted field",
+    }
+    for row in log.splitlines(keepends=True):
+        match = re.fullmatch(r"[0-9]+ ms \[warn\] (.+)\n", row)
+        if not match or match[1] not in expected:
+            raise RuntimeError("unexpected console export")
+        expected.remove(match[1])
+    if expected:
+        raise RuntimeError("incomplete console export")
+
+
 def verify_errors(log, base):
     """The 4xx group includes exactly one sanitized error on this page."""
     if not log.endswith("\n") or log.count("\n") != 1:

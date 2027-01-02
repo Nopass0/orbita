@@ -490,6 +490,66 @@ def check_explicit_tokens(worker):
     ], "incorrect per-request token or identifier scope")
 
 
+def check_request_notices(worker):
+    """Refused Fetch and XHR operations are visible without a diagnostic build."""
+    from check_v8_timing import URL, packet
+    script = """
+        let reads=0;
+        const probe=()=>fetch("https://example.test/",{headers:{
+            get "X-Sensitive"(){reads++;return "sensitive-value";}
+        }}).catch(()=>{});
+        probe();probe();
+        const xhr=new XMLHttpRequest();
+        xhr.open("GET","https://example.test/");
+        xhr.setRequestHeader("Range","bytes=9-1");
+        xhr.send();
+        if(reads!==2 || "requestNotes" in globalThis || "noteRequest" in globalThis)throw 1;
+    """
+    later = """
+        console.log("one");
+        probe();
+        const deny=headers=>fetch("https://example.test/",{headers}).catch(()=>{});
+        deny({Authorization:"Bearer"});
+        deny({Cookie:"sensitive-value"});
+        deny({Accept:"bad"});
+        if(reads!==3)throw 2;
+    """
+    full = "for(let i=0;i<16;i++)console.log(i);"
+    clear = "console.clear();"
+    prefix = "Fetch/XHR blocked before send - "
+    warning = lambda reason: [3, prefix + reason]
+    lookup_body = struct.pack("<I", len(URL)) + URL.encode() * 2
+    for suffix, rows in [
+        ("", [warning("unrecognized header, restricted field"),
+              warning("Range header, unsupported value")]),
+        (full, [[0, str(i)] for i in range(16)]),
+        (clear, [[6, ""]]),
+    ]:
+        boot = BOOT + [(0, script + suffix), (4, "[2]")]
+        data = request(1, FLUSH, boot) + REPLY * 4
+        data += request(2, FLUSH, [(0, later)]) + packet(144, b"\x01" + URL.encode(), 2) * 4
+        data += request(3, FLUSH, [(0, "1")])
+        out = run(worker, data)
+        require(out.startswith(LOOKUP) and b"sensitive" not in out.lower(), "private request data")
+        out = out[len(LOOKUP):]
+        for seq, calls, expected in (
+            (1, 3, rows),
+            (2, 4, [[0, "one"], warning("authorization header, missing credentials"),
+                    warning("cookie header, restricted field")]),
+            (3, 0, []),
+        ):
+            lookups = packet(16, lookup_body, seq) * calls
+            require(out.startswith(lookups), "unexpected notice URL callbacks")
+            out = out[len(lookups):]
+            size, magic, num, kind, errors = struct.unpack_from("<I4sIBI", out)
+            require(magic == b"OBV1" and num == seq and not kind and not errors, "notice envelope")
+            frame = json.loads(out[17:4 + size])
+            out = out[4 + size:]
+            require(not frame[2] and not frame[7] and len(frame) <= 10, "notice changed dispatch")
+            require((frame[9] if len(frame) > 9 else []) == expected, "notice order or capacity")
+        require(not out, "trailing notice data")
+
+
 def check_first_header(worker):
     """No transport. One normalized URL per request. Denied fields never cross."""
     from check_v8_timing import URL, packet
@@ -730,6 +790,7 @@ if __name__ == "__main__":
     check_binary_post(binary)
     check_explicit_tokens(binary)
     check_first_header(binary)
+    check_request_notices(binary)
     check_pointer(binary)
     check_cdata(binary)
     check_processing_instruction(binary)

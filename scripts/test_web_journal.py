@@ -1,6 +1,6 @@
 """Check the guest export validator against mixed order and private data."""
 import unittest
-from web_journal import verify_errors, verify_fetch_order
+from web_journal import verify_errors, verify_fetch_order, verify_warnings
 
 
 class Requests(unittest.TestCase):
@@ -30,6 +30,21 @@ class Requests(unittest.TestCase):
                     self.rows.replace("10.0.2.2", "10x0x2x2")):
             with self.assertRaises(RuntimeError):
                 verify_fetch_order(bad, self.base)
+
+    # A caught refusal must not suppress the request warning or produce a
+    # network row. The URL, key and value never belong in the exported log.
+    def test_local_refusal_and_server_warning_are_both_exported_once(self):
+        page = "207 ms [warn] Tide forecast 404\n"
+        local = ("207 ms [warn] Fetch/XHR blocked before send - "
+                 "unrecognized header, restricted field\n")
+        verify_warnings(page + local)
+        verify_warnings(local + page)
+        for bad in (page, local, page + page, local + local, local + page + local,
+                    page + local.rstrip(), "document" + page + local,
+                    page + local.replace("unrecognized", "X-Private"),
+                    page + local.replace("field", "field secret-value")):
+            with self.assertRaises(RuntimeError):
+                verify_warnings(bad)
 
 
 if __name__ == "__main__":
