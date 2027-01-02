@@ -22,6 +22,8 @@ pub(crate) use provider::Provider;
 pub(super) use provider::{PROVIDER, provider_import};
 mod checksum;
 mod classes;
+mod clicks;
+mod constants;
 pub(super) mod fields;
 mod inheritance;
 mod instances;
@@ -334,6 +336,7 @@ impl Program {
             strings: Vec::new(),
             fields: Vec::new(),
             methods: Vec::new(),
+            data_initializers: BTreeMap::new(),
             array_inputs: BTreeMap::new(),
             resources: Default::default(),
         };
@@ -417,16 +420,14 @@ impl Program {
         // handler cannot lend its configChanges declaration to this screen.
         for (&descriptor, &id) in &links.screens {
             let screen = out.screens.get_mut(&id).ok_or(Bad)?;
-            if screen.configuration.is_none() && out.screen_names.is_none() {
-                continue;
-            }
             let name = descriptor
                 .strip_prefix('L')
                 .and_then(|s| s.strip_suffix(';'))
                 .ok_or(Bad)?
                 .replace('/', ".");
+            screen.manifest_slot = activities.iter().position(|a| a == &name);
             if screen.configuration.is_some() {
-                let slot = activities.iter().position(|a| a == &name).ok_or(Bad)?;
+                let slot = screen.manifest_slot.ok_or(Bad)?;
                 screen.changes = changes.get(slot).copied().unwrap_or(0);
             }
             if let Some(names) = &mut out.screen_names {
@@ -587,6 +588,7 @@ impl<'a> Tables<'a> {
             base_fields: _,
             public_contexts: _,
             settings,
+            data,
             instances: _,
             resource_ids: _,
             resource_inits,
@@ -806,6 +808,7 @@ impl<'a> Tables<'a> {
                         || h.has_item && name == "onItemClick"
                 });
             if resource_inits.contains(&i)
+                || data.get(&m.class).is_some_and(|h| h.init == i || name == "<init>")
                 || settings.is_some_and(|id| methods[id].class == m.class)
             {
                 // Neither the settings holder nor its empty constructor
@@ -833,6 +836,7 @@ impl<'a> Tables<'a> {
             let key_callback = handler.is_some()
                 && matches!(name, "onKeyDown" | "onKeyUp")
                 && proto.descriptor == keys::CALLBACK;
+            let phase = Phase::from_method(name, &proto.descriptor).filter(|_| handler.is_some());
             let sensor_callback = sensors::callback(name, &proto.descriptor)
                 .filter(|_| handler.as_ref().is_some_and(|h| h.has_sensors));
             let config_callback = handler.is_some()
@@ -852,12 +856,13 @@ impl<'a> Tables<'a> {
                     ("onRequestPermissionsResult", camera::PERMISSIONS)
                         | ("onActivityResult", web::RESULT)
                 );
-            if camera_callback && !matches!(body.access & 7, 1 | 4) {
+            if (phase.is_some() || camera_callback) && !matches!(body.access & 7, 1 | 4) {
                 return Err(Error::Framework);
             }
             let special = handler.and_then(|h| match (name, proto.descriptor.as_str()) {
                 ("<init>", "()V") => Some(&mut h.init),
                 ("onCreate", BUNDLE) => Some(&mut h.create),
+                _ if let Some(event) = phase => Some(&mut h.phases[event as usize]),
                 ("onConfigurationChanged", display::CALLBACK) => Some(&mut h.configuration),
                 _ if preference_callback => Some(&mut h.preference_change),
                 _ if let Some(index) = sensor_callback => Some(&mut h.sensor_callbacks[index]),
@@ -903,6 +908,7 @@ impl<'a> Tables<'a> {
                 call: if static_literals
                     || key_callback
                     || config_callback
+                    || phase.is_some()
                     || sensor_callback.is_some()
                     || preference_callback
                     || camera_callback
@@ -954,7 +960,8 @@ impl<'a> Tables<'a> {
         let mut compiled: Vec<Option<Method>> = (0..methods.len()).map(|_| None).collect();
         let mut arrays = Vec::new();
         let literals = clinit.and_then(|k| bodies.remove_entry(&k));
-        for (i, body) in literals.into_iter().chain(bodies) {
+        let first = literals.as_ref().map(|(index, body)| (index, body));
+        for (&i, body) in first.into_iter().chain(&bodies) {
             let p = body.code;
             let registers = d.u16(p)?;
             let params = d.u16(p + 2)?;
@@ -1028,7 +1035,13 @@ impl<'a> Tables<'a> {
             {
                 Some(io::Pending::context_setup(d, p + 16, count)?)
             } else if tries == 1 {
-                let mut guard = io::parse(d, p + 16, count, &types)?;
+                let on_create = screens.get(&methods[i].class)
+                    .is_some_and(|screen|screen.create == method_base + i);
+                let mut guard = if on_create {
+                    io::parse_screen(d, p + 16, count, &types)?
+                } else {
+                    io::parse(d, p + 16, count, &types)?
+                };
                 // A manifest callback may catch a private file error only
                 // after super. Verify its protected stream and both returns
                 // after decoding, before binding the Application chain.
@@ -1036,7 +1049,16 @@ impl<'a> Tables<'a> {
                     && matches!(targets[i].call, Call::AppAttach | Call::AppCreate)
                     && !targets[i].is_static
                     && app.contains(class(methods[i].class)?);
-                if guard.decimal() {
+                if guard.finish() {
+                    if !on_create { return Err(Error::Framework); }
+                } else if guard.uri() {
+                    let result = protos[methods[i].signature].descriptor.rsplit_once(')').ok_or(Bad)?.1;
+                    if !matches!(targets[i].call, Call::Local(_))
+                        || !matches!(result.as_bytes().first(),Some(b'L' | b'['))
+                        || code.get(code.len().saturating_sub(2)) != Some(&0x11) {
+                        return Err(Error::Framework);
+                    }
+                } else if guard.decimal() {
                     let m = &methods[i];
                     if targets[i].call != Call::AppCreate
                         || targets[i].is_static
@@ -1175,6 +1197,21 @@ impl<'a> Tables<'a> {
                 }
                 .validate(&ops)?;
             }
+            if let Some(holder) = data.get(&methods[i].class).filter(|h| h.init == i) {
+                if tries != 0 || outs > 3 || count > constants::MAX_WORDS {
+                    return Err(Error::Framework);
+                }
+                let marker = holder.validate(&ops, &fields)?;
+                for (slot, entry) in methods.iter().enumerate() {
+                    if entry.class == methods[i].class && targets[slot].is_static &&
+                        matches!(targets[slot].call, Call::Local(_)) {
+                        out.data_initializers.insert(method_base + slot,
+                            (method_base + i, bases.fields.checked_add(marker).ok_or(Error::Limit)?));
+                    }
+                }
+            } else if ops.iter().any(|op| matches!(op, Op::Constant {store:true,..})) {
+                return Err(Error::Framework);
+            }
             if settings == Some(i) {
                 settings::validate(code, &ops, &fields, |field| inherited.public_context(field))?;
             } else if ops.iter().any(|op| {
@@ -1271,7 +1308,7 @@ impl<'a> Tables<'a> {
                 continue;
             }
             let inputs = widths[methods[i].signature].arrays(targets[i].is_static);
-            if inputs != (0, 0) && matches!(targets[i].call, Call::Local(_)) {
+            if inputs != (0, 0, 0) && matches!(targets[i].call, Call::Local(_)) {
                 out.array_inputs.insert(method_base + i, inputs);
             }
             compiled[i] = Some(Method {
@@ -1282,6 +1319,14 @@ impl<'a> Tables<'a> {
                 ops,
             });
         }
+        clicks::link(
+            self,
+            method_base,
+            &bodies,
+            &compiled,
+            &handlers,
+            &mut out.listeners,
+        );
         if fragment.is_some()
             && let Some(helper) = out.fragment.and_then(|page| page.document_name)
             && !query_helpers.contains(&helper)

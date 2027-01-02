@@ -168,6 +168,7 @@ impl State {
             child.list_item = Some((target, position as u8));
             if let Some(item) = style {
                 child.size = item.size;
+                child.bold = item.bold;
                 child.color = item.color;
                 child.centered = item.centered;
                 child.right_aligned = item.right_aligned;

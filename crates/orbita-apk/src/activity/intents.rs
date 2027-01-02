@@ -185,7 +185,7 @@ impl Activity {
         }
     }
 
-    /// Restore the previous Activity and its fields without invoking DEX.
+    /// Finish the child, restore the parent and deliver its restart callbacks.
     /// Returns false at the root, where the caller handles app dismissal.
     pub fn back(&mut self) -> Result<bool> {
         if self.dismiss_picker()? {
@@ -194,12 +194,9 @@ impl Activity {
         if self.history.is_empty() || self.closed {
             return Ok(false);
         }
-        self.resume(
-            self.state.preferences.clone(),
-            self.state.private_clip.clone(),
-            self.state.contexts,
-            self.state.numbers.clone(),
-        )?;
+        let mut child = self.state.clone();
+        child.background(&self.program, true)?;
+        self.resume(child.preferences, child.private_clip, child.contexts, child.numbers)?;
         Ok(true)
     }
 
@@ -210,14 +207,17 @@ impl Activity {
         contexts: contexts::Slots,
         numbers: numbers::Values,
     ) -> Result<()> {
-        let parent = self.history.last().ok_or(Bad)?;
-        let (views, title) = parent.visible(&self.program)?;
-        let mut state = self.history.pop().ok_or(Bad)?;
+        // Publish the stack pop only if the parent callbacks and view tree
+        // succeed. A failed restart must leave the child and history intact.
+        let mut state = self.history.last().ok_or(Bad)?.clone();
         state.revoke_archive();
         state.preferences = prefs;
         state.private_clip = clip;
         state.contexts = contexts;
         state.numbers = numbers;
+        state.foreground(&self.program, true)?;
+        let (views, title) = state.visible(&self.program)?;
+        self.history.pop();
         self.state = state;
         self.views = views;
         self.title = title;
@@ -229,13 +229,11 @@ impl Activity {
             if state.camera.pending.is_some() || state.notices.prompt.is_some() || state.media.is_some() {
                 return Err(Bad);
             }
+            state.background(&self.program, matches!(state.pending, Some(Action::Finish)))?;
             state.revoke_archive();
             state.camera = Default::default();
             state.notices.leave();
-            state.sensors = Default::default();
-            state.vibration = None;
             state.media_view = None;
-            state.keys = Default::default();
         }
         match state.pending.take() {
             // Only foreground taps may consume external requests. Never queue a redirect
@@ -367,6 +365,7 @@ impl State {
             fragments: Default::default(),
             clocks: Default::default(),
             groups: Default::default(),
+            regex: Default::default(),
             provider: p.provider.as_ref().map(|provider| {
                 if running.is_some() {
                     factory::ProviderPhase::Ready
@@ -425,7 +424,7 @@ impl State {
             content: None,
             title: None,
             no_title: false,
-            theme: None,
+            theme: p.resources.initial_theme(screen.manifest_slot),
             initialized: false,
             // A nested Activity shares its existing bound Application.
             // Without an override the platform binds the base context.
@@ -436,6 +435,8 @@ impl State {
                     .is_none_or(|app| app.attach.is_none()),
             attached: false,
             created: false,
+            resumed: false,
+            keep_screen_on: false,
         })
     }
 
@@ -503,7 +504,7 @@ impl State {
         state.select_initial(p)?;
         // onCreate redirects would recursively consume budgets without input.
         match state.pending {
-            None => {}
+            None => state.foreground(p, false)?,
             Some(Action::Finish) if state.intent.incoming_text => {}
             // A plain MAIN launch may show one message and finish during
             // onCreate. No visible tree, request or persistent change can

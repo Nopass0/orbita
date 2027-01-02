@@ -832,3 +832,44 @@ fn apk_download_phone_forwards_only_the_confirmed_callers_window_key() {
     assert_ne!(caller, browser.id);
     assert_eq!(d.0.sys.android_catalog().unwrap().len(), 1);
 }
+
+#[test]
+fn android_activity_lifecycle_follows_focus_not_frame_count_or_shade() {
+    let mut d = Guest::open(
+        "/home/user/Visits.apk",
+        include_bytes!("../../../../../../orbita-apk/tests/visits/Visits.apk"),
+    );
+    for _ in 0..2 {
+        d.tap(340., 944.);
+        d.settle();
+    }
+    let owner = d.0.focused.unwrap();
+    let awake = |d: &Guest| d.0.windows.iter().any(|w| w.id == owner
+        && matches!(&w.app, App::Packages(p) if p.android_keeps_screen_on()));
+    assert_eq!(d.views()[0].text, "Visits 1   Pauses 0");
+    assert!(awake(&d));
+    d.0.show_center(false);
+    d.settle();
+    assert_eq!(d.views()[0].text, "Visits 1   Pauses 0");
+    assert!(awake(&d));
+    for (y, down) in [(1019., true), (520., true), (520., false)] {
+        d.frame(Some(Vec2::new(249., y)), down);
+    }
+    d.settle();
+    assert_eq!(d.views()[0].text, "Visits 1   Pauses 0");
+    // Even a switch and return with no intervening APK frames counts once.
+    d.0.open(AppKind::Calculator, None);
+    assert!(!awake(&d));
+    assert_eq!(d.views()[0].text, "Paused");
+    d.0.focus(owner);
+    d.settle();
+    assert!(awake(&d));
+    assert_eq!(d.views()[0].text, "Visits 2   Pauses 1");
+    d.0.open(AppKind::Calculator, None);
+    assert!(!awake(&d));
+    d.0.sys.write_file("/home/user/Android/dev.orbita.visits.apk", b"changed").unwrap();
+    d.0.focus(owner);
+    d.settle();
+    assert!(matches!(d.page(), Page::Failed(Error::Changed)));
+    assert!(!awake(&d));
+}

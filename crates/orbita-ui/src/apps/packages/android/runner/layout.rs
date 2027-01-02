@@ -92,6 +92,7 @@ impl<'a> Metrics<'a> {
         row.iter()
             .map(|view| {
                 let base = match view.kind {
+                    Widget::Spacer => 0.,
                     Widget::Text => (self.text_height(view) + self.leading)
                         .max(if view.long_press { 44. } else { 0. }),
                     Widget::ListRow | Widget::ChoiceRow | Widget::GridCell => self.list,
@@ -170,6 +171,45 @@ mod tests {
     use super::*;
     const HTML: &str = include_str!("../../../../../../../assets/apps/packages/v1/layout.html");
     const CSS: &str = include_str!("../../../../../../../assets/apps/packages/v1/style.css");
+
+    #[test]
+    fn android_gauge_spacers_yield_to_content_and_preserve_empty_touch_regions() {
+        let design = Design::parse(HTML, CSS).unwrap();
+        let sample = include_bytes!("../../../../../../orbita-apk/tests/gauge/Gauge.apk");
+        let mut app = Package::inspect(sample.to_vec()).unwrap().launch().unwrap();
+        let mut fonts = crate::gfx::text::Fonts::new();
+        let mut cache = paragraphs::Cache::default();
+        for pass in 0..2 {
+            for width in [136., 228., 360., 420.] {
+                cache.prepare(&mut fonts, &app, width);
+                let views = app.views();
+                assert_eq!(label_style(&views[1]).face, text::DISPLAY_XL.face);
+                assert_eq!(label_style(&views[1]).size, 72.);
+                assert_eq!(label_style(&views[2]).face, text::BODY_LG.face);
+                for height in [96., 220., 400., 780., 1040.] {
+                    let (m, total) = Metrics::measure(design, &app, height, Some(&cache));
+                    let top = m.row(&views[0..1]);
+                    let bottom = m.row(&views[4..5]);
+                    assert!(total.is_finite() && top >= 0. && bottom >= 0.);
+                    assert!((2. * top - bottom).abs() < 0.01);
+                    assert!(m.row(&views[5..6]) >= design.compact_height);
+                    assert!(m.row(&views[1..2]) >= 72.);
+                    assert!(m.row(&views[6..7]) >= 12. + 13.);
+                    if height <= 220. {
+                        assert_eq!((top, bottom), (0., 0.));
+                        assert!(total > height);
+                    }
+                    if height >= 780. {
+                        assert!((total - height).abs() < 0.01);
+                        assert!(top > 0.);
+                    }
+                }
+            }
+            if pass == 0 {
+                app.click(5).unwrap();
+            }
+        }
+    }
 
     #[test]
     fn android_weighted_buttons_split_only_the_extra_space() {

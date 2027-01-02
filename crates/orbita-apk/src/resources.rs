@@ -103,6 +103,9 @@ pub(crate) struct Item {
     pub toggle: Option<[u16; 2]>,
     pub radio_id: i32,
     pub size: Option<f32>,
+    pub bold: Option<bool>,
+    pub weight: f32,
+    pub fills_height: bool,
     pub image_height: u16,
     pub spacing: f32,
     pub color: Option<u32>,
@@ -113,9 +116,9 @@ pub(crate) struct Item {
     pub padding: [u16; 4],
 }
 
-pub(super) struct IconFile {
-    pub png: Vec<u8>,
-    pub background: Option<u32>,
+pub(super) enum IconFile {
+    Raster { png: Vec<u8>, background: Option<u32> },
+    Vector(Vec<u8>),
 }
 
 /// Native colors for the application surface. System chrome, prompts
@@ -131,6 +134,7 @@ pub enum WindowTheme {
 #[derive(Default)]
 pub(crate) struct Resources {
     themes: BTreeMap<u32, (WindowTheme, Option<u32>)>,
+    activity_themes: Vec<Option<WindowTheme>>,
     text: Vec<String>,
     translations: locale::Translations,
     strings: BTreeMap<u32, u16>,
@@ -159,6 +163,18 @@ fn label(text: &str) -> bool {
 }
 
 impl Resources {
+    pub(super) fn bind_themes(&mut self, ids: &[Option<u32>]) {
+        // Unresolved custom styles keep the system's own surface.
+        self.activity_themes = ids
+            .iter()
+            .map(|id| id.and_then(|id| self.theme(id).ok()))
+            .collect();
+    }
+
+    pub(crate) fn initial_theme(&self, slot: Option<usize>) -> Option<WindowTheme> {
+        self.activity_themes.get(slot?).copied().flatten()
+    }
+
     pub(crate) fn read(zip: &Archive<'_>, package: &str) -> Result<Self> {
         Self::read_with_icon(zip, package, None).map(|(res, _)| res)
     }

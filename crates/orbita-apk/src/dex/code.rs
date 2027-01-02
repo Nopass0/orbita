@@ -93,6 +93,7 @@ impl Compiler<'_> {
         let mut ops = Vec::new();
         let mut p = 0;
         let mut has_result = None;
+        let mut string_arrays = false;
         let mut tables = switch::Tables::default();
         let member = self
             .types
@@ -141,9 +142,28 @@ impl Compiler<'_> {
                 0x04 => long(Long::Move(x()?, y()?))?,
                 0x05 => long(Long::Move(a()?, self.reg(take()?)?))?,
                 0x06 if high == 0 => long(Long::Move(self.reg(take()?)?, self.reg(take()?)?))?,
+                0x0a if matches!(
+                    ops.last(), Some(Op::Invoke { target: Call::Window(WindowOp::Get), .. })
+                ) => return Err(Bad),
+                0x0a | 0x0c if matches!(
+                    ops.last(), Some(Op::Invoke { target: Call::Regex(op), .. })
+                    if op.object() != (code == 0x0c)
+                ) => return Err(Bad),
+                0x0a | 0x0c if matches!(
+                    ops.last(), Some(Op::Invoke { target: Call::JavaUri(op), .. })
+                    if op.object() != (code == 0x0c)
+                ) => return Err(Bad),
                 0x0a | 0x0c if matches!(
                     ops.last(), Some(Op::Invoke { target: Call::Sensor(op), .. })
-                    if (*op == SensorOp::Default) != (code == 0x0c)
+                    if matches!(op, SensorOp::Default | SensorOp::StringType) != (code == 0x0c)
+                ) => return Err(Bad),
+                0x0a | 0x0c if matches!(
+                    ops.last(), Some(Op::Invoke { target: Call::Decimal(op), .. })
+                    if op.object() != (code == 0x0c)
+                ) => return Err(Bad),
+                0x0a | 0x0c if matches!(
+                    ops.last(), Some(Op::Invoke { target: Call::Character(op), .. })
+                    if op.object() != (code == 0x0c)
                 ) => return Err(Bad),
                 0x0a | 0x0c if matches!(ops.last(), Some(Op::Invoke { target:Call::Haptic(op), .. }) if op.object() != (code == 0x0c)) =>
                 {
@@ -161,7 +181,7 @@ impl Compiler<'_> {
                     Some(Op::Invoke {
                         target: Call::Group(op),
                         ..
-                    }) if op.object_result().is_some_and(|object| object != (code == 0x0c))
+                    }) if op.object_result() != (code == 0x0c)
                 ) => return Err(Bad),
                 0x0a if matches!(
                     ops.last(),
@@ -174,7 +194,9 @@ impl Compiler<'_> {
                                     | Call::GetClassLoader
                                     | Call::LoadClass
                                     | Call::Strings(StringOp::AppendLong)
-                                    | Call::Catalog(CatalogOp::Manager | CatalogOp::FindPackage)
+                                    | Call::Catalog(
+                                        CatalogOp::Manager | CatalogOp::FindPackage | CatalogOp::At
+                                    )
                                     | Call::GetPackageName
                                     | Call::Fragment(
                                         FragmentOp::Manager
@@ -225,6 +247,7 @@ impl Compiler<'_> {
                     Some(Op::Invoke {
                         target: Call::Instance(..)
                             | Call::IntegerValue
+                            | Call::Catalog(CatalogOp::Size)
                             | Call::Fragment(
                                 FragmentOp::Commit
                                     | FragmentOp::ItemId
@@ -234,7 +257,6 @@ impl Compiler<'_> {
                             | Call::ContentEquals
                             | Call::Strings(StringOp::ParseDecimal)
                             | Call::Preferences(Access::Int | Access::Flag | Access::Contains)
-                            | Call::Group(GroupOp::SetInterface(_) | GroupOp::SetVirtual(_))
                             | Call::File(
                                 FileOp::Rename
                                     | FileOp::CanRead
@@ -382,8 +404,16 @@ impl Compiler<'_> {
                         Op::ClipboardCast(a()?)
                     } else if matches!(target, STRING | CHAR_SEQUENCE) {
                         Op::StringCast(a()?)
+                    } else if !_startup && target == STRING_ARRAY {
+                        Op::StringArrayCast(a()?)
+                    } else if !_startup && target == collections::LINKED_MAP {
+                        Op::GroupCast(a()?, GroupKind::LinkedHashMap)
                     } else if !_startup && matches!(target, collections::MAP | collections::HASH_MAP) {
-                        Op::MapCast(a()?)
+                        Op::GroupCast(a()?, GroupKind::HashMap)
+                    } else if !_startup && target == collections::LINKED_SET {
+                        Op::GroupCast(a()?, GroupKind::LinkedHashSet)
+                    } else if !_startup && target == collections::HASH_SET {
+                        Op::GroupCast(a()?, GroupKind::HashSet)
                     } else if !_startup && target == collections::ENTRY {
                         Op::MapEntryCast(a()?)
                     } else if !_startup && matches!(target, "Ljava/lang/Integer;" | "Ljava/lang/Number;") {
@@ -506,6 +536,8 @@ impl Compiler<'_> {
                         Op::NewGroup(a()?, GroupKind::List)
                     } else if ty == collections::HASH_SET {
                         Op::NewGroup(a()?, GroupKind::HashSet)
+                    } else if ty == collections::LINKED_SET {
+                        Op::NewGroup(a()?, GroupKind::LinkedHashSet)
                     } else if ty == collections::HASH_MAP {
                         Op::NewGroup(a()?, GroupKind::HashMap)
                     } else if ty == collections::LINKED_MAP {
@@ -528,6 +560,8 @@ impl Compiler<'_> {
                         Op::NewFilter(a()?)
                     } else if ty == download::REQUEST {
                         Op::NewDownload(a()?)
+                    } else if ty == java_uri::CLASS {
+                        Op::NewJavaUri(a()?)
                     } else if ty == notifications::CHANNEL {
                         Op::NewChannel(a()?)
                     } else if ty == notifications::BUILDER {
@@ -586,9 +620,13 @@ impl Compiler<'_> {
                     let ty = self.types.get(usize::from(take()?)).copied();
                     match ty {
                         Some("[B") => Op::NewBytes(x()?, y()?),
+                        Some("[C") => Op::NewChars(x()?, y()?),
                         Some("[I") if member.is_some() => Op::NewInts(x()?, y()?),
                         Some("[I") if linked.is_some() => Op::NewIntArray(x()?, y()?),
-                        Some(STRING_ARRAY) => Op::NewProjection(x()?, y()?),
+                        Some(STRING_ARRAY) => {
+                            string_arrays = true;
+                            Op::NewProjection(x()?, y()?)
+                        }
                         Some("[Ljava/lang/Object;") => Op::NewArray(x()?, y()?),
                         Some("[Landroid/net/Uri;") if self.file_callback => {
                             Op::NewArray(x()?, y()?)
@@ -604,14 +642,15 @@ impl Compiler<'_> {
                     let pair = take()?;
                     Op::GetObject(a()?, self.reg(pair & 255)?, self.reg(pair >> 8)?)
                 }
-                0x48 | 0x4f => {
+                0x48 | 0x49 | 0x4f | 0x50 => {
                     let pair = take()?;
                     let array = self.reg(pair & 255)?;
                     let index = self.reg(pair >> 8)?;
-                    if code == 0x48 {
-                        Op::GetByte(a()?, array, index)
-                    } else {
-                        Op::PutByte(a()?, array, index)
+                    match code {
+                        0x48 => Op::GetByte(a()?, array, index),
+                        0x49 => Op::GetChar(a()?, array, index),
+                        0x4f => Op::PutByte(a()?, array, index),
+                        _ => Op::PutChar(a()?, array, index),
                     }
                 }
                 0x4b if member.is_some() => {
@@ -670,6 +709,11 @@ impl Compiler<'_> {
                                 field: index,
                             }
                         }
+                        (0x62 | 0x69, Field::Constant(_))
+                            if self.field_owners.get(usize::from(index)) == Some(&self.owner) =>
+                        {
+                            Op::Constant { store: code == 0x69, register: a()?, field: index }
+                        }
                         (op, Field::Settings(kind, public)) => {
                             let store = op == kind.read() + 7;
                             if (!store && op != kind.read())
@@ -714,6 +758,8 @@ impl Compiler<'_> {
                         (0x62, Field::Literal(index)) => Op::Label(a()?, *index),
                         (0x62, Field::Device(field)) => Op::Device(a()?, *field),
                         (0x62, Field::Utf8) => Op::Utf8(a()?),
+                        (0x62, Field::RootLocale) => Op::RootLocale(a()?),
+                        (0x62, Field::UsLocale) => Op::UsLocale(a()?),
                         (0x62, Field::Label(s)) => Op::Platform(a()?, s),
                         _ => return Err(Bad),
                     }
@@ -742,6 +788,15 @@ impl Compiler<'_> {
                         right: self.reg(pair >> 8)?,
                         nan_greater: code == 0x2e,
                     }
+                }
+                0x2f | 0x30 => {
+                    let pair = take()?;
+                    DecimalOp::Compare(
+                        code == 0x30,
+                        a()?,
+                        self.reg(pair & 255)?,
+                        self.reg(pair >> 8)?,
+                    ).checked(self.registers)?
                 }
                 0x32..=0x37 => Op::If {
                     condition: code - 0x32,
@@ -856,8 +911,11 @@ impl Compiler<'_> {
                                     | Field::ApplicationNumber(..)
                                     | Field::ApplicationHandler(_)
                                     | Field::SharedTask
+                                    | Field::Constant(_)
                                     | Field::Settings(..)
                                     | Field::Utf8
+                                    | Field::RootLocale
+                                    | Field::UsLocale
                                     | Field::Device(_)
                                     | Field::Label(_)
                                     | Field::Literal(_)
@@ -866,6 +924,7 @@ impl Compiler<'_> {
                             || match ty {
                                 Field::MemberInt(..) => !matches!(code, 0x52 | 0x59),
                                 Field::Int => matches!(code, 0x54 | 0x5b),
+                                Field::Float => !matches!(code, 0x52 | 0x59),
                                 _ => !matches!(code, 0x54 | 0x5b),
                             }
                         {
@@ -904,8 +963,12 @@ impl Compiler<'_> {
                         let call = match self.types.get(usize::from(method)).copied() {
                             Some("[Ljava/lang/Object;") => Call::FilledArray,
                             Some("[I") if member.is_some() => Call::FilledInts,
-                            Some(STRING_ARRAY) if argc == 1 => Call::Camera(CameraOp::Names),
+                            Some(STRING_ARRAY) if argc == 1 => {
+                                string_arrays = true;
+                                Call::Camera(CameraOp::Names)
+                            }
                             Some(STRING_ARRAY) if (2..=3).contains(&argc) => {
+                                string_arrays = true;
                                 Call::Drop(DropOp::Projection)
                             }
                             Some(STRING_ARRAY) if !_startup => Call::FilledStrings,
@@ -998,6 +1061,8 @@ impl Compiler<'_> {
                         return Err(Error::Framework);
                     }
                     if match info.call {
+                        Call::Character(op) => !op.accepts(code),
+                        Call::Decimal(_) => !matches!(code, 0x71 | 0x77),
                         Call::Bytes(ByteOp::BufferInit) => !matches!(code, 0x70 | 0x76),
                         Call::Bytes(
                             ByteOp::BufferWriteByte
@@ -1034,9 +1099,9 @@ impl Compiler<'_> {
                             | FileOp::IsDirectory,
                         ) => !matches!(code, 0x6e | 0x74),
                         Call::Fragment(op) => !op.accepts(code),
-                        Call::Sensor(_) | Call::IntegerValue => !matches!(code, 0x6e | 0x74),
+                        Call::Window(_) | Call::Sensor(_) | Call::IntegerValue => !matches!(code, 0x6e | 0x74),
                         Call::ProviderContext => !matches!(code, 0x6e | 0x74),
-                        Call::FactorySuper(_) | Call::ProviderAttach => {
+                        Call::BasePhase(_) | Call::FactorySuper(_) | Call::ProviderAttach => {
                             !matches!(code, 0x6f | 0x75)
                         }
                         Call::Drop(DropOp::Cursor(_)) => !matches!(code, 0x72 | 0x78),
@@ -1062,6 +1127,12 @@ impl Compiler<'_> {
                     } {
                         return Err(Bad);
                     }
+                    if matches!(info.call, Call::Regex(op) if !op.accepts(code)) {
+                        return Err(Bad);
+                    }
+                    if matches!(info.call, Call::JavaUri(op) if !op.accepts(code)) {
+                        return Err(Bad);
+                    }
                     if matches!(info.call, Call::Haptic(op) if !op.accepts(code)) {
                         return Err(Bad);
                     }
@@ -1072,6 +1143,11 @@ impl Compiler<'_> {
                         return Err(Bad);
                     }
                     if matches!(info.call, Call::Group(op) if !op.accepts_invoke(code)) {
+                        return Err(Bad);
+                    }
+                    if matches!(info.call, Call::Catalog(CatalogOp::Size | CatalogOp::At))
+                        && !matches!(code, 0x72 | 0x78)
+                    {
                         return Err(Bad);
                     }
                     if matches!(
@@ -1183,6 +1259,11 @@ impl Compiler<'_> {
                                 .ok_or(Bad)?
                         };
                         width.check_words(info.is_static, &args[..usize::from(argc)])?;
+                        if let Call::Decimal(op) = info.call
+                            && (width.result != op.wide() || width.pairs(true) != op.pairs())
+                        {
+                            return Err(Bad);
+                        }
                         if let Call::Haptic(op) = info.call
                             && (width.result
                                 || !op.accepts_words(
@@ -1238,6 +1319,21 @@ impl Compiler<'_> {
                     ))?
                 }
                 0xbb..=0xc5 => long(Long::Math(code - 0xbb, x()?, x()?, y()?))?,
+                0x80 | 0x83 | 0x85 | 0x86 | 0x88..=0x8c => {
+                    DecimalOp::Convert(code, x()?, y()?).checked(self.registers)?
+                }
+                0xab..=0xaf => {
+                    let pair = take()?;
+                    DecimalOp::Math(
+                        code - 0xab,
+                        a()?,
+                        self.reg(pair & 255)?,
+                        self.reg(pair >> 8)?,
+                    ).checked(self.registers)?
+                }
+                0xcb..=0xcf => {
+                    DecimalOp::Math(code - 0xcb, x()?, x()?, y()?).checked(self.registers)?
+                }
                 0x7b..=0x8f => {
                     let operation = match code {
                         0x7b => Unary::NegInt,
@@ -1248,7 +1344,7 @@ impl Compiler<'_> {
                         0x8d => Unary::IntToByte,
                         0x8e => Unary::IntToChar,
                         0x8f => Unary::IntToShort,
-                        _ => return Err(Error::Opcode), // floating-point wide conversions
+                        _ => return Err(Error::Opcode),
                     };
                     Op::Unary(operation, x()?, y()?)
                 }
@@ -1287,7 +1383,7 @@ impl Compiler<'_> {
             ops.push(op);
         }
         tables.finish(p, &mut starts, &mut ops)?;
-        if !_startup {
+        if !_startup && string_arrays {
             collections::ordinary_arrays(&mut ops);
         }
         for i in 0..ops.len() {
@@ -1406,6 +1502,58 @@ mod tests {
     }
 
     #[test]
+    fn window_and_activity_supers_have_distinct_invocation_modes() {
+        let method = [Ref { class: 0, name: 0, signature: 0 }];
+        for (name, descriptor, opcode) in [
+            ("onPause", "()V", 0x106f),
+            ("onResume", "()V", 0x106f),
+            ("onRestart", "()V", 0x106f),
+            ("getWindow", "()Landroid/view/Window;", 0x106e),
+        ] {
+            let p = Proto { descriptor: descriptor.into(), count: 0 };
+            let t = Target::framework(ACTIVITY, false, name, &p).unwrap();
+            for code in [0x106e, 0x106f, 0x1070, 0x1071, 0x1072] {
+                assert_eq!(decode(&[code, 0, 0, 0x0e], &[], &method, &[t]).is_ok(), code == opcode);
+            }
+            for op in [0x0a, 0x0b, 0x0c] {
+                let words = [opcode, 0, 0, op, 0x0e];
+                assert_eq!(decode(&words, &[], &method, &[t]).is_ok(), op == 0x0c && name == "getWindow");
+            }
+            assert!(Target::framework("Landroid/view/View;", false, name, &p).is_err());
+        }
+    }
+
+    #[test]
+    fn character_results_methods_and_locale_use_exact_opcodes() {
+        let method = [Ref { class: 0, name: 0, signature: 0 }];
+        let character = "Ljava/lang/Character;";
+        for (owner, name, desc, count, code, result) in [
+            (character, "toChars", "(I)[C", 1, 0x1071, 0x0c),
+            (character, "charCount", "(I)I", 1, 0x1071, 0x0a),
+            (STRING, "codePointAt", "(I)I", 1, 0x206e, 0x0a),
+            (STRING, "toCharArray", "()[C", 0, 0x106e, 0x0c),
+        ] {
+            let p = Proto { descriptor: desc.into(), count };
+            let t = Target::framework(owner, false, name, &p).unwrap();
+            for move_result in [0x0a, 0x0b, 0x0c] {
+                let words = [code, 0, 0, move_result, 0x0e];
+                assert_eq!(decode(&words, &[], &method, &[t]).is_ok(), move_result == result);
+            }
+        }
+        let fields = [Field::RootLocale];
+        for code in [0x60, 0x62, 0x69, 0x54, 0x5b] {
+            assert_eq!(
+                decode_with_owners(&[code, 0, 0x0e], &fields, &[], &[], &[0]).is_ok(),
+                code == 0x62
+            );
+        }
+        let code = [0x0249, 0x0100, 0x0250, 0x0100, 0x0e];
+        let ops = decode(&code, &[], &[], &[]).unwrap();
+        assert!(matches!(ops[0], Op::GetChar(2, 0, 1)));
+        assert!(matches!(ops[1], Op::PutChar(2, 0, 1)));
+    }
+
+    #[test]
     fn map_and_boxed_results_require_their_original_call_and_move_forms() {
         let method = [Ref {
             class: 0,
@@ -1438,6 +1586,15 @@ mod tests {
                 false,
             ),
             (collections::HASH_MAP, "size", "()I", 1, 0x6e, false),
+            (collections::LINKED_MAP, "size", "()I", 1, 0x6e, false),
+            (
+                "Ljava/util/Arrays;",
+                "asList",
+                "([Ljava/lang/Object;)Ljava/util/List;",
+                1,
+                0x71,
+                true,
+            ),
             (
                 collections::MAP,
                 "entrySet",
@@ -1463,6 +1620,72 @@ mod tests {
                 true,
             ),
             ("Ljava/util/Iterator;", "hasNext", "()Z", 1, 0x72, false),
+            (
+                collections::LINKED_SET,
+                "add",
+                "(Ljava/lang/Object;)Z",
+                2,
+                0x6e,
+                false,
+            ),
+            (collections::ARRAY, "size", "()I", 1, 0x6e, false),
+            (collections::LIST, "size", "()I", 1, 0x72, false),
+            (
+                collections::ARRAY,
+                "get",
+                "(I)Ljava/lang/Object;",
+                2,
+                0x6e,
+                true,
+            ),
+            (
+                collections::LIST,
+                "get",
+                "(I)Ljava/lang/Object;",
+                2,
+                0x72,
+                true,
+            ),
+            (
+                collections::ARRAY,
+                "add",
+                "(Ljava/lang/Object;)Z",
+                2,
+                0x6e,
+                false,
+            ),
+            (
+                collections::LIST,
+                "add",
+                "(Ljava/lang/Object;)Z",
+                2,
+                0x72,
+                false,
+            ),
+            (
+                collections::LIST,
+                "remove",
+                "(I)Ljava/lang/Object;",
+                2,
+                0x72,
+                true,
+            ),
+            (
+                collections::ARRAY,
+                "remove",
+                "(Ljava/lang/Object;)Z",
+                2,
+                0x6e,
+                false,
+            ),
+            (
+                collections::ATOMIC,
+                "get",
+                "()Ljava/lang/Object;",
+                1,
+                0x6e,
+                true,
+            ),
             (
                 "Ljava/util/ListIterator;",
                 "previous",
@@ -2835,7 +3058,7 @@ mod tests {
     }
 
     #[test]
-    fn unary_12x_checks_both_nibbles_and_rejects_unsupported_conversions() {
+    fn unary_12x_checks_both_nibbles_and_both_words_of_wide_conversions() {
         for (opcode, expected) in [
             (0x7b, Unary::NegInt),
             (0x7c, Unary::NotInt),
@@ -2858,7 +3081,12 @@ mod tests {
             }
         }
         for opcode in [0x80, 0x83, 0x85, 0x86, 0x88, 0x89, 0x8a, 0x8b, 0x8c] {
-            assert_eq!(read(&[0x2000 | opcode]).unwrap_err(), Error::Opcode);
+            assert!(matches!(
+                read(&[0x2000 | opcode]).unwrap().as_slice(),
+                [Op::Decimal(DecimalOp::Convert(c, 0, 2))] if u16::from(*c) == opcode
+            ));
+            // At least one input or output must span two registers.
+            assert_eq!(read(&[0x3300 | opcode]).unwrap_err(), Bad);
         }
     }
 
@@ -2884,9 +3112,22 @@ mod tests {
                 assert_eq!(read(bad).unwrap_err(), Bad);
             }
         }
-        // Double comparisons remain unsupported.
         for opcode in 0x2f..=0x30 {
-            assert_eq!(read(&[opcode, 0x0201]).unwrap_err(), Error::Opcode);
+            assert!(matches!(
+                read(&[opcode, 0x0200]).unwrap().as_slice(),
+                [Op::Decimal(DecimalOp::Compare(gt, 0, 0, 2))] if *gt == (opcode == 0x30)
+            ));
+            assert_eq!(read(&[opcode, 0x0300]).unwrap_err(), Bad);
+        }
+        for n in 0..5 {
+            for code in [&[0x00ab+n, 0x0200][..], &[0x20cb+n]] {
+                assert!(matches!(
+                    read(code).unwrap().as_slice(),
+                    [Op::Decimal(DecimalOp::Math(op, 0, 0, 2))] if u16::from(*op) == n
+                ));
+            }
+            assert_eq!(read(&[0x30cb+n]).unwrap_err(), Bad);
+            assert_eq!(read(&[0x03ab+n, 0x0200]).unwrap_err(), Bad);
         }
     }
 

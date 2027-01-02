@@ -13,6 +13,25 @@ pub(in crate::dex) struct Pending {
 }
 
 pub(super) fn parse(d: &File<'_>, code: usize, words: usize, types: &[&str]) -> Result<Pending> {
+    parse_table(d, code, words, types, false)
+}
+
+pub(super) fn parse_screen(
+    d: &File<'_>,
+    code: usize,
+    words: usize,
+    types: &[&str],
+) -> Result<Pending> {
+    parse_table(d, code, words, types, true)
+}
+
+fn parse_table(
+    d: &File<'_>,
+    code: usize,
+    words: usize,
+    types: &[&str],
+    screen: bool,
+) -> Result<Pending> {
     let mut at = code
         .checked_add(words.checked_mul(2).ok_or(Bad)?)
         .ok_or(Bad)?;
@@ -22,15 +41,17 @@ pub(super) fn parse(d: &File<'_>, code: usize, words: usize, types: &[&str]) -> 
         }
         at += 2;
     }
-    // One try_item and one handler. Only positive, canonical counts are
-    // accepted. A negative signed count would include a catch-all.
+    // Exactly one try_item and one list. No extra catch-all. An Activity
+    // may share its normal finish tail with an empty discard handler.
     d.at(at, 10)?;
     let first = d.word(at)?;
     let limit = first.checked_add(d.u16(at + 4)?).ok_or(Bad)?;
     if first >= limit || limit >= words || d.u16(at + 6)? != 1 {
         return Err(Bad);
     }
+    let completion = screen && d.at(at + 8, 2)? == [1, 0];
     let paired = match d.at(at + 8, 2)? {
+        [1, 0] if completion => false,
         [1, 1] => false,
         [1, 2] => true,
         _ => return Err(Error::Version),
@@ -44,7 +65,19 @@ pub(super) fn parse(d: &File<'_>, code: usize, words: usize, types: &[&str]) -> 
         }
         Ok(value)
     };
+    if completion {
+        if leb(&mut at)? != limit {
+            return Err(Error::Version);
+        }
+        return Ok(Pending {
+            first,
+            limit,
+            handler: limit,
+            kind: Fault::Finish,
+        });
+    }
     let kind = match *types.get(leb(&mut at)?).ok_or(Bad)? {
+        "Ljava/net/URISyntaxException;" if !paired => Fault::UriSyntax,
         "Ljava/lang/NumberFormatException;" if !paired => Fault::Number,
         "Ljava/io/IOException;" if !paired => Fault::Io,
         "Ljava/io/FileNotFoundException;" if !paired => Fault::Missing,
@@ -178,6 +211,14 @@ impl Pending {
         Ok(self)
     }
 
+    pub(super) fn uri(self) -> bool {
+        self.kind == Fault::UriSyntax
+    }
+
+    pub(super) fn finish(self) -> bool {
+        self.kind == Fault::Finish
+    }
+
     pub(super) fn dispatch(self) -> bool {
         self.kind == Fault::NoActivity
     }
@@ -243,12 +284,77 @@ impl Pending {
         let limit = start(self.limit)?;
         let handler = start(self.handler)?;
         let id = usize::from(handler);
+        if self.finish() {
+            // The handler is the unconditionally reached final cleanup,
+            // never a second path to a privileged operation. It can't turn
+            // a runtime or policy failure into a successful share.
+            if first != 1
+                || handler != limit
+                || id != 4
+                || !matches!(ops, [
+                    Op::Invoke {target:Call::BaseCreate, argc:2, args:base},
+                    Op::Invoke {target:Call::Navigate(Navigation::Current), argc:1, args:current},
+                    Op::Result(intent),
+                    Op::Invoke {target:Call::Local(_), argc:2, args:local},
+                    Op::Invoke {target:Call::Navigate(Navigation::Finish), argc:1, args:finish},
+                    Op::Return(None)
+                ] if base[0] == current[0] && current[0] == local[0]
+                    && local[0] == finish[0] && *intent == local[1] && *intent != base[0])
+            {
+                return Err(Error::Framework);
+            }
+            return Ok(Guard {
+                first,
+                limit,
+                handler,
+                kind: self.kind,
+            });
+        }
         if first >= limit
             || limit > handler
             || id == 0
             || !matches!(ops.get(id - 1), Some(Op::Return(_) | Op::Goto(_)))
         {
             return Err(Bad);
+        }
+        if self.uri() {
+            // Only the constructor can transfer to this handler. D8 may
+            // omit move-exception and reuse an earlier null register.
+            let region = ops.get(usize::from(first)..usize::from(limit)).ok_or(Bad)?;
+            if !matches!(region,
+                [Op::NewJavaUri(object), Op::Invoke {target: Call::JavaUri(JavaUriOp::Init), argc:2, args}]
+                    if *object == args[0] && args[0] != args[1])
+            {
+                return Err(Error::Framework);
+            }
+            let tail = ops.get(id..).ok_or(Bad)?;
+            let tail = if let [Op::DiscardException(_), more @ ..] = tail {
+                more
+            } else {
+                tail
+            };
+            if !matches!(tail, [Op::Return(Some(_))])
+                && !matches!(tail, [Op::Const(a,0), Op::Return(Some(b))] if a==b)
+            {
+                return Err(Error::Framework);
+            }
+            // The final return may be shared with ordinary early exits. No
+            // edge can jump into construction, discard or fallback writes.
+            if ops.iter().any(|op| {
+                op.branch_target().is_some_and(|pc| {
+                    pc > first && pc < limit
+                        || pc >= handler
+                            && !matches!(ops.get(usize::from(pc)), Some(Op::Return(Some(_))))
+                })
+            }) {
+                return Err(Error::Framework);
+            }
+            return Ok(Guard {
+                first,
+                limit,
+                handler,
+                kind: self.kind,
+            });
         }
         if self.kind == Fault::OwnPackage {
             // Only Java's checked NameNotFoundException declaration on
@@ -515,6 +621,121 @@ mod tests {
             argc: 1,
             args: [0; 5],
         }
+    }
+
+    fn service(target: Call, args: &[u8]) -> Op {
+        let mut regs = [0; 5];
+        regs[..args.len()].copy_from_slice(args);
+        Op::Invoke {
+            target,
+            argc: args.len() as u8,
+            args: regs,
+        }
+    }
+
+    #[test]
+    fn finish_only_accepts_the_same_receiver_and_cannot_suppress_an_error() {
+        let pending = Pending {
+            first: 1,
+            limit: 4,
+            handler: 4,
+            kind: Fault::Finish,
+        };
+        let starts = [0, 1, 2, 3, 4, 5];
+        let code = [
+            service(Call::BaseCreate, &[3, 4]),
+            service(Call::Navigate(Navigation::Current), &[3]),
+            Op::Result(0),
+            service(Call::Local(5), &[3, 0]),
+            service(Call::Navigate(Navigation::Finish), &[3]),
+            Op::Return(None),
+        ];
+        let g = pending.resolve(&starts, &code).unwrap();
+        for kind in [
+            Fault::Finish,
+            Fault::NoPackage,
+            Fault::UriSyntax,
+            Fault::Missing,
+            Fault::Io,
+        ] {
+            assert!(!g.catches(2, kind));
+        }
+        for (at, op) in [
+            (1, service(Call::Navigate(Navigation::Current), &[4])),
+            (2, Op::Result(4)),
+            (3, service(Call::Local(5), &[3, 1])),
+            (3, Op::Goto(4)),
+            (4, service(Call::Navigate(Navigation::Finish), &[4])),
+            (5, Op::Return(Some(1))),
+        ] {
+            let mut bad = code;
+            bad[at] = op;
+            assert!(pending.resolve(&starts, &bad).is_err());
+        }
+        let mut overwritten = code;
+        overwritten[2] = Op::Result(3);
+        overwritten[3] = service(Call::Local(5), &[3, 3]);
+        assert!(pending.resolve(&starts, &overwritten).is_err());
+        let mut bytes = table();
+        bytes[17] = 0;
+        bytes[18] = 1;
+        assert!(parse_screen(&File(&bytes), 0, 4, &[]).unwrap().finish());
+        assert!(parse(&File(&bytes), 0, 4, &[]).is_err());
+        bytes[18] = 2;
+        assert!(parse_screen(&File(&bytes), 0, 4, &[]).is_err());
+    }
+
+    #[test]
+    fn uri_constructor_guard_does_not_admit_branches_into_handlers_or_invocation() {
+        let pending = Pending {
+            first: 1,
+            limit: 3,
+            handler: 4,
+            kind: Fault::UriSyntax,
+        };
+        let starts = [0, 1, 2, 3, 4, 5, 6];
+        let code = [
+            Op::Goto(6),
+            Op::NewJavaUri(2),
+            service(Call::JavaUri(JavaUriOp::Init), &[2, 1]),
+            Op::Return(Some(2)),
+            Op::DiscardException(3),
+            Op::Const(4, 0),
+            Op::Return(Some(4)),
+        ];
+        let guard = pending.resolve(&starts, &code).unwrap();
+        assert!(guard.catches(2, Fault::UriSyntax));
+        assert!(!guard.catches(3, Fault::UriSyntax));
+        assert!(!guard.catches(2, Fault::Io));
+        let compact = [Op::Goto(4), code[1], code[2], code[3], code[6]];
+        pending.resolve(&starts, &compact).unwrap();
+        for (at, op) in [
+            (0, Op::Goto(2)),
+            (0, Op::Goto(4)),
+            (0, Op::Goto(5)),
+            (
+                0,
+                Op::Case {
+                    register: 1,
+                    key: 42,
+                    target: 5,
+                },
+            ),
+            (1, Op::NewJavaUri(3)),
+            (2, service(Call::JavaUri(JavaUriOp::Init), &[2, 2])),
+            (2, invoke()),
+            (4, Op::Goto(6)),
+            (5, Op::Const(4, 1)),
+            (6, Op::Return(Some(2))),
+        ] {
+            let mut bad = code;
+            bad[at] = op;
+            assert!(pending.resolve(&starts, &bad).is_err());
+        }
+        let bytes = table();
+        let name = "Ljava/net/URISyntaxException;";
+        assert!(parse(&File(&bytes), 0, 4, &[name]).unwrap().uri());
+        assert!(parse(&File(&bytes), 0, 4, &["Ljava/net/UnknownHostException;"]).is_err());
     }
 
     #[test]

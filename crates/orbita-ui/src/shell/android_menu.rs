@@ -48,10 +48,11 @@ impl Slot {
             title.to_lowercase(),
             package.to_lowercase()
         );
-        let icon = shortcut
-            .png
-            .as_deref()
-            .and_then(|png| icon_pack::android(png, shortcut.icon_background));
+        let icon = icon_pack::android_artwork(
+            shortcut.png.as_deref(),
+            shortcut.vector_icon.as_deref(),
+            shortcut.icon_background,
+        );
         self.tile = Some(AppTile {
             title,
             search,

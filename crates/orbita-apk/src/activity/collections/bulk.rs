@@ -6,7 +6,8 @@ use crate::dex::{BulkOp, IterSource};
 fn is_set(v: Value) -> bool {
     matches!(
         v,
-        Value::Group(Kind::HashSet, _) | Value::MapView(MapView::Keys | MapView::Entries, _)
+        Value::Group(Kind::HashSet | Kind::LinkedHashSet, _)
+            | Value::MapView(MapView::Keys | MapView::Entries, _)
     )
 }
 
@@ -19,16 +20,19 @@ impl State {
             return Err(Bad);
         }
         let data = match (v, self.groups.cells.get(usize::from(slot))) {
-            (Value::Group(Kind::List, _), Some(Cell::References(Kind::List, items))) => {
-                b.charge(items.len())?;
-                items.clone()
+            (Value::Group(Kind::List | Kind::FixedList | Kind::SubList, _), _) => {
+                let w = self.groups.window(v, b)?;
+                b.charge(w.len())?;
+                self.groups.list_items(w, b)?.to_vec()
             }
-            (Value::Group(Kind::FixedList, _), Some(Cell::Fixed(array))) => {
-                let values = b.array_items(*array)?.to_vec();
-                b.charge(values.len())?;
-                values
-            }
-            (Value::Group(Kind::HashSet, _), Some(Cell::Members { values, files })) => {
+            (
+                Value::Group(kind, _),
+                Some(Cell::Members {
+                    owner,
+                    values,
+                    files,
+                }),
+            ) if *owner == kind => {
                 if !files.is_empty() {
                     return Err(Error::Framework);
                 }
@@ -87,8 +91,8 @@ impl State {
         } else if !matches!(
             (lhs, rhs),
             (
-                Value::Group(Kind::List | Kind::FixedList, _),
-                Value::Group(Kind::List | Kind::FixedList, _)
+                Value::Group(Kind::List | Kind::FixedList | Kind::SubList, _),
+                Value::Group(Kind::List | Kind::FixedList | Kind::SubList, _)
             )
         ) {
             // The values view inherits identity equality.
@@ -142,7 +146,9 @@ impl State {
         let flag = |yes: bool| Int(i32::from(yes));
         let result = match (op, tail) {
             (Array, []) => b.copy_items(values, None)?,
-            (ArrayInto, &[Value::Array(dest)]) => b.copy_items(values, Some(dest))?,
+            (ArrayInto, &[dest @ (Value::Array(_) | Value::StringArray(_))]) => {
+                b.copy_items(values, Some(dest))?
+            }
             (Equals, &[v]) => flag(self.same_collection(p, b, dst, &values, v)?),
             (HashCode, []) => {
                 if matches!(dst, Value::MapView(MapView::Values, _)) {
@@ -174,18 +180,12 @@ impl State {
                 };
                 let other = self.snapshot(p, *tail.last().ok_or(Bad)?, b)?;
                 match dst {
-                    Group(Kind::List, _) => {
-                        if len + other.len() > ITEMS {
-                            return Err(Error::Budget);
-                        }
-                        if other.is_empty() {
-                            return Ok(Some(Int(0)));
-                        }
-                        b.charge(len - at + other.len())?;
-                        self.groups.edit(id)?.splice(at..at, other);
+                    Group(Kind::List | Kind::FixedList | Kind::SubList, _) => {
+                        let w = self.groups.window(dst, b)?;
+                        self.groups.splice(w, at..at, &other, b)?;
+                        return Ok(Some(flag(!other.is_empty())));
                     }
-                    Group(Kind::FixedList, _) if other.is_empty() => return Ok(Some(Int(0))),
-                    Group(Kind::HashSet, _) if op == Add => {
+                    Group(Kind::HashSet | Kind::LinkedHashSet, _) if op == Add => {
                         for item in other {
                             if !self.has_item(p, b, &values, item)? {
                                 if values.len() >= ITEMS {
@@ -221,6 +221,11 @@ impl State {
                 if mask == 0 {
                     return Ok(Some(Int(0)));
                 }
+                if matches!(dst, Group(Kind::List | Kind::FixedList | Kind::SubList, _)) {
+                    let w = self.groups.window(dst, b)?;
+                    self.groups.remove_mask(w, mask, b)?;
+                    return Ok(Some(Int(1)));
+                }
                 b.charge(len)?;
                 let mut keep = || {
                     let remove = mask & 1 != 0;
@@ -228,11 +233,8 @@ impl State {
                     !remove
                 };
                 match self.groups.cells.get_mut(slot) {
-                    Some(Cell::Members { values, .. } | Cell::References(Kind::List, values)) => {
-                        values.retain(|_| keep())
-                    }
+                    Some(Cell::Members { values, .. }) => values.retain(|_| keep()),
                     Some(Cell::Map(_, entries)) => entries.retain(|_| keep()),
-                    Some(Cell::Fixed(_)) => return Err(Error::Framework),
                     _ => return Err(Bad),
                 }
                 b.iteration.changed(id);
@@ -247,8 +249,12 @@ impl State {
 impl Budget {
     // A destination larger than the collection receives a null terminator.
     // Projected document columns and resource arrays have distinct types.
-    fn copy_items(&mut self, values: Vec<Value>, target: Option<u8>) -> Result<Value> {
-        if let Some(id) = target {
+    fn copy_items(&mut self, values: Vec<Value>, target: Option<Value>) -> Result<Value> {
+        if let Some(array @ (Value::Array(id) | Value::StringArray(id))) = target {
+            let strings = matches!(array, Value::StringArray(_));
+            if strings && values.iter().any(|v| !v.matches(Field::String)) {
+                return Err(Bad);
+            }
             let dest = self.arrays.get_mut(usize::from(id)).ok_or(Bad)?;
             let n = values.len();
             if dest.len() >= n {
@@ -256,7 +262,10 @@ impl Budget {
                 if let Some(end) = dest.get_mut(n) {
                     *end = Value::Int(0);
                 }
-                return Ok(Value::Array(id));
+                return Ok(array);
+            }
+            if strings {
+                return self.string_array(values);
             }
         }
         if self.arrays.len() >= platform::ARRAY_COUNT {

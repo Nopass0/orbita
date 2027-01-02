@@ -97,6 +97,7 @@ pub(super) enum Value<'a> {
     String(&'a str),
     Integer(u32),
     Color(u32),
+    Attribute(u32),
     Reference(u32),
     Dimension(u32),
     Float(u32),
@@ -141,7 +142,12 @@ impl<'a> Attrs<'a> {
             return Err(Bad);
         }
         let mut map = BTreeMap::new();
-        for a in data[p..].as_chunks::<20>().0 {
+        let style = short(data, 18)?;
+        let progress = V::LAYOUT_STYLE && matches!(tag, "ProgressBar" | "android.widget.ProgressBar");
+        if progress && style > n {
+            return Err(Bad);
+        }
+        for (at, a) in data[p..].as_chunks::<20>().0.iter().enumerate() {
             let ns = word(a, 0)?;
             let index = word(a, 4)?;
             let name = get(index)?;
@@ -154,6 +160,7 @@ impl<'a> Attrs<'a> {
             let raw = word(a, 16)?;
             let value = match a[15] {
                 1 => Value::Reference(raw),
+                2 if progress && name == "style" => Value::Attribute(raw),
                 3 => Value::String(get(raw)?),
                 4 => Value::Float(raw),
                 5 => Value::Dimension(raw),
@@ -162,6 +169,21 @@ impl<'a> Attrs<'a> {
                 _ => Value::Unknown,
             };
             let android = ns != NONE && get(ns)? == ANDROID;
+            if progress && (name == "style" || style == at + 1) {
+                // AAPT2 emits the special, unqualified style attribute with
+                // a one-based index, outside the framework resource map.
+                if name != "style"
+                    || style != at + 1
+                    || ns != NONE
+                    || !matches!(a[15], 1 | 2)
+                    || word(a, 8)? != NONE
+                    || (index as usize) < ids.len() / 4
+                    || map.insert(name, value).is_some()
+                {
+                    return Err(Bad);
+                }
+                continue;
+            }
             if V::PLAIN_STRINGS {
                 // FileProvider paths use unqualified, literal attributes.
                 // No Android IDs, second raw spelling or namespace aliases.
@@ -198,6 +220,7 @@ pub(super) trait Visitor {
     const ANDROID_ATTRIBUTES: Option<&'static [(&'static str, u32)]> = None;
     const CHECK_MAP: bool = Self::ANDROID_ATTRIBUTES.is_some();
     const PLAIN_STRINGS: bool = false;
+    const LAYOUT_STYLE: bool = false;
     fn attributes(_parent: &str, _tag: &str) -> Option<&'static [(&'static str, u32)]> {
         Self::ANDROID_ATTRIBUTES
     }

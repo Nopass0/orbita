@@ -21,6 +21,7 @@ pub(super) struct Symbols {
     pub base_fields: BTreeMap<usize, usize>,
     pub public_contexts: BTreeSet<usize>,
     pub settings: Option<usize>,
+    pub data: BTreeMap<usize, constants::Holder>,
     pub resource_ids: Vec<usize>,
     pub resource_inits: BTreeSet<usize>,
     pub bodies: BTreeMap<usize, Body>,
@@ -62,6 +63,7 @@ pub(super) struct Handlers {
     pub permission_result: Option<usize>,
     pub activity_result: Option<usize>,
     pub configuration: Option<usize>,
+    pub phases: [Option<usize>; Phase::COUNT],
 }
 
 impl Handlers {
@@ -95,8 +97,10 @@ impl Handlers {
             permission_result: self.permission_result,
             activity_result: self.activity_result,
             configuration: self.configuration,
+            phases: self.phases,
             sensor_listener: self.sensor_callbacks[0],
             changes: 0,
+            manifest_slot: None,
             radio: self.radio,
             seek: if let [Some(start), Some(progress), Some(stop)] = self.seek {
                 Some([start, progress, stop])
@@ -157,6 +161,7 @@ struct Member<'a> {
 fn builtin(owner: &str, name: &str, ty: &str) -> Option<Field> {
     crate::device::field(owner, name, ty)
         .or_else(|| bytes::field(owner, name, ty))
+        .or_else(|| chars::field(owner, name, ty))
         .or_else(|| sensors::field(owner, name, ty))
         .or_else(|| display::field(owner, name, ty))
         .or_else(|| catalog::field(owner, name, ty))
@@ -216,6 +221,7 @@ pub(super) fn read(
         base_fields: BTreeMap::new(),
         public_contexts: BTreeSet::new(),
         settings: None,
+        data: BTreeMap::new(),
         resource_ids: Vec::new(),
         resource_inits: BTreeSet::new(),
         bodies: BTreeMap::new(),
@@ -481,7 +487,19 @@ pub(super) fn read(
         if ids && (d.word(def + 4)? != 0x11 || interfaces != 0 || statics == 0) {
             return Err(Error::Framework);
         }
-        let resource_only = resource_only || ids;
+        // Some AAPT2/D8 builds put all static integers in static_values
+        // and emit only a private empty constructor. An Activity in another
+        // DEX references the fields by owner/name/type, never by local index.
+        let encoded_ids = !ids
+            && direct <= 1
+            && !application_id.is_empty()
+            && resource_class(name, &resources)
+            && matches!(name.strip_prefix(&resources),
+                Some("$layout;" | "$string;" | "$id;" | "$color;" | "$drawable;" | "$mipmap;" | "$dimen;" | "$style;"))
+            && parent == "Ljava/lang/Object;"
+            && d.word(def + 4)? == 0x11
+            && statics > 0 && instances == 0 && virtuals == 0 && interfaces == 0;
+        let resource_only = resource_only || ids || encoded_ids;
         let instance = hierarchy.instances.get(name).copied();
         let helper = !screen
             && !base
@@ -498,7 +516,15 @@ pub(super) fn read(
                 m.class == owner && strings.get(m.name).is_some_and(|name| name == "<clinit>")
             })
         {
-            if flags & !0x11 != 0
+            if fields.iter().any(|f| f.class == owner && constants::kind(f.ty).is_some()) {
+                if !matches!(flags, 0 | 1 | 0x10 | 0x11)
+                    || interfaces != 0 || instances != 0 || virtuals != 0
+                    || direct < 2 || statics > constants::MAX_FIELDS
+                    || symbols.data.insert(owner, constants::Holder::new(id)).is_some()
+                {
+                    return Err(Error::Framework);
+                }
+            } else if flags & !0x11 != 0
                 || flags & 1 == 0
                 || interfaces != 0
                 || instances != 0
@@ -511,7 +537,7 @@ pub(super) fn read(
             {
                 return Err(Error::Framework);
             }
-            settings = Some(id);
+            else { settings = Some(id); }
         }
         if let Some(id) = instance {
             if screen
@@ -568,7 +594,7 @@ pub(super) fn read(
             d.data(values, 1)?;
             d.leb(&mut values)?
         };
-        if supplied > statics {
+        if supplied > statics || (encoded_ids && supplied != statics) {
             return Err(Bad);
         }
         let mut slots = Vec::new();
@@ -589,12 +615,32 @@ pub(super) fn read(
                 if resource_only
                     && (!is_static
                         || member.ty != "I"
+                        || (encoded_ids && !matches!(access, 0x9 | 0x19))
                         || (if ids { access != 9 } else { i >= supplied }))
                 {
                     return Err(Error::Framework);
                 }
                 if listener && access & 0x10 == 0 {
                     return Err(Error::Framework);
+                }
+                if let Some(holder) = symbols.data.get_mut(&owner) {
+                    if !is_static || access & 0x10 == 0 {
+                        return Err(Error::Framework);
+                    }
+                    if let Some(kind) = constants::kind(member.ty) {
+                        // Encoded nulls fill the gaps before literal fields.
+                        if access != 0x1a { return Err(Error::Framework); }
+                        if i < supplied {
+                            if d.at(values, 1)? != [0x1e] { return Err(Error::Framework); }
+                            values += 1;
+                        }
+                        holder.fields.push(u16::try_from(key).map_err(|_| Error::Limit)?);
+                        member.kind = Some(Field::Constant(kind));
+                        continue;
+                    }
+                    if !matches!(member.ty, "I" | "Z" | STRING) {
+                        return Err(Error::Framework);
+                    }
                 }
                 let kind = match (is_static, member.ty) {
                     (true, ty) if listener => symbols
@@ -699,6 +745,9 @@ pub(super) fn read(
                     (false, collections::SET | collections::HASH_SET) if screen => {
                         Field::Group(GroupKind::HashSet)
                     }
+                    (false, collections::LINKED_SET) if screen => {
+                        Field::Group(GroupKind::LinkedHashSet)
+                    }
                     (false, collections::MAP | collections::HASH_MAP) if screen => {
                         Field::Group(GroupKind::HashMap)
                     }
@@ -713,6 +762,7 @@ pub(super) fn read(
                         Field::Group(GroupKind::Scalar(ScalarKind::of(ty).ok_or(Bad)?))
                     }
                     (false, "I" | "Z") => Field::Int,
+                    (false, "F") if screen => Field::Float,
                     (
                         false,
                         TEXT | BUTTON | EDIT | CHECKBOX | SWITCH | RADIO | RADIO_GROUP
@@ -745,6 +795,12 @@ pub(super) fn read(
                         return Err(Bad);
                     };
                     slots.push((key, value));
+                } else if encoded_ids {
+                    let Field::Static(value) = kind else {
+                        return Err(Bad);
+                    };
+                    resource_ids::validate(value)?;
+                    symbols.resource_ids.push(key);
                 }
                 member.kind = Some(kind);
             }
@@ -767,6 +823,21 @@ pub(super) fn read(
                 }
                 // The only active use of a settings holder is sget. A
                 // constructor or invokestatic cannot skip initialization.
+                if let Some(holder) = symbols.data.get(&owner) {
+                    let method_name = string(method.name)?;
+                    if !direct_method || (if index == holder.init {
+                        access != 0x10008 || method_name != "<clinit>" ||
+                            unit.protos[method.signature].descriptor != "()V"
+                    } else {
+                        if method_name == "<init>" {
+                            access != 0x10002 || unit.protos[method.signature].descriptor != "()V"
+                        } else {
+                            access & 8 == 0 || method_name.starts_with('<')
+                        }
+                    }) {
+                        return Err(Error::Framework);
+                    }
+                }
                 if let Some(clinit) = settings {
                     let expected = if clinit == index {
                         access == 0x10008 && string(method.name)? == "<clinit>"
@@ -830,11 +901,15 @@ pub(super) fn read(
                     }
                     symbols.resource_inits.insert(index);
                     decoded = true;
-                } else if resource_only || settings.is_some_and(|init| init != index) {
+                } else if resource_only || settings.is_some_and(|init| init != index)
+                    || (symbols.data.contains_key(&owner) && string(method.name)? == "<init>")
+                {
                     // D8 may retain the generated, empty constructor.
                     // Require exactly Object.<init>(this), return-void.
                     if string(method.name)? != "<init>"
                         || (ids && access != 0x10001)
+                        || (encoded_ids && (!matches!(access, 0x10001 | 0x10002)
+                            || unit.protos[method.signature].descriptor != "()V"))
                         || access & 8 != 0
                         || d.u16(code)? != 1
                         || d.u16(code + 2)? != 1
@@ -856,7 +931,7 @@ pub(super) fn read(
                 }
                 // An Application may dispatch to an ordinary static helper.
                 // No screen, callback, generated resource or base is eligible.
-                let bootstrap = if direct_method && helper {
+                let bootstrap = if direct_method && helper && !symbols.data.contains_key(&owner) {
                     application::Scope::helper(
                         name,
                         flags,
@@ -893,6 +968,11 @@ pub(super) fn read(
         .is_some_and(|id| !symbols.bodies.contains_key(&id))
     {
         return Err(Error::Framework);
+    }
+    for holder in symbols.data.values() {
+        if holder.fields.is_empty() || !symbols.bodies.contains_key(&holder.init) {
+            return Err(Error::Framework);
+        }
     }
     symbols.field_owners = fields.iter().map(|m| m.class).collect();
     // References without local declarations must resolve to a checked

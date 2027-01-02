@@ -138,7 +138,7 @@ impl<'a> Catalog<'a> {
         for _ in 0..=MAX_BASES {
             if let Some(&member) = self.members.get(&(declaring, name, ty)) {
                 let read = match (member.kind, ty) {
-                    (Field::Int, "I") => 0x52,
+                    (Field::Int, "I") | (Field::Float, "F") => 0x52,
                     (Field::Int, "Z") => 0x55,
                     (Field::String | Field::View, _) => 0x54,
                     _ => return Err(Bad),

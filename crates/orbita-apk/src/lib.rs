@@ -35,7 +35,7 @@ mod xml;
 
 pub use activity::{
     APK_MIME, Activity, Battery, BatteryStatus, BrowserReply, BrowserRoute, CameraRequest,
-    SensorSample, SensorSource, Vibration, Vibrator,
+    SensorChannels, SensorKind, SensorSample, SensorSource, Vibration, Vibrator,
     CameraThumbnail, Download, ExternalIntent, Foreground, FrameLayout, KeyCode, KeyEvent,
     MAX_DROP_BYTES, MAX_KEY_EVENTS, MediaBitmap, MediaRequest, Network, Preferences, ShareText,
     NotificationAction, NotificationChange, NotificationKey, TextInput, Toast, View, Viewport, VisiblePackage, WebRequest, Widget,
@@ -300,6 +300,9 @@ pub struct Info {
     /// Android configChanges masks in the same order as enabled activities.
     /// A missing or unresolved declaration does not grant callback delivery.
     pub activity_changes: Vec<u32>,
+    /// Explicit or inherited android:theme, indexed with real activities.
+    /// This changes application content only, never trusted system chrome.
+    pub activity_themes: Vec<Option<u32>>,
     /// Declarative manifest requirements outside the Activity runtime.
     /// Each component kind comes from a fixed allowlist of framework names.
     pub components: Vec<(&'static str, String)>,
@@ -660,6 +663,9 @@ pub struct Shortcut {
     pub label: String,
     /// Optional complete PNG file. Always decode with dimensional limits.
     pub png: Option<Vec<u8>>,
+    /// Bounded path-only SVG generated from a verified VectorDrawable schema.
+    /// This is untrusted display data, mutually exclusive with the PNG.
+    pub vector_icon: Option<Vec<u8>>,
     /// For adaptive icons only, the opaque ARGB color behind the PNG layer.
     pub icon_background: Option<u32>,
 }
@@ -686,7 +692,7 @@ impl Shortcut {
         {
             return Err(Error::Changed);
         }
-        let mut png = None;
+        let mut artwork = None;
         if (info.icon.is_some() || label.is_some())
             && let Ok((mut strings, image)) =
                 resources::Resources::shortcut(&archive, id, info.icon)
@@ -695,8 +701,13 @@ impl Shortcut {
             if let Some(id) = label {
                 info.resolve_label(id, &strings);
             }
-            png = image;
+            artwork = image;
         }
+        let (png, vector_icon, icon_background) = match artwork {
+            Some(resources::IconFile::Raster { png, background }) => (Some(png), None, background),
+            Some(resources::IconFile::Vector(data)) => (None, Some(data), None),
+            None => (None, None, None),
+        };
         Ok(Self {
             accepts_text: info.text_entry().is_some(),
             id: info.id,
@@ -704,8 +715,9 @@ impl Shortcut {
             version_code: info.version_code,
             label: info.label,
             text_receiver: info.launcher.is_none(),
-            icon_background: png.as_ref().and_then(|file| file.background),
-            png: png.map(|file| file.png),
+            icon_background,
+            png,
+            vector_icon,
         })
     }
 }
@@ -718,7 +730,7 @@ pub struct Package {
     previous: Option<Previous>,
     info: Info,
     label: Option<u32>,
-    png: Option<resources::IconFile>,
+    artwork: Option<resources::IconFile>,
     program: Result<dex::Program>,
     #[cfg(feature = "storage")]
     fingerprint: Option<[u8; 32]>,
@@ -744,9 +756,9 @@ impl Package {
         let (zip, layout) = Archive::open_with_layout(&bytes)?;
         let signature = signature::verify(&bytes, layout);
         let (mut info, label) = Info::read(&zip)?;
-        let (resources, png) = match resources::Resources::read_with_icon(&zip, &info.id, info.icon)
+        let (resources, artwork) = match resources::Resources::read_with_icon(&zip, &info.id, info.icon)
         {
-            Ok((res, png)) => (Ok(res), png),
+            Ok((res, image)) => (Ok(res), image),
             Err(error) => (Err(error), None),
         };
         if let (Some(id), Ok(res)) = (label, &resources) {
@@ -754,6 +766,7 @@ impl Package {
         }
         let program = info.load(&zip).and_then(|mut p| {
             p.resources = resources?;
+            p.resources.bind_themes(&info.activity_themes);
             if let Some(fragment) = p.fragment
                 && let Some(id) = fragment.settings_xml(&p)?
             {
@@ -777,7 +790,7 @@ impl Package {
             previous: None,
             info,
             label,
-            png,
+            artwork,
             program,
         })
     }
@@ -810,13 +823,28 @@ impl Package {
     /// The UI must check decoded dimensions separately and retain its own
     /// native warning, action buttons, and application identity.
     pub fn icon(&self) -> Option<&[u8]> {
-        self.png.as_ref().map(|file| file.png.as_slice())
+        match &self.artwork {
+            Some(resources::IconFile::Raster { png, .. }) => Some(png),
+            _ => None,
+        }
+    }
+
+    /// A path-only SVG generated from Android binary XML. Callers must
+    /// bound output dimensions and never load referenced resources.
+    pub fn vector_icon(&self) -> Option<&[u8]> {
+        match &self.artwork {
+            Some(resources::IconFile::Vector(data)) => Some(data),
+            _ => None,
+        }
     }
 
     /// Opaque ARGB underlay for an Android adaptive foreground. Absence
     /// means the PNG is a complete traditional raster icon.
     pub fn icon_background(&self) -> Option<u32> {
-        self.png.as_ref().and_then(|file| file.background)
+        match &self.artwork {
+            Some(resources::IconFile::Raster { background, .. }) => *background,
+            _ => None,
+        }
     }
 
     /// Android v2 signing identity verified on the exact reviewed bytes.

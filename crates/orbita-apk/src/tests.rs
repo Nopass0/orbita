@@ -16,6 +16,8 @@ mod dex_index;
 mod foss_disk;
 mod headers;
 mod keys;
+#[cfg(any(unix, windows))]
+mod light_meter;
 mod locale;
 #[cfg(any(unix, windows))]
 mod manifest_report;
@@ -1067,3 +1069,5 @@ fn inherited_activity_runs_parent_before_child_and_keeps_the_same_receiver() {
     assert_eq!(app.views()[1].text, "2");
     assert_eq!(app.title(), "Reading log");
 }
+
+mod uri_recovery;

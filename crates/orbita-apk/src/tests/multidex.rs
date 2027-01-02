@@ -4,6 +4,7 @@ use super::*;
 
 const JOT: &[u8] = include_bytes!("../../tests/jot/Jot-split.apk");
 const JOT_IDS: &[u8] = include_bytes!("../../tests/jot/Jot-ids.apk");
+const JOT_CONSTANTS: &[u8] = include_bytes!("../../tests/jot/Jot-constants.apk");
 const BASKET: &[u8] = include_bytes!("../../tests/basket/Basket-split.apk");
 const STEPS: &[u8] = include_bytes!("../../tests/inherited/StepsMulti.apk");
 
@@ -30,7 +31,7 @@ fn repack(bytes: &[u8], second: &str, reverse: bool) -> Vec<u8> {
 
 #[test]
 fn explicit_intent_screen_and_preferences_can_live_in_a_second_dex() {
-    for source in [JOT, JOT_IDS] {
+    for source in [JOT, JOT_IDS, JOT_CONSTANTS] {
         assert_eq!(
             Package::inspect(source.to_vec()).unwrap().installable(),
             Ok(())

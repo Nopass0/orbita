@@ -39,6 +39,10 @@ flowchart TD
 
 | Вызов Android | Что делает Orbita | Проверяемый пример и граница |
 |---|---|---|
+| `Activity.onStart`, `onResume`, `onPause`, `onStop`, `onRestart`, `onDestroy` | Следит за видимостью экрана, снимает доступ к датчикам при уходе | [Visits и LightMeter](apk-window.md#focus-events) |
+| `Window.addFlags`, `setFlags`, `clearFlags` | Временно отменяет пассивное затемнение экрана | Только `FLAG_KEEP_SCREEN_ON` активного окна |
+| `Pattern`, `Matcher`, `java.net.URI`, `Character`, `HashSet` | Создаёт проверенные статические поля, ищет фрагмент в строке и разбирает адрес | [YouTube Link Copier](apk-share.md#link-copier), [принимаемые выражения](apk-regex.md) и [методы URI](apk-uri.md) |
+| `SensorEvent.values`, `Math.log10`, `String.format` | Доставляет данные активной подписки и обрабатывает арифметику APK | [LightMeter](apk-lightmeter.md), виртуальный источник света |
 | `NotificationManager`, `NotificationChannel`, `PendingIntent` | Показывает, обновляет и снимает карточку. Нажатие может открыть указанный экран того же APK. | [Notices и Pending](apk-notifications.md). Требуются согласие, живое окно и проверка установки. Нет фонового запуска. |
 | `SensorManager`, `SensorEventListener` | После одобрения передаёт значения освещённости и ускорения в обработчик приложения. | [Sensors](apk-sensors.md). Проверены виртуальные устройства, отказ и отсутствие данных. |
 | `Vibrator`, `VibrationEffect` | Проверяет разрешение и наличие привода, передаёт одиночный импульс, поддерживает отмену. | [Haptics](apk-haptics.md). В QEMU проверены привод с регулируемой силой, с фиксированной силой и отсутствие мотора. |

@@ -6,6 +6,19 @@ use crate::dex::{ByteOp, Encoding};
 use core::ops::Range;
 
 mod output;
+mod slots;
+
+impl Frame {
+    // Constructors replace all aliases in the current frame. Pending
+    // references cannot be stored in fields, arrays, or collections.
+    pub(super) fn complete_string(&mut self, pending: Value, value: Value) {
+        for slot in &mut self.regs {
+            if *slot == Some(pending) {
+                *slot = Some(value);
+            }
+        }
+    }
+}
 
 const SLOTS: usize = 16;
 const MAX_LEN: usize = 16 * 1024;
@@ -30,18 +43,10 @@ fn range(size: usize, args: &[Value]) -> Result<Range<usize>> {
 }
 
 impl Budget {
-    fn byte_slot(&mut self, len: usize) -> Result<u8> {
-        if self.bytes.len() + self.int_arrays.len() >= SLOTS || len > MAX_LEN {
-            return Err(Error::Budget);
-        }
-        self.charge(len)?;
-        Ok(self.bytes.len() as u8)
-    }
-
     pub(super) fn new_bytes(&mut self, size: Value) -> Result<Value> {
         let n = index(size)?;
         let slot = self.byte_slot(n)?;
-        self.bytes.push(vec![0; n]);
+        self.bytes[usize::from(slot)].resize(n, 0);
         Ok(Value::Bytes(slot))
     }
 
@@ -49,10 +54,7 @@ impl Budget {
     // array. An instance-owned int[] has a distinct handle and lifetime.
     pub(super) fn new_int_array(&mut self, size: Value) -> Result<Value> {
         let n = index(size)?;
-        self.byte_slot(
-            n.checked_mul(core::mem::size_of::<i32>())
-                .ok_or(Error::Budget)?,
-        )?;
+        self.reserve_ints(n)?;
         let slot = self.int_arrays.len() as u8;
         self.int_arrays.push(vec![0; n]);
         Ok(Value::IntArray(slot))
@@ -76,11 +78,15 @@ impl Budget {
 
     // Use the callee's declaration, not the caller's idea of a buffer.
     // A null reference is legal until a method dereferences it.
-    pub(super) fn array_arguments(&self, (bytes, ints): (u8, u8), args: &[Value]) -> Result<()> {
-        if bytes & ints != 0 {
+    pub(super) fn array_arguments(
+        &self,
+        (bytes, ints, chars): (u8, u8, u8),
+        args: &[Value],
+    ) -> Result<()> {
+        if bytes & ints != 0 || (bytes | ints) & chars != 0 {
             return Err(Bad);
         }
-        let mut remaining = bytes | ints;
+        let mut remaining = bytes | ints | chars;
         while remaining != 0 {
             let i = remaining.trailing_zeros() as usize;
             let bit = 1 << i;
@@ -88,6 +94,9 @@ impl Budget {
                 Value::Int(0) => (),
                 Value::Bytes(id) if bytes & bit != 0 => {
                     self.bytes(id)?;
+                }
+                Value::Chars(id) if chars & bit != 0 => {
+                    self.chars(id)?;
                 }
                 Value::IntArray(id) if ints & bit != 0 => {
                     self.int_array(id)?;
@@ -197,7 +206,7 @@ impl State {
                 if matches!(op, Encode(_)) && tail.is_empty() {
                     let text = first.string_ref(p, self)?;
                     let slot = b.byte_slot(text.len())?;
-                    b.bytes.push(text.as_bytes().to_vec());
+                    b.bytes[usize::from(slot)].extend_from_slice(text.as_bytes());
                     Value::Bytes(slot)
                 } else if matches!(op, Decode(_)) && matches!(first, Value::NewString(_)) {
                     let (id, range) = b.block(tail)?;
@@ -206,13 +215,7 @@ impl State {
                         return Err(Error::Limit);
                     }
                     let value = self.keep_text(&text, &mut b.live)?;
-                    // Constructor completion replaces all aliases in the
-                    // current frame. A pending reference cannot be stored.
-                    for slot in &mut frame.regs {
-                        if *slot == Some(first) {
-                            *slot = Some(value);
-                        }
-                    }
+                    frame.complete_string(first, value);
                     return Ok(None);
                 } else {
                     return Err(Bad);

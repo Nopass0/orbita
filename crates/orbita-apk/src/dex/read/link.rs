@@ -294,7 +294,8 @@ impl Bases {
                 | Op::StaticHandler { field, .. }
                 | Op::SettingsField { field, .. }
                 | Op::SettingsContext { field, .. } => *field = inherited.slot(*field, self.fields),
-                Op::ReadListener { field, .. }
+                Op::Constant { field, .. }
+                | Op::ReadListener { field, .. }
                 | Op::StaticContext { field, .. }
                 | Op::ProviderField { field, .. } => *field += self.fields,
                 Op::StaticArray(_, slot) => *slot += self.arrays,

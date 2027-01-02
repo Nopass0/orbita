@@ -39,7 +39,7 @@ impl Iteration {
         self.revisions[usize::from(id)] += 1;
     }
 
-    fn revision(&self, id: u8) -> Result<u16> {
+    pub(super) fn revision(&self, id: u8) -> Result<u16> {
         self.revisions.get(usize::from(id)).copied().ok_or(Bad)
     }
 }
@@ -49,8 +49,9 @@ pub(super) fn source(subject: Value, owner: IterSource) -> Result<u8> {
     use Value::{Group, MapView as View};
     match (subject, owner) {
         (Group(Kind::List, id), ArrayList | List | Collection | Iterable)
-        | (Group(Kind::FixedList, id), List | Collection | Iterable)
-        | (Group(Kind::HashSet, id), HashSet | Set | Collection | Iterable)
+        | (Group(Kind::FixedList | Kind::SubList, id), List | Collection | Iterable)
+        | (Group(Kind::HashSet | Kind::LinkedHashSet, id), HashSet | Set | Collection | Iterable)
+        | (Group(Kind::LinkedHashSet, id), LinkedHashSet)
         | (View(_, id), Collection | Iterable)
         | (View(MapView::Keys | MapView::Entries, id), Set) => Ok(id),
         _ => Err(Bad),
@@ -66,19 +67,23 @@ impl Groups {
             return Err(Bad);
         }
         match (cursor.owner, self.cells.get(usize::from(id))) {
-            (Value::Group(Kind::List, _), Some(Cell::References(Kind::List, items))) => {
-                Ok(items.len())
+            (Value::Group(Kind::List | Kind::FixedList | Kind::SubList, _), _) => {
+                Ok(self.window(cursor.owner, b)?.len())
             }
-            (Value::Group(Kind::HashSet, _), Some(Cell::Members { values, files })) => {
+            (
+                Value::Group(kind, _),
+                Some(Cell::Members {
+                    owner,
+                    values,
+                    files,
+                }),
+            ) if *owner == kind => {
                 // File comparisons in Set retain private names only. They can
                 // never be converted into a file handle via iteration.
                 if !files.is_empty() {
                     return Err(Error::Framework);
                 }
                 Ok(values.len())
-            }
-            (Value::Group(Kind::FixedList, _), Some(Cell::Fixed(array))) => {
-                Ok(b.array_items(*array)?.len())
             }
             (Value::MapView(..), Some(Cell::Map(_, entries))) => Ok(entries.len()),
             _ => Err(Bad),
@@ -139,7 +144,15 @@ impl Groups {
         let len = self.cursor_len(cursor, b)?;
         let id = cursor.slot;
         let next = usize::from(cursor.next);
-        let cell = self.cells.get_mut(usize::from(id)).ok_or(Bad)?;
+        let slot = usize::from(id);
+        let window = if matches!(
+            cursor.owner,
+            Value::Group(Kind::List | Kind::FixedList | Kind::SubList, _)
+        ) {
+            Some(self.window(cursor.owner, b)?)
+        } else {
+            None
+        };
         let result = match (op, tail) {
             (IterOp::HasNext, []) => Some(Value::Int(i32::from(next < len))),
             (IterOp::HasPrevious, []) => Some(Value::Int(i32::from(next > 0))),
@@ -154,16 +167,14 @@ impl Groups {
                 if at >= len {
                     return Err(Bad);
                 }
-                let item = match (cursor.owner, cell) {
-                    (_, Cell::Fixed(array)) => b.array_items(*array)?[at],
-                    (Value::MapView(view, _), Cell::Map(_, entries)) => match view {
+                let item = match (window, cursor.owner, self.cells.get(slot)) {
+                    (Some(w), _, _) => self.list_items(w, b)?[at],
+                    (None, Value::MapView(view, _), Some(Cell::Map(_, entries))) => match view {
                         MapView::Keys => entries[at][0],
                         MapView::Values => entries[at][1],
                         MapView::Entries => Value::MapEntry(id, at as u8, cursor.revision),
                     },
-                    (_, Cell::References(Kind::List, values) | Cell::Members { values, .. }) => {
-                        values[at]
-                    }
+                    (None, _, Some(Cell::Members { values, .. })) => values[at],
                     _ => return Err(Bad),
                 };
                 cursor.last = Some(at as u8);
@@ -175,47 +186,35 @@ impl Groups {
                 if at >= len {
                     return Err(Bad);
                 }
-                b.charge(len - at)?;
-                match cell {
-                    Cell::Fixed(_) => return Err(Error::Framework),
-                    Cell::Map(_, entries) => {
-                        entries.remove(at);
+                if let Some(w) = window {
+                    self.splice(w, at..at + 1, &[], b)?;
+                } else {
+                    b.charge(len - at)?;
+                    match self.cells.get_mut(slot) {
+                        Some(Cell::Map(_, entries)) => {
+                            entries.remove(at);
+                        }
+                        Some(Cell::Members { values, .. }) => {
+                            values.remove(at);
+                        }
+                        _ => return Err(Bad),
                     }
-                    Cell::References(Kind::List, values) | Cell::Members { values, .. } => {
-                        values.remove(at);
-                    }
-                    _ => return Err(Bad),
+                    b.iteration.changed(id);
                 }
                 if at < next {
                     cursor.next -= 1;
                 }
-                b.iteration.changed(id);
                 cursor.revision = b.iteration.revision(id)?;
                 None
             }
             (IterOp::Set | IterOp::Add, &[v]) => {
-                if let Cell::Fixed(array) = cell {
-                    if op == IterOp::Add {
-                        return Err(Error::Framework);
-                    }
-                    b.store(*array, i32::from(cursor.last.ok_or(Bad)?), v)?;
-                    return Ok(None);
-                }
-                let Cell::References(Kind::List, values) = cell else {
-                    return Err(Bad);
-                };
+                let w = window.ok_or(Bad)?;
                 if op == IterOp::Set {
-                    let at = usize::from(cursor.last.ok_or(Bad)?);
-                    *values.get_mut(at).ok_or(Bad)? = item(v)?;
+                    self.overwrite(w, usize::from(cursor.last.ok_or(Bad)?), v, b)?;
                 } else {
-                    if len == ITEMS {
-                        return Err(Error::Budget);
-                    }
-                    b.charge(len - next + 1)?;
-                    values.insert(next, item(v)?);
+                    self.splice(w, next..next, &[v], b)?;
                     cursor.next += 1;
                     cursor.last = None;
-                    b.iteration.changed(id);
                     cursor.revision = b.iteration.revision(id)?;
                 }
                 None

@@ -47,7 +47,7 @@ fn signed_members_values_have_java_equality_and_survive_only_in_a_live_set() {
     ] {
         assert!(call(Set(Add), &[set, bad]).is_err());
     }
-    assert!(call(Change::Add, &[set, a]).is_err());
+    assert!(call(Change::ListInterface(crate::dex::ListOp::Add), &[set, a]).is_err());
     assert_eq!(call(Set(Size), &[set]), Ok(Some(Int(1))));
     assert_eq!(call(Set(Add), &[set, Int(0)]), Ok(Some(Int(1))));
     assert_eq!(call(Hash(Add), &[set, Int(0)]), Ok(Some(Int(0))));

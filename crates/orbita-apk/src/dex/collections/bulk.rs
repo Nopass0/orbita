@@ -1,5 +1,5 @@
 //! Shared Collection operations on concrete or interface receivers.
-use super::{ARRAY, COLLECTION, GroupOp, HASH_SET, IterSource, LIST, Proto, SET};
+use super::{ARRAY, COLLECTION, GroupOp, HASH_SET, IterSource, LINKED_SET, LIST, Proto, SET};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum BulkOp {
@@ -21,6 +21,7 @@ impl IterSource {
             ARRAY => Self::ArrayList,
             LIST => Self::List,
             HASH_SET => Self::HashSet,
+            LINKED_SET => Self::LinkedHashSet,
             SET => Self::Set,
             COLLECTION => Self::Collection,
             "Ljava/lang/Iterable;" => Self::Iterable,
@@ -29,7 +30,7 @@ impl IterSource {
     }
     pub(super) fn accepts(self, code: u8) -> bool {
         match self {
-            Self::ArrayList | Self::HashSet => matches!(code, 0x6e | 0x74),
+            Self::ArrayList | Self::HashSet | Self::LinkedHashSet => matches!(code, 0x6e | 0x74),
             _ => matches!(code, 0x72 | 0x78),
         }
     }
@@ -68,6 +69,7 @@ mod tests {
             COLLECTION,
             SET,
             HASH_SET,
+            LINKED_SET,
             ARRAY,
             LIST,
             "Ljava/lang/Iterable;",
@@ -105,9 +107,9 @@ mod tests {
                     (target.argc, target.returns, target.is_static),
                     (count + 1, !desc.ends_with(")V"), false)
                 );
-                assert_eq!(op.object_result(), Some(name == "toArray"));
+                assert_eq!(op.object_result(), name == "toArray");
                 for code in 0x6e..=0x78 {
-                    let ok = if matches!(owner, ARRAY | HASH_SET) {
+                    let ok = if matches!(owner, ARRAY | HASH_SET | LINKED_SET) {
                         matches!(code, 0x6e | 0x74)
                     } else {
                         matches!(code, 0x72 | 0x78)

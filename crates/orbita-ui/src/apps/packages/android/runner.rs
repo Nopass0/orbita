@@ -186,6 +186,9 @@ fn label_style(view: &View) -> TextStyle {
     } else {
         text::BODY_LG
     };
+    if let Some(bold) = view.bold {
+        style.face = if bold { text::DISPLAY_XL.face } else { text::BODY_LG.face };
+    }
     if let Some(size) = view.text_sp {
         style.size = size;
         style.line = line_height(view);
@@ -273,6 +276,8 @@ pub(super) fn draw(
         l.text("Разрешён доступ к датчикам", "Sensors allowed")
     } else if app.notifications_enabled() {
         l.text("Уведомления разрешены", "Notifications allowed")
+    } else if Android::vibration_available(cx, app) {
+        l.text("Вибрация разрешена", "Vibration allowed")
     } else {
         l.text("Изолированное приложение", "Isolated application")
     };
@@ -420,7 +425,7 @@ pub(super) fn draw(
             };
             x += width + gap;
             let clipped = row.intersect(&clip);
-            if clipped.is_empty() {
+            if clipped.is_empty() || v.kind == Widget::Spacer {
                 continue;
             }
             if v.kind == Widget::Edit {

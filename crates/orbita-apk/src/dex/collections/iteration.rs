@@ -2,7 +2,7 @@
 //! DEX check-cast of Map.Entry is validated separately from its method calls.
 use super::{ARRAY, GroupOp, LIST, Proto};
 #[cfg(test)]
-use super::{HASH_SET, SET};
+use super::{HASH_SET, LINKED_SET, SET};
 
 pub(super) const COLLECTION: &str = "Ljava/util/Collection;";
 pub(in crate::dex) const ENTRY: &str = "Ljava/util/Map$Entry;";
@@ -16,6 +16,7 @@ pub(crate) enum IterSource {
     ArrayList,
     List,
     HashSet,
+    LinkedHashSet,
     Set,
     Collection,
     Iterable,
@@ -84,6 +85,8 @@ mod tests {
     #[test]
     fn iterator_and_entry_exact_signatures_and_result_types() {
         let methods = [
+            (ARRAY, "subList", "(II)Ljava/util/List;", 2),
+            (LIST, "subList", "(II)Ljava/util/List;", 2),
             (ARRAY, "listIterator", "()Ljava/util/ListIterator;", 0),
             (LIST, "listIterator", "(I)Ljava/util/ListIterator;", 1),
             (LIST_ITERATOR, "hasNext", "()Z", 0),
@@ -111,7 +114,7 @@ mod tests {
             (COLLECTION, "remove", "(Ljava/lang/Object;)Z", 1),
             (COLLECTION, "clear", "()V", 0),
         ];
-        let sources = [ARRAY, LIST, HASH_SET, SET, COLLECTION, ITERABLE]
+        let sources = [ARRAY, LIST, HASH_SET, LINKED_SET, SET, COLLECTION, ITERABLE]
             .map(|owner| (owner, "iterator", "()Ljava/util/Iterator;", 0));
         for (owner, name, desc, count) in methods.into_iter().chain(sources) {
             let mut p = Proto {
@@ -124,9 +127,9 @@ mod tests {
                 (t.argc, t.returns, t.is_static),
                 (count + 1, !desc.ends_with(")V"), false)
             );
-            assert_eq!(op.object_result(), Some(desc.contains(")L")));
+            assert_eq!(op.object_result(), desc.contains(")L"));
             for code in 0x6e..=0x78 {
-                let valid = if matches!(owner, ARRAY | HASH_SET) {
+                let valid = if matches!(owner, ARRAY | HASH_SET | LINKED_SET) {
                     matches!(code, 0x6e | 0x74)
                 } else {
                     matches!(code, 0x72 | 0x78)
@@ -160,9 +163,9 @@ fn signed_stock_and_orders_avoid_unknown_java_imports() {
         ),
         (
             orders.as_slice(),
-            22,
+            26,
             [
-                "Ljava/util/List;->listIterator(I)Ljava/util/ListIterator;",
+                "Ljava/util/List;->subList(II)Ljava/util/List;",
                 "Ljava/util/ListIterator;->previous()Ljava/lang/Object;",
                 "Ljava/util/List;->toArray([Ljava/lang/Object;)[Ljava/lang/Object;",
             ],

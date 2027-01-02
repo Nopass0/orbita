@@ -95,7 +95,7 @@ class OfflineRecipients(unittest.TestCase):
             for arch in runner.ci.TARGETS:
                 arm = arch == "arm64"
                 for name in runner.CASES:
-                    expected = probe["SVIEW" if name == "sview" else "COPY"]
+                    expected = probe["EVENTS"][name]
                     install, reopen = (name + "-install", name + "-reopen") if arm else ("serial", "reboot")
                     for log, events in [(install, ()), (reopen, expected)]:
                         (raw / (log + ".log")).write_text(serial(arm, events))
@@ -150,10 +150,22 @@ class OfflineRecipients(unittest.TestCase):
         with TemporaryDirectory() as folder:
             root = Path(folder)
             wrong = root / "bad.apk"
-            wrong.write_bytes(b"PK\x03\x04" + bytes(20814 - 4))
-            with patch("subprocess.run") as run, self.assertRaises(RuntimeError):
-                probe["verified"]("sview", root, wrong, wrong)
-            run.assert_not_called()
+            for name, ((_, size, _), _, _) in runner.CASES.items():
+                wrong.write_bytes(b"PK\x03\x04" + bytes(size - 4))
+                with self.subTest(name=name), patch("subprocess.run") as run:
+                    with self.assertRaises(RuntimeError):
+                        probe["verified"](name, root, wrong, wrong)
+                    run.assert_not_called()
+
+    def test_plain_copy_cannot_substitute_for_url_conversion(self):
+        self.assertEqual(set(probe["EVENTS"]), set(runner.FRAMES))
+        self.assertNotEqual(probe["SHORT_LINK"].encode(), probe["NORMALIZED"])
+        self.assertEqual(probe["NORMALIZED"], b"https://www.youtube.com/watch?v=abcdefghijk")
+        for arm in (True, False):
+            for wrong in (probe["COPY"], probe["SVIEW"], probe["LINK"][:1],
+                          (*probe["LINK"], probe["LINK"][1]), ((2, 2), (272, 361))):
+                with self.subTest(arm=arm, events=wrong), self.assertRaises((ValueError, RuntimeError)):
+                    probe["audit"](serial(arm, wrong), arm, probe["LINK"])
 
     def test_only_fetch_permits_network_and_every_file_is_pinned(self):
         def result(url, hosts, path, size):
@@ -166,7 +178,7 @@ class OfflineRecipients(unittest.TestCase):
         with TemporaryDirectory() as folder:
             with patch.object(runner, "download", side_effect=result) as downloads:
                 runner.fetch(Path(folder) / "clean")
-                self.assertEqual(downloads.call_count, 3)
+                self.assertEqual(downloads.call_count, len(runner.CASES) + 1)
             with patch.object(runner, "download", return_value={"bytes": 1, "sha256": "0" * 64}):
                 with self.assertRaises(ValueError):
                     runner.fetch(Path(folder) / "bad")

@@ -1,6 +1,7 @@
-//! Optional raster and adaptive icons. Skip theme aliases, arbitrary XML, nine-patches,
+//! Bounded raster, adaptive and vector icons. Skip arbitrary XML and nine-patches,
 //! paths outside the resource type, and unrecognized Android qualifiers.
 use super::*;
+mod vector;
 
 pub(super) fn path(name: &str, kind: &str, extension: &str) -> bool {
     let Some(stem) = name
@@ -156,6 +157,9 @@ impl Candidates {
             let bytes = zip
                 .extract_cow(self.adaptive.as_deref()?, 16 * 1024)
                 .ok()??;
+            if let Some(vector) = vector::read(&bytes, res) {
+                return Some(vector);
+            }
             let mut icon = Adaptive::default();
             xml::walk(&bytes, &mut icon).ok()?;
             let color = match icon.background? {
@@ -165,13 +169,13 @@ impl Candidates {
             if color >> 24 != 0xff {
                 return None;
             }
-            Some(IconFile {
+            Some(IconFile::Raster {
                 png: read(&icon.foreground?)?,
                 background: Some(color),
             })
         };
         adaptive().or_else(|| {
-            Some(IconFile {
+            Some(IconFile::Raster {
                 png: read(&id)?,
                 background: None,
             })

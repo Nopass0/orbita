@@ -28,6 +28,7 @@ struct Context {
     activity_label: Option<String>,
     activity_label_id: Option<u32>,
     activity_icon: Option<u32>,
+    application_theme: Option<u32>,
     main: bool,
     launcher: bool,
     send: bool,
@@ -116,6 +117,9 @@ impl Visitor for Context {
             }
             (1, "manifest", "application") if !self.application => {
                 self.application = true;
+                if let Some(Value::Reference(id)) = attrs.0.get("theme") {
+                    self.application_theme = Some(*id);
+                }
                 self.disabled = !attrs.yes("enabled");
                 self.protected = attrs.0.contains_key("permission");
                 self.local_process = !self.disabled
@@ -230,6 +234,11 @@ impl Visitor for Context {
                         return Err(Error::Limit);
                     }
                     info.activities.push(class.clone());
+                    info.activity_themes.push(match attrs.0.get("theme") {
+                        Some(Value::Reference(id)) => Some(*id),
+                        None => self.application_theme,
+                        _ => None,
+                    });
                     info.activity_changes
                         .push(attrs.number("configChanges").unwrap_or(0));
                     if !can_launch {

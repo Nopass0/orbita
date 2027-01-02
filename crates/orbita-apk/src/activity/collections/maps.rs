@@ -1,5 +1,5 @@
 //! A bounded, per-Activity Map. HashMap uses binary search. LinkedHashMap
-//! preserves insertion order, including replacements and removal followed by insertion.
+//! supports insertion order and least-recently accessed first.
 //! No app-defined comparator, hash function, pointer or grant is accepted.
 use super::*;
 use crate::dex::MapOp;
@@ -8,24 +8,69 @@ use core::cmp::Ordering;
 type Entry = [Value; 2];
 const NULL: Value = Value::Int(0);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Order {
+    Key,
+    Insertion,
+    Access,
+}
+
+impl Order {
+    pub(super) fn kind(self) -> Kind {
+        match self {
+            Self::Key => Kind::HashMap,
+            Self::Insertion | Self::Access => Kind::LinkedHashMap,
+        }
+    }
+
+    // Re-reading the last key leaves iterators valid. A lookup that moves a
+    // key is structural even if the value and total size stay unchanged.
+    fn record_access(self, entries: &mut [Entry], at: usize, b: &mut Budget) -> Result<bool> {
+        if self == Self::Access && at + 1 < entries.len() {
+            b.charge(entries.len() - at)?;
+            entries[at..].rotate_left(1);
+            return Ok(true);
+        }
+        Ok(false)
+    }
+}
+
 impl Groups {
     pub(super) fn map_kind(&self, id: u8) -> Result<Kind> {
         match self.cells.get(usize::from(id)) {
-            Some(Cell::Vacant(k) | Cell::Map(k, _))
-                if matches!(k, Kind::HashMap | Kind::LinkedHashMap) =>
-            {
-                Ok(*k)
-            }
+            Some(Cell::Vacant(k)) if matches!(k, Kind::HashMap | Kind::LinkedHashMap) => Ok(*k),
+            Some(Cell::Map(order, _)) => Ok(order.kind()),
             _ => Err(Bad),
         }
     }
-    fn init_map(&mut self, id: u8, entries: Vec<Entry>) -> Result<()> {
+    fn init_map(&mut self, id: u8, entries: Vec<Entry>, access: bool) -> Result<()> {
         let cell = self.cells.get_mut(usize::from(id)).ok_or(Bad)?;
-        let Cell::Vacant(kind @ (Kind::HashMap | Kind::LinkedHashMap)) = *cell else {
+        let order = match *cell {
+            Cell::Vacant(Kind::HashMap) if !access => Order::Key,
+            Cell::Vacant(Kind::LinkedHashMap) if access => Order::Access,
+            Cell::Vacant(Kind::LinkedHashMap) => Order::Insertion,
+            _ => return Err(Bad),
+        };
+        *cell = Cell::Map(order, entries);
+        Ok(())
+    }
+
+    fn order(&self, id: u8) -> Result<Order> {
+        match self.cells.get(usize::from(id)) {
+            Some(Cell::Map(order, _)) => Ok(*order),
+            _ => Err(Bad),
+        }
+    }
+
+    fn access(&mut self, id: u8, at: usize, b: &mut Budget) -> Result<usize> {
+        let Some(Cell::Map(order, entries)) = self.cells.get_mut(usize::from(id)) else {
             return Err(Bad);
         };
-        *cell = Cell::Map(kind, entries);
-        Ok(())
+        if order.record_access(entries, at, b)? {
+            b.iteration.changed(id);
+            return Ok(entries.len() - 1);
+        }
+        Ok(at)
     }
 
     // Source maps to copy or compare must be live, not just the receiver.
@@ -146,11 +191,31 @@ impl State {
         use MapOp::*;
         use Value::Group;
         match (op, args) {
-            (New, []) => self.groups.init_map(id, Vec::new())?,
-            (Capacity, &[cap]) => {
+            (New, []) => self.groups.init_map(id, Vec::new(), false)?,
+            (Capacity, &[cap]) | (LoadFactor, &[cap, _]) | (AccessOrder, &[cap, _, _]) => {
                 let n = index(cap, ITEMS)?;
+                if op != Capacity {
+                    // A float constant occupies one DEX register. Positive,
+                    // non-NaN IEEE 754 values sort by their unsigned bits.
+                    // The bounded vector has no bucket resizing threshold.
+                    if !(1..=0x7f80_0000).contains(&(args[1].int()? as u32)) {
+                        return Err(Bad);
+                    }
+                }
+                let access = if op == AccessOrder {
+                    if self.groups.map_kind(id)? != Kind::LinkedHashMap {
+                        return Err(Bad);
+                    }
+                    match args[2].int()? {
+                        0 => false,
+                        1 => true,
+                        _ => return Err(Bad),
+                    }
+                } else {
+                    false
+                };
                 b.charge(n)?;
-                self.groups.init_map(id, Vec::with_capacity(n))?;
+                self.groups.init_map(id, Vec::with_capacity(n), access)?;
             }
             (Copy, &[Group(kind @ (Kind::HashMap | Kind::LinkedHashMap), src)]) => {
                 if self.groups.map_kind(src)? != kind {
@@ -170,7 +235,7 @@ impl State {
                     } else {
                         other.to_vec()
                     };
-                self.groups.init_map(id, copied)?;
+                self.groups.init_map(id, copied, false)?;
             }
             _ => return self.ready_map_call(p, id, op, args, b),
         }
@@ -208,7 +273,8 @@ impl State {
                 let Group(_, slot) = handle else {
                     return Err(Bad);
                 };
-                self.groups.init_map(slot, copy)?;
+                self.groups
+                    .init_map(slot, copy, self.groups.order(id)? == Order::Access)?;
                 handle
             }
             (PutAll, &[Group(kind @ (Kind::HashMap | Kind::LinkedHashMap), src)]) => {
@@ -223,10 +289,13 @@ impl State {
                 // leak partial updates or overwrite the original key object.
                 b.charge(len + source.len())?;
                 let mut out = entries.to_vec();
+                let order = self.groups.order(id)?;
+                let mut moved = false;
                 for &[key, value] in source {
                     let (at, found) = self.map_index(p, b, id, &out, key)?;
                     if found {
                         out[at][1] = value;
+                        moved |= order.record_access(&mut out, at, b)?;
                     } else {
                         if out.len() >= ITEMS {
                             return Err(Error::Budget);
@@ -235,7 +304,7 @@ impl State {
                         out.insert(at, [key, value]);
                     }
                 }
-                if out.len() != len {
+                if moved || out.len() != len {
                     b.iteration.changed(id);
                 }
                 *self.groups.edit_map(id)? = out;
@@ -294,12 +363,14 @@ impl State {
                 let old = if found { entries[at][1] } else { NULL };
                 match op {
                     ContainsKey => flag(found),
-                    Get => old,
-                    GetOrDefault => {
+                    Get | GetOrDefault => {
                         if found {
+                            self.groups.access(id, at, b)?;
                             old
-                        } else {
+                        } else if op == GetOrDefault {
                             args[1]
+                        } else {
+                            NULL
                         }
                     }
                     Remove | RemoveIf => {
@@ -320,19 +391,22 @@ impl State {
                             ReplaceIf => found && self.group_equals(p, b, old, args[1])?,
                             _ => return Err(Bad),
                         };
-                        if update {
-                            let next = *args.last().ok_or(Bad)?;
-                            if found {
+                        if found && (update || op == PutIfAbsent) {
+                            if update {
                                 b.charge(1)?;
-                                self.groups.edit_map(id)?[at][1] = next;
-                            } else {
-                                if len >= ITEMS {
-                                    return Err(Error::Budget);
-                                }
-                                b.charge(len - at + 1)?;
-                                self.groups.edit_map(id)?.insert(at, [key, next]);
-                                b.iteration.changed(id);
                             }
+                            let slot = self.groups.access(id, at, b)?;
+                            if update {
+                                self.groups.edit_map(id)?[slot][1] = *args.last().ok_or(Bad)?;
+                            }
+                        } else if update {
+                            let next = *args.last().ok_or(Bad)?;
+                            if len >= ITEMS {
+                                return Err(Error::Budget);
+                            }
+                            b.charge(len - at + 1)?;
+                            self.groups.edit_map(id)?.insert(at, [key, next]);
+                            b.iteration.changed(id);
                         }
                         if op == ReplaceIf { flag(update) } else { old }
                     }

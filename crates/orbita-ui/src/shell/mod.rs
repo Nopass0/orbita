@@ -961,8 +961,8 @@ impl Desktop {
             if let Some(window) = self.windows.iter_mut().find(|w| Some(w.id) == self.focused) {
                 window.client.paint_target = None;
                 if let App::Packages(app) = &mut window.app {
-                    // Revoke only an Android file offer. Keep installer reviews intact.
-                    app.revoke_drop();
+                    // Pause the verified Activity even if Home skips its last frame.
+                    app.leave_android(self.sys.as_ref(), false);
                 }
             }
             self.ui.focus = None;
@@ -999,6 +999,7 @@ impl Desktop {
                 }
                 if let App::Packages(packages) = &mut w.app {
                     packages.cancel_web(self.sys.as_mut());
+                    packages.leave_android(self.sys.as_ref(), true);
                 }
                 if let App::Video(video) = &mut w.app {
                     video.cancel_open();
@@ -1660,7 +1661,8 @@ impl Desktop {
             self.ui.p.rect(screen, 0., Paint::Solid(Color::rgb_hex(0xff8a30).with_alpha(warmth * 0.28)));
         }
 
-        let dim = (100 - self.ui.sensors.effective(self.settings.brightness)) as f32 * 0.0078;
+        let cap = self.phone_brightness_cap();
+        let dim = (100 - self.ui.sensors.effective(self.settings.brightness).min(cap)) as f32 * 0.0078;
         let dim = self.ui.anim(id("screen-dim"), dim, motion::FAST, Ease::Out);
         if dim > 0.0005 {
             self.ui.p.rect(screen, 0., Paint::Solid(Color::BLACK.with_alpha(dim)));

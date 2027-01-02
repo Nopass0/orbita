@@ -52,6 +52,33 @@ fn alias(c: &mut Context, extra: &[(&'static str, &'static str)]) -> Result<()> 
 }
 
 #[test]
+fn activity_theme_inherits_only_for_missing_values_and_real_enabled_screens() {
+    let mut c = Context::default();
+    c.enter("", "manifest", attrs(&[("package", "dev.local")]), 0)
+        .unwrap();
+    let mut application = attrs(&[]);
+    application.0.insert("theme", Value::Reference(0x0103_0224));
+    c.enter("manifest", "application", application, 1).unwrap();
+    target(&mut c, &[]).unwrap();
+    alias(&mut c, &[("theme", "no new slot")]).unwrap();
+    for (name, enabled, theme) in [
+        (".Skipped", "false", Value::Reference(0x0103_0238)),
+        (".Override", "true", Value::Reference(0x0103_0237)),
+        (".Unresolved", "true", Value::Integer(0x0103_0237)),
+    ] {
+        let mut a = attrs(&[("name", name), ("enabled", enabled)]);
+        a.0.insert("theme", theme);
+        c.enter("application", "activity", a, 2).unwrap();
+        c.leave("activity", 2);
+    }
+    assert_eq!(c.info.activities.len(), 3);
+    assert_eq!(
+        c.info.activity_themes,
+        [Some(0x0103_0224), Some(0x0103_0237), None]
+    );
+}
+
+#[test]
 fn protected_disabled_and_private_components_cannot_be_exposed_by_an_alias() {
     for (key, value) in [
         ("permission", "dev.local.PRIVATE"),

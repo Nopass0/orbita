@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fetch the two published APKs separately, or run offline and export just PNGs and numbers."""
+"""Fetch pinned release APKs separately, or run offline and export just PNGs and numbers."""
 import argparse
 import contextlib
 import io
@@ -21,6 +21,7 @@ SHARED = ("review", "installed", "restart-review", "written", "selection", "pick
 FRAMES = {
     "sview": (*SHARED, "main", "sent", "image", "image-returned", "movie", "movie-returned"),
     "copytext": (*SHARED, "reply", "exported", "empty", "pasted", "document-saved"),
+    "linkcopier": (*SHARED, "reply", "exported", "empty", "pasted", "document-saved"),
 }
 
 
@@ -38,7 +39,7 @@ def fetch(folder):
 def logs(raw, arch, name, success):
     arm = arch == "arm64"
     names = [name + "-install", name + "-reopen"] if arm else ["serial", "reboot"]
-    expected = probe["SVIEW"] if name == "sview" else probe["COPY"]
+    expected = probe["EVENTS"][name]
     checked = []
     for label, sequence in zip(names, ((), expected)):
         path = raw / (label + ".log")

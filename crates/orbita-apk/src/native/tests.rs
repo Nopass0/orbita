@@ -3,6 +3,7 @@ use crate::dex::{Op, Unary};
 use alloc::vec;
 
 mod notices;
+mod regex;
 
 fn body(ops: Vec<Op>) -> Option<Method> {
     Some(Method {
@@ -1512,6 +1513,60 @@ fn signed_application_inputs_preserve_io_handlers_on_both_targets() {
 }
 
 #[test]
+fn pulse_d8_click_bridges_save_two_frames_on_both_native_targets() {
+    let bytes = include_bytes!("../../tests/pulse/Pulse.apk");
+    let apk = crate::Package::inspect(bytes.to_vec()).unwrap();
+    apk.installable().unwrap();
+    let p = apk.program.as_ref().unwrap();
+    let sites = inherited_services(p);
+    let count = bounded_event_counter(p, &sites, 128);
+    assert_eq!(p.listeners.len(), 2);
+    for binding in p.listeners.values() {
+        let entry = binding.direct.unwrap();
+        for branch in [true, false] {
+            let (calls, steps) = count(entry, &[branch]);
+            let full = count(binding.click, &[branch]);
+            assert_eq!(full, (calls + 5, steps + 5));
+        }
+    }
+}
+
+#[test]
+fn trains_array_views_and_ordered_departures_match_both_native_targets() {
+    let apk =
+        crate::Package::inspect(include_bytes!("../../tests/trains/Trains.apk").to_vec()).unwrap();
+    apk.installable().unwrap();
+    let p = apk.program.as_ref().unwrap();
+    let sites = inherited_services(p);
+    let count = bounded_event_counter(p, &sites, 180);
+    let screen = &p.screens[&p.entry];
+    let clicks = &p.xml_clicks[&screen.init];
+    let events = [
+        count(screen.init, &[]),
+        count(screen.create, &[true, false]),
+        count(clicks["next"], &[false, true, true]),
+        count(clicks["next"], &[false, true, false]),
+        count(clicks["next"], &[false, false]),
+        count(clicks["next"], &[true, false]),
+        count(clicks["fill"], &[true, false]),
+        count(clicks["clear"], &[false]),
+    ];
+    assert_eq!(
+        events,
+        [
+            (5, 5),
+            (100, 120),
+            (52, 55),
+            (52, 56),
+            (22, 24),
+            (12, 14),
+            (92, 109),
+            (11, 12)
+        ]
+    );
+}
+
+#[test]
 fn orders_list_iterator_and_array_copy_use_the_same_services_on_both_targets() {
     let apk =
         crate::Package::inspect(include_bytes!("../../tests/orders/Orders.apk").to_vec()).unwrap();
@@ -1551,14 +1606,14 @@ fn orders_list_iterator_and_array_copy_use_the_same_services_on_both_targets() {
         events,
         [
             (5, 5),
-            (76, 102),
-            (83, 118),
-            (69, 95),
-            (55, 72),
-            (41, 49),
-            (33, 37),
-            (68, 91),
-            (30, 33)
+            (85, 113),
+            (102, 137),
+            (88, 115),
+            (74, 93),
+            (60, 71),
+            (42, 48),
+            (77, 102),
+            (39, 44)
         ]
     );
 }
@@ -2935,4 +2990,66 @@ fn meridian_time_calls_and_wide_pairs_use_native_service_sites() {
         path,
         [(5, 6), (10, 12), (70, 85), (66, 83), (65, 80), (64, 78)]
     );
+}
+
+#[test]
+fn signed_altitude_routes_real_operations_through_both_native_service_tables() {
+    use crate::dex::Call;
+    let apk = include_bytes!("../../tests/altitude/Altitude.apk");
+    let package = crate::Package::inspect(apk.to_vec()).unwrap();
+    package.installable().unwrap();
+    let program = package.program.as_ref().unwrap();
+    let tables = inherited_services(program);
+    let mut count = [0, 0];
+    for (id, method) in program.methods.iter().enumerate() {
+        let Some(body) = method else { continue };
+        for (at, op) in body.ops.iter().enumerate() {
+            let kind = match op {
+                Op::Decimal(_) => 0,
+                Op::Invoke {
+                    target: Call::Decimal(_),
+                    ..
+                } => 1,
+                _ => continue,
+            };
+            assert!(tables[id][at]);
+            count[kind] += 1;
+        }
+    }
+    assert_eq!(count, [7, 11]);
+}
+
+#[test]
+fn signed_conditions_sensor_callbacks_use_the_same_service_counts_on_both_targets() {
+    let apk = include_bytes!("../../tests/conditions/Conditions.apk");
+    let package = crate::Package::inspect(apk.to_vec()).unwrap();
+    package.installable().unwrap();
+    let p = package.program.as_ref().unwrap();
+    let table = inherited_services(p);
+    let home = &p.screens[&p.entry];
+    let count = bounded_event_counter(p, &table, 96);
+    let click = home.click.unwrap();
+    let changed = home.sensor_listener.unwrap();
+    assert_eq!(count(home.init, &[]), (2, 2));
+    assert_eq!(count(home.create, &[]), (39, 42));
+    assert_eq!(count(click, &[false]), (9, 12));
+    for (i, (select, event)) in [
+        ((26, 43), (26, 32)), // Gyroscope
+        ((22, 33), (27, 36)), // Magnetic field
+        ((23, 36), (28, 39)), // Proximity
+        ((24, 40), (29, 42)), // Pressure
+        ((25, 43), (30, 45)), // Humidity
+        ((26, 45), (31, 48)), // Temperature
+    ].into_iter().enumerate() {
+        let mut choose = if i == 0 { vec![true; 6] } else { vec![true; i] };
+        if i > 0 {
+            choose.push(false);
+        }
+        choose.extend([true, false]);
+        let mut update = vec![false, true];
+        update.extend(core::iter::repeat_n(true, i));
+        update.push(false);
+        assert_eq!(count(click, &choose), select);
+        assert_eq!(count(changed, &update), event);
+    }
 }

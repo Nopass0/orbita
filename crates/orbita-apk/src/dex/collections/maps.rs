@@ -6,6 +6,8 @@ use super::{HASH_MAP, LINKED_MAP, Proto};
 pub(crate) enum MapOp {
     New,
     Capacity,
+    LoadFactor,
+    AccessOrder,
     Copy,
     Clone,
     Size,
@@ -36,6 +38,8 @@ impl MapOp {
         Some(match (name, proto.descriptor.as_str(), proto.count) {
             ("<init>", "()V", 0) if hash => New,
             ("<init>", "(I)V", 1) if hash => Capacity,
+            ("<init>", "(IF)V", 2) if hash => LoadFactor,
+            ("<init>", "(IFZ)V", 3) if owner == LINKED_MAP => AccessOrder,
             ("<init>", "(Ljava/util/Map;)V", 1) if hash => Copy,
             ("clone", "()Ljava/lang/Object;", 0) if hash => Clone,
             ("size", "()I", 0) => Size,
@@ -68,7 +72,10 @@ impl MapOp {
     }
 
     pub(crate) fn constructor(self) -> bool {
-        matches!(self, Self::New | Self::Capacity | Self::Copy)
+        matches!(
+            self,
+            Self::New | Self::Capacity | Self::LoadFactor | Self::AccessOrder | Self::Copy
+        )
     }
 
     pub(in crate::dex) fn object_result(self) -> bool {
@@ -100,6 +107,8 @@ mod tests {
         for (name, descriptor, n, expected) in [
             ("<init>", "()V", 0, New),
             ("<init>", "(I)V", 1, Capacity),
+            ("<init>", "(IF)V", 2, LoadFactor),
+            ("<init>", "(IFZ)V", 3, AccessOrder),
             ("<init>", "(Ljava/util/Map;)V", 1, Copy),
             ("clone", "()Ljava/lang/Object;", 0, Clone),
             ("size", "()I", 0, Size),
@@ -163,7 +172,9 @@ mod tests {
             };
             for owner in [HASH_MAP, LINKED_MAP, MAP] {
                 let got = collections::resolve(owner, name, &p);
-                if owner == MAP && matches!(name, "<init>" | "clone") {
+                if (owner == MAP && matches!(name, "<init>" | "clone"))
+                    || (expected == AccessOrder && owner != LINKED_MAP)
+                {
                     assert!(got.is_none());
                     continue;
                 }
@@ -207,6 +218,8 @@ mod tests {
             ),
             ("containsKey", "(Ljava/lang/Object;)I", 1),
             ("entrySet", "()Ljava/util/Collection;", 0),
+            ("<init>", "(II)V", 2),
+            ("<init>", "(IFI)V", 3),
         ] {
             let proto = Proto {
                 descriptor: descriptor.into(),

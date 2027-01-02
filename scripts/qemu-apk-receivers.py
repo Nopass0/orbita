@@ -2,7 +2,7 @@
 """Install and cold-open an upstream text receiver on a disconnected Orbita Phone.
 
 The caller supplies a pinned APK and apksig JAR. Neither boot gets a NIC.
-Only Orbita executes the application. Both tests use a fresh volume and a
+Only Orbita executes the application. All tests use a fresh volume and a
 fixed editor selection, never the host clipboard, URL handlers or documents.
 """
 from functools import cache, partial
@@ -25,8 +25,15 @@ tap, require, primary = share["tap"], share["require"], share["primary"]
 fraction, action, field = share["fraction"], share["action"], share["field"]
 DOCUMENT = "/home/user/Документы/без имени.txt"
 TEXT = b"orbita 69"
+SHORT_LINK = "https://youtu.be/abcdefghijk"
+NORMALIZED = b"https://www.youtube.com/watch?v=abcdefghijk"
+LINK_APK = ("https://github.com/yuhrim/youtube-link-copier/releases/download/v1.0/"
+            "YouTubeLinkCopier-1.0.apk", 45_927,
+            "8d753e31c6b6327e65b23f4745c9b983bf4471b6eb7147c8a8d23a4d06b7cb87")
 CASES = {
     "sview": (sview["APK"], "/home/user/Загрузки/sViewURL.apk", sview["SAVED"]),
+    "linkcopier": (LINK_APK, "/home/user/Загрузки/LinkCopier.apk",
+                   "/home/user/Android/com.lemoncode.youtubelinkcopier.apk"),
     "copytext": (share["apk"], "/home/user/Загрузки/CopyText.apk", share["saved"]),
 }
 # One pair per event. The first two are the constructor and MAIN onCreate.
@@ -34,6 +41,9 @@ CASES = {
 # in open(), stopping at the unavailable explicit destination.
 SVIEW = ((2, 2), (22, 27), (2, 2), (54, 61), (25, 27), (25, 28))
 COPY = ((2, 2), (22, 30))
+# One constructor, then onCreate including the private data <clinit>.
+LINK = ((2, 2), (273, 361))
+EVENTS = {"sview": SVIEW, "copytext": COPY, "linkcopier": LINK}
 
 
 def verified(name, folder, source, apksig):
@@ -41,7 +51,7 @@ def verified(name, folder, source, apksig):
     apk, tool = folder / "receiver.apk", folder / "apksig.jar"
     release["materialize"](CASES[name][0], apk, source, False)
     release["materialize"](release["APKSIG"], tool, apksig, False)
-    verify = ([HERE / "fixtures/VerifyStoreApk.java", "sview"] if name == "sview" else
+    verify = ([HERE / "fixtures/VerifyStoreApk.java", name] if name in ("sview", "linkcopier") else
               [HERE / "fixtures/VerifyTextReceiver.java"])
     subprocess.run(["java", "-Xmx96m", "-cp", tool, *verify, apk],
                    cwd=folder, check=True, timeout=180)
@@ -122,18 +132,19 @@ def buttons(phone, check):
         check(SVIEW[:count])
 
 
-def copy(phone, key, typed, check, expect):
+def copy(phone, key, typed, check, expect, name):
+    transformed = name == "linkcopier"
     tap(phone, 340, 944, 2)
     reply = phone.frame("reply", lambda f: primary(f, action) and fraction(f, typed, field, 35) > 0.07
                         and android["contrast"](f, (29, 293, 203, 331), 50) > 70)
-    check(COPY)
+    check(EVENTS[name])
     # Only a second explicit tap may export the isolated receiver's reply.
     tap(phone, 340, 944, 2)
     phone.frame("exported", lambda f: not primary(f, action) and fraction(f, reply, field, 35) > 0.07)
-    share["paste_in_editor"](phone, key)
-    check(COPY)
+    share["paste_in_editor"](phone, key, transformed=transformed)
+    check(EVENTS[name])
     key("ctrl", "s")
-    expect(DOCUMENT, TEXT)
+    expect(DOCUMENT, NORMALIZED if transformed else TEXT)
     phone.settle()
     phone.frame("document-saved")
 
@@ -170,7 +181,8 @@ def session(name, arm, apk, phone, key, read, expect, restored):
         tap(phone, 340, 944, 3)
         phone.frame("main", launcher)
         check(SVIEW[:2])
-    typed = share["pick_receiver"](phone, key, release=is_url)
+    typed = share["pick_receiver"](phone, key, release=is_url,
+                                   selection=SHORT_LINK if name == "linkcopier" else None)
     files(apk)
     check(SVIEW[:2] if is_url else ())
     if is_url:
@@ -179,9 +191,9 @@ def session(name, arm, apk, phone, key, read, expect, restored):
         files(apk)
         check(SVIEW)
     else:
-        copy(phone, key, typed, check, expect)
-        files(apk, TEXT)
-        check(COPY)
+        copy(phone, key, typed, check, expect, name)
+        files(apk, NORMALIZED if name == "linkcopier" else TEXT)
+        check(EVENTS[name])
 
 
 def run(args, root, fixture):
@@ -199,7 +211,7 @@ def run(args, root, fixture):
                 session(name, True, content, guest.phone, guest.key, guest.read,
                         lambda path, data: guest.expect(path, lambda got: got == data), restored)
             audit(base.log.read_text(errors="replace"), True,
-                  (SVIEW if name == "sview" else COPY) if restored else ())
+                  EVENTS[name] if restored else ())
     else:
         def boot(qmp, out, folder, verifier, *, restored=False):
             phone = android["Phone"](qmp, out, folder)
@@ -210,7 +222,7 @@ def run(args, root, fixture):
 
         gui_fixture.run(args, boot, seed=seed, network=False, portrait=True, cpus=2,
                         reboot=partial(boot, restored=True), offline_reboot=True)
-        for log, events in [("serial", ()), ("reboot", SVIEW if name == "sview" else COPY)]:
+        for log, events in [("serial", ()), ("reboot", EVENTS[name])]:
             audit((args.out / (log + ".log")).read_text(errors="replace"), False, events)
 
 

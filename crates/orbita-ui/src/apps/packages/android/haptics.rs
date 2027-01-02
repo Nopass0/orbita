@@ -5,6 +5,14 @@ use orbita_apk::Vibration;
 use orbita_mobile::haptics::Action;
 
 impl Android {
+    pub(super) fn vibration_available(cx: &AppCx, app: &orbita_apk::Activity) -> bool {
+        cx.focused
+            && cx.stats.devices.vibrator.is_some()
+            && cx.ui.sensors.accepts_haptics()
+            && !cx.settings.dnd
+            && app.vibration_access()
+    }
+
     pub(super) fn haptics_ui(&mut self, cx: &mut AppCx) {
         let Page::Running {
             activity, editors, ..

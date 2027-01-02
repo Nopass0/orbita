@@ -4,6 +4,8 @@
 use super::*;
 use crate::dex::ListenerKind;
 
+#[cfg(test)]
+mod direct;
 mod shared;
 pub(super) use shared::Starting;
 
@@ -119,6 +121,17 @@ impl Click {
                     }
                 } else if spec.kind != ListenerKind::Activity {
                     return Err(Bad);
+                } else if let Some(body) = spec.direct {
+                    let &[(field, Value::This)] = handler.values.as_slice() else {
+                        return Err(Bad);
+                    };
+                    if handler.kind != ListenerKind::Activity
+                        || spec.captures.as_slice() != [(field, 1)]
+                    {
+                        return Err(Bad);
+                    }
+                    state.object(target)?;
+                    return Frame::new(p, body, &[Value::This, argument]);
                 }
                 (
                     spec.click,

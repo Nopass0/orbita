@@ -1,6 +1,7 @@
 //! Per-login sensor policy. Samples and simulated positions are transient.
 //! Only preferences are persisted. The UI never owns a device port.
 pub(crate) mod haptics;
+mod idle;
 use super::*;
 use crate::gfx::bitmap::crc32;
 use orbita_mobile::{
@@ -17,6 +18,7 @@ pub(crate) struct Preferences {
     pub rotate: bool,
     pub proximity: bool,
     pub haptics: bool,
+    pub idle_dim: bool,
 }
 
 impl Default for Preferences {
@@ -26,6 +28,7 @@ impl Default for Preferences {
             rotate: true,
             proximity: true,
             haptics: true,
+            idle_dim: false,
         }
     }
 }
@@ -36,6 +39,7 @@ impl Preferences {
         bytes[5] = self.automatic as u8 | (self.rotate as u8) << 1 | (self.proximity as u8) << 2;
         // A clear mute bit preserves all existing records byte for byte.
         bytes[5] |= u8::from(!self.haptics) << 3;
+        bytes[5] |= u8::from(self.idle_dim) << 4;
         let check = crc32(&bytes[..8]);
         bytes[8..].copy_from_slice(&check.to_le_bytes());
         bytes
@@ -48,6 +52,7 @@ impl Preferences {
             rotate: flags & 2 != 0,
             proximity: flags & 4 != 0,
             haptics: flags & 8 == 0,
+            idle_dim: flags & 16 != 0,
         };
         (prefs.record() == bytes).then_some(prefs)
     }
@@ -56,6 +61,7 @@ impl Preferences {
 #[derive(Default)]
 pub(crate) struct Panel {
     pub preferences: Preferences,
+    idle: idle::Timer,
     pub(crate) haptics: haptics::Queue,
     pub orientation: Orientation,
     candidate: Option<(Orientation, f64)>,
@@ -212,9 +218,10 @@ impl Desktop {
             ["rotation", mode @ ("auto" | "lock")] => p.rotate = *mode == "auto",
             ["proximity", mode @ ("on" | "off")] => p.proximity = *mode == "on",
             ["haptics", mode @ ("on" | "off")] => p.haptics = *mode == "on",
+            ["idle", mode @ ("on" | "off")] => p.idle_dim = *mode == "on",
             _ => {
                 return Err(
-                    "sensors [show|status|light auto|manual|rotation auto|lock|proximity on|off|haptics on|off]"
+                    "sensors [show|status|light auto|manual|rotation auto|lock|proximity on|off|haptics on|off|idle on|off]"
                         .into(),
                 );
             }
@@ -230,7 +237,7 @@ impl Desktop {
         };
         // Never include a coordinate fix in terminal history or log output.
         Ok(format!(
-            "sensors {} light={} gain={gain}% rotation={} proximity={} lux={} mm={} location={} haptics={} vibrator={}",
+            "sensors {} light={} gain={gain}% rotation={} proximity={} lux={} mm={} location={} haptics={} vibrator={} idle={}",
             if sample.is_some() { "online" } else { "absent" },
             if p.automatic { "auto" } else { "manual" },
             if p.rotate { "auto" } else { "lock" },
@@ -244,7 +251,8 @@ impl Desktop {
                 "off"
             },
             if p.haptics { "on" } else { "off" },
-            if self.stats.devices.vibrator.is_some() { "present" } else { "absent" }
+            if self.stats.devices.vibrator.is_some() { "present" } else { "absent" },
+            if p.idle_dim { "on" } else { "off" }
         ))
     }
 
@@ -470,6 +478,7 @@ mod tests {
             rotate: false,
             proximity: false,
             haptics: true,
+            idle_dim: false,
         };
         assert_eq!(Panel::load(d.sys.as_mut()).preferences, p);
         let mut bad = p.record();
@@ -502,6 +511,7 @@ mod tests {
                 rotate: false,
                 proximity: false,
                 haptics: true,
+                idle_dim: false,
             }
         );
         assert!(matches!(

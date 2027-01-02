@@ -12,6 +12,8 @@ const EVENT: &str = "Landroid/hardware/SensorEvent;";
 pub(crate) enum SensorOp {
     Default,
     Type,
+    StringType,
+    ReportingMode,
     Register,
     Unregister,
     UnregisterAll,
@@ -22,6 +24,8 @@ pub(super) fn resolve(owner: &str, name: &str, p: &Proto) -> Option<Target> {
     let op = match (owner, name, p.descriptor.as_str(), p.count) {
         (MANAGER, "getDefaultSensor", "(I)Landroid/hardware/Sensor;", 1) => Default,
         (SENSOR, "getType", "()I", 0) => Type,
+        (SENSOR, "getStringType", "()Ljava/lang/String;", 0) => StringType,
+        (SENSOR, "getReportingMode", "()I", 0) => ReportingMode,
         (
             MANAGER,
             "registerListener",

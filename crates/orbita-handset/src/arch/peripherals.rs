@@ -129,6 +129,12 @@ impl Peripherals {
         if data.sensors.is_some() != self.previous.sensors.is_some() {
             log!("ARM64 sensor samples available={}", data.sensors.is_some());
         }
+        #[cfg(feature = "test-android-bootstrap")]
+        if let Some(old) = self.previous.sensor_stamp
+            && data.sensor_stamp.is_none_or(|new| old.session != new.session)
+        {
+            log!("ARM64 sensor discontinuity session={} last_ms={} now_ms={}", old.session, old.ms, ms);
+        }
         if self
             .capture
             .is_some_and(|t| ms.saturating_sub(t) > TIMEOUT_MS)

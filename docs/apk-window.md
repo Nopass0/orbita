@@ -17,6 +17,52 @@ flowchart TD
     G -->|Ошибка| H["Сохранить прежнее состояние окна"]
 ```
 
+<a id="focus-events"></a>
+## Когда приложение уходит с экрана
+
+[Visits](../crates/orbita-apk/tests/visits/VisitsActivity.java) считает
+переходы между экранами. Перед запуском [оболочка](../crates/orbita-ui/src/apps/packages/android)
+сверяет установленный пакет. Только после этого вызываются методы
+[жизненного цикла](../crates/orbita-apk/src/activity/lifecycle.rs).
+Они исполняются через тот же защищённый вход, что и нажатия.
+Действия, требующие отдельного согласия пользователя, из такого события
+недоступны.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Created: onCreate
+    Created --> Visible: onStart и onResume
+    Visible --> Stopped: onPause и onStop
+    Stopped --> Visible: onRestart, onStart и onResume
+    Stopped --> [*]: onDestroy
+```
+
+Кадры анимации и временное раскрытие шторки не создают новых переходов.
+Когда приложение уходит с экрана, оно теряет подписку на датчики.
+Возврат не восстанавливает это разрешение из старой копии состояния.
+При ошибке обработчика новая картинка не публикуется. Повторный вызов
+`super`, неправильный метод или получатель отклоняются.
+
+В терминале телефона `sensors idle on` включает пассивное затемнение.
+Если 90 секунд не было ввода, оболочка ограничивает яркость до 25 %.
+Исходное значение ползунка сохраняется. Касание, движение указателя или
+смена окна начинают новый интервал. Для отключения введите `sensors idle off`.
+Настройка сохраняется в профиле и при первой загрузке выключена.
+[Таймер](../crates/orbita-ui/src/shell/sensors/idle.rs) пропускает активное
+воспроизведение видео и окно, запросившее `FLAG_KEEP_SCREEN_ON` через
+`getWindow()` и `addFlags` или `setFlags`. Удалить флаг можно через
+`clearFlags`. Приложение не может таким способом снять блокировку
+или помешать гашению экрана при звонке.
+
+[LightMeter](apk-lightmeter.md) использует флаг на своём экране. В
+[проверке на хосте](../crates/orbita-apk/src/activity/lifecycle.rs)
+обработчики Visits проходят вложенный переход, возврат и закрытие.
+
+```sh
+cargo test --locked -p orbita-apk --lib activity::lifecycle
+cargo test --locked -p orbita-ui --features test-kit --lib android_activity_lifecycle
+```
+
 ## Две кнопки на одном месте
 
 [Frame](../crates/orbita-apk/tests/frame/FrameActivity.java) загружает

@@ -121,3 +121,25 @@ cargo test --locked -p orbita-ui --features test-kit --lib notices
 архитектур описаны в
 [тесте эмиттеров](../crates/orbita-apk/src/native/tests/notices.rs).
 Обработчики событий проверяются отдельно от времени отрисовки кадров.
+
+Для перехода по карточке запустите отдельный сценарий
+[Pending](../scripts/qemu-apk-pending.py). Он сам создаёт временный диск
+с исходным подписанным пакетом через `seed-android-pending`. Понадобятся
+телефонные сборки и тот же проверяющий модуль, что у
+[проверки запуска APK](../scripts/qemu-apk-release.py).
+
+```sh
+python3 scripts/qemu-apk-pending.py --arm --ram 768 --image "$HANDSET_IMAGE" \
+  --verifier "$APK_VERIFIER" --out /tmp/orbita-pending-arm
+python3 scripts/qemu-apk-pending.py --efi "$PHONE_EFI" --pkg "$EMPTY_PACKAGE_DISK" \
+  --verifier "$APK_VERIFIER" --out /tmp/orbita-pending-x86
+```
+
+В каждом прогоне пользователь сначала видит «Order 24», нажимает
+«Notify» и разрешает уведомления. До нажатия на карточку вызовов
+`DetailActivity` нет. После нажатия появляются «Order 24 ready» и
+«Collect at desk 6». После возврата к исходному экрану уведомление
+исчезает. Автоматическая проверка сравнивает кадры шторки до публикации,
+после неё и после возврата. В защищённой трассе должны быть ровно
+6 событий, 64 системных вызова и 18 вычислительных операций. Это счётчики
+выполнения, пригодные для сравнения веток кода между архитектурами.

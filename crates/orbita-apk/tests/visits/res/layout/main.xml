@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:orientation="vertical">
+    <TextView android:id="@+id/title" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:gravity="center" android:text="Opening" />
+    <Button android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:id="@+id/open" android:onClick="open" android:text="Open details" />
+    <Button android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:id="@+id/release" android:onClick="release" android:text="Allow dimming" />
+    <Button android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:id="@+id/retain" android:onClick="retain" android:text="Keep screen on" />
+</LinearLayout>

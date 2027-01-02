@@ -30,7 +30,7 @@ fn signed_class_links_loader_literals_and_event_arrays_have_distinct_identities(
     assert_eq!(integers, IntArray(0));
     assert_ne!(integers, bytes);
     for (slot, masks, value, wrong) in
-        [(18, (1, 0), bytes, integers), (19, (0, 1), integers, bytes)]
+        [(18, (1, 0, 0), bytes, integers), (19, (0, 1, 0), integers, bytes)]
     {
         assert_eq!(p.array_inputs.get(&slot), Some(&masks));
         assert_eq!(b.array_arguments(masks, &[value]), Ok(()));
@@ -45,8 +45,8 @@ fn signed_class_links_loader_literals_and_event_arrays_have_distinct_identities(
             assert!(b.array_arguments(masks, &[bad]).is_err());
         }
     }
-    assert!(b.array_arguments((1, 1), &[Int(0)]).is_err());
-    assert!(b.array_arguments((2, 0), &[bytes]).is_err());
+    assert!(b.array_arguments((1, 1, 0), &[Int(0)]).is_err());
+    assert!(b.array_arguments((2, 0, 0), &[bytes]).is_err());
     assert_eq!(b.int_array(0), Ok(&[0; 3][..]));
     b.put_array_int(integers, Int(1), Int(42)).unwrap();
     assert_eq!(b.int_array(0), Ok(&[0, 42, 0][..]));

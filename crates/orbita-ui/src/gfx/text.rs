@@ -237,12 +237,20 @@ pub struct LineMetrics {
     pub descent: f32,
 }
 
+#[derive(Clone, Copy)]
+struct GlyphInfo {
+    face: Face,
+    id: GlyphId,
+    // In the requested face's units, even when the outline is from Mono.
+    advance: f32,
+}
+
 /// Система шрифтов: начертания, кэш глифов, атлас.
 pub struct Fonts {
     faces: Vec<FontRef<'static>>,
     upem: [f32; 6],
     cache: HashMap<GlyphKey, Option<GlyphEntry>>,
-    chars: HashMap<(u8, char), (GlyphId, f32)>,
+    chars: HashMap<(u8, char), GlyphInfo>,
     /// Общий атлас покрытия.
     pub atlas: Atlas,
 }
@@ -282,18 +290,37 @@ impl Fonts {
         PxScale::from(size * f.height_unscaled() / self.upem[face as usize])
     }
 
-    fn glyph_info(&mut self, face: Face, ch: char) -> (GlyphId, f32) {
+    fn resolve(&self, face: Face, ch: char) -> GlyphInfo {
+        let f = self.font(face);
+        let mut id = f.glyph_id(ch);
+        if id.0 == 0 && ch != ' ' {
+            // Onest lacks the micro sign and Greek letters. Borrow an
+            // already-loaded outline at the closest weight, leaving
+            // monospace advances and primary-font kerning untouched.
+            if !face.is_mono() {
+                let alt = match face {
+                    Face::Sans600 | Face::Sans700 => Face::Mono700,
+                    _ => Face::Mono400,
+                };
+                let font = self.font(alt);
+                let alt_id = font.glyph_id(ch);
+                if alt_id.0 != 0 {
+                    let ratio = self.upem[face as usize] / self.upem[alt as usize];
+                    return GlyphInfo { face: alt, id: alt_id, advance: font.h_advance_unscaled(alt_id) * ratio };
+                }
+            }
+            id = f.glyph_id('?');
+        }
+        GlyphInfo { face, id, advance: f.h_advance_unscaled(id) }
+    }
+
+    fn glyph_info(&mut self, face: Face, ch: char) -> GlyphInfo {
         if let Some(v) = self.chars.get(&(face as u8, ch)) {
             return *v;
         }
-        let f = &self.faces[face as usize];
-        let mut id = f.glyph_id(ch);
-        if id.0 == 0 && ch != ' ' {
-            id = f.glyph_id('?');
-        }
-        let adv = f.h_advance_unscaled(id);
-        self.chars.insert((face as u8, ch), (id, adv));
-        (id, adv)
+        let info = self.resolve(face, ch);
+        self.chars.insert((face as u8, ch), info);
+        info
     }
 
     /// Метрики строки для стиля и масштаба.
@@ -339,24 +366,13 @@ impl Fonts {
         let mut prev: Option<GlyphId> = None;
         let mut count = 0usize;
         for ch in text.chars() {
-            let id = match self.chars.get(&(style.face as u8, ch)) {
-                Some((id, adv)) => {
-                    w += adv * k;
-                    *id
-                }
-                None => {
-                    let mut id = f.glyph_id(ch);
-                    if id.0 == 0 && ch != ' ' {
-                        id = f.glyph_id('?');
-                    }
-                    w += f.h_advance_unscaled(id) * k;
-                    id
-                }
-            };
-            if let Some(p) = prev {
-                w += f.kern_unscaled(p, id) * k;
+            let g = self.chars.get(&(style.face as u8, ch)).copied()
+                .unwrap_or_else(|| self.resolve(style.face, ch));
+            w += g.advance * k;
+            if let Some(p) = prev && g.face == style.face {
+                w += f.kern_unscaled(p, g.id) * k;
             }
-            prev = Some(id);
+            prev = (g.face == style.face).then_some(g.id);
             count += 1;
         }
         if count > 1 {
@@ -396,13 +412,13 @@ impl Fonts {
         let mut prev: Option<GlyphId> = None;
         out.push(0.0);
         for ch in text.chars() {
-            let (id, adv) = self.glyph_info(style.face, ch);
-            if let Some(p) = prev {
+            let GlyphInfo { face, id, advance } = self.glyph_info(style.face, ch);
+            if let Some(p) = prev && face == style.face {
                 x += self.font(style.face).kern_unscaled(p, id) * k;
             }
-            x += adv * k + style.tracking;
+            x += advance * k + style.tracking;
             out.push(x);
-            prev = Some(id);
+            prev = (face == style.face).then_some(id);
         }
     }
 
@@ -477,23 +493,23 @@ impl Fonts {
         let mut pen = x;
         let mut prev: Option<GlyphId> = None;
         for ch in text.chars() {
-            let (id, adv) = self.glyph_info(style.face, ch);
-            if let Some(p) = prev {
+            let GlyphInfo { face, id, advance } = self.glyph_info(style.face, ch);
+            if let Some(p) = prev && face == style.face {
                 pen += self.font(style.face).kern_unscaled(p, id) * k;
             }
-            prev = Some(id);
+            prev = (face == style.face).then_some(id);
             if ch != ' ' && ch != '\t' {
                 let fx = math::floor(pen);
                 let sub = math::round((pen - fx) * 4.0) as u8 % 4;
                 let fx = if math::round((pen - fx) * 4.0) as u8 == 4 { fx + 1.0 } else { fx };
-                let key = GlyphKey { face: style.face as u8, size_q, glyph: id.0, sub };
+                let key = GlyphKey { face: face as u8, size_q, glyph: id.0, sub };
                 let entry = match self.cache.get(&key) {
                     Some(e) => *e,
                     None => {
                         // Rasterize the size encoded by the key. Otherwise a
                         // transient scale during window opening determines
                         // the cached coverage for all later frames.
-                        let e = self.rasterize(style.face, id, f32::from(size_q) * 0.25, sub);
+                        let e = self.rasterize(face, id, f32::from(size_q) * 0.25, sub);
                         self.cache.insert(key, e);
                         e
                     }
@@ -511,7 +527,7 @@ impl Fonts {
                     });
                 }
             }
-            pen += adv * k + tracking;
+            pen += advance * k + tracking;
         }
         pen - x
     }
@@ -610,6 +626,34 @@ mod tests {
         assert!(before.is_some());
         assert_eq!(before, after);
         assert!(cold.atlas.pixels == warm.atlas.pixels);
+    }
+
+    #[test]
+    fn sensor_units_use_the_same_fallback_for_measure_caret_and_rasterization() {
+        let mut fonts = Fonts::new();
+        for (requested, fallback) in [
+            (Face::Sans400, Face::Mono400),
+            (Face::Sans500, Face::Mono400),
+            (Face::Sans600, Face::Mono700),
+            (Face::Sans700, Face::Mono700),
+        ] {
+            let style = text::BODY_MD.with_face(requested);
+            let sample = "18 µT 22 °C Ω";
+            let width = fonts.measure(&style, sample, 1.0);
+            let carets = fonts.caret_positions(&style, sample);
+            let mut emitted = 0;
+            let advance = fonts.layout(&style, sample, 0., 20., 1., |_| emitted += 1);
+            assert_eq!(emitted, sample.chars().filter(|&c| c != ' ').count());
+            assert!((advance - width - style.tracking).abs() < 0.01);
+            assert!((advance - *carets.last().unwrap()).abs() < 0.01);
+            assert_eq!(fonts.measure(&style, sample, 1.0), width);
+            let micro = fonts.glyph_info(requested, 'µ');
+            assert_eq!(micro.face, fallback);
+            assert_eq!(micro.id, fonts.font(fallback).glyph_id('µ'));
+            assert!(fonts.cache.keys().any(|k| k.face == fallback as u8 && k.glyph == micro.id.0));
+            assert_eq!(fonts.glyph_info(requested, 'T').face, requested);
+            assert_eq!(fonts.glyph_info(requested, '\u{10ffff}').id, fonts.font(requested).glyph_id('?'));
+        }
     }
 
     #[test]

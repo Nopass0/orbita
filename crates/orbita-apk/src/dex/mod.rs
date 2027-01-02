@@ -2,10 +2,15 @@
 //! instructions, local method IDs or known framework calls before launch.
 mod collections;
 pub(crate) use collections::{
-    BulkOp, EntryOp, GroupKind, GroupOp, IterOp, IterSource, MapOp, ScalarKind, ScalarOp, SetOp,
+    BulkOp, EntryOp, GroupKind, GroupOp, IterOp, IterSource, ListOp, MapOp, ScalarKind, ScalarOp,
+    SetOp,
 };
 mod bytes;
 pub(crate) use bytes::{ByteOp, Encoding};
+mod chars;
+pub(crate) use chars::CharOp;
+mod decimal;
+pub(crate) use decimal::{DecimalCall, DecimalOp};
 mod catalog;
 pub(crate) use catalog::{CatalogOp, Member};
 mod camera;
@@ -13,6 +18,8 @@ pub(crate) use camera::CameraOp;
 mod civil;
 pub(crate) use civil::{CivilOp, Options as TimeOptions, TimeKind};
 mod code;
+mod lifecycle;
+pub(crate) use lifecycle::{Phase, WindowOp};
 mod looper;
 pub(crate) use looper::LooperOp;
 
@@ -35,6 +42,10 @@ mod display;
 pub(crate) use display::{Attribute, DisplayOp};
 mod download;
 pub(crate) use download::DownloadOp;
+mod java_uri;
+pub(crate) use java_uri::{Component as JavaUriComponent, JavaUriOp};
+mod regex;
+pub(crate) use regex::RegexOp;
 mod notifications;
 pub(crate) use notifications::NotificationOp;
 mod drops;
@@ -144,6 +155,8 @@ fn context_owner(owner: &str, own: bool) -> bool {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Node {
+    // Passive, zero-height View inflated from a weighted XML column only.
+    Spacer,
     Text,
     Edit,
     Button,
@@ -168,6 +181,10 @@ pub(super) enum Node {
     Image,
 }
 impl Node {
+    // Text labels can grow independently of the fixed-size native controls.
+    pub(super) fn label_size(self, size: f32) -> f32 {
+        size.clamp(10., if self == Self::Text { 96. } else { 42. })
+    }
     pub(super) fn container(self) -> bool {
         matches!(
             self,
@@ -267,8 +284,17 @@ impl SettingsField {
     }
 }
 
+/// Objects a private static final reference may keep across calls. No handle
+/// tied to an Activity event or OS permission is eligible.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Constant {
+    Pattern,
+    Set,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Field {
+    Constant(Constant),
     Fragment(FragmentField),
     // A final Activity reference or a private per-instance slot.
     Instance(u8),
@@ -279,6 +305,9 @@ pub(super) enum Field {
     ProviderFlag,
     ProviderAuthority,
     Utf8,
+    RootLocale,
+    UsLocale,
+    Float,
     Package(Member),
     Configuration(Attribute),
     ArchiveUri,
@@ -374,9 +403,13 @@ pub(super) enum Call {
     Network(NetworkOp),
     File(FileOp),
     Bytes(ByteOp),
+    Character(CharOp),
+    Decimal(DecimalCall),
     Group(GroupOp),
     Download(DownloadOp),
     Notification(NotificationOp),
+    Regex(RegexOp),
+    JavaUri(JavaUriOp),
     Key(KeyOp),
     Initializer,
     DebugLog,
@@ -435,6 +468,8 @@ pub(super) enum Call {
     Drop(DropOp),
     BaseCreate,
     BaseConfiguration,
+    BasePhase(Phase),
+    Window(WindowOp),
     SetContent,
     RequestWindowFeature,
     SetTheme,
@@ -631,6 +666,11 @@ pub(super) enum Op {
     Class(u8, ClassId),
     GetObject(u8, u8, u8),
     StaticArray(u8, u8),
+    Constant {
+        store: bool,
+        field: u16,
+        register: u8,
+    },
     StaticHandler {
         register: u8,
         field: u16,
@@ -666,14 +706,20 @@ pub(super) enum Op {
     NewInts(u8, u8),
     PutInt(u8, u8, u8),
     NewGroup(u8, GroupKind),
-    MapCast(u8),
+    GroupCast(u8, GroupKind),
+    StringArrayCast(u8),
     MapEntryCast(u8),
     IntegerCast(u8),
     StringCast(u8),
     NewBytes(u8, u8),
+    NewChars(u8, u8),
+    GetChar(u8, u8, u8),
+    PutChar(u8, u8, u8),
     NewString(u8),
     NewBuffer(u8),
     Utf8(u8),
+    RootLocale(u8),
+    UsLocale(u8),
     GetByte(u8, u8, u8),
     PutByte(u8, u8, u8),
     PutObject(u8, u8, u8),
@@ -683,6 +729,7 @@ pub(super) enum Op {
     NewDownload(u8),
     NotificationClass(u8),
     NotificationCast(u8),
+    NewJavaUri(u8),
     NewChannel(u8),
     NewNotificationBuilder(u8),
     NewPrivate(u8, Flavor),
@@ -714,6 +761,7 @@ pub(super) enum Op {
     New(u8, Node),
     Cast(u8, Option<Node>),
     Unary(Unary, u8, u8),
+    Decimal(DecimalOp),
     CompareFloat {
         dst: u8,
         left: u8,
@@ -782,6 +830,10 @@ pub(super) enum Fault {
     // Describes a statically non-throwing local Context access. It
     // cannot intercept a service failure or any other Java exception.
     ContextSetup,
+    /// Checked URI constructor failure. Never raised for OS errors.
+    UriSyntax,
+    /// A discard-only cleanup joins the existing Activity.finish tail.
+    Finish,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq, Debug)]
@@ -794,7 +846,7 @@ pub(super) struct Guard {
 
 impl Guard {
     pub fn catches(self, ip: usize, error: Fault) -> bool {
-        !matches!(self.kind, Fault::ContextSetup | Fault::OwnPackage)
+        !matches!(self.kind, Fault::ContextSetup | Fault::OwnPackage | Fault::Finish)
             && self.first as usize <= ip
             && ip < self.limit as usize
             && (self.kind == error || (self.kind == Fault::Io && error == Fault::Missing))
@@ -836,6 +888,8 @@ impl ListenerKind {
 pub(super) struct Listener {
     pub kind: ListenerKind,
     pub click: usize,
+    // A checked D8 forwarding callback may enter its Activity body directly.
+    pub direct: Option<usize>,
     pub class_init: Option<usize>,
     // For each final field, the constructor parameter from which it came.
     pub captures: Vec<(u16, u8)>,
@@ -870,8 +924,10 @@ pub(super) struct Program {
     pub resources: crate::resources::Resources,
     pub fields: Vec<Field>,
     pub methods: Vec<Option<Method>>,
-    // Per-method argument words that require a byte[] or int[] handle.
-    pub array_inputs: alloc::collections::BTreeMap<usize, (u8, u8)>,
+    // Per-method argument words requiring a byte[], int[], or char[] handle.
+    // invokestatic slot -> (<clinit> slot, last non-null field assigned).
+    pub data_initializers: alloc::collections::BTreeMap<usize, (usize, u16)>,
+    pub array_inputs: alloc::collections::BTreeMap<usize, (u8, u8, u8)>,
     pub entry: usize,
     pub factory: Option<read::Factory>,
     pub provider: Option<read::Provider>,
@@ -918,8 +974,10 @@ pub(super) struct Screen {
     pub permission_result: Option<usize>,
     pub activity_result: Option<usize>,
     pub configuration: Option<usize>,
+    pub phases: [Option<usize>; Phase::COUNT],
     pub sensor_listener: Option<usize>,
     pub changes: u32,
+    pub manifest_slot: Option<usize>,
 }
 
 struct Ref {
@@ -965,6 +1023,9 @@ impl Target {
         if owner == read::FACTORY {
             return read::factory_import(name, p);
         }
+        if let Some(target) = lifecycle::resolve(owner, own, name, p) {
+            return Ok(target);
+        }
         if let Some(target) = looper::resolve(owner, own, name, p) {
             return Ok(target);
         }
@@ -975,6 +1036,12 @@ impl Target {
             return Ok(target);
         }
         if let Some(target) = collections::resolve(owner, name, p) {
+            return Ok(target);
+        }
+        if let Some(target) = decimal::resolve(owner, name, p) {
+            return Ok(target);
+        }
+        if let Some(target) = chars::resolve(owner, name, p) {
             return Ok(target);
         }
         if let Some(target) = bytes::resolve(owner, name, p) {
@@ -993,6 +1060,12 @@ impl Target {
             return Ok(target);
         }
         if let Some(target) = power::resolve(owner, own, name, p) {
+            return Ok(target);
+        }
+        if let Some(target) = java_uri::resolve(owner, name, p) {
+            return Ok(target);
+        }
+        if let Some(target) = regex::resolve(owner, name, p) {
             return Ok(target);
         }
         if let Some(target) = notifications::resolve(owner, name, p) {

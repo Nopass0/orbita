@@ -2229,6 +2229,7 @@ version = "0.1.0"
 dependencies = [
  "adler2",
  "crc32fast",
+ "libm",
  "orbita-fs",
  "orbita-zip",
  "p256",

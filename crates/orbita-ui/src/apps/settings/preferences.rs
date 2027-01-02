@@ -50,7 +50,7 @@ impl Metrics {
             "monitor" => self.monitor_height,
             "frequency" => 72. + line,
             "brightness" | "sensors" => line + 8.,
-            "adaptive" | "auto-rotate" | "haptics" => 72.,
+            "adaptive" | "auto-rotate" | "haptics" | "idle-dim" => 72.,
             "battery" => 78.,
             "night-light" => line + 72. + if scheduled { self.touch + 24. } else { 0. },
             "scale" => line + 8.,
@@ -107,6 +107,7 @@ fn visible(slot: &str, touch: bool, devices: &orbita_mobile::Devices) -> bool {
         "adaptive" => sample.is_some_and(|s| s.lux.is_some()),
         "auto-rotate" => touch && sample.is_some_and(|s| s.acceleration.is_some()),
         "haptics" => devices.vibrator.is_some(),
+        "idle-dim" => touch,
         "sensors" => sample.is_some(),
         _ => true,
     }
@@ -557,11 +558,14 @@ impl SettingsApp {
                         cx.requests.push(Request::Open(AppKind::Monitor, Some("sensors".into())));
                     }
                 }
-                "adaptive" | "auto-rotate" | "haptics" => {
+                "adaptive" | "auto-rotate" | "haptics" | "idle-dim" => {
                     let prefs = cx.ui.sensors.preferences;
                     let (current, title, enable, disable) = if slot == "haptics" {
                         (prefs.haptics, lang.text("Вибрация приложений", "App vibration"),
                          "sensors haptics on", "sensors haptics off")
+                    } else if slot == "idle-dim" {
+                        (prefs.idle_dim, lang.text("Затемнение через 90 с", "Dim after 90 s"),
+                         "sensors idle on", "sensors idle off")
                     } else if slot == "adaptive" {
                         (prefs.automatic, lang.text("Автояркость", "Auto brightness"),
                          "sensors light auto", "sensors light manual")
@@ -782,6 +786,7 @@ mod tests {
             };
             let none = orbita_mobile::Devices::default();
             assert!(!visible("haptics", touch, &none));
+            assert_eq!(visible("idle-dim", touch, &none), touch);
             for key in ["sensors", "battery", "adaptive", "auto-rotate"] {
                 assert!(!visible(key, touch, &none));
                 assert_eq!(visible(key, touch, &devices), key != "auto-rotate" || touch);

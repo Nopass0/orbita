@@ -1,23 +1,81 @@
 //! Sensor access is bound to a live foreground Activity and one device
-//! session. Only the latest accepted acceleration and light sample crosses
-//! this boundary. A listener never gets the sensor bus or an array pointer.
+//! session. Only the latest authorized motion and environment readings
+//! cross this boundary. Listeners never receive bus handles or pointers.
 use super::*;
 use crate::dex::{SensorField, SensorOp};
 
 const FLOOR_MS: u64 = 100;
 const GRAVITY: f32 = 9.80665;
+const CHANNELS: usize = 8;
 
+/// Supported Android Sensor.TYPE_* identifiers. Channels requiring
+/// location or physical activity permissions are deliberately excluded.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
-pub(super) enum Kind {
+pub enum SensorKind {
+    /// Device acceleration including gravity, in m/s².
     Acceleration = 1,
+    /// Magnetic flux density in microteslas.
+    MagneticField = 2,
+    /// Angular velocity in radians per second.
+    Gyroscope = 4,
+    /// Ambient light in lux.
     Light = 5,
+    /// Atmospheric pressure in hectopascals.
+    Pressure = 6,
+    /// Proximity in centimetres.
+    Proximity = 8,
+    /// Relative humidity in percent.
+    Humidity = 12,
+    /// Air temperature in degrees Celsius.
+    Temperature = 13,
 }
 
+use SensorKind as Kind;
+
 impl Kind {
-    const ALL: [Kind; 2] = [Self::Acceleration, Self::Light];
+    const ALL: [Kind; CHANNELS] = [
+        Self::Acceleration,
+        Self::Light,
+        Self::Gyroscope,
+        Self::MagneticField,
+        Self::Proximity,
+        Self::Pressure,
+        Self::Humidity,
+        Self::Temperature,
+    ];
+
     fn slot(self) -> usize {
-        usize::from(self == Self::Light)
+        match self {
+            Self::Acceleration => 0,
+            Self::Light => 1,
+            Self::Gyroscope => 2,
+            Self::MagneticField => 3,
+            Self::Proximity => 4,
+            Self::Pressure => 5,
+            Self::Humidity => 6,
+            Self::Temperature => 7,
+        }
+    }
+
+    fn string_type(self) -> &'static str {
+        match self {
+            Self::Acceleration => "android.sensor.accelerometer",
+            Self::Light => "android.sensor.light",
+            Self::Gyroscope => "android.sensor.gyroscope",
+            Self::MagneticField => "android.sensor.magnetic_field",
+            Self::Proximity => "android.sensor.proximity",
+            Self::Pressure => "android.sensor.pressure",
+            Self::Humidity => "android.sensor.relative_humidity",
+            Self::Temperature => "android.sensor.ambient_temperature",
+        }
+    }
+
+    fn on_change(self) -> bool {
+        matches!(
+            self,
+            Self::Light | Self::Proximity | Self::Humidity | Self::Temperature
+        )
     }
 }
 
@@ -27,18 +85,17 @@ impl Kind {
 pub struct SensorSource {
     session: u64,
     ms: u64,
-    available: [bool; 2],
+    available: [bool; CHANNELS],
 }
 
 impl SensorSource {
-    /// The launch can access an accelerometer.
-    pub fn acceleration(self) -> bool {
-        self.available[0]
+    /// List only the channels currently supplied by the device.
+    pub fn channels(self) -> impl Iterator<Item = SensorKind> {
+        Kind::ALL
+            .into_iter()
+            .filter(move |kind| self.available[kind.slot()])
     }
-    /// The launch can access ambient light.
-    pub fn light(self) -> bool {
-        self.available[1]
-    }
+
     /// Verify the same channels, a continuous session and monotonic time.
     pub fn continues(self, previous: Self) -> bool {
         self.session == previous.session
@@ -47,29 +104,91 @@ impl SensorSource {
     }
 }
 
+/// Subset of native readings eligible for ordinary foreground access.
+/// No positional fix, key events or step counter can be represented.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct SensorChannels {
+    /// Three acceleration components in milli-g.
+    pub acceleration: Option<[i16; 3]>,
+    /// Angular speed in tenths of a degree per second.
+    pub gyro: Option<[i16; 3]>,
+    /// Magnetic flux density in tenths of a microtesla.
+    pub magnetic: Option<[i16; 3]>,
+    /// Illuminance in lux.
+    pub lux: Option<u32>,
+    /// Proximity in millimetres.
+    pub distance_mm: Option<u16>,
+    /// Ambient temperature in tenths of a degree Celsius.
+    pub temperature: Option<i16>,
+    /// Air pressure in pascals.
+    pub pressure: Option<u32>,
+    /// Relative humidity in permille.
+    pub humidity: Option<u16>,
+}
+
+impl SensorChannels {
+    fn available(self, kind: Kind) -> bool {
+        match kind {
+            Kind::Acceleration => self.acceleration.is_some(),
+            Kind::Light => self.lux.is_some(),
+            Kind::Gyroscope => self.gyro.is_some(),
+            Kind::MagneticField => self.magnetic.is_some(),
+            Kind::Pressure => self.pressure.is_some(),
+            Kind::Proximity => self.distance_mm.is_some(),
+            Kind::Humidity => self.humidity.is_some(),
+            Kind::Temperature => self.temperature.is_some(),
+        }
+    }
+    fn valid(self) -> bool {
+        let axis = |v: [i16; 3], limit: u16| v.iter().all(|a| a.unsigned_abs() <= limit);
+        self.acceleration.is_none_or(|v| axis(v, 16_000))
+            && self.gyro.is_none_or(|v| axis(v, 20_000))
+            && self.magnetic.is_none_or(|v| axis(v, 20_000))
+            && self.lux.is_none_or(|x| x <= 250_000)
+            && self.distance_mm.is_none_or(|x| x <= 30_000)
+            && self.temperature.is_none_or(|x| (-800..=1200).contains(&x))
+            && self
+                .pressure
+                .is_none_or(|x| (10_000..=120_000).contains(&x))
+            && self.humidity.is_none_or(|x| x <= 1000)
+    }
+}
+
 /// A driver-timestamped sample. Values are validated at the APK boundary
 /// even when the platform has already checked them on receipt.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SensorSample {
     source: SensorSource,
-    acceleration: Option<[i16; 3]>,
-    lux: Option<u32>,
+    readings: SensorChannels,
 }
 
 impl SensorSample {
-    /// Construct from the guest reception clock (ms), acceleration in mg,
-    /// and ambient light in lux. Never synthesize a missing channel as zero.
+    /// Construct a two-channel sample from acceleration in mg and light in lux.
     pub fn new(
         session: u64,
         ms: u64,
         acceleration: Option<[i16; 3]>,
         lux: Option<u32>,
     ) -> Option<Self> {
+        Self::from_channels(
+            session,
+            ms,
+            SensorChannels {
+                acceleration,
+                lux,
+                ..Default::default()
+            },
+        )
+    }
+
+    /// Bind the guest reception time in ms and a non-zero device session.
+    /// Invalid values reject the sample. Missing channels stay absent.
+    pub fn from_channels(session: u64, ms: u64, readings: SensorChannels) -> Option<Self> {
+        let available = Kind::ALL.map(|kind| readings.available(kind));
         if session == 0
             || ms > i64::MAX as u64 / 1_000_000
-            || (acceleration.is_none() && lux.is_none())
-            || acceleration.is_some_and(|v| v.iter().any(|a| !(-16_000..=16_000).contains(a)))
-            || lux.is_some_and(|x| x > 250_000)
+            || !available.contains(&true)
+            || !readings.valid()
         {
             return None;
         }
@@ -77,10 +196,9 @@ impl SensorSample {
             source: SensorSource {
                 session,
                 ms,
-                available: [acceleration.is_some(), lux.is_some()],
+                available,
             },
-            acceleration,
-            lux,
+            readings,
         })
     }
 
@@ -90,11 +208,19 @@ impl SensorSample {
     }
 
     fn event(self, kind: Kind) -> Option<Event> {
+        let r = self.readings;
+        let scalar = |v| [v, 0.0, 0.0];
         let values = match kind {
-            Kind::Acceleration => self
-                .acceleration?
-                .map(|v| f32::from(v) * (GRAVITY / 1000.0)),
-            Kind::Light => [self.lux? as f32, 0.0, 0.0],
+            Kind::Acceleration => r.acceleration?.map(|v| f32::from(v) * (GRAVITY / 1000.0)),
+            Kind::Gyroscope => r
+                .gyro?
+                .map(|v| f32::from(v) * (core::f32::consts::PI / 1800.0)),
+            Kind::MagneticField => r.magnetic?.map(|v| f32::from(v) / 10.0),
+            Kind::Light => scalar(r.lux? as f32),
+            Kind::Proximity => scalar(f32::from(r.distance_mm?) / 10.0),
+            Kind::Pressure => scalar(r.pressure? as f32 / 100.0),
+            Kind::Humidity => scalar(f32::from(r.humidity?) / 10.0),
+            Kind::Temperature => scalar(f32::from(r.temperature?) / 10.0),
         };
         Some(Event {
             kind,
@@ -116,8 +242,8 @@ pub(super) struct Event {
 impl Event {
     pub(super) fn len(self) -> usize {
         match self.kind {
-            Kind::Acceleration => 3,
-            Kind::Light => 1,
+            Kind::Acceleration | Kind::Gyroscope | Kind::MagneticField => 3,
+            _ => 1,
         }
     }
 
@@ -140,7 +266,7 @@ impl Event {
         let v = match field {
             SensorField::Values => Value::SensorValues,
             SensorField::Sensor => Value::Sensor(self.kind),
-            // Neither supported channel reports a calibrated accuracy.
+            // The driver does not report calibrated accuracy for any channel.
             SensorField::Accuracy => Value::Int(0), // SENSOR_STATUS_UNRELIABLE
             SensorField::Timestamp => return frame.put_long(dst, self.ns),
         };
@@ -153,13 +279,13 @@ impl Event {
 struct Slot {
     period: u64,
     ready_at: u64,
-    previous_lux: Option<u32>,
+    previous_value: Option<u32>,
 }
 
 #[derive(Default, Clone, Copy)]
 pub(super) struct Session {
     source: Option<SensorSource>,
-    slots: [Option<Slot>; 2],
+    slots: [Option<Slot>; CHANNELS],
     turn: usize,
     next: u64,
 }
@@ -190,7 +316,7 @@ impl Session {
         self.slots[kind.slot()] = Some(Slot {
             period,
             ready_at: source.ms.saturating_add(1),
-            previous_lux: None,
+            previous_value: None,
         });
         true
     }
@@ -206,16 +332,20 @@ impl Session {
                 continue;
             };
             let kind = Kind::ALL[i];
-            if at < slot.ready_at || (kind == Kind::Light && slot.previous_lux == sample.lux) {
+            if at < slot.ready_at {
                 continue;
             }
             let event = sample.event(kind)?;
-            slot.ready_at = at.saturating_add(slot.period);
-            if kind == Kind::Light {
-                slot.previous_lux = sample.lux;
+            if kind.on_change() {
+                let bits = event.values[0].to_bits();
+                if slot.previous_value == Some(bits) {
+                    continue;
+                }
+                slot.previous_value = Some(bits);
             }
+            slot.ready_at = at.saturating_add(slot.period);
             self.next = at.saturating_add(FLOOR_MS);
-            self.turn = 1 - i;
+            self.turn = (i + 1) % CHANNELS;
             return Some(event);
         }
         None
@@ -337,6 +467,8 @@ impl State {
                 .map(Sensor)
                 .unwrap_or(Int(0)),
             (Type, [Sensor(k)]) => Int(*k as i32),
+            (StringType, [Sensor(k)]) => Value::Platform(k.string_type()),
+            (ReportingMode, [Sensor(k)]) => Int(i32::from(k.on_change())),
             (Register, [SensorManager, This, Sensor(k), Int(delay)]) => Int(i32::from(
                 self.screen.sensor_listener.is_some()
                     && !self.intent.incoming_text
@@ -348,7 +480,7 @@ impl State {
                 return Ok(None);
             }
             (UnregisterAll, [SensorManager, This]) => {
-                self.sensors.slots = [None; 2];
+                self.sensors.slots = [None; CHANNELS];
                 return Ok(None);
             }
             _ => return Err(Bad),
@@ -468,3 +600,6 @@ mod tests {
         assert_eq!(s.take(sample(401, 0, 3)).unwrap().kind, Kind::Light);
     }
 }
+
+#[cfg(test)]
+mod channels;

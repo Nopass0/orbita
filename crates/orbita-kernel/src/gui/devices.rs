@@ -140,6 +140,15 @@ impl PlatformDevices {
                 // Never emit locations or motion traces on the kernel console.
                 orbita_std::println!("Orbita OS: sensor samples available={}", data.sensors.is_some());
             }
+            #[cfg(feature = "test-android-bootstrap")]
+            if let Some(old) = self.previous.sensor_stamp
+                && data.sensor_stamp.is_none_or(|new| old.session != new.session)
+            {
+                orbita_std::println!(
+                    "Orbita OS: sensor discontinuity session={} last_ms={} now_ms={}",
+                    old.session, old.ms, ms
+                );
+            }
             if self.previous.battery != data.battery {
                 orbita_std::println!("Orbita OS: battery {:?}", data.battery);
             }

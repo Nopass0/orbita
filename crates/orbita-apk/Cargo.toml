@@ -17,6 +17,7 @@ startup-probe-usb = ["startup-probe", "orbita-zip/sector-headers"]
 
 [dependencies]
 adler2 = { version = "2", default-features = false }
+libm = "0.2.11"
 orbita-zip = { path = "../orbita-zip" }
 # Parse the signer certificate with WebPKI, then verify using RustCrypto.
 # These versions also serve Orbita's no_std TLS stack.

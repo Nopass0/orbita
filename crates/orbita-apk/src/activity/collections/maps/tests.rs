@@ -1,6 +1,7 @@
 //! Exercise the signed D8 program and the Rust service boundary separately.
 use super::*;
 use MapOp::*;
+use Op::LinkedMap as Linked;
 use Op::{MapInterface as Map, MapVirtual as Hash};
 use Value::{Group, Int, Integer, Platform as Text};
 
@@ -19,6 +20,130 @@ fn root(app: &Activity) -> Value {
         .copied()
         .find(|v| matches!(v, Group(Kind::HashMap, _)))
         .unwrap()
+}
+
+const LOAD: Value = Int(0x3f40_0000); // 0.75f
+
+#[test]
+fn map_capacity_and_load_factor_reject_bad_registers_before_initialization() {
+    let mut app = launch();
+    let (s, p) = (&mut app.state, &app.program);
+    let mut b = Budget::new(s).unwrap();
+    let hash = s.groups.allocate(Kind::HashMap, &mut b).unwrap();
+    let ordered = s.groups.allocate(Kind::LinkedHashMap, &mut b).unwrap();
+    let mut call = |op, args: &[Value]| s.group_call(p, op, args, &mut b);
+    for bad in [Int(0), Int(i32::MIN), Int(0x7fc0_0000), Int(-1), Text("1")] {
+        assert!(call(Hash(LoadFactor), &[hash, Int(1), bad]).is_err());
+        assert!(call(Linked(AccessOrder), &[ordered, Int(1), bad, Int(0)]).is_err());
+    }
+    for bad in [Int(-1), Int(2), Integer(1)] {
+        assert!(call(Linked(AccessOrder), &[ordered, Int(4), LOAD, bad]).is_err());
+    }
+    for bad in [Int(-1), Int(65), Text("4")] {
+        assert!(call(Linked(LoadFactor), &[ordered, bad, LOAD]).is_err());
+    }
+    assert!(call(Hash(AccessOrder), &[hash, Int(4), LOAD, Int(0)]).is_err());
+    assert!(call(Map(AccessOrder), &[ordered, Int(4), LOAD, Int(1)]).is_err());
+    assert_eq!(call(Hash(LoadFactor), &[hash, Int(0), LOAD]), Ok(None));
+    assert_eq!(
+        call(Linked(LoadFactor), &[ordered, Int(64), LOAD]),
+        Ok(None)
+    );
+    assert_eq!(call(Map(Size), &[ordered]), Ok(Some(Int(0))));
+    assert!(call(Linked(AccessOrder), &[ordered, Int(0), LOAD, Int(1)]).is_err());
+}
+
+#[test]
+fn access_order_moves_only_successful_accesses_and_invalidates_iterators_only_on_move() {
+    use crate::dex::{EntryOp, IterOp, IterSource};
+    let mut app = launch();
+    let (s, p) = (&mut app.state, &app.program);
+    let mut b = Budget::new(s).unwrap();
+    let m = s.groups.allocate(Kind::LinkedHashMap, &mut b).unwrap();
+    let copy = s.groups.allocate(Kind::LinkedHashMap, &mut b).unwrap();
+    let source = s.groups.allocate(Kind::LinkedHashMap, &mut b).unwrap();
+    let [a, c, d] = [Text("A"), Text("C"), Text("D")];
+    let mut call = |op, args: &[Value]| s.group_call(p, op, args, &mut b);
+    let begin = Op::Begin(IterSource::Set);
+    let next = Op::Iterator(IterOp::Next);
+    call(Linked(AccessOrder), &[m, Int(8), LOAD, Int(1)]).unwrap();
+    for key in [a, c, d] {
+        call(Map(Put), &[m, key, key]).unwrap();
+    }
+    let keys = call(Map(Keys), &[m]).unwrap().unwrap();
+    let entries = call(Map(Entries), &[m]).unwrap().unwrap();
+    let cur = call(begin, &[keys]).unwrap().unwrap();
+    let all = call(begin, &[entries]).unwrap().unwrap();
+    let first = call(next, &[all]).unwrap().unwrap();
+    assert_eq!(
+        call(Op::Entry(EntryOp::SetValue), &[first, Integer(3)]),
+        Ok(Some(a))
+    );
+    assert_eq!(call(Map(ContainsKey), &[m, a]), Ok(Some(Int(1))));
+    assert_eq!(call(Map(Get), &[m, d]), Ok(Some(d)));
+    assert_eq!(call(Map(GetOrDefault), &[m, Text("?"), d]), Ok(Some(d)));
+    assert_eq!(call(Map(ReplaceIf), &[m, a, c, d]), Ok(Some(Int(0))));
+    assert_eq!(call(next, &[cur]), Ok(Some(a)));
+    assert_eq!(call(Hash(Get), &[m, a]), Ok(Some(Integer(3)))); // C D A
+    assert!(call(next, &[cur]).is_err());
+    assert!(call(Op::Entry(EntryOp::Key), &[first]).is_err());
+    assert_eq!(call(Linked(GetOrDefault), &[m, c, a]), Ok(Some(c))); // D A C
+    assert_eq!(call(Map(PutIfAbsent), &[m, d, a]), Ok(Some(d))); // A C D
+    let cur = call(begin, &[keys]).unwrap().unwrap();
+    assert_eq!(call(next, &[cur]), Ok(Some(a)));
+    assert_eq!(call(Map(Put), &[m, a, a]), Ok(Some(Integer(3)))); // C D A
+    assert!(call(next, &[cur]).is_err());
+    assert_eq!(call(Map(Replace), &[m, c, Int(0)]), Ok(Some(c))); // D A C
+    assert_eq!(call(Map(ReplaceIf), &[m, d, d, c]), Ok(Some(Int(1)))); // A C D
+    let clone = call(Linked(Clone), &[m]).unwrap().unwrap();
+    call(Linked(Copy), &[copy, m]).unwrap();
+    for (map, first) in [(copy, a), (clone, c)] {
+        assert_eq!(call(Map(Get), &[map, a]), Ok(Some(a)));
+        let keys = call(Map(Keys), &[map]).unwrap().unwrap();
+        let cur = call(begin, &[keys]).unwrap().unwrap();
+        assert_eq!(call(next, &[cur]), Ok(Some(first)));
+    }
+    call(Linked(AccessOrder), &[source, Int(0), LOAD, Int(0)]).unwrap();
+    call(Map(Put), &[source, a, d]).unwrap();
+    call(Map(Put), &[source, d, a]).unwrap();
+    call(Map(Get), &[source, a]).unwrap();
+    let cur = call(begin, &[keys]).unwrap().unwrap();
+    call(Map(PutAll), &[m, source]).unwrap();
+    assert!(call(next, &[cur]).is_err());
+    assert_eq!(s.snapshot(p, keys, &mut b).unwrap(), [c, a, d]);
+}
+
+#[test]
+fn insufficient_budget_for_reordering_preserves_both_values_and_iterators() {
+    use crate::dex::{IterOp, IterSource};
+    let mut app = launch();
+    let (s, p) = (&mut app.state, &app.program);
+    let mut b = Budget::new(s).unwrap();
+    let m = s.groups.allocate(Kind::LinkedHashMap, &mut b).unwrap();
+    let Group(_, id) = m else { panic!() };
+    s.group_call(p, Linked(AccessOrder), &[m, Int(2), LOAD, Int(1)], &mut b)
+        .unwrap();
+    for n in 1..=2 {
+        s.group_call(p, Map(Put), &[m, Integer(n), Integer(n)], &mut b)
+            .unwrap();
+    }
+    let view = Value::MapView(MapView::Keys, id);
+    let cur = s
+        .group_call(p, Op::Begin(IterSource::Set), &[view], &mut b)
+        .unwrap()
+        .unwrap();
+    let left = b.text_bytes;
+    b.text_bytes = 2; // lookup and value write fit, rotating two entries does not
+    assert_eq!(
+        s.group_call(p, Map(Put), &[m, Integer(1), Integer(9)], &mut b),
+        Err(Error::Budget)
+    );
+    assert_eq!(s.groups.map(id, &b).unwrap()[0], [Integer(1), Integer(1)]);
+    b.text_bytes = left;
+    assert_eq!(
+        s.group_call(p, Op::Iterator(IterOp::Next), &[cur], &mut b),
+        Ok(Some(Integer(1)))
+    );
 }
 
 #[test]

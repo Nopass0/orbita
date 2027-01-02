@@ -76,7 +76,7 @@ impl Desktop {
         for w in &mut self.windows {
             w.client.paint_target = None;
             if let App::Packages(packages) = &mut w.app {
-                packages.revoke_drop();
+                packages.leave_android(self.sys.as_ref(), false);
                 packages.revoke_text();
             }
             if let App::Terminal(terminal) = &mut w.app {

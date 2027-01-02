@@ -1,4 +1,4 @@
-//! Only unqualified, direct Holo themes affect native Activity colors.
+//! Recognized direct Holo and Material parents affect Activity colors.
 //! Unsupported, well-formed styles are never returned by setTheme. No
 //! inheritance chains, resources from other packages or version guessing.
 use super::*;
@@ -6,12 +6,18 @@ use super::*;
 const HOLO: u32 = 0x0103_006b;
 const HOLO_LIGHT: u32 = 0x0103_006e;
 const HOLO_LIGHT_DARK_BAR: u32 = 0x0103_0119;
+const MATERIAL: u32 = 0x0103_0224;
+const MATERIAL_NO_BAR: u32 = 0x0103_022e;
+const MATERIAL_LIGHT: u32 = 0x0103_0237;
+const MATERIAL_LIGHT_DARK_BAR: u32 = 0x0103_0238;
+const MATERIAL_LIGHT_NO_BAR: u32 = 0x0103_0241;
 const WINDOW_BACKGROUND: u32 = 0x0101_0054;
 
 fn parent_theme(id: u32) -> Option<WindowTheme> {
     match id {
-        HOLO => Some(WindowTheme::Dark),
-        HOLO_LIGHT | HOLO_LIGHT_DARK_BAR => Some(WindowTheme::Light),
+        HOLO | MATERIAL | MATERIAL_NO_BAR => Some(WindowTheme::Dark),
+        HOLO_LIGHT | HOLO_LIGHT_DARK_BAR | MATERIAL_LIGHT | MATERIAL_LIGHT_DARK_BAR
+        | MATERIAL_LIGHT_NO_BAR => Some(WindowTheme::Light),
         _ => None,
     }
 }
@@ -144,7 +150,13 @@ mod tests {
         }
         res.colors.insert(COLOR, 0xff00_0000);
         assert_eq!(res.theme(ID), Ok(WindowTheme::Black));
-        for bad in [0, ID + 1, 0x0103_0224, COLOR] {
+        for id in [MATERIAL, MATERIAL_NO_BAR] {
+            assert_eq!(res.theme(id), Ok(WindowTheme::Dark));
+        }
+        for id in [MATERIAL_LIGHT, MATERIAL_LIGHT_DARK_BAR, MATERIAL_LIGHT_NO_BAR] {
+            assert_eq!(res.theme(id), Ok(WindowTheme::Light));
+        }
+        for bad in [0, ID + 1, 0x0103_0225, 0x0103_0239, COLOR] {
             assert_eq!(res.theme(bad), Err(Bad));
         }
         let mut other = BLACK;

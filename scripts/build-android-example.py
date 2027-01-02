@@ -29,6 +29,7 @@ EXAMPLES = {
     "origin": ("Origin", "OriginActivity"),
     "timepiece": ("Timepiece", "TimepieceActivity"),
     "meridian": ("Meridian", "MeridianActivity"),
+    "visits": ("Visits", "VisitsActivity"),
     "mainqueue": ("MainQueue", "MainQueueActivity"),
     "sharedqueue": ("SharedQueue", "SharedQueueActivity"),
     "measure": ("Measure", "MeasureActivity"),
@@ -83,6 +84,9 @@ EXAMPLES = {
     "camera": ("Camera", "CameraActivity"),
     "notices": ("Notices", "NoticesActivity"),
     "pending": ("Pending", "PendingActivity"),
+    "extract": ("Extract", "ExtractActivity"),
+    "address": ("Address", "AddressActivity"),
+    "gauge": ("Gauge", "GaugeActivity"),
     "album": ("Album", "AlbumActivity"),
     "pad": ("Pad", "PadActivity"),
     "preview": ("Preview", "PreviewActivity"),
@@ -94,6 +98,8 @@ EXAMPLES = {
     "charge": ("Charge", "ChargeActivity"),
     "haptics": ("Haptics", "HapticsActivity"),
     "sensors": ("Sensors", "SensorsActivity"),
+    "altitude": ("Altitude", "AltitudeActivity"),
+    "conditions": ("Conditions", "ConditionsActivity"),
     "returning": ("Returning", "ReturningActivity"),
     "queue": ("Queue", "QueueActivity"),
     "atomic": ("Tickets", "TicketActivity"),
@@ -107,6 +113,8 @@ EXAMPLES = {
     "ballot": ("Ballot", "BallotActivity"),
     "stock": ("Stock", "StockActivity"),
     "orders": ("Orders", "OrdersActivity"),
+    "trains": ("Trains", "TrainsActivity"),
+    "pulse": ("Pulse", "PulseActivity"),
     "application": ("Application", "StartActivity"),
     "bytes": ("Bytes", "BytesActivity"),
     "pocket": ("Pocket", "PocketActivity"),
@@ -163,7 +171,7 @@ def android_classpath(tools, example):
 
 
 def build(tools, output, verify_only=False, example="counter", multidex=False, alias=False,
-          update=None, legacy_cert=False, ecdsa=False, adaptive=False, non_final_ids=False):
+          update=None, legacy_cert=False, ecdsa=False, adaptive=False, non_final_ids=False, constant_ids=False):
     signer = ("java", "-Xmx128m", "-cp", tools / "apksig.jar", SRC / "Sign.java", output)
     if verify_only:
         run(*signer)
@@ -186,7 +194,7 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
             manifest = source / "FactoryManifest.xml"
         link = [tools / "aapt2", "link", "-o", app, "--manifest", manifest,
                 "-I", tools / "android.jar"]
-        if non_final_ids:
+        if non_final_ids or constant_ids:
             link.append("--non-final-ids")
         classes = [source / f"{name}.java"]
         if example == "sharedqueue":
@@ -250,7 +258,7 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
                             source / "JournalFactory.java", source / "JournalProvider.java"))
         if example == "envelope":
             classes.append(source / "NoteActivity.java")
-        if example in {"pin", "pending"}:
+        if example in {"pin", "pending", "visits"}:
             classes.append(source / "DetailActivity.java")
         if example == "web":
             classes.append(source / "BrowserClient.java")
@@ -286,10 +294,12 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
         run(*link)
         compiler = (shutil.which("javac"),) if shutil.which("javac") else (
             "java", "-m", "jdk.compiler/com.sun.tools.javac.Main")
-        run(*compiler, "-proc:none", "-source", "8", "-target", "8", "-Xlint:-options", "-g:none",
+        # Java 17 preserves private lambda bodies behind D8's static bridges.
+        level = "17" if example == "pulse" else "8"
+        run(*compiler, "-proc:none", "-source", level, "-target", level, "-Xlint:-options", "-g:none",
             "-classpath", android_classpath(tools, example), "-d", root, *classes)
         classes_dir = root / "dev/orbita" / source.name
-        dex_classes = (sorted(classes_dir.glob("*.class")) if example in {"mainqueue", "epoch", "origin", "intervals", "blocks", "pnginfo", "basket", "jot", "fares", "web", "pending", "pin", "relay", "viewport", "charge", "envelope", "application", "launchcount", "apkpaths", "bootslots", "sessionowner", "typenames", "classpath", "classlinks", "inherited", "defaults", "logbook", "notesize"}
+        dex_classes = (sorted(classes_dir.glob("*.class")) if example in {"mainqueue", "epoch", "origin", "intervals", "blocks", "pnginfo", "basket", "jot", "fares", "web", "visits", "pending", "pin", "relay", "viewport", "charge", "envelope", "application", "launchcount", "apkpaths", "bootslots", "sessionowner", "typenames", "classpath", "classlinks", "inherited", "defaults", "logbook", "notesize"}
                        else [classes_dir / f"{name}.class"])
         if example in {"capture", "leaf", "byline", "voyage"}:
             dex_classes.append(root / "actions/Open.class")
@@ -302,7 +312,10 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
         if example == "choice":
             dex_classes.append(root / "pages/Page.class")
         # Keep the single-DEX sources and resources. Only D8's inputs change.
-        if example == "readingmode":
+        if example == "pulse":
+            # Activity and both listeners must link after the resource classes.
+            groups = [sorted(classes_dir.glob("R*.class")), dex_classes]
+        elif example == "readingmode":
             # The first preview initializes the settings holder in DEX 2.
             helper = classes_dir / "DisplayOptions.class"
             groups = [[c for c in sorted(classes_dir.glob("*.class")) if c != helper], [helper]]
@@ -336,11 +349,29 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
             if other.parent == classes_dir:
                 dex_classes.remove(other)
             groups = [dex_classes, [other]]
-            if non_final_ids:
+            if non_final_ids or constant_ids:
                 # Keep references in both directions. One DEX has D8's
                 # explicit stores, the other has its encoded release values.
                 ids = classes_dir / "R$id.class"
                 dex_classes.remove(ids)
+                if constant_ids:
+                    # Compile Activities against ordinary non-final references,
+                    # then package R$id as private-ctor constants, as in D8
+                    # library builds. D8 produces static_values without a clinit.
+                    generated = (classes_dir / "R.java").read_text(encoding="utf-8")
+                    head, delim, rest = generated.partition("public static final class id {")
+                    body, closing, end = rest.partition("}")
+                    if not delim or not closing or "public static int " not in body:
+                        raise RuntimeError("unexpected AAPT2 id source")
+                    path = root / "constants"
+                    path.mkdir()
+                    text = (head + delim + " private id() {}" +
+                            body.replace("public static int ", "public static final int ") +
+                            closing + end)
+                    (path / "R.java").write_text(text, encoding="utf-8")
+                    run(*compiler, "-proc:none", "-source", level, "-target", level,
+                        "-Xlint:-options", "-g:none", "-d", path, path / "R.java")
+                    ids = path / "dev/orbita" / source.name / "R$id.class"
                 groups[1].append(ids)
         else:
             groups = [dex_classes]
@@ -349,7 +380,8 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
                 out = root / f"part{n}"
                 out.mkdir()
                 run("java", "-XX:ActiveProcessorCount=1", "-Xmx240m", "-cp", tools / "r8.jar",
-                    "com.android.tools.r8.D8", "--min-api", "23" if example in {"pin", "relay", "viewport", "charge"} else "26",
+                    "com.android.tools.r8.D8", "--min-api",
+                    "24" if example == "pulse" else "23" if example in {"pin", "relay", "viewport", "charge"} else "26",
                     *(["--release"] if example == "beacon" or (non_final_ids and n == 2) else []),
                     "--lib", tools / "android.jar",
                     "--output", out, *group)
@@ -405,6 +437,8 @@ if __name__ == "__main__":
                          help="verify main-thread Handler ordering, cancellation and delayed delivery")
     samples.add_argument("--shared-queue", action="store_const", dest="example", const="sharedqueue",
                          help="post one static Runnable and cancel by identity across callbacks")
+    samples.add_argument("--visits", action="store_const", dest="example", const="visits",
+                        help="Activity foreground, background, nested navigation and window flags")
     samples.add_argument("--meridian", action="store_const", dest="example", const="meridian",
                          help="Date and Calendar across a leap day and time zones")
     samples.add_argument("--timepiece", action="store_const", dest="example", const="timepiece",
@@ -497,6 +531,10 @@ if __name__ == "__main__":
                          help="update inventory via Map views and Iterator.remove")
     samples.add_argument("--orders", action="store_const", dest="example", const="orders",
                          help="copy Map values and update orders with ListIterator")
+    samples.add_argument("--pulse", action="store_const", dest="example", const="pulse",
+                         help="compile two D8 static click bridges with JDK 17+ in a second DEX")
+    samples.add_argument("--trains", action="store_const", dest="example", const="trains",
+                         help="classify departures via Arrays.asList, HashSet and LinkedHashMap")
     samples.add_argument("--reading-mode", action="store_const", dest="example", const="readingmode",
                          help="initialize a second DEX settings class at the first static field read")
     samples.add_argument("--notebook", action="store_const", dest="example", const="notebook",
@@ -537,6 +575,10 @@ if __name__ == "__main__":
                          help="compile an ACTION_GET_CONTENT example for photos and videos")
     samples.add_argument("--relay", action="store_const", dest="example", const="relay",
                          help="compile the interactive SEND receiver and weighted buttons")
+    samples.add_argument("--altitude", action="store_const", dest="example", const="altitude",
+                         help="compile the barometric altitude and Java decimal format example")
+    samples.add_argument("--conditions", action="store_const", dest="example", const="conditions",
+                         help="compile a foreground environment and motion sensor browser")
     samples.add_argument("--sensors", action="store_const", dest="example", const="sensors",
                          help="compile the foreground light and acceleration listener (API >= 26)")
     samples.add_argument("--haptics", action="store_const", dest="example", const="haptics",
@@ -579,6 +621,12 @@ if __name__ == "__main__":
                          help="compile a hardware button and KeyEvent callback example")
     samples.add_argument("--album", action="store_const", dest="example", const="album",
                          help="build the chooser example for photos, camera and a web link")
+    samples.add_argument("--gauge", action="store_const", dest="example", const="gauge",
+                         help="compile XML spacer weights, a large measurement and a vector icon")
+    samples.add_argument("--address", action="store_const", dest="example", const="address",
+                         help="compile a java.net.URI value and checked exception example")
+    samples.add_argument("--extract", action="store_const", dest="example", const="extract",
+                         help="compile offline Pattern, Matcher and String.split example")
     samples.add_argument("--pending", action="store_const", dest="example", const="pending",
                          help="compile immutable notification navigation (API >= 33)")
     samples.add_argument("--notices", action="store_const", dest="example", const="notices",
@@ -612,6 +660,8 @@ if __name__ == "__main__":
                         help="put the second Activity, helper or Activity superclass in classes2.dex")
     parser.add_argument("--non-final-ids", action="store_true",
                         help="with --jot --multidex split AAPT2 resource fields across both DEX files")
+    parser.add_argument("--constant-ids", action="store_true",
+                        help="with --jot --multidex compile R$id to encoded constants only")
     parser.add_argument("--out", type=Path)
     certificates = parser.add_mutually_exclusive_group()
     certificates.add_argument("--ecdsa", action="store_true",
@@ -630,6 +680,8 @@ if __name__ == "__main__":
         parser.error("--alias requires the Counter example")
     if args.multidex and args.example not in SECONDARY:
         parser.error("--multidex requires --jot, --basket, --inherited, --steps-app, --launch-count, --boot-slots, --session-owner, --type-names, --class-path, --intervals, --blocks or --png-info")
+    if args.constant_ids and (args.non_final_ids or args.example != "jot" or not args.multidex):
+        parser.error("--constant-ids requires --jot --multidex and excludes --non-final-ids")
     if args.non_final_ids and (args.example != "jot" or not args.multidex):
         parser.error("--non-final-ids requires --jot --multidex")
     if args.out is None:
@@ -638,6 +690,8 @@ if __name__ == "__main__":
             suffix = "Multi.apk" if args.example == "inherited" else "-split.apk"
         if args.non_final_ids:
             suffix = "-ids.apk"
+        if args.constant_ids:
+            suffix = "-constants.apk"
         if args.alias:
             suffix = "-adaptive.apk" if args.adaptive else "-alias.apk"
         args.out = Path("target") / (EXAMPLES[args.example][0] + suffix)
@@ -653,4 +707,4 @@ if __name__ == "__main__":
         args.update.parent.mkdir(parents=True, exist_ok=True)
     build(args.tools.resolve(), args.out.resolve(), args.verify_only, args.example, args.multidex,
           args.alias, args.update.resolve() if args.update else None, args.legacy_cert, args.ecdsa, args.adaptive,
-          args.non_final_ids)
+          args.non_final_ids, args.constant_ids)

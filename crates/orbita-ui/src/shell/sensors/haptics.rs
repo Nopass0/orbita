@@ -71,6 +71,12 @@ impl Queue {
     }
 }
 
+impl super::Panel {
+    pub(crate) fn accepts_haptics(&self) -> bool {
+        self.preferences.haptics && !self.near && !self.wait_release
+    }
+}
+
 impl Desktop {
     pub(super) fn finish_haptics(&mut self) {
         let queue = &self.ui.sensors.haptics;
@@ -78,11 +84,9 @@ impl Desktop {
             return;
         }
         let now = (self.stats.uptime * 1000.) as u64;
-        let allowed = self.ui.sensors.preferences.haptics
+        let allowed = self.ui.sensors.accepts_haptics()
             && !self.settings.dnd
             && !self.sign_in_active()
-            && !self.ui.sensors.near
-            && !self.ui.sensors.wait_release
             && !self.launcher.open
             && !self.center_open
             && !self.phone.as_ref().is_some_and(|p| p.panel.visible())

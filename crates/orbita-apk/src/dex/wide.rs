@@ -8,21 +8,22 @@ pub(super) struct Widths {
     low: u8,
     bytes: u8,
     ints: u8,
+    chars: u8,
     pub result: bool,
 }
 
 impl Widths {
     pub fn new(result: &str) -> Self {
         Self {
-            result: result == "J",
+            result: matches!(result, "J" | "D"),
             ..Self::default()
         }
     }
 
     pub fn argument(&mut self, slot: u8, ty: &str) -> Result<u8> {
         let words = match ty {
-            "V" | "D" => return Err(Error::Version),
-            "J" => 2,
+            "V" => return Err(Error::Version),
+            "J" | "D" => 2,
             _ => 1,
         };
         let end = slot
@@ -32,17 +33,22 @@ impl Widths {
             .filter(|n| *n <= 5 || (slot == 4 && self.low == 0b0101 && ty == "J" && !self.result))
             .ok_or(Error::Version)?;
         match ty {
-            "J" => self.low |= 1 << slot,
+            "J" | "D" => self.low |= 1 << slot,
             "[B" => self.bytes |= 1 << slot,
             "[I" => self.ints |= 1 << slot,
+            "[C" => self.chars |= 1 << slot,
             _ => {}
         }
         Ok(end)
     }
 
-    pub fn arrays(self, is_static: bool) -> (u8, u8) {
+    pub fn arrays(self, is_static: bool) -> (u8, u8, u8) {
         let receiver = u8::from(!is_static);
-        (self.bytes << receiver, self.ints << receiver)
+        (
+            self.bytes << receiver,
+            self.ints << receiver,
+            self.chars << receiver,
+        )
     }
 
     pub fn pairs(self, is_static: bool) -> u8 {
@@ -114,8 +120,11 @@ mod tests {
         assert_eq!(w.argument(1, "J"), Ok(3));
         assert_eq!(w.argument(3, "[I"), Ok(4));
         assert_eq!(w.argument(4, "[[I"), Ok(5));
-        assert_eq!(w.arrays(true), (1, 8));
-        assert_eq!(w.arrays(false), (2, 16));
+        assert_eq!(w.arrays(true), (1, 8, 0));
+        assert_eq!(w.arrays(false), (2, 16, 0));
+        let mut w = Widths::new("I");
+        assert_eq!(w.argument(0, "[C"), Ok(1));
+        assert_eq!(w.arrays(false), (0, 0, 2));
     }
 
     #[test]
@@ -131,7 +140,14 @@ mod tests {
     }
 
     #[test]
-    fn only_singular_j_uses_two_words_and_receiver_precedes_the_mask() {
+    fn only_singular_long_or_double_uses_two_words_and_receiver_precedes_the_mask() {
+        let mut doubles = Widths::new("D");
+        assert!(doubles.result);
+        assert_eq!(doubles.argument(0, "D"), Ok(2));
+        assert_eq!(doubles.argument(2, "D"), Ok(4));
+        assert_eq!(doubles.pairs(true), 5);
+        assert!(doubles.check_words(true, &[6, 7, 3, 4]).is_ok());
+        assert!(doubles.check_words(true, &[6, 7, 3, 5]).is_err());
         let mut w = Widths::new("[J");
         assert!(!w.result);
         assert_eq!(w.argument(0, "Ldev/JustJ;"), Ok(1));

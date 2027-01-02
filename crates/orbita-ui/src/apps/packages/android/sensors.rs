@@ -2,11 +2,14 @@
 //! No input file, coordinate fix, proximity reading, or physical key crosses
 //! the bridge. Timestamp and source identity are supplied by the device hub.
 use super::*;
-use orbita_apk::{SensorSample, SensorSource, Signature, VisiblePackage};
+use orbita_apk::{
+    SensorChannels, SensorKind, SensorSample, SensorSource, Signature, VisiblePackage,
+};
 
 pub(super) struct Consent {
     started: f64,
     device: SensorSource,
+    detail: String,
     catalog: Option<Vec<VisiblePackage>>,
 }
 
@@ -23,7 +26,20 @@ fn reading(cx: &AppCx) -> Option<SensorSample> {
     if !cx.stats.uptime.is_finite() || now.checked_sub(source.ms)? > 1600 {
         return None;
     }
-    SensorSample::new(source.session, source.ms, sample.acceleration, sample.lux)
+    SensorSample::from_channels(
+        source.session,
+        source.ms,
+        SensorChannels {
+            acceleration: sample.acceleration,
+            lux: sample.lux,
+            gyro: sample.gyro,
+            magnetic: sample.magnetic,
+            distance_mm: sample.distance_mm,
+            temperature: sample.temperature,
+            pressure: sample.pressure,
+            humidity: sample.humidity,
+        },
+    )
 }
 
 impl Consent {
@@ -36,8 +52,37 @@ impl Consent {
         cx.ui.focus = None;
         cx.ui.hide_keyboard = true;
         cx.ui.anims.mark_active();
+        // Resolve the exact immutable channel set once. Never hide a new
+        // channel behind consent for an earlier device inventory.
+        let lang = cx.settings.language;
+        let mut detail = String::from(lang.text(
+            "Пока окно активно, разрешить приложению считывать ",
+            "While this window is active, allow the app to read ",
+        ));
+        let count = device.channels().count();
+        for (i, channel) in device.channels().enumerate() {
+            if i > 0 {
+                detail.push_str(if i + 1 == count {
+                    lang.text(" и ", " and ")
+                } else {
+                    ", "
+                });
+            }
+            detail.push_str(match channel {
+                SensorKind::Acceleration => lang.text("ускорение", "acceleration"),
+                SensorKind::Light => lang.text("освещённость", "light"),
+                SensorKind::Gyroscope => lang.text("скорость вращения", "angular velocity"),
+                SensorKind::MagneticField => lang.text("магнитное поле", "magnetic field"),
+                SensorKind::Proximity => lang.text("расстояние", "proximity"),
+                SensorKind::Pressure => lang.text("давление", "pressure"),
+                SensorKind::Humidity => lang.text("влажность", "humidity"),
+                SensorKind::Temperature => lang.text("температуру воздуха", "air temperature"),
+            });
+        }
+        detail.push('?');
         Self {
             started: cx.ui.now,
+            detail,
             device,
             catalog,
         }
@@ -89,23 +134,9 @@ impl Android {
             return true;
         };
         let lang = cx.settings.language;
-        let detail = match (prompt.device.acceleration(), prompt.device.light()) {
-            (true, true) => lang.text(
-                "Разрешить доступ к ускорению и освещённости, пока окно активно?",
-                "Allow acceleration and light readings while this window is active?",
-            ),
-            (true, false) => lang.text(
-                "Разрешить доступ к акселерометру, пока окно активно?",
-                "Allow acceleration readings while this window is active?",
-            ),
-            _ => lang.text(
-                "Разрешить доступ к освещённости, пока окно активно?",
-                "Allow light readings while this window is active?",
-            ),
-        };
         let answer = permission::Sheet {
             heading: lang.text("Датчики", "Sensors"),
-            detail,
+            detail: &prompt.detail,
             confirm: lang.text("Разрешить", "Allow"),
             icon: Icon::ICompass,
             controls: ["sensor-cancel", "sensor-allow", "sensor-wait"],
@@ -178,11 +209,10 @@ impl Android {
             activity.revoke_sensors();
             return Err(Error::Changed);
         }
-        if activity.sensor_changed(sample)? {
-            if activity.needs_save() {
-                cx.sys.android_save(activity)?;
-            }
-            cx.ui.anims.mark_active();
+        // The current frame has not been laid out yet. A sample on its
+        // own must not turn the idle heartbeat into full-rate rendering.
+        if activity.sensor_changed(sample)? && activity.needs_save() {
+            cx.sys.android_save(activity)?;
         }
         Ok(())
     }

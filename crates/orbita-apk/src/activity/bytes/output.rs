@@ -63,8 +63,8 @@ impl Budget {
             }
             (BufferArray, []) => {
                 let index = self.byte_slot(length)?;
-                self.bytes
-                    .push(self.buffers[slot].as_ref().ok_or(Bad)?.clone());
+                self.bytes[usize::from(index)]
+                    .extend_from_slice(self.buffers[slot].as_ref().ok_or(Bad)?);
                 return Ok(Some(Bytes(index)));
             }
             (BufferSize, []) => return Ok(Some(Int(length as i32))),

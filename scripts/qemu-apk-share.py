@@ -59,7 +59,7 @@ def wait_home(phone, name, home):
     return phone.frame(name, lambda f: home_visible(f, home), timeout=limit)
 
 
-def pick_receiver(phone, key, *, release=False, at_home=False):
+def pick_receiver(phone, key, *, release=False, at_home=False, selection=None):
     # No launch from the install page. Use the editor on the home screen.
     mobile = android["mobile"]
     reference = "shortcut.ppm" if release else "home.ppm"
@@ -71,7 +71,7 @@ def pick_receiver(phone, key, *, release=False, at_home=False):
     editor = phone.frame("editor", lambda f: editor_ready(f)
                          and fraction(f, home, mobile["GRID"]) > 0.5
                          and android["contrast"](f, GLYPHS, 28) == 0)
-    text = "https://example.org/" if release else "orbita 69"
+    text = selection or ("https://example.org/" if release else "orbita 69")
     for char in text:
         key(*{" ": ("spc",), ":": ("shift", "semicolon"), "/": ("slash",),
               ".": ("dot",)}.get(char, (char,)))
@@ -147,7 +147,7 @@ def exercise(phone, site, read, key, line, editor):
     print("X86_64_APK_COPYTEXT_COLD_PASS", flush=True)
 
 
-def paste_in_editor(phone, key):
+def paste_in_editor(phone, key, *, transformed=False):
     # Switch back to the original application. Delete the source, then
     # paste the private DEX reply from the guest's clipboard into a blank
     # document. Compare only the glyph run, away from the blinking caret.
@@ -168,8 +168,14 @@ def paste_in_editor(phone, key):
                 and fraction(f, written, GLYPHS, 30) > 0.04)
     key("ctrl", "v")
     phone.settle(2)
+    # A transforming receiver returns a different string. Require a
+    # visible change and let the caller check every saved byte on disk.
+    def pasted(frame):
+        if transformed:
+            return fraction(frame, written, (20, 110, 440, 166), 30) > 0.015
+        return fraction(frame, written, GLYPHS, 30) < 0.012
     phone.frame("pasted", lambda f: editor_ready(f)
-                and fraction(f, written, GLYPHS, 30) < 0.012
+                and pasted(f)
                 and fraction(f, empty, GLYPHS, 30) > 0.04)
 
 

@@ -1,6 +1,15 @@
-//! AAPT2 --non-final-ids. Decode only the two fixed D8 representations of
-//! R fields. No class initializer is run, and no instruction can write an ID.
+//! AAPT2 resource tables. Decode static constants or verified D8 assignment
+//! pairs without running initializers. No caller can write an ID.
 use super::*;
+
+/// Only app-owned package and nonzero type bytes can be ID literals.
+/// The actual layout/string/etc. still has to resolve in resources.arsc.
+pub(super) fn validate(value: i32) -> Result<()> {
+    if value >> 24 != 0x7f || value & 0x00ff_0000 == 0 {
+        return Err(Error::Framework);
+    }
+    Ok(())
+}
 
 /// All slots come from the declaring class's static field list, in DEX order.
 /// Debug builds use exactly one register and one constant/store pair per ID.
@@ -41,11 +50,7 @@ pub(super) fn decode(
                 return Err(Error::Framework);
             }
         }
-        // This profile supports one application resource package (0x7f).
-        // Resolution of the actual layout/string/etc. still uses resources.arsc.
-        if *value >> 24 != 0x7f || *value & 0x00ff_0000 == 0 {
-            return Err(Error::Framework);
-        }
+        validate(*value)?;
     }
     if next()? != 0x000e || at != body.0.len() {
         return Err(Error::Framework);
@@ -158,5 +163,93 @@ mod tests {
         changed[0].copy_from_slice(&pair[0]);
         changed[0][start..start + 6].copy_from_slice(&[0x71, 0, init as u8, 0, 0, 0]);
         check(&mut changed[0]);
+    }
+
+    #[test]
+    fn encoded_cross_dex_ids_need_a_complete_table_and_a_pure_constructor() {
+        let archive =
+            crate::Archive::open(include_bytes!("../../../tests/jot/Jot-constants.apk")).unwrap();
+        let files =
+            ["classes.dex", "classes2.dex"].map(|n| archive.extract(n, 65536).unwrap().unwrap());
+        let parse = |files: &[Vec<u8>]| {
+            Program::parse_package(
+                files,
+                "dev.orbita.jot.JotActivity",
+                &[String::from("dev.orbita.jot.PreviewActivity")],
+                &[],
+                "dev.orbita.jot",
+                None,
+            )
+        };
+        assert!(parse(&files).is_ok());
+        // In this D8 build R$id has only a private constructor. Both
+        // screens read its seven encoded fields across DEX boundaries.
+        let unit = Tables::read(&files[1], &mut link::Budget::default()).unwrap();
+        let def = unit
+            .d
+            .section(96, 32, classes::MAX_CLASSES)
+            .unwrap()
+            .find(|at| {
+                unit.strings[unit.types[unit.d.word(*at).unwrap()]] == "Ldev/orbita/jot/R$id;"
+            })
+            .unwrap();
+        let data = unit.d.word(def + 24).unwrap();
+        let values = unit.d.word(def + 28).unwrap();
+        assert_eq!(&files[1][data..data + 4], &[7, 0, 1, 0]);
+        let first = data + 4 + 7 * 2;
+        let mut cursor = first;
+        let ctor = unit.d.leb(&mut cursor).unwrap();
+        assert_eq!(unit.d.leb(&mut cursor).unwrap(), 0x10002);
+        let code = unit.d.leb(&mut cursor).unwrap();
+        assert!(ctor < 128 && (128..16384).contains(&code));
+        assert_eq!(files[1][values], 7);
+        assert_eq!(files[1][values + 1], 0x64);
+        let check = |mut pair: [Vec<u8>; 2], should_pass: bool, changed: usize| {
+            let dex = &mut pair[1];
+            let hash = Sha1::digest(&dex[32..]);
+            dex[12..32].copy_from_slice(&hash);
+            let adler = adler2::adler32_slice(&dex[12..]);
+            dex[8..12].copy_from_slice(&adler.to_le_bytes());
+            if should_pass {
+                let unit = Tables::read(&pair[1], &mut link::Budget::default()).unwrap();
+                let tree = inheritance::Hierarchy::read(
+                    core::slice::from_ref(&unit),
+                    "dev.orbita.jot.JotActivity",
+                    &[String::from("dev.orbita.jot.PreviewActivity")],
+                )
+                .unwrap();
+                let syms = classes::read(&unit, &tree, "dev.orbita.jot").unwrap();
+                assert_eq!(syms.resource_ids.len(), 7);
+            }
+            for side in 0..2 {
+                let err = parse(&pair).err();
+                assert_eq!(
+                    err.is_none(),
+                    should_pass,
+                    "at {changed:#x} side {side} result {err:?}"
+                );
+                pair.reverse();
+            }
+        };
+        check(files.clone(), true, 0);
+        for (at, byte, ok) in [
+            (data + 5, 0x09, true),  // non-final static int
+            (data + 5, 0x0a, false), // private static
+            (data + 6, 0, false),    // duplicate field
+            (values, 6, false),      // missing value
+            (values, 8, false),      // unbound extra value
+            (values + 4, 0, false),  // no type
+            (values + 5, 1, false),  // platform namespace
+            (first + 1, 0x81, true), // retained public constructor
+            (first + 1, 0x84, false),
+            (code + 16, 0x71, false),       // invoke-static
+            (code + 18, ctor as u8, false), // recursive call
+            (code + 22, 0x0f, false),       // wrong return
+        ] {
+            let mut changed = files.clone();
+            assert_ne!(changed[1][at], byte);
+            changed[1][at] = byte;
+            check(changed, ok, at);
+        }
     }
 }

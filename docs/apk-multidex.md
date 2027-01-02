@@ -90,6 +90,14 @@ DEX, а предпросмотр берёт `R.layout.preview` и `R.string.coun
 формы в одном классе нельзя. Вызовы, переходы, повторная запись и
 неполный набор значений отклоняются.
 
+[Jot-constants](../crates/orbita-apk/tests/jot/Jot-constants.apk)
+содержит ещё один формат D8. У `R$id` только закрытый пустой конструктор,
+все семь значений находятся в `static_values`. Класс не содержит
+`<clinit>`. Такой же способ упаковки встречается в [LightMeter](apk-lightmeter.md).
+Объявления полей должны соответствовать полному набору целых значений,
+принадлежащих ресурсам приложения. Допустимы `public static int`
+и `public static final int`. Доступ на запись из DEX закрыт.
+
 При связывании проверяются локальный индекс, имя класса, имя и тип поля.
 Компиляторы x86-64 и ARM64 получают числовую константу. Тело `<clinit>`
 учитывается в общем лимите кода и не получает точки входа. Обычные методы
@@ -98,6 +106,7 @@ DEX, а предпросмотр берёт `R.layout.preview` и `R.string.coun
 
 ```sh
 python3 -B scripts/build-android-example.py --tools "$SDK" --jot --multidex --non-final-ids
+python3 -B scripts/build-android-example.py --tools "$SDK" --jot --multidex --constant-ids
 cargo test --locked -p orbita-apk --features storage --lib resource_ids
 cargo test --locked -p orbita-apk --features storage --lib multidex
 python3 -B scripts/qemu-apk-web.py --jot --multidex --non-final-ids \
@@ -561,6 +570,7 @@ python3 -B scripts/qemu-apk-inherited.py --steps-app --arm --cpus 2 --ram 384 \
 | APK | Содержимое `classes2.dex` | SHA-256 |
 |---|---|---|
 | [Jot](../crates/orbita-apk/tests/jot/Jot-split.apk) | `PreviewActivity` | `578305000b8df0ae4a4202432039915d25e79b25ac02ff17c3223f8197c497ea` |
+| [Jot с постоянными ID](../crates/orbita-apk/tests/jot/Jot-constants.apk) | `PreviewActivity`, `R$id` | `b25a5c8c6117eb74578687462c2d2261187d3451731c6ba7fddb1a760e72f11c` |
 | [Jot с полями R](../crates/orbita-apk/tests/jot/Jot-ids.apk) | `PreviewActivity`, `R$id` | `471480f8c3271eb411e5f4e2a8f144c00ac06c88895c9480579e8eb073fac3d4` |
 | [Basket](../crates/orbita-apk/tests/basket/Basket-split.apk) | `Price` | `0182dc2e9514fe3277be3e9a98699c66805cd398dc9d0a486e6d2e7667688e90` |
 | [StepsMulti](../crates/orbita-apk/tests/inherited/StepsMulti.apk) | `BaseActivity` | `d138c597898b34d774a343d95140884b32c3ec2dc2919d4c395ffc6203eadc77` |

@@ -118,3 +118,55 @@ fn an_interactive_share_cannot_target_a_headless_receiver_or_change_bytes() {
     let pkg = Package::inspect(changed).unwrap();
     assert_eq!(pkg.launch_text("hello").err(), Some(Error::SignerInvalid));
 }
+
+#[test]
+#[ignore = "requires the original 1.0 release APK"]
+fn original_youtube_link_copier_runs_the_dex_share_receiver() {
+    extern crate std;
+    use sha2::{Digest, Sha256};
+    let bytes = std::fs::read(std::env::var_os("ORBITA_YOUTUBE_LINK_COPIER_APK").unwrap()).unwrap();
+    assert_eq!(
+        format!("{:x}", Sha256::digest(&bytes)),
+        "8d753e31c6b6327e65b23f4745c9b983bf4471b6eb7147c8a8d23a4d06b7cb87"
+    );
+    // A modified archive with a real package name must never reach the
+    // receiver. Changing the timestamp preserves ZIP members and DEX bytes.
+    let mut changed = bytes.clone();
+    changed[10] ^= 1;
+    let changed = Package::inspect(changed).unwrap();
+    assert_eq!(changed.send_text("hello").err(), Some(Error::SignerInvalid));
+    let pkg = Package::inspect(bytes).unwrap();
+    assert!(pkg.share_only());
+    assert_eq!(pkg.installable(), Ok(()));
+    for (input, expected) in [
+        (
+            "Video https://youtu.be/abcdefghijk?si=ufL_xY",
+            Some("https://www.youtube.com/watch?v=abcdefghijk"),
+        ),
+        ("text only", None),
+        ("https://youtu.be/a%2", None),
+        (
+            "https://www.youtube.com/watch?v=abcdeFGHIjk&t=90&si=Hello",
+            Some("https://www.youtube.com/watch?v=abcdeFGHIjk&t=90"),
+        ),
+        (
+            "youtube.com/shorts/uVwxy-z_123",
+            Some("https://www.youtube.com/shorts/uVwxy-z_123"),
+        ),
+        (
+            "https://www.youtube.com/@channel/videos",
+            Some("https://www.youtube.com/@channel/videos"),
+        ),
+    ] {
+        let reply = pkg.send_text(input).unwrap();
+        assert_eq!(reply.text.as_deref(), expected);
+        let message = reply.message.unwrap();
+        if expected.is_some() {
+            assert_eq!(message.text, "✓ Ссылка скопирована");
+            assert_eq!(message.colors.len(), 2);
+        } else {
+            assert_eq!(message.text, "Ссылка YouTube не найдена");
+            assert!(message.colors.is_empty());
+        }
+    }
+}

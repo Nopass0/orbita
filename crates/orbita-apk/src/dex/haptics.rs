@@ -25,6 +25,7 @@ pub(crate) enum HapticOp {
     Present,
     Variable,
     OneShot,
+    Predefined,
     Legacy,
     Play,
     Cancel(HapticKind),
@@ -32,7 +33,7 @@ pub(crate) enum HapticOp {
 
 impl HapticOp {
     pub(super) fn accepts(self, code: u8) -> bool {
-        if self == Self::OneShot {
+        if matches!(self, Self::OneShot | Self::Predefined) {
             matches!(code, 0x71 | 0x77)
         } else {
             matches!(code, 0x6e | 0x74)
@@ -40,7 +41,7 @@ impl HapticOp {
     }
 
     pub(super) fn object(self) -> bool {
-        matches!(self, Self::OneShot | Self::DefaultMotor)
+        matches!(self, Self::OneShot | Self::Predefined | Self::DefaultMotor)
     }
 
     pub(super) fn accepts_words(self, pairs: u8, args: &[u8]) -> bool {
@@ -64,12 +65,13 @@ pub(super) fn resolve(owner: &str, name: &str, p: &Proto) -> Option<Target> {
         (VIBRATOR, "hasVibrator", "()Z", 0) => Present,
         (VIBRATOR, "hasAmplitudeControl", "()Z", 0) => Variable,
         (EFFECT, "createOneShot", "(JI)Landroid/os/VibrationEffect;", 3) => OneShot,
+        (EFFECT, "createPredefined", "(I)Landroid/os/VibrationEffect;", 1) => Predefined,
         (VIBRATOR, "vibrate", "(J)V", 2) => Legacy,
         (VIBRATOR, "vibrate", "(Landroid/os/VibrationEffect;)V", 1) => Play,
         (_, "cancel", "()V", 0) => Cancel(kind(owner)?),
         _ => return None,
     };
-    let is_static = op == OneShot;
+    let is_static = matches!(op, OneShot | Predefined);
     Some(Target {
         call: Call::Haptic(op),
         argc: p.count + u8::from(!is_static),
@@ -91,6 +93,14 @@ mod tests {
         let signature = "(JI)Landroid/os/VibrationEffect;";
         let effect = resolve(EFFECT, "createOneShot", &p(signature, 3)).unwrap();
         assert!(effect.is_static && effect.returns && effect.argc == 3);
+        let profile = "(I)Landroid/os/VibrationEffect;";
+        let preset = resolve(EFFECT, "createPredefined", &p(profile, 1)).unwrap();
+        assert_eq!(preset.call, Call::Haptic(HapticOp::Predefined));
+        assert!(preset.is_static && preset.returns && preset.argc == 1);
+        assert!(HapticOp::Predefined.object() && HapticOp::Predefined.accepts(0x71));
+        assert!(!HapticOp::Predefined.accepts(0x6e));
+        assert!(resolve(EFFECT, "createPredefined", &p(profile, 2)).is_none());
+        assert!(resolve(VIBRATOR, "createPredefined", &p(profile, 1)).is_none());
         for invalid in [p(signature, 2), p("(II)Landroid/os/VibrationEffect;", 2)] {
             assert!(resolve(EFFECT, "createOneShot", &invalid).is_none());
         }
@@ -106,5 +116,24 @@ mod tests {
         for bad in [&[1, 2][..], &[1, 2, 1], &[1, 2, 2], &[1, 1, 0]] {
             assert!(!HapticOp::OneShot.accepts_words(1, bad));
         }
+    }
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+#[ignore = "requires the public thumb 1.12 release"]
+fn full_thumb_haptic_imports_are_resolved_without_starting_the_app() {
+    extern crate std;
+    let bytes = std::fs::read(std::env::var_os("ORBITA_THUMB_APK").unwrap()).unwrap();
+    assert_eq!(bytes.len(), 24993);
+    let report = crate::AndroidApi::inspect(&bytes).unwrap();
+    for method in [
+        "Landroid/os/VibrationEffect;->createPredefined(I)Landroid/os/VibrationEffect;",
+        "Landroid/os/VibrationEffect;->createOneShot(JI)Landroid/os/VibrationEffect;",
+        "Landroid/os/Vibrator;->hasVibrator()Z",
+        "Landroid/os/Vibrator;->vibrate(J)V",
+        "Landroid/os/Vibrator;->vibrate(Landroid/os/VibrationEffect;)V",
+    ] {
+        assert_eq!(report.methods.get(method), Some(&true), "{method}");
     }
 }

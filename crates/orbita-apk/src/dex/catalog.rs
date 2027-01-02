@@ -91,8 +91,8 @@ pub(super) fn resolve(owner: &str, own: bool, name: &str, p: &Proto) -> Option<T
         (APP, "loadLabel", "(Landroid/content/pm/PackageManager;)Ljava/lang/CharSequence;") => {
             LoadLabel
         }
-        (LIST, "size", "()I") => Size,
-        (LIST, "get", "(I)Ljava/lang/Object;") => At,
+        (LIST, "size", "()I") if p.count == 0 => Size,
+        (LIST, "get", "(I)Ljava/lang/Object;") if p.count == 1 => At,
         _ => return None,
     };
     Some(Target {

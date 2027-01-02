@@ -55,10 +55,12 @@ sensors light auto
 ui sensors rotation lock
 sensors proximity on
 sensors haptics off
+sensors idle on
 ```
 
 Обратные действия — `sensors light manual`, `sensors rotation auto`,
-`sensors proximity off`, `sensors haptics on`. В статусе `haptics` обозначает настройку
+`sensors proximity off`, `sensors haptics on`, `sensors idle off`.
+На телефоне `idle on` включает [затемнение после 90 секунд без ввода](apk-window.md#focus-events). В статусе `haptics` обозначает настройку
 пользователя, `vibrator` — наличие [устройства виброотклика](apk-haptics.md).
 Автоповорот поддерживают приложения на виртуальном
 телефоне. `ui monitor edit`, `ui monitor reload` и `ui monitor reset`

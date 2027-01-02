@@ -388,6 +388,32 @@ pub(crate) fn decode(raw: &[u8]) -> Option<Tile> {
     android(raw, None)
 }
 
+pub(crate) fn android_package(package: &orbita_apk::Package) -> Option<Tile> {
+    android_artwork(package.icon(), package.vector_icon(), package.icon_background())
+}
+
+pub(crate) fn android_artwork(
+    png: Option<&[u8]>,
+    vector: Option<&[u8]>,
+    background: Option<u32>,
+) -> Option<Tile> {
+    use crate::gfx::bitmap::svg;
+    match (png, vector, background) {
+        (Some(png), None, color) => android(png, color),
+        (None, Some(data), None) if data.len() <= 16 * 1024 => {
+            // Rasterize once per reviewed or installed snapshot. The same
+            // immutable pixels feed the launcher, dock and notifications.
+            let image = svg::render(data, svg::Options {
+                size: Some((96, 96)),
+                pixels: 96 * 96,
+                ..Default::default()
+            })?;
+            Some(((crc32(data) ^ 0x5645_4354) as usize, Arc::new(image)))
+        }
+        _ => None,
+    }
+}
+
 pub(crate) fn android(raw: &[u8], background: Option<u32>) -> Option<Tile> {
     if raw.len() > MAX_BYTES || !raw.starts_with(b"\x89PNG\r\n\x1a\n") {
         return None;

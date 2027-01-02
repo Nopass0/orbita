@@ -24,6 +24,11 @@
 
 [![Панель сети браузера Orbita](docs/media/orbita-dec30-bytes.webp)](docs/screenshots.md#dec30-v8)
 
+[LightMeter 1.0](docs/apk-lightmeter.md) читает освещённость, [YouTube Link Copier](docs/apk-share.md#link-copier) возвращает
+ссылку редактору. Оба исходных APK исполняются в Orbita Phone через нативные обработчики Rust.
+
+<a href="docs/screenshots.md#jan02-70-lightmeter"><img src="docs/media/orbita-jan02-70-lightmeter-bright.webp" width="200" alt="Измеритель света"></a> <a href="docs/screenshots.md#jan02-70-share"><img src="docs/media/orbita-jan02-70-link-reply.webp" width="200" alt="Ответ Android-приложения в Orbita"></a>
+
 [Уведомления, датчики, часы и коллекции в подписанных APK](docs/screenshots.md#jan02-70-apk)
 проверены на двух архитектурах. Нажатие на уведомление открывает экран заказа в приложении.
 

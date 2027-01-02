@@ -25,6 +25,8 @@ mod numbers;
 pub use archives::{APK_MIME, ExternalIntent};
 mod bitmap;
 mod bytes;
+mod chars;
+mod decimal;
 mod collections;
 pub use bitmap::MediaBitmap;
 mod catalog;
@@ -38,6 +40,7 @@ pub use display::Viewport;
 mod documents;
 mod download;
 pub use download::Download;
+mod regex;
 pub(crate) mod notifications;
 pub use notifications::{NotificationAction, NotificationChange, NotificationKey};
 mod drops;
@@ -46,7 +49,7 @@ mod factory;
 mod frame;
 pub use frame::FrameLayout;
 mod sensors;
-pub use sensors::{SensorSample, SensorSource};
+pub use sensors::{SensorChannels, SensorKind, SensorSample, SensorSource};
 pub(crate) mod haptics;
 pub use haptics::{Vibration, Vibrator};
 pub(crate) mod files;
@@ -54,6 +57,7 @@ mod input;
 mod instances;
 mod intents;
 mod java;
+mod java_uri;
 pub use intents::{BrowserReply, BrowserRoute, ShareText};
 mod keys;
 pub use keys::{KeyCode, KeyEvent, MAX_KEY_EVENTS};
@@ -61,6 +65,7 @@ mod layout;
 mod list;
 mod listeners;
 mod logging;
+mod lifecycle;
 mod looper;
 mod meter;
 #[cfg(any(
@@ -111,6 +116,8 @@ pub enum Widget {
     WebView,
     /// An ImageView displaying only a confirmed system camera thumbnail.
     ImageView,
+    /// A passive, XML-only View sharing unused vertical space.
+    Spacer,
     /// An Android TextView.
     Text,
     /// A plain, single-line Android EditText.
@@ -157,6 +164,8 @@ pub struct View {
     pub checked: bool,
     /// Explicit Android text size in scaled pixels when provided.
     pub text_sp: Option<f32>,
+    /// Explicit Android textStyle, if supplied by the layout.
+    pub bold: Option<bool>,
     /// Bounded ImageView height in density-independent pixels.
     pub image_height: u16,
     /// Distance between consecutive baselines, in multiples of the line height.
@@ -323,7 +332,7 @@ impl Activity {
         allow_handoff: bool,
     ) -> Result<()> {
         self.state.vibration = None;
-        if self.closed || self.notification_request().is_some() || self.state.camera.pending.is_some() || self.state.media.is_some() {
+        if !self.resumed() || self.notification_request().is_some() || self.state.camera.pending.is_some() || self.state.media.is_some() {
             return Err(Bad);
         }
         let view = self.views.get(index).filter(|v| v.interactive).ok_or(Bad)?;
@@ -508,6 +517,7 @@ enum Value {
     Time(crate::dex::TimeKind, u8),
     Typed(u8),
     Configuration,
+    Window,
     Locale,
     PackageName,
     PackageManager,
@@ -521,6 +531,7 @@ enum Value {
     Styled(u8),
     ColorSpan(u8),
     Uri(u8),
+    JavaUri(u8),
     Document(documents::Folder),
     ArchiveUri,
     ArchivePath,
@@ -540,6 +551,7 @@ enum Value {
     String(u16),
     Number(i32),
     Integer(i32),
+    Real(u8),
     Platform(&'static str),
     Array(u8),
     StringArray(u8),
@@ -548,10 +560,13 @@ enum Value {
     // or a handle to the package's immutable resource table.
     ResourceArray(u8),
     Bytes(u8),
+    Chars(u8),
     IntArray(u8),
     NewString(u8),
     Buffer(u8),
     Utf8,
+    RootLocale,
+    UsLocale,
     Adapter(u8),
     Strings(u8),
     Store(u8),
@@ -562,6 +577,8 @@ enum Value {
     DownloadRequest,
     NotificationClass,
     NotificationManager,
+    Pattern(u8),
+    Matcher(u8),
     Notification(u8),
     NoticeNames,
     Private(u8),
@@ -577,7 +594,7 @@ enum Value {
     BatteryManager,
     SensorClass,
     SensorManager,
-    Sensor(sensors::Kind),
+    Sensor(SensorKind),
     SensorEvent,
     SensorValues,
     HapticClass(crate::dex::HapticKind),
@@ -620,8 +637,12 @@ impl Value {
             return owner == expected;
         }
         if let (Self::Group(owner, _), Field::Group(expected)) = (self, kind) {
-            use crate::dex::GroupKind::{HashMap, LinkedHashMap};
-            return owner == expected || (owner == LinkedHashMap && expected == HashMap);
+            use crate::dex::GroupKind::{HashMap, HashSet, LinkedHashMap, LinkedHashSet};
+            return owner == expected
+                || matches!(
+                    (owner, expected),
+                    (LinkedHashMap, HashMap) | (LinkedHashSet, HashSet)
+                );
         }
         matches!(
             (self, kind),
@@ -630,7 +651,7 @@ impl Value {
                 | (Self::Sensor(_), Field::Sensor)
                 | (Self::ArchiveUri, Field::ArchiveUri)
                 | (Self::VibrationEffect(..), Field::VibrationEffect)
-                | (Self::Int(_), Field::Int)
+                | (Self::Int(_), Field::Int | Field::Float)
                 | (Self::This, Field::ClientOwner)
                 | (Self::Object(_), Field::View)
                 | (Self::Store(_), Field::Preferences)
@@ -685,6 +706,7 @@ struct Object {
     centered: bool,
     right_aligned: bool,
     size: Option<f32>,
+    bold: Option<bool>,
     image_height: u16,
     spacing: f32,
     color: Option<u32>,
@@ -723,6 +745,7 @@ impl Object {
             centered: kind == Node::Button,
             right_aligned: false,
             size: None,
+            bold: None,
             image_height: 192,
             spacing: 1.,
             color: None,
@@ -737,6 +760,7 @@ struct State {
     provider: Option<factory::ProviderPhase>,
     clocks: civil::Clocks,
     groups: collections::Groups,
+    regex: regex::Patterns,
     instances: Vec<instances::Instance>,
     listener_owner: Option<Arc<()>>,
     shared_tasks: Vec<Arc<listeners::Bound>>,
@@ -776,6 +800,8 @@ struct State {
     application_creating: bool,
     attached: bool,
     created: bool,
+    resumed: bool,
+    keep_screen_on: bool,
 }
 
 struct Budget {
@@ -789,11 +815,16 @@ struct Budget {
     reservation: Option<Arc<()>>,
     clocks: u64,
     groups: [bool; collections::SLOTS],
+    regex: regex::Event,
     iteration: collections::Iteration,
     steps: usize,
     text_bytes: usize,
+    boxed_numbers: Vec<decimal::Boxed>,
     arrays: Vec<Vec<Value>>,
     bytes: Vec<Vec<u8>>,
+    chars: Vec<Vec<u16>>,
+    reusable: Option<Value>,
+    dispatching: bool,
     int_arrays: Vec<Vec<i32>>,
     buffers: Vec<Option<Vec<u8>>>,
     strings: u8,
@@ -804,6 +835,7 @@ struct Budget {
     watching: bool,
     gesture: bool,
     configuration: Option<bool>,
+    phase: Option<(crate::dex::Phase, bool)>,
     sensor: Option<sensors::Event>,
     typed: Vec<Option<i32>>,
     filters: power::Filters,
@@ -818,6 +850,7 @@ struct Budget {
     // the queued lifecycle. No handle survives into a later event.
     fragment_arguments: Option<u8>,
     uris: Vec<Arc<str>>,
+    java_uris: java_uri::Handles,
     builders: Vec<Option<Vec<u16>>>,
     transfer: Option<drops::Grant>,
     selected: bool,
@@ -833,6 +866,7 @@ impl Budget {
         Ok(Self {
             clocks: state.clocks.mark(&state.fields)?,
             groups: state.groups.mark(&state.fields)?,
+            regex: state.regex.mark(&state.fields)?,
             iteration: Default::default(),
             #[cfg(any(
                 test,
@@ -844,8 +878,12 @@ impl Budget {
             reservation: None,
             steps: STEPS,
             text_bytes: 64 * 1024,
+            boxed_numbers: Vec::new(),
             arrays: Vec::new(),
             bytes: Vec::new(),
+            chars: Vec::new(),
+            reusable: None,
+            dispatching: false,
             int_arrays: Vec::new(),
             buffers: Vec::new(),
             strings: 0,
@@ -856,6 +894,7 @@ impl Budget {
             watching: false,
             gesture: false,
             configuration: None,
+            phase: None,
             sensor: None,
             typed: Vec::new(),
             filters: Default::default(),
@@ -868,6 +907,7 @@ impl Budget {
             bundles: Vec::new(),
             fragment_arguments: None,
             uris: Vec::new(),
+            java_uris: Default::default(),
             builders: Vec::new(),
             transfer: None,
             selected: false,
@@ -1045,6 +1085,7 @@ impl State {
                 let kind = match o.kind {
                     Node::Text if o.list_item.is_some() => self.row_kind(object)?,
                     Node::Text => Widget::Text,
+                    Node::Spacer => Widget::Spacer,
                     Node::Edit | Node::Auto => Widget::Edit,
                     Node::Web => Widget::WebView,
                     Node::Image => Widget::ImageView,
@@ -1105,6 +1146,7 @@ impl State {
                     meter: o.kind.meter().then_some((o.meter.value, o.meter.maximum)),
                     ems: o.ems,
                     text_sp: o.size,
+                    bold: o.bold,
                     image_height: o.image_height,
                     spacing: o.spacing,
                     color: o.color,
@@ -1186,6 +1228,8 @@ impl State {
                 o.text = Value::Resource(labels[usize::from(o.checked)]);
             }
             o.size = item.size;
+            o.bold = item.bold;
+            o.weight = item.weight;
             o.image_height = item.image_height;
             o.spacing = item.spacing;
             o.color = item.color;
@@ -1589,7 +1633,7 @@ impl State {
                         if !size.is_finite() {
                             return Err(Bad);
                         }
-                        o.size = Some(size.clamp(10., 42.));
+                        o.size = Some(kind.label_size(size));
                     }
                     _ => return Err(Bad),
                 }
@@ -1610,6 +1654,21 @@ impl State {
     }
 
     fn run(&mut self, p: &Program, first: Frame, budget: &mut Budget) -> Result<Option<Value>> {
+        // A nested system callback shares its budget with a suspended
+        // stack whose roots are unavailable here. Never recycle across it.
+        let nested = core::mem::replace(&mut budget.dispatching, true);
+        let result = self.run_stack(p, first, budget, !nested);
+        budget.dispatching = nested;
+        result
+    }
+
+    fn run_stack(
+        &mut self,
+        p: &Program,
+        first: Frame,
+        budget: &mut Budget,
+        outermost: bool,
+    ) -> Result<Option<Value>> {
         #[cfg(test)]
         if budget.reservation.is_none() {
             budget.reservation = Some(p.image.as_ref().ok_or(Bad)?.test_reserve()?);
@@ -1617,7 +1676,7 @@ impl State {
         let mut stack = vec![first];
         let mut monitor = collections::Monitor::default();
         while budget.steps > 0 {
-            let frame = stack.last_mut().ok_or(Bad)?;
+            let (frame, callers) = stack.split_last_mut().ok_or(Bad)?;
             let method = p.methods[frame.method].as_ref().ok_or(Bad)?;
             #[cfg(any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64")))]
             {
@@ -1638,6 +1697,7 @@ impl State {
             }
             let op = *method.ops.get(frame.ip).ok_or(Bad)?;
             frame.ip += 1;
+            budget.prepare_primitive(op, frame, callers, outermost);
             let previous = frame.result.take();
             match op {
                 // In a kernel build these instructions have no service
@@ -1744,6 +1804,7 @@ impl State {
                         Value::PermissionNames | Value::NoticeNames | Value::GrantResults(_) => 1,
                         Value::SensorValues => budget.sensor.ok_or(Bad)?.len(),
                         Value::Bytes(i) => budget.bytes(i)?.len(),
+                        Value::Chars(i) => budget.chars(i)?.len(),
                         Value::IntArray(i) => budget.int_array(i)?.len(),
                         Value::Ints(i) => self.ints(frame, i)?.len(),
                         Value::Directory(i) => {
@@ -1792,6 +1853,7 @@ impl State {
                         return Err(Bad);
                     }
                 }
+                Op::NewJavaUri(dst) => frame.put(dst, budget.java_uris.allocate()?),
                 Op::NewChannel(dst) => frame.put(dst, budget.notices.channel()?),
                 Op::NewNotificationBuilder(dst) => frame.put(dst, budget.notices.builder()?),
                 Op::NewPrivate(dst, kind) => frame.put(dst, budget.files.allocate(kind)?),
@@ -1914,6 +1976,23 @@ impl State {
                 Op::NewLayout(dst) => frame.put(dst, budget.allocate_layout()?),
                 Op::NewAdapter(dst) => frame.put(dst, budget.allocate_adapter()?),
                 Op::StaticArray(dst, key) => frame.put(dst, Value::Strings(key)),
+                Op::Constant { store, field, register } => {
+                    use crate::dex::{Constant, GroupKind};
+                    let index = usize::from(field);
+                    let current = *self.fields.get(index).ok_or(Bad)?;
+                    let value = if store {
+                        if current != Value::Int(0) { return Err(Bad); }
+                        frame.get(register)?
+                    } else { current };
+                    match (p.fields.get(index), value) {
+                        (Some(Field::Constant(Constant::Pattern)), Value::Pattern(id)) =>
+                            self.regex.ready(id)?,
+                        (Some(Field::Constant(Constant::Set)), Value::Group(GroupKind::HashSet, id)) =>
+                            self.groups.ready(GroupKind::HashSet, id)?,
+                        _ => return Err(Bad),
+                    }
+                    if store { self.fields[index] = value; } else { frame.put(register, value); }
+                }
                 Op::SettingsField { .. } => {
                     if let Some(first) = self.numbers.settings_field(p, frame)? {
                         if stack.len() >= FRAMES {
@@ -1966,11 +2045,22 @@ impl State {
                     frame.put(dst, value);
                 }
                 Op::Utf8(dst) => frame.put(dst, Value::Utf8),
+                Op::RootLocale(dst) => frame.put(dst, Value::RootLocale),
+                Op::UsLocale(dst) => frame.put(dst, Value::UsLocale),
+                Op::Decimal(op) => frame.decimal_op(op)?,
                 Op::NewString(dst) => frame.put(dst, budget.new_string()?),
                 Op::NewBuffer(dst) => frame.put(dst, budget.new_buffer()?),
                 Op::NewGroup(dst, kind) => frame.put(dst, self.groups.allocate(kind, budget)?),
-                Op::MapCast(reg) => {
-                    if !frame.get(reg)?.matches(Field::Group(crate::dex::GroupKind::HashMap)) {
+                Op::StringArrayCast(reg) => {
+                    if !matches!(
+                        frame.get(reg)?,
+                        Value::Int(0) | Value::StringArray(_) | Value::ResourceArray(_) | Value::Strings(_)
+                    ) {
+                        return Err(Bad);
+                    }
+                }
+                Op::GroupCast(reg, kind) => {
+                    if !frame.get(reg)?.matches(Field::Group(kind)) {
                         return Err(Bad);
                     }
                 }
@@ -1993,6 +2083,13 @@ impl State {
                     if !frame.get(reg)?.matches(Field::String) {
                         return Err(Bad);
                     }
+                }
+                Op::NewChars(dst, count) => frame.put(dst, budget.new_chars(frame.get(count)?)?),
+                Op::GetChar(dst, array, index) => {
+                    frame.put(dst, budget.get_char(frame.get(array)?, frame.get(index)?)?);
+                }
+                Op::PutChar(value, array, index) => {
+                    budget.put_char(frame.get(array)?, frame.get(index)?, frame.get(value)?)?;
                 }
                 Op::NewBytes(dst, count) => frame.put(dst, budget.new_bytes(frame.get(count)?)?),
                 Op::GetByte(dst, array, index) => {
@@ -2225,6 +2322,7 @@ impl State {
                         Call::Civil(op) => op.pairs(),
                         Call::LongString => 1,
                         Call::Haptic(op) => op.pairs(),
+                        Call::Decimal(op) => op.pairs(),
                         Call::Looper(op) => op.pairs(),
                         Call::Strings(crate::dex::StringOp::AppendLong) => 0b10,
                         _ => 0,
@@ -2265,6 +2363,7 @@ impl State {
                     {
                         params[0] = budget.styles.plain(index)?;
                     }
+                    budget.check_phase(target)?;
                     if budget.watching
                         && matches!(
                             target,
@@ -2482,6 +2581,14 @@ impl State {
                             frame.result = Some(self.catalog_call(p, op, params, budget)?);
                             None
                         }
+                        Call::BasePhase(phase) => {
+                            budget.super_phase(self.screen.phases[phase as usize], frame.method, phase, params)?;
+                            None
+                        }
+                        Call::Window(op) => {
+                            frame.result = self.window(op, params)?;
+                            None
+                        }
                         Call::BaseConfiguration => {
                             if !matches!(params, [Value::This, Value::Configuration])
                                 || budget.configuration != Some(false)
@@ -2495,12 +2602,40 @@ impl State {
                             frame.result = self.span_call(p, op, params, budget)?;
                             None
                         }
+                        Call::JavaUri(op) => {
+                            frame.result = match self.java_uri_call(p, op, params, budget) {
+                                Ok(result) => result,
+                                Err(java_uri::Failure::Syntax) if method.guard.is_some_and(|g|
+                                    g.catches(frame.ip - 1, crate::dex::Fault::UriSyntax)) => {
+                                    let handler = usize::from(method.guard.ok_or(Bad)?.handler);
+                                    let tail = method.ops.get(handler..).ok_or(Bad)?;
+                                    frame.caught_exception = matches!(tail.first(), Some(Op::DiscardException(_)));
+                                    let tail = &tail[usize::from(frame.caught_exception)..];
+                                    if let [Op::Return(Some(register))] = tail
+                                        && frame.get(*register)? != Value::Int(0) {
+                                        return Err(Bad);
+                                    }
+                                    frame.ip = handler;
+                                    None
+                                }
+                                Err(other) => return Err(other.uncaught()),
+                            };
+                            None
+                        }
+                        Call::Regex(op) => {
+                            frame.result = Some(self.regex_call(p, op, params, budget)?);
+                            None
+                        }
                         Call::Notification(op) => {
                             frame.result = self.notification_call(p, op, params, budget)?;
                             None
                         }
                         Call::Download(op) => {
                             frame.result = self.download_call(p, op, params, budget)?;
+                            None
+                        }
+                        Call::Character(op) => {
+                            frame.result = self.char_call(p, op, params, budget, frame)?;
                             None
                         }
                         Call::Bytes(op) => {
@@ -2547,6 +2682,10 @@ impl State {
                                 budget.time(source, matches!(target, Call::Millis(_)), params)?;
                             self.numbers.sample_clock(p, frame, sample)?;
                             frame.result = Some(sample);
+                            None
+                        }
+                        Call::Decimal(op) => {
+                            frame.result = Some(self.decimal_call(p, op, params, budget)?);
                             None
                         }
                         Call::Sensor(op) => {
@@ -2729,7 +2868,16 @@ impl State {
                         if stack.len() >= FRAMES {
                             return Err(Error::Budget);
                         }
+                        let method = next.method;
                         stack.push(next);
+                        if let Some(&(init, marker)) = p.data_initializers.get(&method)
+                            && *self.fields.get(usize::from(marker)).ok_or(Bad)? == Value::Int(0)
+                        {
+                            if stack.len() >= FRAMES {
+                                return Err(Error::Budget);
+                            }
+                            stack.push(Frame::new(p, init, &[])?);
+                        }
                     }
                 }
                 Op::Return(_) | Op::WideReturn(_) => {

@@ -28,6 +28,22 @@ pub enum Vibration {
 }
 
 impl Vibration {
+    // Orbita's one-shot driver offers duration and optional amplitude only.
+    // Provide native fallbacks for the three Android single-click presets.
+    fn predefined(id: i32) -> Result<Self> {
+        let (ms, amplitude) = match id {
+            0 => (20, 160),                    // EFFECT_CLICK
+            2 => (12, 90),                     // EFFECT_TICK
+            5 => (32, 230),                    // EFFECT_HEAVY_CLICK
+            1 => return Err(Error::Framework), // No double-click scheduler.
+            _ => return Err(Bad),
+        };
+        Ok(Self::OneShot {
+            ms,
+            amplitude: Some(amplitude),
+        })
+    }
+
     fn pulse(duration: &[Value], amplitude: i32) -> Result<Self> {
         let ms = match wide::value(duration)? {
             n @ 1..=250 => n as u16,
@@ -58,22 +74,36 @@ impl Activity {
         self.state.vibration = None;
     }
 
-    /// Consume a committed foreground action exactly once. No action belongs
-    /// to a finished, obscured or suspended Activity.
-    pub fn take_vibration(&mut self) -> Option<Vibration> {
-        let action = self.state.vibration.take()?;
-        (!self.closed
+    /// The app declares VIBRATE, a motor exists and this screen can request a
+    /// pulse. System settings and focus are still enforced by the shell.
+    pub fn vibration_access(&self) -> bool {
+        !self.closed
+            && !self.state.intent.incoming_text
             && self.program.vibration_declared
             && self.program.vibrator.is_some()
             && self.camera_request().is_none()
             && self.notification_request().is_none()
             && self.media_request().is_none()
-            && self.web_request().is_none())
-        .then_some(action)
+            && self.web_request().is_none()
+    }
+
+    /// Consume a committed foreground action exactly once. No action belongs
+    /// to a finished, obscured or suspended Activity.
+    pub fn take_vibration(&mut self) -> Option<Vibration> {
+        self.state
+            .vibration
+            .take()
+            .filter(|_| self.vibration_access())
     }
 }
 
 impl State {
+    fn effect(&mut self, pulse: Vibration) -> Result<Option<Value>> {
+        // Equal parameters still produce distinct Java object references.
+        self.effect_serial = self.effect_serial.checked_add(1).ok_or(Error::Limit)?;
+        Ok(Some(Value::VibrationEffect(self.effect_serial, pulse)))
+    }
+
     pub(super) fn haptic_call(
         &mut self,
         p: &Program,
@@ -92,12 +122,9 @@ impl State {
                 return Ok(Some(Int(i32::from(p.vibrator.is_some_and(|v| v.variable)))));
             }
             (OneShot, [low, high, Int(amplitude)]) => {
-                let pulse = Vibration::pulse(&[*low, *high], *amplitude)?;
-                // Distinct Java objects never alias merely because they have
-                // equal durations and amplitudes.
-                self.effect_serial = self.effect_serial.checked_add(1).ok_or(Error::Limit)?;
-                return Ok(Some(Value::VibrationEffect(self.effect_serial, pulse)));
+                return self.effect(Vibration::pulse(&[*low, *high], *amplitude)?);
             }
+            (Predefined, [Int(id)]) => return self.effect(Vibration::predefined(*id)?),
             (Legacy, [Haptic(Motor), low, high]) => Vibration::pulse(&[*low, *high], -1)?,
             (
                 Play,
@@ -167,7 +194,9 @@ mod tests {
     #[test]
     fn undeclared_permission_fails_the_whole_event_and_never_submits() {
         let mut app = package(Some(true)).launch().unwrap();
+        assert!(app.vibration_access());
         app.program.vibration_declared = false;
+        assert!(!app.vibration_access());
         for button in [1, 2] {
             assert_eq!(app.click(button), Err(Error::Framework));
             assert!(app.take_vibration().is_none());
@@ -265,6 +294,59 @@ mod tests {
                 .haptic_call(&app.program, HapticOp::Present, &[Haptic(Motor)], &budget),
             Ok(Some(Int(0)))
         );
+    }
+
+    #[test]
+    fn predefined_effects_use_the_same_permission_gesture_and_motor_checks() {
+        use HapticOp::*;
+        let mut app = package(Some(true)).launch().unwrap();
+        let mut budget = Budget::new(&app.state).unwrap();
+        let p = &mut app.program;
+        let s = &mut app.state;
+        for (id, ms, strength) in [(0, 20, 160), (2, 12, 90), (5, 32, 230)] {
+            let effect = s
+                .haptic_call(p, Predefined, &[Int(id)], &budget)
+                .unwrap()
+                .unwrap();
+            let args = [Haptic(Motor), effect];
+            budget.gesture = false;
+            s.haptic_call(p, Play, &args, &budget).unwrap();
+            assert!(s.vibration.is_none());
+            budget.gesture = true;
+            p.vibration_declared = false;
+            assert_eq!(
+                s.haptic_call(p, Play, &args, &budget),
+                Err(Error::Framework)
+            );
+            assert!(s.vibration.is_none());
+            p.vibration_declared = true;
+            s.haptic_call(p, Play, &args, &budget).unwrap();
+            assert_eq!(
+                s.vibration.take(),
+                Some(Vibration::OneShot {
+                    ms,
+                    amplitude: Some(strength),
+                })
+            );
+        }
+        p.vibrator = None;
+        let click = s
+            .haptic_call(p, Predefined, &[Int(0)], &budget)
+            .unwrap()
+            .unwrap();
+        s.haptic_call(p, Play, &[Haptic(Motor), click], &budget)
+            .unwrap();
+        for invalid in [-1, 1, 3, 4, i32::MAX] {
+            assert!(
+                s.haptic_call(p, Predefined, &[Int(invalid)], &budget)
+                    .is_err()
+            );
+        }
+        assert!(
+            s.haptic_call(p, Predefined, &[Haptic(Motor)], &budget)
+                .is_err()
+        );
+        assert!(s.vibration.is_none());
     }
 
     #[test]

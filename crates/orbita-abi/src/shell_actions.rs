@@ -141,9 +141,9 @@ pub const DESKTOP_OPTIONS: [&str; 7] = [
 ];
 
 /// Groups of display preferences. The actual output information is mandatory.
-pub const DISPLAY_OPTIONS: [&str; 10] = [
+pub const DISPLAY_OPTIONS: [&str; 11] = [
     "battery", "monitor", "frequency", "night-light", "scale", "brightness",
-    "adaptive", "auto-rotate", "sensors", "haptics",
+    "adaptive", "auto-rotate", "sensors", "haptics", "idle-dim",
 ];
 
 /// Sections available on the network settings page.

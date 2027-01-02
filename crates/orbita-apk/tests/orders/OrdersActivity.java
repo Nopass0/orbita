@@ -33,16 +33,20 @@ public final class OrdersActivity extends Activity {
         ArrayList<Integer> requested = new ArrayList<>(orders.values());
         orders.clear();
         queue.clear();
+        // Reserve index 0 for the completed-order counter.
+        queue.add(0);
         queue.addAll(requested);
         showCount();
     }
 
     public void advance(View button) {
-        ListIterator<Integer> cursor = queue.listIterator(queue.size());
+        List<Integer> pending = queue.subList(1, queue.size());
+        ListIterator<Integer> cursor = pending.listIterator(pending.size());
         while (cursor.hasPrevious()) {
             int steps = cursor.previous();
             if (steps == 1) {
                 cursor.remove();
+                queue.set(0, queue.get(0) + 1);
             } else {
                 cursor.set(steps - 1);
             }
@@ -51,13 +55,14 @@ public final class OrdersActivity extends Activity {
     }
 
     public void clear(View button) {
-        Collection<Integer> pending = new ArrayList<>(queue);
-        queue.removeAll(pending);
+        List<Integer> pending = queue.subList(1, queue.size());
+        Collection<Integer> cancelled = new ArrayList<>(pending);
+        pending.removeAll(cancelled);
         showCount();
     }
 
     private void showCount() {
-        Object[] steps = queue.toArray(new Object[0]);
+        Object[] steps = queue.subList(1, queue.size()).toArray(new Object[0]);
         int total = 0;
         for (Object value : steps) {
             total += (Integer) value;

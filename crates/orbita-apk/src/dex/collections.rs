@@ -1,8 +1,12 @@
 //! Exact signatures of the mutable, Activity-owned Java collections.
 //! PackageManager's read-only list keeps its separate get/size resolver.
 use super::*;
+#[cfg(test)]
+mod arrays;
 mod bulk;
 mod iteration;
+mod lists;
+pub(crate) use lists::ListOp;
 mod maps;
 pub(crate) use bulk::BulkOp;
 use iteration::COLLECTION;
@@ -13,6 +17,7 @@ pub(crate) use maps::MapOp;
 pub(super) const ARRAY: &str = "Ljava/util/ArrayList;";
 pub(super) const LIST: &str = "Ljava/util/List;";
 pub(super) const HASH_SET: &str = "Ljava/util/HashSet;";
+pub(super) const LINKED_SET: &str = "Ljava/util/LinkedHashSet;";
 pub(super) const SET: &str = "Ljava/util/Set;";
 pub(super) const LINKED_MAP: &str = "Ljava/util/LinkedHashMap;";
 pub(super) const HASH_MAP: &str = "Ljava/util/HashMap;";
@@ -108,8 +113,10 @@ impl ScalarOp {
 pub(crate) enum GroupKind {
     List,
     FixedList,
+    SubList,
     LinkedHashMap,
     HashSet,
+    LinkedHashSet,
     HashMap,
     Atomic,
     Scalar(ScalarKind),
@@ -129,35 +136,28 @@ pub(crate) enum SetOp {
 pub(crate) enum GroupOp {
     New,
     NewSet,
-    CopySet,
+    NewLinkedSet,
+    SizedSet(GroupKind),
+    CopySet(GroupKind),
     AsList,
     LinkedMap(MapOp),
     SetVirtual(SetOp),
+    LinkedSet(SetOp),
     SetInterface(SetOp),
     MapVirtual(MapOp),
     MapInterface(MapOp),
     Begin(IterSource),
     Iterator(IterOp),
     ListBegin(IterSource, bool),
+    SubList(IterSource),
     ListIterator(IterOp),
     Bulk(IterSource, BulkOp),
     Entry(EntryOp),
     Collection(SetOp),
     Capacity,
     Copy,
-    Add,
-    Insert,
-    Size,
-    At,
-    Set,
-    Empty,
-    Clear,
-    Ensure,
-    Contains,
-    Find,
-    Last,
-    Remove,
-    RemoveAt,
+    ListVirtual(ListOp),
+    ListInterface(ListOp),
     NewRef,
     Read,
     Write,
@@ -167,49 +167,62 @@ pub(crate) enum GroupOp {
 }
 
 impl GroupOp {
-    pub(super) fn object_result(self) -> Option<bool> {
-        Some(match self {
+    pub(super) fn object_result(self) -> bool {
+        match self {
             Self::MapVirtual(op) | Self::LinkedMap(op) | Self::MapInterface(op) => {
                 op.object_result()
             }
-            Self::AsList | Self::Begin(_) | Self::ListBegin(..) => true,
+            Self::AsList | Self::SubList(_) | Self::Begin(_) | Self::ListBegin(..) => true,
             Self::Bulk(_, op) => matches!(op, BulkOp::Array | BulkOp::ArrayInto),
-            Self::Collection(_) => false,
+            Self::ListVirtual(op) | Self::ListInterface(op) => {
+                matches!(op, ListOp::At | ListOp::Set | ListOp::RemoveAt)
+            }
+            Self::Read | Self::Swap => true,
             Self::Iterator(op) | Self::ListIterator(op) => {
                 matches!(op, IterOp::Next | IterOp::Previous)
             }
             Self::Entry(op) => matches!(op, EntryOp::Key | EntryOp::Value | EntryOp::SetValue),
-            _ => return None,
-        })
+            _ => false,
+        }
     }
 
     pub(super) fn accepts_invoke(self, code: u8) -> bool {
         match self {
             Self::New
             | Self::NewSet
-            | Self::CopySet
+            | Self::NewLinkedSet
+            | Self::SizedSet(_)
+            | Self::CopySet(_)
             | Self::Capacity
             | Self::Copy
             | Self::NewRef
             | Self::Scalar(_, ScalarOp::Init) => {
                 matches!(code, 0x70 | 0x76)
             }
-            Self::Scalar(..) | Self::SetVirtual(_) => matches!(code, 0x6e | 0x74),
+            Self::Scalar(..)
+            | Self::SetVirtual(_)
+            | Self::LinkedSet(_)
+            | Self::ListVirtual(_)
+            | Self::Read
+            | Self::Write
+            | Self::Swap
+            | Self::Compare => matches!(code, 0x6e | 0x74),
             Self::MapVirtual(op) | Self::LinkedMap(op) if op.constructor() => {
                 matches!(code, 0x70 | 0x76)
             }
             Self::AsList => matches!(code, 0x71 | 0x77),
             Self::MapVirtual(_) | Self::LinkedMap(_) => matches!(code, 0x6e | 0x74),
-            Self::Begin(source) | Self::ListBegin(source, _) | Self::Bulk(source, _) => {
-                source.accepts(code)
-            }
-            Self::SetInterface(_)
+            Self::SubList(source)
+            | Self::Begin(source)
+            | Self::ListBegin(source, _)
+            | Self::Bulk(source, _) => source.accepts(code),
+            Self::ListInterface(_)
+            | Self::SetInterface(_)
             | Self::MapInterface(_)
             | Self::ListIterator(_)
             | Self::Iterator(_)
             | Self::Entry(_)
             | Self::Collection(_) => matches!(code, 0x72 | 0x78),
-            _ => !matches!(code, 0x70 | 0x76),
         }
     }
 }
@@ -217,12 +230,15 @@ impl GroupOp {
 pub(super) fn resolve(owner: &str, name: &str, p: &Proto) -> Option<Target> {
     use GroupOp::*;
     let op = match (owner, name, p.descriptor.as_str()) {
+        (ARRAY | LIST, "subList", "(II)Ljava/util/List;") if p.count == 2 => {
+            SubList(IterSource::of(owner)?)
+        }
         (_, "iterator" | "listIterator", _)
         | (iteration::ITERATOR | iteration::LIST_ITERATOR | ENTRY, _, _) => {
             iteration::resolve(owner, name, p)?
         }
         (
-            SET | HASH_SET | COLLECTION | ARRAY | LIST,
+            SET | HASH_SET | LINKED_SET | COLLECTION | ARRAY | LIST,
             "containsAll" | "addAll" | "removeAll" | "retainAll" | "equals" | "hashCode"
             | "toArray" | "trimToSize",
             _,
@@ -232,7 +248,20 @@ pub(super) fn resolve(owner: &str, name: &str, p: &Proto) -> Option<Target> {
         {
             AsList
         }
-        (HASH_SET, "<init>", "(Ljava/util/Collection;)V") if p.count == 1 => CopySet,
+        (HASH_SET | LINKED_SET, "<init>", _) => {
+            let kind = if owner == HASH_SET {
+                GroupKind::HashSet
+            } else {
+                GroupKind::LinkedHashSet
+            };
+            match (p.descriptor.as_str(), p.count) {
+                ("()V", 0) if owner == HASH_SET => NewSet,
+                ("()V", 0) => NewLinkedSet,
+                ("(I)V", 1) => SizedSet(kind),
+                ("(Ljava/util/Collection;)V", 1) => CopySet(kind),
+                _ => return None,
+            }
+        }
         (MAP | HASH_MAP | LINKED_MAP, name, _) => {
             let operation = MapOp::resolve(owner, name, p)?;
             match owner {
@@ -241,8 +270,7 @@ pub(super) fn resolve(owner: &str, name: &str, p: &Proto) -> Option<Target> {
                 _ => MapVirtual(operation),
             }
         }
-        (HASH_SET, "<init>", "()V") if p.count == 0 => NewSet,
-        (SET | HASH_SET | COLLECTION, name, signature) => {
+        (SET | HASH_SET | LINKED_SET | COLLECTION, name, signature) => {
             let operation = match (name, signature, p.count) {
                 ("add", "(Ljava/lang/Object;)Z", 1) => SetOp::Add,
                 ("contains", "(Ljava/lang/Object;)Z", 1) => SetOp::Contains,
@@ -254,26 +282,12 @@ pub(super) fn resolve(owner: &str, name: &str, p: &Proto) -> Option<Target> {
             };
             match owner {
                 SET => SetInterface(operation),
+                LINKED_SET => LinkedSet(operation),
                 COLLECTION => Collection(operation),
                 _ => SetVirtual(operation),
             }
         }
-        (ARRAY, "<init>", "()V") => New,
-        (ARRAY, "<init>", "(I)V") => Capacity,
-        (ARRAY, "<init>", "(Ljava/util/Collection;)V") => Copy,
-        (ARRAY, "ensureCapacity", "(I)V") => Ensure,
-        (ARRAY, "size", "()I") => Size,
-        (ARRAY, "get", "(I)Ljava/lang/Object;") => At,
-        (ARRAY | LIST, "add", "(Ljava/lang/Object;)Z") => Add,
-        (ARRAY | LIST, "add", "(ILjava/lang/Object;)V") => Insert,
-        (ARRAY | LIST, "isEmpty", "()Z") => Empty,
-        (ARRAY | LIST, "clear", "()V") => Clear,
-        (ARRAY | LIST, "contains", "(Ljava/lang/Object;)Z") => Contains,
-        (ARRAY | LIST, "indexOf", "(Ljava/lang/Object;)I") => Find,
-        (ARRAY | LIST, "lastIndexOf", "(Ljava/lang/Object;)I") => Last,
-        (ARRAY | LIST, "remove", "(Ljava/lang/Object;)Z") => Remove,
-        (ARRAY | LIST, "remove", "(I)Ljava/lang/Object;") => RemoveAt,
-        (ARRAY | LIST, "set", "(ILjava/lang/Object;)Ljava/lang/Object;") => Set,
+        (ARRAY | LIST, _, _) => lists::resolve(owner, name, p)?,
         (ATOMIC, "<init>", "()V" | "(Ljava/lang/Object;)V") => NewRef,
         (ATOMIC, "get", "()Ljava/lang/Object;") => Read,
         (ATOMIC, "set" | "lazySet", "(Ljava/lang/Object;)V") => Write,
@@ -428,7 +442,7 @@ mod set_tests {
 
     #[test]
     fn signed_members_set_methods_require_exact_owners_and_call_forms() {
-        for owner in [SET, HASH_SET] {
+        for owner in [SET, HASH_SET, LINKED_SET] {
             for (name, desc, count) in [
                 ("add", "(Ljava/lang/Object;)Z", 1),
                 ("contains", "(Ljava/lang/Object;)Z", 1),
@@ -437,6 +451,8 @@ mod set_tests {
                 ("isEmpty", "()Z", 0),
                 ("clear", "()V", 0),
                 ("<init>", "()V", 0),
+                ("<init>", "(I)V", 1),
+                ("<init>", "(Ljava/util/Collection;)V", 1),
             ] {
                 let p = Proto {
                     descriptor: desc.into(),

@@ -228,6 +228,13 @@ impl VideoApp {
         self.edges
     }
 
+    /// A moving picture can inhibit passive dimming on a phone.
+    pub(crate) fn keeps_screen_on(&self) -> bool {
+        self.player.as_ref().is_ok_and(|p| {
+            p.playing && !p.suspended && p.movie.audio_only.is_none() && !self.demo
+        })
+    }
+
     /// Active user-opened local playback. The built-in demo and tracks
     /// without supported audio do not own a notification-center widget.
     pub(crate) fn playing_item(&self) -> Option<(&str, bool)> {

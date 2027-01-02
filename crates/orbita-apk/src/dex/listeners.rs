@@ -139,6 +139,7 @@ impl Definition {
         Ok(Listener {
             kind: self.kind,
             click: self.click.ok_or(Bad)?,
+            direct: None,
             class_init: self.class_init(),
             captures,
         })

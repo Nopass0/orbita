@@ -169,6 +169,8 @@ fn main() {
         _ if action.starts_with("seed-external-apk=") || action.starts_with("seed-commons-apk=")
             || action.starts_with("seed-telegram-x=") || action.starts_with("seed-toast-apk=")
             || action.starts_with("seed-sview-apk=") || action.starts_with("seed-copytext-apk=")
+            || action.starts_with("seed-linkcopier-apk=")
+            || action.starts_with("seed-lightmeter-apk=")
             || action.starts_with("seed-android-prologue=") => {
             // Verified by the pinned release fixtures. Copy only onto a new
             // disposable volume. No APK code runs on the host.
@@ -177,6 +179,12 @@ fn main() {
             let receiver = if action.starts_with("seed-sview-apk=") {
                 Some(("/home/user/Загрузки/sViewURL.apk", 20_814,
                       "a68501fd8a7fef120bc2b6dc122f0bb8eb7924679ed1b12a45b1547cf85b8950"))
+            } else if action.starts_with("seed-linkcopier-apk=") {
+                Some(("/home/user/Загрузки/LinkCopier.apk", 45_927,
+                      "8d753e31c6b6327e65b23f4745c9b983bf4471b6eb7147c8a8d23a4d06b7cb87"))
+            } else if action.starts_with("seed-lightmeter-apk=") {
+                Some(("/home/user/Загрузки/LightMeter.apk", 12_433,
+                      "e3702ab5024b71df6df279dfae99c2ac174a6b771f35684c6f1c215ed5f05861"))
             } else if action.starts_with("seed-copytext-apk=") {
                 Some(("/home/user/Загрузки/CopyText.apk", 10_128,
                       "6c17dc2eb92878710c265912429c0eec38cba0e45d3e06375cdfc95fbd3b41c8"))
@@ -519,6 +527,7 @@ fn main() {
         | "seed-android-launchcount" | "seed-android-sessionowner" | "seed-android-typenames"
         | "seed-android-ballot" | "seed-android-stock" | "seed-android-haptics" | "seed-android-notices"
         | "seed-android-sensors"
+        | "seed-android-conditions"
         | "seed-android-pending"
         | "seed-android-pocket" | "seed-android-selfapk"
         | "seed-android-notebook" | "seed-android-readingmode" | "seed-android-mainqueue" | "seed-android-sharedqueue"
@@ -543,6 +552,8 @@ fn main() {
                 ("/home/user/Загрузки/Ballot.apk", include_bytes!("../../orbita-apk/tests/ballot/Ballot.apk"))
             } else if action == "seed-android-stock" {
                 ("/home/user/Загрузки/Stock.apk", include_bytes!("../../orbita-apk/tests/stock/Stock.apk"))
+            } else if action == "seed-android-conditions" {
+                ("/home/user/Загрузки/Conditions.apk", include_bytes!("../../orbita-apk/tests/conditions/Conditions.apk"))
             } else if action == "seed-android-sensors" {
                 ("/home/user/Загрузки/Sensors.apk", include_bytes!("../../orbita-apk/tests/sensors/Sensors.apk"))
             } else if action == "seed-android-haptics" {

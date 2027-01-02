@@ -75,6 +75,8 @@ struct Tree<'a> {
 }
 
 impl Visitor for Tree<'_> {
+    const LAYOUT_STYLE: bool = true;
+
     fn enter(&mut self, _: &str, tag: &str, mut attrs: Attrs<'_>, depth: usize) -> Result<()> {
         if self.items.len() >= MAX_NODES || depth > 8 {
             return Err(Error::Limit);
@@ -106,6 +108,7 @@ impl Visitor for Tree<'_> {
             .first()
             .is_some_and(|item| item.kind == Node::Frame);
         let kind = match tag {
+            "View" | "android.view.View" | "Space" | "android.widget.Space" => Node::Spacer,
             "FrameLayout" | "android.widget.FrameLayout" if depth == 0 => Node::Frame,
             "WebView" | "android.webkit.WebView" => Node::Web,
             "ImageView" | "android.widget.ImageView" => Node::Image,
@@ -140,6 +143,18 @@ impl Visitor for Tree<'_> {
             _ => return Err(Bad),
         };
         let parent = self.stack.last().copied();
+        let weight = if kind == Node::Spacer {
+            if framed
+                || parent != Some(0)
+                || self.items[0].kind != Node::Column
+                || !self.items[0].fills_height
+            {
+                return Err(Bad);
+            }
+            spacer(&attrs)?
+        } else {
+            0.
+        };
         let row = match parent.map(|index| self.items[index].kind) {
             None => false,
             Some(Node::Frame)
@@ -192,13 +207,14 @@ impl Visitor for Tree<'_> {
             ) && !(kind == Node::Text
                 && matches!(
                     *name,
-                    "textAppearance" | "textColor" | "lineSpacingMultiplier" | "ems"
+                    "textAppearance" | "textColor" | "textStyle" | "lineSpacingMultiplier" | "ems"
                 ))
                 && !(*name == "onClick"
                     && (matches!(kind, Node::Button | Node::Text) || kind.checkable()))
                 && !(framed && *name == "visibility")
                 && !(row && *name == "layout_marginRight")
                 && !(kind.meter() && matches!(*name, "max" | "progress" | "indeterminate"))
+                && !(kind == Node::Progress && *name == "style")
                 && !(kind == Node::Image && *name == "contentDescription")
                 && !(kind == Node::RadioGroup && *name == "checkedButton")
                 && !(kind == Node::ToggleButton && matches!(*name, "textOn" | "textOff"))
@@ -256,18 +272,20 @@ impl Visitor for Tree<'_> {
             if weight != 1. || dimension(&attrs, "layout_width", 1)? != Some(0.) {
                 return Err(Bad);
             }
-        } else if attrs.0.contains_key("layout_weight")
-            || !matches!(
-                attrs.number("layout_width"),
-                Some(0xffff_ffff | 0xffff_fffe)
-            )
+        } else if kind != Node::Spacer
+            && (attrs.0.contains_key("layout_weight")
+                || !matches!(
+                    attrs.number("layout_width"),
+                    Some(0xffff_ffff | 0xffff_fffe)
+                ))
         {
             return Err(Bad);
         }
-        let image_height = if matches!(
-            attrs.number("layout_height"),
-            Some(0xffff_ffff | 0xffff_fffe)
-        ) {
+        let image_height = if kind == Node::Spacer
+            || matches!(
+                attrs.number("layout_height"),
+                Some(0xffff_ffff | 0xffff_fffe)
+            ) {
             192
         } else if kind == Node::Image {
             dimension(&attrs, "layout_height", 1)?
@@ -367,8 +385,14 @@ impl Visitor for Tree<'_> {
             Some(Value::Dimension(raw)) if raw & 0xcf == 1 => 1,
             _ => 2,
         };
+        let bold = match attrs.0.get("textStyle") {
+            None => None,
+            Some(Value::Integer(0)) => Some(false),
+            Some(Value::Integer(1)) => Some(true),
+            _ => return Err(Bad),
+        };
         let size = dimension(&attrs, "textSize", units)?
-            .map(|v| v.clamp(10., 42.))
+            .map(|v| kind.label_size(v))
             .or(fallback);
         let padding = insets(&attrs)?;
         let frame = if framed || kind == Node::Frame {
@@ -386,7 +410,16 @@ impl Visitor for Tree<'_> {
             return Err(Bad);
         }
         let gravity = attrs.number("gravity").map(|g| g & 7);
-        let centered = gravity.map_or(kind == Node::Button, |g| g == 1);
+        let inherited = parent.map(|slot| &self.items[slot]).filter(|item| {
+            !framed
+                && item.kind == Node::Column
+                && kind == Node::Text
+                && gravity.is_none()
+                && attrs.number("layout_width") == Some(0xffff_fffe)
+        });
+        let centered = gravity.map_or(kind == Node::Button, |g| g == 1)
+            || inherited.is_some_and(|item| item.centered);
+        let right_aligned = gravity == Some(5) || inherited.is_some_and(|item| item.right_aligned);
         self.stack.push(self.items.len());
         self.items.push(Item {
             frame,
@@ -399,11 +432,14 @@ impl Visitor for Tree<'_> {
             max_units,
             picker: picker(&attrs, kind)?,
             size,
+            bold,
+            weight,
+            fills_height: attrs.number("layout_height") == Some(u32::MAX),
             image_height,
             spacing,
             color,
             centered,
-            right_aligned: gravity == Some(5),
+            right_aligned,
             enabled: attrs.yes("enabled"),
             checked: match attrs.0.get("checked") {
                 None => false,
@@ -504,6 +540,37 @@ fn dimension(attrs: &Attrs<'_>, name: &str, unit: u32) -> Result<Option<f32>> {
     }
 }
 
+// A plain, unlabelled View is permitted only as a passive spacer. It
+// cannot obscure or capture taps, bind an ID, or install a listener.
+fn spacer(attrs: &Attrs<'_>) -> Result<f32> {
+    if attrs
+        .0
+        .keys()
+        .any(|name| !matches!(*name, "layout_width" | "layout_height" | "layout_weight"))
+        || dimension(attrs, "layout_height", 1)? != Some(0.)
+    {
+        return Err(Bad);
+    }
+    if !matches!(
+        attrs.number("layout_width"),
+        Some(0xffff_ffff | 0xffff_fffe)
+    ) {
+        let width = dimension(attrs, "layout_width", 1)?.ok_or(Bad)?;
+        if !(0.0..=1024.0).contains(&width) {
+            return Err(Bad);
+        }
+    }
+    let n = match attrs.0.get("layout_weight") {
+        Some(Value::Float(bits)) => f32::from_bits(*bits),
+        Some(Value::Integer(n)) => *n as f32,
+        _ => return Err(Bad),
+    };
+    if !(1. / 65536. ..=1024.).contains(&n) {
+        return Err(Bad);
+    }
+    Ok(n)
+}
+
 fn insets(attrs: &Attrs<'_>) -> Result<[u16; 4]> {
     let uniform = dimension(attrs, "padding", 1)?;
     let mut result = [uniform.unwrap_or(0.).clamp(0., 40.) as u16; 4];
@@ -528,6 +595,23 @@ fn insets(attrs: &Attrs<'_>) -> Result<[u16; 4]> {
 // Match only the control's supported XML contract. In particular, a
 // multiple-choice list needs a multiple-choice Android item layout as well.
 fn meter(attrs: &Attrs<'_>, kind: Node) -> Result<super::Meter> {
+    if let Some(style) = attrs.0.get("style")
+        && !matches!(
+            style,
+            Value::Attribute(0x0101_0078)
+                | Value::Reference(
+                    0x0103_001f
+                        | 0x0103_009a
+                        | 0x0103_00c5
+                        | 0x0103_0151
+                        | 0x0103_0185
+                        | 0x0103_0277
+                        | 0x0103_02b8
+                )
+        )
+    {
+        return Err(Bad);
+    }
     let mut range = super::Meter::default();
     if kind.meter() {
         if !matches!(attrs.0.get("indeterminate"), None | Some(Value::Integer(0)))
@@ -639,5 +723,126 @@ mod dimension_tests {
         assert!(item(1, "paddingTop", Value::Reference(0x0101_0000)).is_err());
         assert!(item(1, "paddingTop", Value::Dimension(0xffff_ff01)).is_err());
         assert!(item(1, "text", Value::Reference(0x7f03_0000)).is_err());
+    }
+}
+
+#[cfg(test)]
+mod weighted_tests {
+    use super::*;
+
+    #[test]
+    fn only_plain_finite_weighted_views_may_fill_an_unused_column() {
+        let mut attrs = Attrs(BTreeMap::from([
+            ("layout_width", Value::Dimension(0x0101)),
+            ("layout_height", Value::Dimension(1)),
+            ("layout_weight", Value::Float(1f32.to_bits())),
+        ]));
+        assert_eq!(spacer(&attrs), Ok(1.));
+        for value in [0., -1., f32::NAN, f32::INFINITY, 2048.] {
+            attrs
+                .0
+                .insert("layout_weight", Value::Float(value.to_bits()));
+            assert!(spacer(&attrs).is_err());
+        }
+        attrs.0.insert("layout_weight", Value::Integer(2));
+        assert_eq!(spacer(&attrs), Ok(2.));
+        for key in ["text", "onClick", "id", "visibility", "clickable"] {
+            attrs.0.insert(key, Value::String("injected"));
+            assert!(spacer(&attrs).is_err());
+            attrs.0.remove(key);
+        }
+        attrs.0.insert("layout_height", Value::Dimension(0x1001));
+        assert!(spacer(&attrs).is_err());
+    }
+
+    #[test]
+    fn horizontal_progress_requires_a_known_framework_style() {
+        let mut attrs = Attrs(BTreeMap::from([
+            ("max", Value::Integer(1000)),
+            ("style", Value::Reference(0x0103_0277)),
+        ]));
+        assert_eq!(meter(&attrs, Node::Progress).unwrap().maximum, 1000);
+        attrs.0.insert("style", Value::Attribute(0x0101_0078));
+        assert_eq!(meter(&attrs, Node::Progress).unwrap().maximum, 1000);
+        for bad in [
+            Value::Attribute(0x0103_0277),
+            Value::Reference(0x0101_0078),
+            Value::Reference(0x7f03_0277),
+            Value::Integer(0x0103_0277),
+            Value::Reference(0x0103_0238),
+        ] {
+            attrs.0.insert("style", bad);
+            assert!(meter(&attrs, Node::Progress).is_err());
+        }
+    }
+
+    #[test]
+    fn signed_gauge_keeps_geometry_theme_and_button_while_meter_changes() {
+        let bytes = include_bytes!("../../tests/gauge/Gauge.apk");
+        let package = crate::Package::inspect(bytes.to_vec()).unwrap();
+        package.installable().unwrap();
+        let shortcut = crate::Shortcut::inspect(bytes, "dev.orbita.gauge", "en").unwrap();
+        assert!(package.icon().is_none() && shortcut.png.is_none());
+        assert!(package.vector_icon().is_some());
+        assert_eq!(package.vector_icon(), shortcut.vector_icon.as_deref());
+        let mut app = package.launch().unwrap();
+        assert_eq!(app.window_theme(), Some(WindowTheme::Light));
+        assert_eq!(app.insets(), [18; 4]);
+        assert_eq!(app.views().len(), 7);
+        for (i, weight) in [(0, 1.), (4, 2.)] {
+            let gap = &app.views()[i];
+            assert_eq!(gap.kind, crate::Widget::Spacer);
+            assert_eq!(gap.weight, weight);
+            assert!(!gap.interactive && !gap.long_press && gap.text.is_empty());
+        }
+        assert_eq!(app.views()[1].bold, Some(true));
+        assert_eq!(app.views()[1].text_sp, Some(72.));
+        assert_eq!(app.views()[2].bold, Some(false));
+        assert!(app.views()[1].centered && app.views()[2].centered && app.views()[6].centered);
+        assert_eq!(app.views()[3].progress(), Some((420, 1000)));
+        assert!(app.views()[5].interactive);
+        app.click(5).unwrap();
+        assert_eq!(app.views()[1].text, "100%");
+        assert_eq!(app.views()[3].progress(), Some((1000, 1000)));
+        assert_eq!(app.views()[0].weight, 1.);
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    #[ignore = "requires the original app.lightmeter 1.0 APK"]
+    fn public_light_meter_is_read_as_data_only() {
+        extern crate std;
+        let bytes = std::fs::read(std::env::var_os("ORBITA_LIGHT_METER_APK").unwrap()).unwrap();
+        let archive = crate::Archive::open(&bytes).unwrap();
+        let (info, _) = crate::Info::read(&archive).unwrap();
+        assert_eq!(info.id, "app.lightmeter");
+        let (mut res, icon) = Resources::read_with_icon(&archive, &info.id, info.icon).unwrap();
+        res.bind_themes(&info.activity_themes);
+        assert_eq!(res.initial_theme(Some(0)), Some(WindowTheme::Light));
+        let Some(IconFile::Vector(data)) = icon else {
+            panic!("missing vector")
+        };
+        let svg = core::str::from_utf8(&data).unwrap();
+        assert_eq!(svg.matches("<path ").count(), 2);
+        assert!(svg.contains("#1f2937") && svg.contains("#fbbf24"));
+        assert!(svg.contains("a22,22"));
+        let items = res.layouts.values().next().unwrap();
+        assert_eq!(items.len(), 12);
+        assert_eq!(items[0].padding, [24; 4]);
+        for index in [1, 8] {
+            assert_eq!(items[index].kind, Node::Spacer);
+            assert_eq!(items[index].weight, 1.);
+        }
+        assert_eq!(items[2].size, Some(72.));
+        assert_eq!(items[2].bold, Some(true));
+        assert!(items[2].centered && items[3].centered && items[11].centered);
+        assert_eq!(items[5].kind, Node::Progress);
+        assert_eq!(items[5].meter.maximum, 1000);
+        assert_eq!(items[5].padding, [0, 16, 0, 0]);
+        assert_eq!(res.text(items[9].text.unwrap()).unwrap(), "Hold reading");
+        assert_eq!(
+            res.text(items[10].text.unwrap()).unwrap(),
+            "Reset min / max"
+        );
     }
 }

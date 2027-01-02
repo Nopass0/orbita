@@ -150,3 +150,64 @@ fn sensor_callbacks_revalidate_the_installed_apk_before_each_delivery() {
     draw(&mut app.android, &mut cx, true, false);
     assert!(matches!(app.android.page, Page::Failed(Error::Changed)));
 }
+
+#[test]
+fn sensor_consent_handles_all_channels_and_is_not_transferred_after_reconnect() {
+    let mut d = setup();
+    reading(&mut d, 1000, 430);
+    d.stats.devices.sensors = Some(Snapshot {
+        acceleration: Some([0, 1000, 0]),
+        gyro: Some([1800, 0, 0]),
+        magnetic: Some([175, 314, -190]),
+        lux: Some(430),
+        distance_mm: Some(900),
+        humidity: Some(465),
+        pressure: Some(101325),
+        temperature: Some(218),
+        ..Default::default()
+    });
+    let mut requests = Vec::new();
+    let mut cx = context(&mut d, &mut requests);
+    let mut packages = open(&mut cx);
+    assert_eq!(Android::sensor_source(&cx).unwrap().channels().count(), 8);
+    choose(&mut packages.android, &mut cx, true);
+    assert!(running(&mut packages).sensor_access());
+    packages.android.event(&mut cx, Event::Click(1));
+    d.stats.uptime = 2.;
+    d.stats.devices.sensor_stamp = Some(Stamp {
+        session: 2,
+        ms: 2000,
+    });
+    let mut cx = context(&mut d, &mut requests);
+    draw(&mut packages.android, &mut cx, true, false);
+    assert!(!running(&mut packages).sensor_access());
+    packages.android.event(&mut cx, Event::Click(1));
+    assert_eq!(running(&mut packages).views()[0].text, "No sensor");
+}
+
+#[test]
+fn sensor_prompt_rejects_new_channels_and_ignores_steps_keys_and_location() {
+    let mut d = setup();
+    reading(&mut d, 1000, 430);
+    let mut requests = Vec::new();
+    let mut cx = context(&mut d, &mut requests);
+    let mut packages = open(&mut cx);
+    assert!(packages.android.sensor_prompt.is_some());
+    d.stats.devices.sensors.as_mut().unwrap().gyro = Some([0; 3]);
+    let mut cx = context(&mut d, &mut requests);
+    draw(&mut packages.android, &mut cx, true, false);
+    assert!(packages.android.sensor_prompt.is_none());
+    assert!(matches!(packages.android.page, Page::Review { .. }));
+    d.stats.devices.sensors = Some(Snapshot {
+        button: Some((1, orbita_mobile::sensors::Button::Lock)),
+        steps: Some(2900),
+        position: Some(orbita_mobile::sensors::Fix {
+            north: 12,
+            east: 34,
+            altitude_dm: 0,
+        }),
+        ..Default::default()
+    });
+    let cx = context(&mut d, &mut requests);
+    assert!(Android::sensor_source(&cx).is_none());
+}

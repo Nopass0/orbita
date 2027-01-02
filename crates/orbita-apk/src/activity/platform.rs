@@ -3,8 +3,8 @@
 use super::*;
 
 pub(super) const ARRAY_COUNT: usize = 32;
-const ARGUMENTS: usize = 16;
-const OUTPUT_BYTES: usize = 1024;
+pub(super) const ARGUMENTS: usize = 16;
+pub(super) const OUTPUT_BYTES: usize = 1024;
 
 /// A foreground notification rendered inside the Activity's bounds.
 /// Its plain text is untrusted. It has no associated action.
@@ -83,7 +83,9 @@ impl Budget {
     pub(super) fn store(&mut self, array: Value, index: i32, value: Value) -> Result<()> {
         let key = match array {
             Value::Array(key)
-                if value.matches(Field::String) || matches!(value, Value::Integer(_)) =>
+                if value.matches(Field::String)
+                    || matches!(value, Value::Integer(_))
+                    || matches!(value, Value::Real(id) if usize::from(id) < self.boxed_numbers.len()) =>
             {
                 key
             }
@@ -114,41 +116,12 @@ fn formatted(
     args: &[Value],
     render: impl Fn(Value, char) -> Result<String>,
 ) -> Result<String> {
-    let mut out = String::new();
-    let mut chars = template.chars().peekable();
-    let mut implicit = 0;
-    while let Some(c) = chars.next() {
-        if c != '%' {
-            out.push(c);
-        } else if chars.peek() == Some(&'%') {
-            chars.next();
-            out.push('%');
-        } else {
-            let mut which = 0usize;
-            while let Some(digit) = chars.peek().and_then(|ch| ch.to_digit(10)) {
-                chars.next();
-                which = which * 10 + digit as usize;
-                if !(1..=ARGUMENTS).contains(&which) {
-                    return Err(Bad);
-                }
-            }
-            let index = if which == 0 {
-                implicit += 1;
-                implicit - 1
-            } else if chars.next() == Some('$') {
-                which - 1
-            } else {
-                return Err(Bad);
-            };
-            let specifier = chars.next().filter(|c| matches!(c, 'd' | 's')).ok_or(Bad)?;
-            let text = render(*args.get(index).ok_or(Bad)?, specifier)?;
-            out.push_str(&text);
+    decimal::formatter::parse(template, args, |value, spec, group, precision| {
+        if group || precision.is_some() || !matches!(spec, 's' | 'd') {
+            return Err(Bad);
         }
-        if out.len() > OUTPUT_BYTES {
-            return Err(Error::Budget);
-        }
-    }
-    Ok(out)
+        render(value, spec)
+    })
 }
 
 impl State {

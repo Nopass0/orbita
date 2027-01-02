@@ -1,5 +1,45 @@
 # Галерея Orbita OS
 
+<a id="jan02-70-lightmeter"></a>
+
+## 2 января · Оригинальный LightMeter получает показания от Orbita
+
+Снимки ARM64 в QEMU TCG, 768 МиБ ОЗУ, virtio-gpu, 480×1040, масштаб
+100 %. Во всех окнах исполняется [один публичный APK](apk-lightmeter.md).
+Изображения сохранены из QMP без замены текста и без потерь.
+Вместо физического датчика работает виртуальный источник телефона.
+
+| Первый замер | После затемнения | Удержание |
+|---|---|---|
+| [![430 лк](media/orbita-jan02-70-lightmeter-bright.webp)](media/orbita-jan02-70-lightmeter-bright.webp) | ![302 лк](media/orbita-jan02-70-lightmeter-dark.webp) | ![Удержание](media/orbita-jan02-70-lightmeter-held.webp) |
+
+| Пик 33 000 лк при удержании | Возобновление | Обновление показания |
+|---|---|---|
+| ![Изменилась строка максимума](media/orbita-jan02-70-lightmeter-peak.webp) | ![Отпущена кнопка](media/orbita-jan02-70-lightmeter-resume.webp) | ![7 198 лк](media/orbita-jan02-70-lightmeter-daylight.webp) |
+
+| Сброс диапазона | Новый диапазон | Доступ запрещён |
+|---|---|---|
+| ![Без минимума и максимума](media/orbita-jan02-70-lightmeter-cleared.webp) | ![От 100 до 100 лк](media/orbita-jan02-70-lightmeter-new.webp) | ![Нет показаний и кнопки неактивны](media/orbita-jan02-70-lightmeter-unavailable.webp) |
+
+<a id="jan02-70-share"></a>
+
+## 2 января · Обмен ссылкой между приложениями в Orbita Phone
+
+### Редактор → YouTube Link Copier → редактор
+
+На телефоне выбран короткий адрес `https://youtu.be/abcdefghijk`.
+Установленный из [публичного APK](https://github.com/yuhrim/youtube-link-copier/releases/tag/v1.0)
+обработчик получил ровно эту строку. Своим кодом он распознал идентификатор
+и вернул ссылку формата `watch?v=…`. После подтверждения копирования
+редактор вставил и сохранил все 43 байта результата. Это проверка обмена
+текстом без сетевой карты. Видео во время теста не открывается.
+
+| Выбор получателя | Ответ APK | Вставка в редактор |
+|---|---|---|
+| <img src="media/orbita-jan02-70-link-picker.webp" width="220" alt="Получатель из установленных пакетов"> | <img src="media/orbita-jan02-70-link-reply.webp" width="220" alt="Преобразованная ссылка до копирования"> | <img src="media/orbita-jan02-70-link-pasted.webp" width="220" alt="Полный адрес в редакторе Orbita"> |
+
+Кадры ARM64. [Подпись, путь и повторная проверка](apk-share.md#link-copier).
+
 <a id="jan02-70-apk"></a>
 
 ## 2 января · Подписанные APK вызывают службы Orbita

@@ -274,7 +274,14 @@ impl Panel {
                 cx.ui,
                 row,
                 &text::LABEL_MD,
-                l.text("Буфер системы не изменён", "System clipboard unchanged"),
+                if output.is_empty() {
+                    l.text("Нет текста для копирования", "Nothing to copy")
+                } else {
+                    l.text(
+                        "Для вставки в Orbita нажмите «Скопировать»",
+                        "Tap Copy to paste in Orbita",
+                    )
+                },
                 t.accent_text,
                 0.,
             );

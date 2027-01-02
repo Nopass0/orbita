@@ -87,9 +87,7 @@ impl Android {
             .active_tag()
             .unwrap_or(cx.settings.language.key());
         let package = package.with_language(tag);
-        let logo = package
-            .icon()
-            .and_then(|png| icon_pack::android(png, package.icon_background()));
+        let logo = icon_pack::android_package(&package);
         self.set(Page::Review {
             package,
             source: bound.source.clone(),

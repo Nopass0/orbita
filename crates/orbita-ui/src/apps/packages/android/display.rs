@@ -110,3 +110,63 @@ impl Android {
         Ok(())
     }
 }
+
+impl Android {
+    // An Activity retained by the task switcher may have been updated or
+    // removed. Check the original installation before dispatching any DEX.
+    pub(super) fn visibility_changed(
+        &mut self,
+        sys: &dyn SystemPort,
+        foreground: bool,
+        close: bool,
+    ) -> Result<(), Error> {
+        let Page::Running { activity, .. } = &mut self.page else {
+            return Ok(());
+        };
+        if activity.depth() == 0 || (!close && foreground == activity.resumed()) {
+            return Ok(());
+        }
+        if activity.has_lifecycle_callbacks()
+            && self
+                .receiver
+                .as_ref()
+                .and_then(|r| r.current_id(sys))
+                .is_none()
+        {
+            activity.revoke_sensors();
+            return Err(Error::Changed);
+        }
+        if close {
+            activity.dismiss()?;
+        } else if foreground {
+            activity.resume_foreground()?;
+        } else {
+            activity.pause()?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn resume_if_focused(&mut self, cx: &AppCx) {
+        if cx.focused
+            && let Err(error) = self.visibility_changed(cx.sys, true, false)
+        {
+            self.set(Page::Failed(error));
+        }
+    }
+}
+
+impl Packages {
+    /// Called by the trusted window manager, including when Home or Lock
+    /// skips rendering the outgoing surface. A transient shade keeps focus.
+    pub(crate) fn leave_android(&mut self, sys: &dyn SystemPort, close: bool) {
+        self.revoke_drop();
+        if let Err(error) = self.android.visibility_changed(sys, false, close) {
+            self.android.set(Page::Failed(error));
+        }
+    }
+
+    /// Only an actual resumed Activity can ask to prevent passive dimming.
+    pub(crate) fn android_keeps_screen_on(&self) -> bool {
+        matches!(&self.android.page, Page::Running {activity, ..} if activity.keeps_screen_on())
+    }
+}

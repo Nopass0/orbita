@@ -20,6 +20,13 @@ fn start(desktop: &mut Desktop, requests: &mut Vec<Request>, motor: Option<Devic
     let Page::Running { activity, .. } = &app.page else {
         panic!()
     };
+    assert_eq!(Android::vibration_available(&cx, activity), motor.is_some());
+    cx.settings.dnd = true;
+    assert!(!Android::vibration_available(&cx, activity));
+    cx.settings.dnd = false;
+    cx.ui.sensors.preferences.haptics = false;
+    assert!(!Android::vibration_available(&cx, activity));
+    cx.ui.sensors.preferences.haptics = true;
     assert_eq!(
         activity.views()[0].text,
         if motor.is_some() {

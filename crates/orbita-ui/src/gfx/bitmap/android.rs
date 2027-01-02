@@ -74,6 +74,49 @@ mod tests {
     }
 
     #[test]
+    fn android_vector_launcher_review_and_install_share_pixels() {
+        use crate::apps::icon_pack::{android_artwork, android_package};
+        let sample = include_bytes!("../../../../orbita-apk/tests/gauge/Gauge.apk");
+        let review = orbita_apk::Package::inspect(sample.to_vec()).unwrap();
+        let tile = android_package(&review).unwrap();
+        let shortcut = orbita_apk::Shortcut::inspect(sample, "dev.orbita.gauge", "en").unwrap();
+        let home = android_artwork(
+            shortcut.png.as_deref(),
+            shortcut.vector_icon.as_deref(),
+            shortcut.icon_background,
+        )
+        .unwrap();
+        assert_eq!(tile.0, home.0);
+        assert_eq!(tile.1.dimensions(), (96, 96));
+        assert_eq!(tile.1.pixels, home.1.pixels);
+        assert_eq!(tile.1.pixels[0], 0);
+        assert_eq!(tile.1.pixels[86 * 96 + 48], 0xff0c4a6e);
+        assert!(android_artwork(Some(b"invalid"), shortcut.vector_icon.as_deref(), None).is_none());
+        assert!(android_artwork(None, shortcut.vector_icon.as_deref(), Some(0xff112233)).is_none());
+        assert!(android_artwork(None, Some(&vec![0; 16385]), None).is_none());
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    #[ignore = "requires the original app.lightmeter 1.0 APK"]
+    fn android_light_meter_vector_reads_launcher_art_only() {
+        extern crate std;
+        let sample = std::fs::read(std::env::var_os("ORBITA_LIGHT_METER_APK").unwrap()).unwrap();
+        let shortcut = orbita_apk::Shortcut::inspect(&sample, "app.lightmeter", "en").unwrap();
+        let tile = crate::apps::icon_pack::android_artwork(
+            shortcut.png.as_deref(),
+            shortcut.vector_icon.as_deref(),
+            shortcut.icon_background,
+        )
+        .unwrap()
+        .1;
+        assert_eq!(tile.dimensions(), (96, 96));
+        assert_eq!(tile.pixels[0], 0);
+        assert_eq!(tile.pixels[48 * 96 + 48], 0xfffbbf24);
+        assert_eq!(tile.pixels[86 * 96 + 48], 0xff1f2937);
+    }
+
+    #[test]
     fn reviewed_and_installed_android_tiles_share_pixels_and_color_cache_key() {
         use crate::apps::icon_pack::android;
         use orbita_apk::{Package, Shortcut};

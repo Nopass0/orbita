@@ -1,9 +1,13 @@
-# Акселерометр и датчик света в Android-приложении
+# Датчики движения и окружающей среды в Android-приложениях
 
 [Подписанный Sensors.apk](../crates/orbita-apk/tests/sensors/Sensors.apk)
 читает освещённость и ускорение из [службы датчиков Orbita](sensors.md).
-Его [Activity](../crates/orbita-apk/tests/sensors/SensorsActivity.java) использует
-публичные классы Android. Orbita компилирует проверенный DEX для гостевого
+[Conditions.apk](../crates/orbita-apk/tests/conditions/Conditions.apk)
+отображает данные ещё шести датчиков.
+Оба примера используют публичные классы Android. Их исходники содержат
+[слушатель движения и света](../crates/orbita-apk/tests/sensors/SensorsActivity.java)
+и [переключение шести датчиков](../crates/orbita-apk/tests/conditions/ConditionsActivity.java).
+Orbita компилирует проверенный DEX для гостевого
 процессора, а Rust обрабатывает запросы к устройству и доставляет события.
 
 ## Проверка вручную
@@ -20,6 +24,12 @@
    `Stopped`. Снова откройте пакет и откажитесь от доступа. Обе кнопки
    датчиков должны показать `No sensor`. При запуске без подключённого
    устройства это же состояние доступно сразу, без запроса разрешения.
+
+В **Conditions** нажимайте **Next sensor**, чтобы по очереди увидеть
+угловую скорость, магнитное поле, расстояние, давление, влажность и
+температуру воздуха. Для проверки единиц измерения задайте
+`gyro 1800 0 -900`. Вокруг оси X это 180°/с, на экране после округления
+появится `Gyro X 3 rad/s`. **Stop** отключает слушателя.
 
 ## Разрешение и отзыв
 
@@ -52,7 +62,7 @@ sequenceDiagram
     loop С активной подпиской
         Hub-->>UI: Новое измерение
         UI->>UI: Проверка фокуса, времени и версии APK
-        UI->>SDK: Ускорение или свет
+        UI->>SDK: Показания разрешённых датчиков
         SDK->>App: onSensorChanged
         App-->>UI: Обновлённое представление
     end
@@ -64,15 +74,26 @@ sequenceDiagram
 | Вызов | Поведение |
 | --- | --- |
 | `getSystemService(SENSOR_SERVICE)`, `getSystemService(SensorManager.class)` | Системный диспетчер датчиков |
-| `SensorManager.getDefaultSensor(int)`, `Sensor.getType()` | `TYPE_ACCELEROMETER` (1) и `TYPE_LIGHT` (5) |
+| `SensorManager.getDefaultSensor(int)`, `Sensor.getType()` | Один из восьми типов ниже при наличии датчика |
+| `Sensor.getStringType()`, `Sensor.getReportingMode()` | Строковый идентификатор Android и режим выдачи измерений |
 | `registerListener(this, sensor, delay)` | По одной подписке на канал в текущей Activity |
 | `unregisterListener(this, sensor)`, `unregisterListener(this)` | Отмена одной или обеих подписок |
 | `onSensorChanged(SensorEvent)` | Чтение `sensor`, `values`, `timestamp`, `accuracy` в пределах вызова |
 
-Ускорение включает гравитацию. Служба передаёт тысячные доли g, приложение
-получает три значения в м/с² с множителем 9,80665 / 1000. Датчик света
-передаёт одно значение в люксах. После первой доставки неизменное
-значение повторно не отправляется. `timestamp` содержит время приёма
+| Тип Sensor | Данные Orbita | Значения в SensorEvent | Доставка |
+| --- | --- | --- | --- |
+| `TYPE_ACCELEROMETER` (1) | тысячные доли g | X, Y, Z в м/с² с учётом гравитации | Периодическая |
+| `TYPE_MAGNETIC_FIELD` (2) | десятые доли мкТл | X, Y, Z в мкТл | Периодическая |
+| `TYPE_GYROSCOPE` (4) | десятые доли °/с | X, Y, Z в рад/с | Периодическая |
+| `TYPE_LIGHT` (5) | лк | лк | При изменении |
+| `TYPE_PRESSURE` (6) | Па | гПа | Периодическая |
+| `TYPE_PROXIMITY` (8) | мм | см | При изменении |
+| `TYPE_RELATIVE_HUMIDITY` (12) | промилле | проценты | При изменении |
+| `TYPE_AMBIENT_TEMPERATURE` (13) | десятые доли °C | °C | При изменении |
+
+Для датчика с выдачей при изменении первое измерение после подписки
+отправляется сразу при получении, следующие только при смене значения.
+`timestamp` содержит время приёма
 в гостевой системе в наносекундах с точностью до миллисекунды.
 Устройство не сообщает о калибровке, поэтому `accuracy` равна
 `SENSOR_STATUS_UNRELIABLE`. Метод `onAccuracyChanged` должен присутствовать,
@@ -82,8 +103,8 @@ sequenceDiagram
 секунду суммарно. При `SENSOR_DELAY_NORMAL` интервал для канала составляет
 не менее 200 мс. Явная задержка в микросекундах округляется вверх до
 миллисекунд с нижней границей 100 мс. Доступен только последний свежий
-снимок. Если в течение 1,6 секунды новый ответ не принят, доступ
-отзывается. Фоновое накопление измерений, координаты, микрофон и кнопки
+снимок. Если за 1,6 секунды новый ответ не принят, доступ
+отзывается. Фоновое накопление измерений, координаты, шагомер, микрофон и кнопки
 устройства через этот API недоступны. Эмулятор использует синтетические
 данные. Для физического смартфона нужен драйвер конкретного датчика.
 
@@ -96,6 +117,8 @@ sequenceDiagram
 ```sh
 python3 -B scripts/build-android-example.py --tools "$ANDROID_TOOLS" --sensors \
   --out crates/orbita-apk/tests/sensors/Sensors.apk --verify-only
+python3 -B scripts/build-android-example.py --tools "$ANDROID_TOOLS" --conditions \
+  --out crates/orbita-apk/tests/conditions/Conditions.apk --verify-only
 python3 -B scripts/test_qemu_apk_sensors.py
 cargo test --locked -p orbita-mobile --lib sensor
 cargo test --locked -p orbita-apk --features startup-probe --lib sensor
@@ -106,7 +129,7 @@ cargo test --locked -p orbita-ui --features test-kit --lib sensor
 из этого дерева. Используйте отдельную папку для каждого запуска.
 
 ```sh
-for mode in allow deny absent
+for mode in allow deny absent conditions
 do
   python3 -B scripts/qemu-apk-sensors.py --case "$mode" \
     --arm --image "$HANDSET_IMAGE" --verifier "$GUI_WORKFLOW_DISK" \
@@ -118,5 +141,5 @@ done
 ```
 
 Сценарий сверяет экран, журнал нативных событий и исходный файл
-с установленной копией. Для `allow` он также сохраняет `sensor-events.json`
+с установленной копией. Для `allow` и `conditions` сценарий сохраняет `sensor-events.json`
 с последовательностью входных данных и числом обработанных событий.

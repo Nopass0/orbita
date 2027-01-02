@@ -518,9 +518,7 @@ impl Android {
                 } else {
                     // Decode at most once per reviewed snapshot, never on
                     // every scroll frame or on a transition to deletion.
-                    let logo = package
-                        .icon()
-                        .and_then(|png| icon_pack::android(png, package.icon_background()));
+                    let logo = icon_pack::android_package(&package);
                     Page::Review {
                         package,
                         source: job.path.clone(),
@@ -755,6 +753,7 @@ impl Android {
             }
             Event::Back => {
                 if !activity.back()? {
+                    self.visibility_changed(cx.sys, false, true)?;
                     self.catalog(cx.sys);
                     return Ok(());
                 }
@@ -1051,6 +1050,7 @@ impl Android {
         let title = Rect { h: 42., ..area };
         let main = Rect::new(area.x, title.bottom() + 12., area.w, (area.h - 54.).max(1.));
         self.sync_display(cx, main);
+        self.resume_if_focused(cx);
         if (self.link.is_some()
             || self.offer.is_some()
             || self.web.is_some()
@@ -1060,6 +1060,9 @@ impl Android {
             && let Page::Running { activity, .. } = &mut self.page
         {
             activity.reset_keys();
+            if !cx.focused {
+                activity.revoke_sensors();
+            }
         }
         self.check_archive(cx);
         if self.sensor_consent_ui(cx, body) {
