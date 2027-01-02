@@ -21,6 +21,16 @@ impl Instance {
     fn build(&self) -> Option<&constructor::Construction> {
         self.record.as_ref().and_then(|r| r.build.as_ref())
     }
+    pub(super) fn map(&self, receiver: Value, field: u16) -> Result<Value> {
+        let record = self.record.as_ref().ok_or(Bad)?;
+        if receiver != self.receiver
+            || self.member != Some((field, record.receiver))
+            || record.build.is_none()
+        {
+            return Err(Bad);
+        }
+        Ok(record.receiver)
+    }
     pub(super) fn total_calls(&self) -> usize {
         self.calls + self.build().map_or(0, |s| s.calls)
     }

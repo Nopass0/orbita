@@ -403,6 +403,10 @@ enum Value {
     ProviderText(u8),
     #[cfg(feature = "stream-launch")]
     DefaultTimeZone,
+    #[cfg(feature = "stream-launch")]
+    FormatKey,
+    #[cfg(feature = "stream-launch")]
+    FormatKeyArray,
     Failure(crate::dex::ProviderFailure, Option<u16>),
     PackageLoader,
     Inflater,

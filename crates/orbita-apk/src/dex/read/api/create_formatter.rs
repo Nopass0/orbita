@@ -18,6 +18,10 @@ pub(crate) struct Dispatch {
     pub locale: usize,
     pub key: u16,
     pub key_ctor: usize,
+    pub constructor: Body,
+    pub object: usize,
+    pub keys_field: u16,
+    pub hash_field: u16,
     pub get: usize,
     pub create: usize,
     pub bridge: u16,
@@ -25,8 +29,12 @@ pub(crate) struct Dispatch {
     key_class: String,
 }
 impl Dispatch {
-    pub(crate) fn keys(&self) -> [usize; 2] {
-        [self.factory.key(self.file), self.lookup.key(self.file)]
+    pub(crate) fn keys(&self) -> [usize; 3] {
+        [
+            self.factory.key(self.file),
+            self.lookup.key(self.file),
+            self.constructor.key(self.file),
+        ]
     }
     pub(super) fn append(
         &self,
@@ -34,12 +42,15 @@ impl Dispatch {
         edges: &mut early::Edges,
     ) -> Result<()> {
         self.factory.append(self.file, methods, edges)?;
-        self.lookup.append(self.file, methods, edges)
+        self.lookup.append(self.file, methods, edges)?;
+        self.constructor.append(self.file, methods, edges)
     }
     pub(super) fn validate(&self, plan: &Plan, loader: &SignedClassPath) -> Result<()> {
         if self.file != plan.source.0
             || self.factory.id != plan.source.2
-            || plan.cache.is_none()
+            || plan.cache.as_ref().ok_or(Bad)?.object != self.object
+            || usize::from(self.constructor.id) != self.key_ctor
+            || self.hash_field == self.keys_field
             || self.zone == self.locale
             || self.get == self.insert
             || self.create == usize::from(self.bridge)
@@ -102,6 +113,44 @@ fn virtual_call(
         return Err(Bad);
     }
     Ok((method.id, bridge))
+}
+
+// Both fields are private to this exact type. Verify class_data as well as
+// the field table before binding any iput-object from the constructor.
+fn key_fields(s: &mut Symbols<'_, '_>, def: usize, component: &DexClass) -> Result<(u16, u16)> {
+    let d = s.d;
+    let mut pos = d.data(d.word(def + 24)?, 1)?;
+    if component.static_fields != 0
+        || component.instance_fields != 2
+        || d.word(def + 28)? != 0
+        || d.leb(&mut pos)? != 0
+        || d.leb(&mut pos)? != 2
+    {
+        return Err(Bad);
+    }
+    let direct = d.leb(&mut pos)?;
+    if direct.checked_add(d.leb(&mut pos)?) != Some(component.methods.len()) {
+        return Err(Bad);
+    }
+    let table = Table::read(d, 80, 8)?;
+    let mut id = 0usize;
+    let mut hash = None;
+    let mut keys = None;
+    for _ in 0..2 {
+        id = id.checked_add(d.leb(&mut pos)?).ok_or(Bad)?;
+        let flags = d.leb(&mut pos)?;
+        let row = table.at(id)?;
+        if d.u16(row)? != d.word(def)? || !valid_identifier(&s.symbol(d.word(row + 4)?)?) {
+            return Err(Bad);
+        }
+        let field = u16::try_from(id).map_err(|_| Bad)?;
+        match (s.ty(d.u16(row + 2)?)?.as_str(), flags) {
+            ("I", 0x02) if hash.is_none() => hash = Some(field),
+            ("[Ljava/lang/Object;", 0x12) if keys.is_none() => keys = Some(field),
+            _ => return Err(Bad),
+        }
+    }
+    Ok((hash.ok_or(Bad)?, keys.ok_or(Bad)?))
 }
 
 pub(super) fn link(
@@ -268,7 +317,7 @@ pub(super) fn link(
     c.invoke(0x70, &[0, 1], NULL, "<init>", "(Ljava/lang/String;)V")?;
     c.fixed(0x0027, Op::Startup(StartupOp::Throw(0, 64)))?;
     let lookup_body = c.finish(method)?;
-    let (_, component) = lookup(s, class.file, key)?;
+    let (definition, component) = lookup(s, class.file, key)?;
     let ctor = component
         .method("<init>", "([Ljava/lang/Object;)V")
         .ok_or(Bad)?;
@@ -285,6 +334,24 @@ pub(super) fn link(
     {
         return Err(Bad);
     }
+    let (hash_field, keys_field) = key_fields(s, definition, &component)?;
+    let mut c = Decoder::plain(s, &component, ctor, (2, 2, 1, 6))?;
+    let object = c.invoke(0x70, &[0], OBJECT, "<init>", "()V")?;
+    if object != cache.object {
+        return Err(Bad);
+    }
+    c.fixed(
+        0x015b,
+        Op::Field {
+            store: true,
+            actor: 0,
+            register: 1,
+            field: keys_field,
+        },
+    )?;
+    c.require(keys_field)?;
+    c.fixed(0x000e, Op::Return(None))?;
+    let constructor = c.finish(ctor)?;
     Ok(Dispatch {
         file: outer.definition.0,
         factory,
@@ -293,6 +360,10 @@ pub(super) fn link(
         locale,
         key,
         key_ctor,
+        constructor,
+        hash_field,
+        keys_field,
+        object,
         get,
         create: usize::from(create),
         bridge: bridge.ok_or(Bad)?,

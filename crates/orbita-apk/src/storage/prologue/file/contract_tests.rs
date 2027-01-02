@@ -882,7 +882,14 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         let dispatch=chain.dispatch.as_ref().expect("formatter");
         assert_eq!((dispatch.factory.id,dispatch.lookup.id,dispatch.zone,dispatch.locale),(32927,33093,6455,6384));
         assert_eq!((dispatch.key,dispatch.key_ctor,dispatch.get,dispatch.create,dispatch.bridge,dispatch.insert),(6174,33083,6521,33088,32903,6522));
-        let [factory,lookup]=dispatch.keys();
+        let [factory,lookup,constructor]=dispatch.keys();
+        assert_eq!((dispatch.constructor.id,dispatch.object,dispatch.hash_field,dispatch.keys_field),(33083,5617,43011,43012));
+        assert!(d.allows(constructor,0,0,1,0));
+        assert!(d.allows(constructor,1,1,1,0));
+        assert!(d.allows(constructor,2,2,1,0));
+        assert!(!d.allows(constructor,0,1,1,0));
+        assert!(!d.allows(constructor,1,1,1,1));
+        assert!(!d.allows((2<<16)|33083,0,0,1,0));
         assert!(d.allows(factory,1,2,2,2));
         assert!(!d.allows(factory,1,2,2,1));
         assert!(d.allows(lookup,0,2,3,0));
@@ -905,7 +912,7 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         std::println!("map body sizes x86_64/aarch64 {map:?}");
         let cross=body.activation_sizes();
         std::println!("activation body sizes x86_64/aarch64 {cross:?}");
-        assert_eq!(full.code().len()-6561,39120+2573+850+sizes.0+more[0].0+more[1].0+added[0].0+added[1].0+info.0+cross[0].0+cross[1].0+map.0+access[0].0+access[1].0+access[2].0+cc[0].0+cc[1].0+cache_sizes[0].0+cache_sizes[1].0+format_sizes[0].0+format_sizes[1].0);
+        assert_eq!(full.code().len()-6561,39120+2573+850+sizes.0+more[0].0+more[1].0+added[0].0+added[1].0+info.0+cross[0].0+cross[1].0+map.0+access[0].0+access[1].0+access[2].0+cc[0].0+cc[1].0+cache_sizes[0].0+cache_sizes[1].0+format_sizes[0].0+format_sizes[1].0+format_sizes[2].0);
         assert_eq!((body.logging.units,body.logger()?.ops.len(), body.logging.fields.len(),body.logging.literals.len()),(7,5,7,2));
         assert_eq!((body.logging.flag,body.logging.instance),(957,955));
         assert!(body.logging.allows(9897,0,1,2,1));

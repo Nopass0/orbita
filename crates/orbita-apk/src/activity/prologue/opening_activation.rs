@@ -45,6 +45,10 @@ impl Chain {
     }
     pub(super) fn completed(&self) -> usize {
         self.map.as_ref().map_or(0, map_init::State::completed)
+            + self
+                .call
+                .as_ref()
+                .map_or(0, formatter::Formatting::completed)
             + self.instance.as_ref().map_or(0, cache::Instance::completed)
             + self
                 .constructor()

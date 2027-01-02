@@ -10,7 +10,12 @@ pub(super) struct Formatting {
     params: [Value; 2],
     arguments: Option<[Value; 4]>,
     zone: Option<(usize, crate::TimeZone)>,
-    pending: Option<u16>,
+    allocated: Option<(u16, Value)>,
+    array: [Option<Value>; 3],
+    object: Option<(usize, Value)>,
+    member: Option<(u16, Value)>,
+    returned: Option<usize>,
+    pending: Option<(usize, Value, Value)>,
 }
 impl Formatting {
     fn step(&mut self, event: &mut Event<'_>, active: &mut linked::Active<'_>) -> Result<Op> {
@@ -19,6 +24,10 @@ impl Formatting {
         self.steps += cost;
         Ok(op)
     }
+    pub(super) fn completed(&self) -> usize {
+        usize::from(self.returned.is_some())
+    }
+
     pub(super) fn validate(&self, body: &Inherited, chain: &Chain) -> Result<()> {
         let plan = body.delivery.activation.as_ref().ok_or(Bad)?;
         let link = plan.dispatch.as_ref().ok_or(Bad)?;
@@ -31,7 +40,17 @@ impl Formatting {
             || !matches!(locale, Value::Instance(_))
             || self.arguments != Some([instance.receiver, pattern, Value::Int(0), locale])
             || self.zone.map(|(id, _)| id) != Some(link.zone)
-            || self.pending != Some(link.key)
+            || self.allocated != Some((link.key, Value::FormatKey))
+            || self.array != [Some(pattern), Some(Value::DefaultTimeZone), Some(locale)]
+            || self.object != Some((link.object, Value::FormatKey))
+            || self.member != Some((link.keys_field, Value::FormatKeyArray))
+            || self.returned != Some(link.keys()[2])
+            || self.pending
+                != Some((
+                    link.get,
+                    instance.map(instance.receiver, plan.cache.as_ref().ok_or(Bad)?.field)?,
+                    Value::FormatKey,
+                ))
         {
             return Err(Bad);
         }
@@ -40,7 +59,7 @@ impl Formatting {
     pub(super) fn report(&self, body: &Inherited, out: &mut dyn core::fmt::Write) -> Result<()> {
         let plan = body.delivery.activation.as_ref().ok_or(Bad)?;
         let link = plan.dispatch.as_ref().ok_or(Bad)?;
-        let [factory, lookup] = self.entered.as_slice() else {
+        let [factory, lookup, constructor] = self.entered.as_slice() else {
             return Err(Bad);
         };
         let (returned, zone) = self.zone.ok_or(Bad)?;
@@ -49,13 +68,16 @@ impl Formatting {
            body.delivery.configure.pattern,body.delivery.configure.locale,self.calls,self.steps,link.file,returned).map_err(|_|Bad)?;
         writeln!(
             out,
-            "APK prologue time_zone id={} fallback={} next_allocation={}/{}",
+            "APK prologue time_zone id={} fallback={} allocated={}/{}",
             zone.id(),
             zone.fallback_minutes(),
             link.file,
-            self.pending.ok_or(Bad)?
+            self.allocated.ok_or(Bad)?.0
         )
         .map_err(|_| Bad)?;
+        writeln!(out,"APK prologue format_key returned={}/{} base={} values={} field={} cache_member={} waiting={}/{} Ljava/util/concurrent/ConcurrentMap;->get(Ljava/lang/Object;)Ljava/lang/Object;",
+              constructor>>16,constructor&65535,self.object.ok_or(Bad)?.0,self.array.iter().flatten().count(),self.member.ok_or(Bad)?.0,
+              plan.cache.as_ref().ok_or(Bad)?.field,link.file,self.pending.ok_or(Bad)?.0).map_err(|_|Bad)?;
         writeln!(out,"APK prologue format_bindings dex={} locale={} key={} ctor={} get={} create={} bridge={} put={}",
             link.file,link.locale,link.key,link.key_ctor,link.get,link.create,link.bridge,link.insert).map_err(|_|Bad)
     }
@@ -77,7 +99,7 @@ impl Event<'_> {
         {
             return Err(Bad);
         }
-        let [factory, lookup] = link.keys();
+        let [factory, lookup, constructor] = link.keys();
         let mut run = Formatting {
             calls: 0,
             steps: 0,
@@ -85,6 +107,11 @@ impl Event<'_> {
             params,
             arguments: None,
             zone: None,
+            allocated: None,
+            array: [None; 3],
+            object: None,
+            member: None,
+            returned: None,
             pending: None,
         };
         let mut active = self.enter_linked(body, app, factory, &params)?;
@@ -163,7 +190,103 @@ impl Event<'_> {
         {
             return Err(Bad);
         }
-        run.pending = Some(kind);
+        run.allocated = Some((kind, Value::FormatKey));
+        search.frame.put(0, Value::FormatKey);
+        let Op::NewArray(dst, count) = run.step(self, &mut search)? else {
+            return Err(Bad);
+        };
+        if search.frame.get(count)? != Value::Int(3) {
+            return Err(Bad);
+        }
+        search.frame.put(dst, Value::FormatKeyArray);
+        // Keep the actual references in their signed array order. No
+        // aliases to the caller's registers survive the stores.
+        for expected in [params[0], zone, params[1]] {
+            let Op::PutObject(src, array, index) = run.step(self, &mut search)? else {
+                return Err(Bad);
+            };
+            let frame = &search.frame;
+            let value = frame.get(src)?;
+            let Value::Int(index) = frame.get(index)? else {
+                return Err(Bad);
+            };
+            let slot = usize::try_from(index).map_err(|_| Bad)?;
+            if frame.get(array)? != Value::FormatKeyArray
+                || value != expected
+                || run.array.get_mut(slot).ok_or(Bad)?.replace(value).is_some()
+            {
+                return Err(Bad);
+            }
+        }
+        let Op::Invoke {
+            target: Call::Local(id),
+            args,
+            argc: 2,
+        } = run.step(self, &mut search)?
+        else {
+            return Err(Bad);
+        };
+        let args = [search.frame.get(args[0])?, search.frame.get(args[1])?];
+        if id != link.key_ctor || args != [Value::FormatKey, Value::FormatKeyArray] {
+            return Err(Bad);
+        }
+        let mut key = self.enter_linked(body, app, constructor, &args)?;
+        let Op::Invoke {
+            target: Call::Local(id),
+            args: registers,
+            argc: 1,
+        } = run.step(self, &mut key)?
+        else {
+            return Err(Bad);
+        };
+        run.entered.push(constructor);
+        let object = key.frame.get(registers[0])?;
+        if id != link.object || object != args[0] {
+            return Err(Bad);
+        }
+        run.object = Some((id, object));
+        let Op::Field {
+            store: true,
+            actor,
+            register,
+            field,
+        } = run.step(self, &mut key)?
+        else {
+            return Err(Bad);
+        };
+        let array = key.frame.get(register)?;
+        if field != link.keys_field || key.frame.get(actor)? != object || array != args[1] {
+            return Err(Bad);
+        }
+        run.member = Some((field, array));
+        if !matches!(run.step(self, &mut key)?, Op::Return(None)) {
+            return Err(Bad);
+        }
+        run.returned = Some(constructor);
+
+        let Op::Startup(StartupOp::ReadMember {
+            dst,
+            receiver,
+            field,
+        }) = run.step(self, &mut search)?
+        else {
+            return Err(Bad);
+        };
+        let map = chain
+            .instance
+            .as_ref()
+            .ok_or(Bad)?
+            .map(search.frame.get(receiver)?, field)?;
+        search.frame.put(dst, map);
+        let Op::Invoke {
+            target: Call::Local(id),
+            args,
+            argc: 2,
+        } = run.step(self, &mut search)?
+        else {
+            return Err(Bad);
+        };
+        run.pending = Some((id, search.frame.get(args[0])?, search.frame.get(args[1])?));
         run.validate(body, chain)?;
         Ok(run)
     }

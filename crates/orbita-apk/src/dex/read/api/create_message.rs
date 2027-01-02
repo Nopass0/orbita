@@ -171,8 +171,8 @@ impl Inherited {
         }
     }
     #[cfg(all(test, any(unix, windows)))]
-    pub(crate) fn formatter_sizes(&self) -> [(usize, usize); 2] {
-        [18, 19].map(|i| Self::generated(self.methods[i].as_ref().unwrap()))
+    pub(crate) fn formatter_sizes(&self) -> [(usize, usize); 3] {
+        [18, 19, 20].map(|i| Self::generated(self.methods[i].as_ref().unwrap()))
     }
     #[cfg(all(test, any(unix, windows)))]
     pub(crate) fn cache_constructor_sizes(&self) -> [(usize, usize); 2] {
