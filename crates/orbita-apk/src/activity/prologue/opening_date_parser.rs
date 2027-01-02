@@ -1,6 +1,8 @@
 //! The formatter requests a parser only after storing its printer. Keep
 //! the class's static values private until the initializer really returns.
 use super::*;
+#[path = "opening_date_regex.rs"]
+mod regex;
 
 #[derive(PartialEq, Eq)]
 struct Locale {
@@ -38,6 +40,12 @@ impl Locale {
     }
 }
 
+struct Compiled {
+    program: regex::Program,
+    caches: Vec<Option<Value>>,
+    request: (u8, u16),
+}
+
 pub(super) struct Parsing {
     request: (u8, u16),
     key: usize,
@@ -45,6 +53,7 @@ pub(super) struct Parsing {
     locale: Locale,
     arguments: [Value; 4],
     compile: (usize, u16),
+    compiled: Option<Compiled>,
 }
 impl Parsing {
     pub(super) fn key(&self) -> usize {
@@ -73,9 +82,25 @@ impl Parsing {
         {
             return Err(Bad);
         }
+        if let Some(state) = &self.compiled
+            && (state.caches.len() != 17
+                || state.caches.iter().any(Option::is_some)
+                || state.program.count() == 0
+                || state.program.looking_at(&[]).is_some()
+                || !link
+                    .stores
+                    .first()
+                    .is_some_and(|&(_, kind)| kind == state.request.1))
+        {
+            return Err(Bad);
+        }
         for (&field, &value) in &link.defaults {
             let expected = if field == link.imperial {
                 Cell::Reference(Value::ParserLocale)
+            } else if field == link.pattern && self.compiled.is_some() {
+                Cell::Reference(Value::ParserPattern)
+            } else if field == link.caches && self.compiled.is_some() {
+                Cell::Reference(Value::ParserCaches)
             } else {
                 Cell::Initial(value)
             };
@@ -93,11 +118,41 @@ impl Parsing {
             self.key>>16,self.key&65535,self.request.1,link.ops(),self.fields.len(),link.locale,link.constructor,
             self.locale.language,self.locale.country,self.locale.variant,self.locale.calendar.unwrap_or("default"),link.imperial).map_err(|_|Bad)?;
         writeln!(out,"APK prologue parser_regex label={} length={} requested={}/{} pattern_field={} caches_field={} strategies={}",
-            self.compile.1,expression.encode_utf16().count(),link.file,self.compile.0,link.pattern,link.caches,link.stores.len()).map_err(|_|Bad)
+            self.compile.1,expression.encode_utf16().count(),link.file,self.compile.0,link.pattern,link.caches,link.stores.len()).map_err(|_|Bad)?;
+        if let Some(state) = &self.compiled {
+            writeln!(out,"APK prologue parser_pattern returned={}/{} alternatives={} groups={} atoms={} stored={} caches={} size={} requested={}/{}",
+                link.file,self.compile.0,state.program.count(), state.program.groups,state.program.atoms,
+                link.pattern,link.caches,state.caches.len(),link.file,state.request.1).map_err(|_|Bad)?;
+        }
+        Ok(())
     }
 }
 
 impl Formatting {
+    fn store_parser_value(
+        &mut self,
+        event: &mut Event<'_>,
+        active: &mut linked::Active<'_>,
+        fields: &mut BTreeMap<u16, Cell>,
+        expected: (u16, Value),
+    ) -> Result<()> {
+        let Op::Startup(StartupOp::Store {
+            src,
+            field,
+            opcode: 0x69,
+        }) = self.step(event, active)?
+        else {
+            return Err(Bad);
+        };
+        let value = active.frame.get(src)?;
+        if (field, value) != expected
+            || fields.insert(field, Cell::Reference(value))
+                != Some(Cell::Initial(StaticValue::Null))
+        {
+            return Err(Bad);
+        }
+        Ok(())
+    }
     pub(super) fn begin_parser(
         &mut self,
         event: &mut Event<'_>,
@@ -157,22 +212,12 @@ impl Formatting {
         }
         let label = |key| link.labels.get(&key).map(String::as_str).ok_or(Bad);
         let locale = Locale::new(label(language)?, label(country)?, label(variant)?)?;
-        let Op::Startup(StartupOp::Store {
-            src,
-            field,
-            opcode: 0x69,
-        }) = self.step(event, &mut active)?
-        else {
-            return Err(Bad);
-        };
-        let value = active.frame.get(src)?;
-        if value != arguments[0]
-            || field != link.imperial
-            || fields.insert(field, Cell::Reference(value))
-                != Some(Cell::Initial(StaticValue::Null))
-        {
-            return Err(Bad);
-        }
+        self.store_parser_value(
+            event,
+            &mut active,
+            &mut fields,
+            (link.imperial, arguments[0]),
+        )?;
         let Op::Label(dst, literal) = self.step(event, &mut active)? else {
             return Err(Bad);
         };
@@ -189,7 +234,49 @@ impl Formatting {
         let Value::String(source) = active.frame.get(args[0])? else {
             return Err(Bad);
         };
+        if (id, source) != (link.compile, link.expression) {
+            return Err(Bad);
+        }
+        let compiled = match regex::Program::compile(label(source)?) {
+            Ok(program) => {
+                self.deliver(event, &mut active, Value::ParserPattern)?;
+                self.store_parser_value(
+                    event,
+                    &mut active,
+                    &mut fields,
+                    (link.pattern, Value::ParserPattern),
+                )?;
+                let Op::NewArray(dst, count) = self.step(event, &mut active)? else {
+                    return Err(Bad);
+                };
+                let Value::Int(n @ 1..=32) = active.frame.get(count)? else {
+                    return Err(Bad);
+                };
+                let caches = vec![None; n as usize];
+                active.frame.put(dst, Value::ParserCaches);
+                self.store_parser_value(
+                    event,
+                    &mut active,
+                    &mut fields,
+                    (link.caches, Value::ParserCaches),
+                )?;
+                let Op::Startup(StartupOp::Allocate { dst, kind }) =
+                    self.step(event, &mut active)?
+                else {
+                    return Err(Bad);
+                };
+                Some(Compiled {
+                    program,
+                    caches,
+                    request: (dst, kind),
+                })
+            }
+            // Preserve the exact outstanding call for unsupported syntax.
+            Err(Error::Framework) => None,
+            Err(error) => return Err(error),
+        };
         let state = Parsing {
+            compiled,
             request,
             key,
             fields,

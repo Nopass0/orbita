@@ -433,6 +433,10 @@ enum Value {
     RuleArray,
     #[cfg(feature = "stream-launch")]
     ParserLocale,
+    #[cfg(feature = "stream-launch")]
+    ParserPattern,
+    #[cfg(feature = "stream-launch")]
+    ParserCaches,
     Failure(crate::dex::ProviderFailure, Option<u16>),
     PackageLoader,
     Inflater,

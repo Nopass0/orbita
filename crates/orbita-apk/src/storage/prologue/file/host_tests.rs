@@ -13,7 +13,7 @@ fn checked(plan: &Bootstrap, ordinary: bool, zone: crate::TimeZone) -> Result<(u
     }
     let code = plan.native_image()?.code().len();
     assert!(text.contains(&alloc::format!(
-        "entered=96 completed=83 calls=2653 steps=4079 stores=13 code={code}"
+        "entered=96 completed=83 calls=2658 steps=4085 stores=13 code={code}"
     )));
     assert!(text.contains("defer_resume=3/18884 calls=12 steps=12 component=24718 calls=3 steps=3 query=24715 calls=7 steps=8"));
     assert!(text.contains(
@@ -33,7 +33,7 @@ fn checked(plan: &Bootstrap, ordinary: bool, zone: crate::TimeZone) -> Result<(u
     assert!(text.contains("provider observer_pop=3/21433 calls=5 steps=6 size=64224 remove=64219 parent=1 compare=21398 difference=0"));
     assert!(text.contains("provider observer_sync=3/21437 observers=1 eldest=10292 inherited=10329 calls=2 steps=2 newest=10295 inherited=10335 calls=2 steps=2 get_value=64553 target=10309 calls=4 steps=4"));
     assert!(text.contains("provider registry_add=3/21420 calls=43 steps=59"));
-    assert!(text.contains("Application budget prior=2392 used=1687 limit=4096"));
+    assert!(text.contains("Application budget prior=2392 used=1693 limit=4096"));
     assert!(text.contains("Application entered=1/9446 calls=17 steps=20 completed=false providers=4 receiver=774 context=771 getter=9425 super=41 field=802 unit=13 initialized=1/9492 Lorg/telegram/messenger/BuildVars;-><clinit>()V"));
     assert!(text.contains("settings returned=1/9492 units=71 ops=39 calls=22 steps=32 stores=12 cells=11 context=771 reads=2 mode=0 opened=1/105 boolean=1/148 queries=0 Landroid/content/Context;->getSharedPreferences(Ljava/lang/String;I)Landroid/content/SharedPreferences;"));
     assert!(text.contains("Application resumed=1/9446 builder=923 ctor=1203 append=1215 unit=28 clock=1/345 Landroid/os/SystemClock;->elapsedRealtime()J"));
@@ -61,7 +61,7 @@ fn checked(plan: &Bootstrap, ordinary: bool, zone: crate::TimeZone) -> Result<(u
     assert!(text.contains("cache_class returned=4/33086 field=43014 next_allocation=4/6145"));
     assert!(text.contains("cache_object allocated=4/6145 parent=4/33087 returned=4/32902 base=5617 member=43015 map=2/4128 capacity=7 control=16 calls=13 steps=36"));
     assert!(text.contains("format_class returned=4/32905 field=42934 next_call=4/32927"));
-    assert!(text.contains("format_call entered=4/32927 cache=42934 virtual=4/33093 pattern=14074 locale=221 calls=652 steps=1423 returned=4/6455 Ljava/util/TimeZone;->getDefault()Ljava/util/TimeZone;"));
+    assert!(text.contains("format_call entered=4/32927 cache=42934 virtual=4/33093 pattern=14074 locale=221 calls=657 steps=1429 returned=4/6455 Ljava/util/TimeZone;->getDefault()Ljava/util/TimeZone;"));
     assert!(text.contains(&alloc::format!(
         "time_zone id={} fallback={} allocated=4/6174",
         zone.id(),
@@ -97,6 +97,7 @@ fn checked(plan: &Bootstrap, ordinary: bool, zone: crate::TimeZone) -> Result<(u
     ));
     assert!(text.contains("parser entered=4/32970 class=6156 ops=70 fields=19 locale=1230 ctor=6381 parts=ja,JP,JP calendar=japanese stored=42955"));
     assert!(text.contains("parser_regex label=10989 length=96 requested=4/6659 pattern_field=42968 caches_field=42965 strategies=15"));
+    assert!(text.contains("parser_pattern returned=4/6659 alternatives=23 groups=1 atoms=30 stored=42968 caches=42965 size=17 requested=4/6147"));
     assert_eq!(
         text.matches("APK prologue pattern_token returned=4/33079")
             .count(),

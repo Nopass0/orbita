@@ -28,10 +28,10 @@ def lines(arm, level, providers=False):
     records = ["Orbita Phone ARM64 EL1", probe["arm_fixture"].READY] if arm else ["UEFI entry reached"]
     records += [
         "APK stream Install elapsed_ms=Some(100) result=Ok(None)",
-        event(arm, 7, (98436 if arm else 73753, 2653, 4079)),
+        event(arm, 7, (98436 if arm else 73753, 2658, 4085)),
         "APK stream Open elapsed_ms=Some(3) result=Ok(Some(ApplicationEntered { providers: 4, method: 9446, pending: 12856 }))",
         "APK prologue refused File unavailable in this home",
-        event(arm, 8, (98436 if arm else 73753, 2653, 4079) if providers else (8932 if arm else 6561, 88, 113)),
+        event(arm, 8, (98436 if arm else 73753, 2658, 4085) if providers else (8932 if arm else 6561, 88, 113)),
     ]
     expected = probe["expected"](arm, level, providers, sample=4_294_967_298 if providers else None)
     return records + ["APK prologue " + line for line in expected]
@@ -287,6 +287,10 @@ class Contract(unittest.TestCase):
                 self.assertEqual(result["parser_locale"], ["ja", "JP", "JP"])
                 self.assertEqual(result["parser_regex_request"], [4, 6659])
                 self.assertEqual(result["parser_regex_length"], 96)
+                self.assertEqual(result["parser_regex_returned"], [4, 6659])
+                self.assertEqual(result["parser_regex_program"], {"alternatives": 23, "groups": 1, "atoms": 30})
+                self.assertEqual(result["parser_cache_slots"], 17)
+                self.assertEqual(result["parser_strategy_request"], [4, 6147])
                 self.assertEqual(result["pattern_literal_class"], [4, 6157])
                 self.assertEqual(result["time_zone_id"], "GMT")
                 self.assertEqual(result["time_zone_fallback"], 0)
@@ -296,8 +300,8 @@ class Contract(unittest.TestCase):
                 self.assertEqual(result["settings_initializer_bytes"], 1116 if arm else 850)
                 self.assertEqual(result["settings_stores"], 12)
                 self.assertEqual(result["settings_context_reads"], 2)
-                self.assertEqual(result["calls"], 2653)
-                self.assertEqual(result["steps"], 4079)
+                self.assertEqual(result["calls"], 2658)
+                self.assertEqual(result["steps"], 4085)
                 self.assertEqual(result["provider_code_bytes"], 53676 if arm else 39120)
                 self.assertTrue(result["provider_invoked"])
                 self.assertTrue(result["provider_attached"])
@@ -457,7 +461,7 @@ class Contract(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     probe["validate"](text, arm, level)
                 for a, b in [
-                    ("calls=2653", "calls=673"), ("steps=4079", "steps=968"),
+                    ("calls=2658", "calls=673"), ("steps=4085", "steps=968"),
                     ("next=4/5487", "next=4/6279"), ("fields=3 uid=1000", "fields=2 uid=1000"),
                     ("inherited_attach=true", "inherited_attach=false"), ("init=29653", "init=29661"),
                     ("onCreate=29661", "onCreate=12757"), ("invoking=4/31331", "invoking=1/31331"),
@@ -811,6 +815,10 @@ class Contract(unittest.TestCase):
                     ("label=10989 length=96", "label=10989 length=95"),
                     ("requested=4/6659", "returned=4/6659"),
                     ("caches_field=42965 strategies=15", "caches_field=42965 strategies=14"),
+                    ("parser_pattern returned=4/6659", "parser_pattern requested=4/6659"),
+                    ("alternatives=23 groups=1", "alternatives=23 groups=2"),
+                    ("atoms=30 stored=42968", "atoms=29 stored=42968"),
+                    ("size=17 requested=4/6147", "size=16 requested=4/6147"),
                     ("tokens=13 added=13 returned=true", "tokens=2 added=2 returned=true"),
                     ("select=33081 add=6355", "select=33081 add=6356"),
                     ("printer=6173 field=42936", "printer=6173 field=42935"),
@@ -897,7 +905,7 @@ class Contract(unittest.TestCase):
                 ("text_defaults=11", "text_defaults=10"), ("ops=19", "ops=18"),
                 ("pending attachInfo=12745", "attached"), ("no entry", "started"),
                 ("calls=88", "calls=87"), ("steps=113", "steps=112"),
-                ("calls=2653", "calls=88"), ("steps=4079", "steps=113"),
+                ("calls=2658", "calls=88"), ("steps=4085", "steps=113"),
                 ("ApplicationEntered { providers: 4, method: 9446, pending: 12856 }", "Providers { count: 4 }"),
                 (probe["CERT"], "0"*64), (probe["APK"][2], "1"*64),
                 ("ApplicationEntered { providers: 4, method: 9446, pending: 12856 }", "ProvidersComplete { count: 4 }"),

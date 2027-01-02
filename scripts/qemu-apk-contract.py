@@ -57,7 +57,7 @@ def counts(arm, providers=False):
         application = 3632 + 1116 if arm else 2573 + 850
         logger = 136 + 628 + 972 + 2528 if arm else 106 + 447 + 723 + 1748
         formatter = 256 + 2588 + 1452 + 1324 + 228 + 20968 if arm else 184 + 1864 + 1062 + 1162 + 165 + 17188
-        return image + provider + application + logger + formatter, calls + 2565, steps + 3966
+        return image + provider + application + logger + formatter, calls + 2570, steps + 3972
     return image, calls, steps
 
 
@@ -353,7 +353,7 @@ def expected(arm, level, providers=False, *, sample=None, processors=None):
             "cache_object allocated=4/6145 parent=4/33087 returned=4/32902 base=5617 member=43015 "
             "map=2/4128 capacity=7 control=16 calls=13 steps=36",
             "format_class returned=4/32905 field=42934 next_call=4/32927",
-            "format_call entered=4/32927 cache=42934 virtual=4/33093 pattern=14074 locale=221 calls=652 steps=1423 "
+            "format_call entered=4/32927 cache=42934 virtual=4/33093 pattern=14074 locale=221 calls=657 steps=1429 "
             "returned=4/6455 Ljava/util/TimeZone;->getDefault()Ljava/util/TimeZone;",
             "time_zone id=GMT fallback=0 allocated=4/6174",
             "format_key returned=4/33083 base=5617 values=3 field=43012 cache_member=43015 invoking=4/6521 "
@@ -376,6 +376,7 @@ def expected(arm, level, providers=False, *, sample=None, processors=None):
             "printer_return init=4/33076 constructor=4/33059 stored=42936 requested=4/6156 clinit=32970",
             "parser entered=4/32970 class=6156 ops=70 fields=19 locale=1230 ctor=6381 parts=ja,JP,JP calendar=japanese stored=42955",
             "parser_regex label=10989 length=96 requested=4/6659 pattern_field=42968 caches_field=42965 strategies=15",
+            "parser_pattern returned=4/6659 alternatives=23 groups=1 atoms=30 stored=42968 caches=42965 size=17 requested=4/6147",
             "format_bindings dex=4 locale=6384 key=6174 ctor=33083 get=6521 create=33088 bridge=32903 put=6522",
             ATTACHED,
         ]
@@ -694,6 +695,10 @@ def validate(text, arm, level, providers=False, *, cpus=None):
             "parser_locale": ["ja", "JP", "JP"] if providers else [],
             "parser_regex_request": [4, 6659] if providers else None,
             "parser_regex_length": 96 if providers else None,
+            "parser_regex_returned": [4, 6659] if providers else None,
+            "parser_regex_program": {"alternatives": 23, "groups": 1, "atoms": 30} if providers else None,
+            "parser_cache_slots": 17 if providers else None,
+            "parser_strategy_request": [4, 6147] if providers else None,
             "pattern_literal_class": [4, 6157] if providers else None,
             "time_zone_id": "GMT" if providers else None,
             "time_zone_fallback": 0 if providers else None,
