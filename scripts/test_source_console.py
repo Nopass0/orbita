@@ -2,6 +2,7 @@
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
+import tempfile
 from unittest.mock import Mock, call, patch
 
 import source_console as console
@@ -18,6 +19,62 @@ class ReleaseCommand(unittest.TestCase):
                     LOG + "v2-stack: pid=2", LOG + "shell-clock: direct"):
             with self.subTest(log=log), self.assertRaises(ValueError):
                 console.check_log(log)
+
+    def test_exact_vendor_input_and_opaque_placement(self):
+        with tempfile.TemporaryDirectory() as directory:
+            volume = Path(directory) / "volume"
+            volume.mkdir()
+            path = volume.parent / "cat"
+            data = b"untouched program"
+            pin = (len(data), console.sha256(data).hexdigest(), console.SAMPLE)
+            with patch.dict(console.COREUTILS, cat=pin):
+                for bad in (data[:-1], data + b"!", data[::-1]):
+                    path.write_bytes(bad)
+                    with self.assertRaises(ValueError):
+                        console.debian_fixture(path.parent, "cat", volume)
+                path.write_bytes(data)
+                (path.parent / "target").write_bytes(data)
+                path.unlink()
+                path.symlink_to("target")
+                with self.assertRaises(ValueError):
+                    console.debian_fixture(path.parent, "cat", volume)
+                self.assertEqual(list(volume.iterdir()), [])
+                path.unlink()
+                path.write_bytes(data)
+                case = console.debian_fixture(path.parent, "cat", volume)
+                self.assertEqual((volume / "old").read_bytes(), data)
+                self.assertEqual((volume / "sample").read_bytes(), case.output)
+                self.assertEqual(case.name, "gnu-cat")
+                with self.assertRaises(FileExistsError):
+                    console.debian_fixture(path.parent, "cat", volume)
+
+    def test_no_mixed_sources(self):
+        for directory, gnu, sbase in [(None, "cat", None), (".", None, None), (".", "cat", "wc")]:
+            args = SimpleNamespace(debian_dir=directory, gnu=gnu, sbase=sbase, out=Mock())
+            args.out.exists.return_value = False
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                console.main(args)
+
+    def test_refusal_must_not_pass_as_output_or_run_chmod(self):
+        case = console.GnuCommand("gnu-cksum", b"original", b"input", None)
+        for status, log, good in [(b"1\n", LOG, True), (b"0", LOG, False),
+                                  (b"1", LOG + "source-linked: pid=2", False),
+                                  (b"1", LOG + "native: linked command", False),
+                                  (b"1", "unexpected prefix" + LOG, False)]:
+            command, capture, persisted, serial = Mock(), Mock(), Mock(), Mock()
+            persisted.return_value = status
+            serial.read_text.return_value = log
+            prepare = Mock(return_value=(command, capture, persisted, serial, LOG))
+            with self.subTest(status=status, log=log), patch.dict(console.SBASE["DRIVER"], authorize=prepare):
+                if not good:
+                    with self.assertRaises(ValueError):
+                        console.exercise(None, None, None, None, case=case)
+                    continue
+                console.exercise(None, None, None, None, case=case)
+                self.assertEqual(command.call_args_list, [call("./old sample"), call("echo $? > refused")])
+                capture.assert_called_once_with("refused")
+                self.assertEqual(persisted.call_args_list, [
+                    call("refused"), call("sample", case.data), call("old", case.program)])
 
     def exercise(self, **changes):
         case = SimpleNamespace(name="sbase-cksum", program=b"program", data=b"Orbita copy\n",
