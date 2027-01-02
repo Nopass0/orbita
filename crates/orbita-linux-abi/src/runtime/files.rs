@@ -26,6 +26,8 @@ mod hardlinks;
 mod lookup;
 mod memfd;
 mod metadata;
+#[cfg(test)]
+mod path_only;
 mod namespace;
 mod proc_status;
 mod proc_tasks;
@@ -1250,6 +1252,14 @@ impl Machine<'_> {
             self.root_operation(n, a, b, c)?;
         }
         let fd = a as i32;
+        // O_PATH only permits the descriptor-management subset of fcntl.
+        // Reject before copying an iovec, acquiring a lock or changing mode.
+        if (matches!(n, 16 | 19 | 20 | 73 | 77 | 91)
+            || n == 72 && !matches!(b, 0..=3 | 1030))
+            && self.fd(fd)?.status() & 0x20_0000 != 0
+        {
+            return Err(9);
+        }
         #[cfg(not(feature = "tools"))]
         if n == 16 && (0x8900..=0x89ff).contains(&(b as u32))
             && let Some(m) = self.metrics.as_mut()
