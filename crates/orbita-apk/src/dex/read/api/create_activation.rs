@@ -33,6 +33,9 @@ struct Shape {
 }
 
 impl Entry {
+    pub(crate) fn capacity(&self) -> Option<i32> {
+        self.code.capacity.map(|(_, n)| n)
+    }
     pub(crate) fn key(&self) -> usize {
         (usize::from(self.definition.0) << 16) | usize::from(self.definition.2)
     }

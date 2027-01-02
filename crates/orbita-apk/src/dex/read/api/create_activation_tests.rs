@@ -73,6 +73,20 @@ fn verified_foss_initializer_bodies_reject_wrong_cross_file_calls() {
     }
     let mut map = review.map;
     let plan = check_map(&map).unwrap();
+    for flags in [1025853, 1025856, 1025871, 1025877, 994425] {
+        for mask in [0x40, 0x10, 0x08] {
+            map[flags] ^= mask;
+            assert!(check_map(&map).is_err(), "accepted flags {flags} {mask}");
+            map[flags] ^= mask;
+        }
+    }
+    for row in [73584, 73592, 73648, 73664, 72808] {
+        for delta in [0, 2, 4] {
+            map[row + delta] ^= 1;
+            assert!(check_map(&map).is_err(), "accepted member {row} {delta}");
+            map[row + delta] ^= 1;
+        }
+    }
     let access = plan.accessor.as_ref().expect("helper linked");
     assert_eq!(access.keys(), [4226, 4233, 4234].map(|n| (2 << 16) | n));
     for (start, units) in [
@@ -154,6 +168,12 @@ fn verified_foss_initializer_bodies_reject_wrong_cross_file_calls() {
         (63, 9360),
         (66, 0x0067),
         (71, 0x1b0d),
+        (71, 0x1c45),
+        (95, 0x144e),
+        (107, 0x1b42),
+        (121, 0x13fc),
+        (131, 0x3aa),
+        (157, 0x3b7),
         (73, 9359),
         (77, 9360),
         (119, 0x171),

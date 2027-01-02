@@ -844,7 +844,17 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         assert_eq!((a.init.id,a.search.id,a.getter.id),(4226,4233,4234));
         assert_eq!((a.declared,a.accessible,a.read),(9294,9425,9422));
         let [init,search,getter]=a.keys();
+        assert_eq!((m.layout.map_fields,m.layout.counter_fields,m.layout.base_field,m.layout.shift_field),(10,1,936,937));
+        assert_eq!(m.layout.targets.iter().map(|t|(t.id,t.index,t.destination)).collect::<Vec<_>>(),
+                   [(969,6,955),(971,8,956),(961,0,938),(962,1,939),(864,0,940)]);
         assert!(d.allows(key,36,36,1,0));
+        assert!(d.allows(key,69,70,2,48));
+        assert!(!d.allows(key,69,70,2,4));
+        assert!(d.allows(key,73,76,4,16));
+        assert!(!d.allows(key,73,76,3,16));
+        assert!(!d.allows(key,73,76,4,1));
+        assert!(d.allows(key,78,79,2,16));
+        assert!(d.allows(key,80,81,2,0));
         assert!(d.allows(init,0,0,1,0));
         assert!(d.allows(init,2,3,2,2));
         assert!(!d.allows(init,2,3,2,1));

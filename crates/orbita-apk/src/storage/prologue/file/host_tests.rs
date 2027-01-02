@@ -13,7 +13,7 @@ fn checked(plan: &Bootstrap, ordinary: bool) -> Result<(u32, String)> {
     }
     let code = plan.native_image()?.code().len();
     assert!(text.contains(&alloc::format!(
-        "entered=27 completed=18 calls=1937 steps=2540 stores=13 code={code}"
+        "entered=27 completed=19 calls=1977 steps=2587 stores=13 code={code}"
     )));
     assert!(text.contains("defer_resume=3/18884 calls=12 steps=12 component=24718 calls=3 steps=3 query=24715 calls=7 steps=8"));
     assert!(text.contains(
@@ -50,10 +50,12 @@ fn checked(plan: &Bootstrap, ordinary: bool) -> Result<(u32, String)> {
     assert!(text.contains("message entered=1/9902 delegate=1/9910 calls=3 steps=4 flag=802 task=4/23110 post=4/22336 target=1/9913"));
     assert!(text.contains("singleton entered=1/9913 field=955 reads=2 ctor=1/9898 base=1125 stores=9 flag=802 calls=18 steps=23 target=1/9916"));
     assert!(text.contains("log_init entered=1/9916 flag=964 ready=false locale=221 pattern=14074 calls=6 steps=7 waiting=1/12856 factory=4/32927 format=4/32910 queue=4/22324"));
-    assert!(text.contains("format_init entered=4/32905 fields=6 request=6145 parent=4/33086 fields=2 request=969 calls=2 steps=2 target=2/4126"));
+    assert!(text.contains("format_init entered=4/32905 fields=6 request=6145 parent=4/33086 fields=2 request=969 calls=3 steps=4 target=2/4126"));
     let available = std::thread::available_parallelism().unwrap().get();
-    assert!(text.contains(&alloc::format!("map_init entered=2/4126 runtime=9360 processors=9359 cpus={available} field=951 ints=4 array=967 records=3 calls=31 steps=37 waiting=2/9294")));
+    assert!(text.contains(&alloc::format!("map_init entered=2/4126 runtime=9360 processors=9359 cpus={available} field=951 ints=5 array=967 records=3 calls=70 steps=82")));
     assert!(text.contains("atomic returned=2/4233 initializer=2/4226 getter=2/4234 member=975 destination=959 calls=15 steps=18"));
+    assert!(text.contains("map_layout returned=2/4126 fields=[969, 971, 961, 962, 864] offsets=56,72,8,16,8 base=8 scale=8 leading=28 shift=3"));
+    assert!(text.contains("map_object allocated=2/369 slots=10 capacity=7 waiting=2/4128"));
     assert!(text.contains("field=774 applicationLoaderInstance=Application"));
     assert!(text.contains("field=771 applicationContext=Application"));
     assert!(text.contains("Application linked=1/9446 units=273 ops=126 handlers=4 imports=28 literals=8 loader=12133 native=13016"));

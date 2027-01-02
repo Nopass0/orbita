@@ -428,6 +428,10 @@ enum Value {
     AtomicField,
     #[cfg(feature = "stream-launch")]
     AtomicAccessor,
+    #[cfg(feature = "stream-launch")]
+    AtomicMember(u8),
+    #[cfg(feature = "stream-launch")]
+    ConcurrentMap,
     MainLooper,
     NewHandler(u32),
     Handler(u32),

@@ -1004,7 +1004,7 @@ pub(crate) fn test_pinned_event(plan: &Bootstrap, ordinary: bool) -> Result<(u32
             pending: 12856
         })
     );
-    assert_eq!(worker.position(), (1937, Some((161, 36))));
+    assert_eq!(worker.position(), (1977, Some((160, 2))));
     Ok((status, report))
 }
 

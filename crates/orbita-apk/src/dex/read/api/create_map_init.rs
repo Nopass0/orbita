@@ -1,11 +1,13 @@
 //! Verify the complete static initializer of a desugared concurrent map.
-//! Reflection and field-offset requests in the protected region are linked
-//! as dependencies only. No offset or native address is supplied by this code.
+//! Resolve the declared Java fields and the protected reflection path before
+//! allocating the first record. No native address enters the decoded image.
 use super::*;
 use crate::dex::{ClassId, Long};
 
 #[path = "create_map_access.rs"]
 mod accessor;
+#[path = "create_map_layout.rs"]
+mod layout;
 const RUNTIME: &str = "Ljava/lang/Runtime;";
 const STREAM: &str = "Ljava/io/ObjectStreamField;";
 const SERIES: &str = "[Ljava/io/ObjectStreamField;";
@@ -35,6 +37,7 @@ pub(crate) struct Link {
     pub pending: usize,
     pub accessor: Option<accessor::Plan>,
     pub local_access: u16,
+    pub layout: layout::Layout,
     pub labels: BTreeMap<u16, String>,
     pub initial: BTreeMap<u16, StaticValue>,
     owners: BTreeMap<u16, String>,
@@ -61,6 +64,7 @@ impl Link {
         if let Some(access) = &self.accessor {
             access.validate(loader, self, definition.0)?
         }
+        self.layout.validate(self)?;
         // The array descriptors and their component classes use different
         // type indices. Resolve the component definitions independently.
         let prefix = owner
@@ -113,7 +117,6 @@ impl Link {
 }
 
 struct Decoder<'a, 'b, 'c> {
-    file: usize,
     symbols: &'a mut Symbols<'b, 'c>,
     code: &'a [u8],
     pc: usize,
@@ -233,64 +236,6 @@ impl Decoder<'_, '_, '_> {
         }));
         Ok(field)
     }
-    fn reflected(&mut self, owner: u16, reg: u8, kind: &str) -> Result<()> {
-        let key = self.label(reg)?;
-        let name = self.labels.get(&key).ok_or(Bad)?;
-        let s = &mut self.symbols;
-        let d = s.d;
-        let (def, _) = lookup(s, self.file, owner)?;
-        let table = Table::read(d, 80, 8)?;
-        let mut p = d.word(def + 24)?;
-        let skip = d.leb(&mut p)?;
-        let count = d.leb(&mut p)?;
-        if skip > 64 || count > 64 {
-            return Err(Bad);
-        }
-        d.leb(&mut p)?;
-        d.leb(&mut p)?;
-        for _ in 0..skip {
-            d.leb(&mut p)?;
-            d.leb(&mut p)?;
-        }
-        let mut field = 0;
-        let mut seen = false;
-        for i in 0..count {
-            field = next_id(d, &mut p, field, i)?;
-            let access = d.leb(&mut p)?;
-            let row = table.at(field)?;
-            if s.symbol(d.word(row + 4)?)? == *name {
-                if seen
-                    || d.u16(row)? != usize::from(owner)
-                    || access & 0x48 != 0x40
-                    || s.ty(d.u16(row + 2)?)? != kind
-                {
-                    return Err(Bad);
-                }
-                seen = true;
-            }
-        }
-        if !seen {
-            return Err(Bad);
-        }
-        self.invoke(
-            0x6e,
-            &[reg - 1, reg],
-            CLASS,
-            "getDeclaredField",
-            "(Ljava/lang/String;)Ljava/lang/reflect/Field;",
-        )?;
-        self.fixed(u16::from_le_bytes([0x0c, reg]), Op::Result(reg))?;
-        self.invoke(
-            0x6e,
-            &[0, reg],
-            ACCESS,
-            "objectFieldOffset",
-            "(Ljava/lang/reflect/Field;)J",
-        )?;
-        self.fixed(u16::from_le_bytes([0x0b, reg]), Op::WideResult(reg))?;
-        self.store(reg, 0x68, "J", 0x1a)?;
-        Ok(())
-    }
 }
 
 pub(super) fn link(
@@ -336,7 +281,6 @@ pub(super) fn link(
     }
     let fields = static_values(s, def, class, ty, (at, end), true)?;
     let mut c = Decoder {
-        file: class.file,
         symbols: s,
         code: d.at(at + 16, 350)?,
         pc: 0,
@@ -440,16 +384,25 @@ pub(super) fn link(
     c.fixed(0x000c, Op::Result(0))?;
     let local_access = c.store(0, 0x69, ACCESS, 0x1a)?;
     c.class(1, SELF, &class.descriptor)?;
+    let map_record = layout::Record::read(c.symbols, def, class, SELF)?;
+    let mut targets = Vec::new();
     for desc in ["I", "I", "J", "I"] {
-        c.reflected(ty, 2, desc)?
+        targets.push(c.reflected(&map_record, 2, desc)?)
     }
     let counter = alloc::format!("{owner}$CounterCell;");
     let cell = File(c.code).u16(2 * c.pc + 2)? as u16;
     c.class(2, CELL, &counter)?;
     c.owners.insert(cell, counter);
-    c.reflected(cell, 3, "J")?;
+    let (counter_def, counter_class) = lookup(c.symbols, class.file, cell)?;
+    if counter_class.parent.as_deref() != Some(OBJECT)
+        || counter_class.descriptor != *c.owners.get(&cell).ok_or(Bad)?
+    {
+        return Err(Bad);
+    }
+    let counter_record = layout::Record::read(c.symbols, counter_def, &counter_class, CELL)?;
+    targets.push(c.reflected(&counter_record, 3, "J")?);
     c.class(3, NODES, &alloc::format!("[{owner}$Node;"))?;
-    c.invoke(
+    let base = c.invoke(
         0x6e,
         &[0, 3],
         ACCESS,
@@ -458,8 +411,8 @@ pub(super) fn link(
     )?;
     c.fixed(0x040a, Op::Result(4))?;
     c.fixed(0x4481, Op::Long(Long::FromInt(4, 4)))?;
-    c.store(4, 0x68, "J", 0x1a)?;
-    c.invoke(
+    let base_field = c.store(4, 0x68, "J", 0x1a)?;
+    let scale = c.invoke(
         0x6e,
         &[0, 3],
         ACCESS,
@@ -497,7 +450,7 @@ pub(super) fn link(
         },
     )?;
     c.require(12)?;
-    c.invoke(0x71, &[0], INTEGER, "numberOfLeadingZeros", "(I)I")?;
+    let leading = c.invoke(0x71, &[0], INTEGER, "numberOfLeadingZeros", "(I)I")?;
     c.fixed(0x040a, Op::Result(4))?;
     c.fixed(
         0x04d9,
@@ -509,7 +462,7 @@ pub(super) fn link(
         },
     )?;
     c.require(0x1f04)?;
-    c.store(4, 0x67, "I", 0x1a)?;
+    let shift_field = c.store(4, 0x67, "I", 0x1a)?;
     c.fixed(0x0000, Op::Nop)?;
     c.fixed(0x000e, Op::Return(None))?;
     if c.pc != 160 {
@@ -535,7 +488,7 @@ pub(super) fn link(
     if c.pc != 175 {
         return Err(Bad);
     }
-    Ok(Link {
+    let link = Link {
         runtime,
         processors,
         cpu_field,
@@ -544,6 +497,16 @@ pub(super) fn link(
         pending,
         accessor,
         local_access,
+        layout: layout::Layout {
+            targets,
+            base,
+            scale,
+            leading,
+            base_field,
+            shift_field,
+            map_fields: map_record.len(),
+            counter_fields: counter_record.len(),
+        },
         primitive: primitive.ok_or(Bad)?,
         constructor: constructor.ok_or(Bad)?,
         stream: stream.ok_or(Bad)?,
@@ -555,5 +518,7 @@ pub(super) fn link(
             .into_iter()
             .map(|(id, (_, _, value))| (id, value))
             .collect(),
-    })
+    };
+    link.layout.validate(&link)?;
+    Ok(link)
 }

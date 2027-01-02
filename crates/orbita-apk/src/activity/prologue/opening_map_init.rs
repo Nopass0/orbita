@@ -6,6 +6,9 @@ use crate::activity::processors::service;
 use alloc::collections::BTreeSet;
 #[path = "opening_map_access.rs"]
 mod accessor;
+#[path = "opening_map_layout.rs"]
+mod layout;
+pub(super) use layout::Payload;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Cell {
@@ -28,12 +31,18 @@ pub(super) struct State {
     runtime: Option<Value>,
     cpus: Option<i32>,
     pending: Option<usize>,
+    pub(super) returned: Option<u16>,
+    layout: layout::Observed,
     access: Option<accessor::Access>,
 }
 
 impl State {
     pub(super) fn completed(&self) -> usize {
         self.access.as_ref().map_or(0, accessor::Access::completed)
+            + usize::from(self.returned.is_some())
+    }
+    pub(super) fn entered(&self) -> usize {
+        self.access.as_ref().map_or(0, accessor::Access::completed) + 1
     }
     pub(super) fn total_calls(&self) -> usize {
         self.calls + self.access.as_ref().map_or(0, |a| a.calls)
@@ -84,6 +93,9 @@ impl State {
                     Cell::Initial(StaticValue::Int(_)),
                     Cell::Initial(StaticValue::Int(_))
                 ) | (
+                    Cell::Initial(StaticValue::Long(_)),
+                    Cell::Initial(StaticValue::Long(_))
+                ) | (
                     Cell::Initial(StaticValue::Null),
                     Cell::Reference(Value::StreamArray | Value::AtomicAccessor)
                 )
@@ -99,25 +111,26 @@ impl State {
         let link = map.init.as_ref().ok_or(Bad)?;
         let cpus = self.cpus.ok_or(Bad)?;
         let wait = match (&self.access, &link.accessor) {
-            (Some(access), Some(plan)) => {
+            (Some(access), Some(_)) => {
                 if self.fields.get(&link.local_access)
                     != Some(&Cell::Reference(access.validate(body)?))
                 {
                     return Err(Bad);
                 }
-                plan.declared
+                self.validate_layout(body)?;
+                None
             }
-            (None, None) => link.pending,
+            (None, None) if self.returned.is_none() => Some(link.pending),
             _ => return Err(Bad),
         };
         if self.calls == 0
             || self.steps < self.calls
-            || self.pending != Some(wait)
+            || self.pending != wait
             || self.runtime != Some(Value::JavaRuntime)
             || cpus <= 0
             || self.fields.len() != link.initial.len()
-            || self.written.len() != 5 + usize::from(self.access.is_some())
-            || self.integers() != 4
+            || self.written.len() != 5 + 8 * usize::from(self.access.is_some())
+            || self.integers() != 4 + usize::from(self.access.is_some())
             || self.fields.get(&link.cpu_field) != Some(&Cell::Initial(StaticValue::Int(cpus)))
             || self.fields.get(&link.array_field) != Some(&Cell::Reference(Value::StreamArray))
             || self.records.len() != 3
@@ -141,11 +154,20 @@ impl State {
         let map = &body.delivery.activation.as_ref().ok_or(Bad)?.map;
         let link = map.init.as_ref().ok_or(Bad)?;
         let (file, _, method) = map.definition;
-        writeln!(out,"APK prologue map_init entered={}/{} runtime={} processors={} cpus={} field={} ints={} array={} records={} calls={} steps={} waiting={}/{}",
+        writeln!(out,"APK prologue map_init entered={}/{} runtime={} processors={} cpus={} field={} ints={} array={} records={} calls={} steps={}",
           file,method,link.runtime,link.processors,self.cpus.ok_or(Bad)?,link.cpu_field,self.integers(),link.array_field,
-          self.records.len(),self.calls,self.steps,file,self.pending.ok_or(Bad)?).map_err(|_|Bad)?;
+          self.records.len(),self.calls,self.steps).map_err(|_|Bad)?;
         if let Some(access) = &self.access {
-            access.report(body, out)?
+            access.report(body, out)?;
+            self.report_layout(body, out)?
+        } else {
+            writeln!(
+                out,
+                "APK prologue map_init waiting={}/{}",
+                file,
+                self.pending.ok_or(Bad)?
+            )
+            .map_err(|_| Bad)?
         }
         Ok(())
     }
@@ -170,6 +192,8 @@ impl Event<'_> {
             runtime: None,
             cpus: None,
             pending: None,
+            returned: None,
+            layout: layout::Observed::default(),
             access: None,
         };
         loop {
@@ -320,19 +344,11 @@ impl Event<'_> {
                 {
                     run.write(field, Cell::Reference(frame.get(src)?))?;
                 }
-                Op::Class(dst, ty) if ty == link.owner_kind() && run.access.is_some() => {
-                    frame.put(dst, Value::Class(ty))
-                }
-                Op::Invoke {
-                    target: Call::Local(id),
-                    args,
-                    argc: 2,
-                } if link.accessor.as_ref().is_some_and(|a| a.declared == id)
-                    && frame.get(args[0])? == Value::Class(link.owner_kind())
-                    && matches!(frame.get(args[1])?, Value::String(_)) =>
-                {
-                    run.pending = Some(id);
-                    break;
+                op if run.access.is_some() => {
+                    run.reflect(body, frame, op)?;
+                    if run.returned.is_some() {
+                        break;
+                    }
                 }
                 _ => return Err(Bad),
             }

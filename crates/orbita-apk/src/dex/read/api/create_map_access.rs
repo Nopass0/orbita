@@ -137,7 +137,6 @@ impl Layout {
     fn decode<'a, 'b, 'c>(
         &self,
         s: &'a mut Symbols<'b, 'c>,
-        file: usize,
         units: usize,
     ) -> Result<Decoder<'a, 'b, 'c>>
     where
@@ -146,7 +145,6 @@ impl Layout {
         let code = s.d.at(self.offset + 16, 2 * units)?;
         Ok(Decoder {
             symbols: s,
-            file,
             code,
             pc: 0,
             ops: Vec::new(),
@@ -210,7 +208,7 @@ pub(super) fn link(
         return Err(Bad);
     }
     let values = static_values(s, def, class, owner, (a.offset, a.end), false)?;
-    let mut x = a.decode(s, class.file, 28)?;
+    let mut x = a.decode(s, 28)?;
     x.fields = values;
     if x.invoke(
         0x71,
@@ -257,7 +255,7 @@ pub(super) fn link(
     x.fixed(0x0227, Op::Startup(StartupOp::Throw(2, 27)))?;
     let init = a.finish(x, init, Some(caught))?;
 
-    let mut x = b.decode(s, class.file, 58)?;
+    let mut x = b.decode(s, 58)?;
     x.class(0, CLASS_TOKEN, ACCESS)?;
     let name = x.label(1)?;
     let label = x.labels.get(&name).ok_or(Bad)?;
@@ -366,7 +364,7 @@ pub(super) fn link(
     x.fixed(0xff28, Op::Goto(fail))?;
     let search = b.finish(x, find, Some(caught))?;
 
-    let mut x = g.decode(s, class.file, 3)?;
+    let mut x = g.decode(s, 3)?;
     x.fixed(
         0x0062,
         Op::Startup(StartupOp::ReadStatic {
